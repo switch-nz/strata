@@ -197,6 +197,29 @@ def probe_vbr(source, offset):
         return BOOTABLE_UNKNOWN
     return None
 
+def _short_fat_note(source, offset, available, detected):
+    """A FAT volume whose boot sector declares more sectors than the space
+    it has: read, but worth saying, since its last clusters are missing."""
+    if not detected or not detected.startswith("FAT"):
+        return None
+    d = source.read_at(offset, 512)
+    if len(d) < 512:
+        return None
+    bps = struct.unpack_from("<H", d, 11)[0]
+    total = struct.unpack_from("<H", d, 19)[0] or \
+        struct.unpack_from("<I", d, 32)[0]
+    if bps not in (512, 1024, 2048, 4096) or not total:
+        return None
+    available = min(available, max(0, source.size - offset))
+    if total * bps <= available:
+        return None
+    missing = -(-(total * bps - available) // bps)
+    return ("The boot sector declares %d sectors but only %d are here: the "
+            "last %d %s missing, so the volume was imaged or partitioned "
+            "short. It is read; anything stored in the missing part is not "
+            "in the evidence." % (total, available // bps, missing,
+                                  "is" if missing == 1 else "are"))
+
 def _absent_fs_note(source, part):
     try:
         head = source.read_at(part["offset"], 65536)
@@ -257,8 +280,9 @@ def parse_mbr(source, sector_size=512, findings=None):
 
 def _logical_partitions(source, sector_size, ext_start, ext_count, findings):
     """The logical partitions in an extended partition: a chain of extended
-    boot records, each describing one logical partition (relative to the
-    EBR itself) and the next EBR (relative to the extended partition)."""
+    boot records, each describing a logical partition (relative to the
+    EBR itself) and the next EBR (relative to the extended partition).  A
+    record that holds more than one partition has every one listed."""
     out = []
     ext_end = ext_start + ext_count
     ebr = ext_start
@@ -277,10 +301,27 @@ def _logical_partitions(source, sector_size, ext_start, ext_count, findings):
                 "so no logical partition from there on is listed; the "
                 "extended partition's space is still shown." % ebr)
             break
-        e1, e2 = d[446:462], d[462:478]
-        ptype = e1[4]
-        rel, count = struct.unpack("<II", e1[8:16])
-        if ptype and count:
+        # Each EBR normally holds one logical partition (slot 1) and a link
+        # to the next EBR (slot 2), but Windows, Linux and TSK all accept a
+        # partition or the link in any of its four slots.  Every non-link
+        # entry is a logical partition; the first link entry is followed.
+        link = None
+        here = []
+        overflow = False
+        for slot in range(4):
+            e = d[446 + slot * 16:462 + slot * 16]
+            ptype = e[4]
+            rel, count = struct.unpack("<II", e[8:16])
+            if not ptype or not count:
+                continue
+            if ptype in EXTENDED_TYPES:
+                if link is None:
+                    link = (ptype, rel, count)
+                continue
+            here.append(slot)
+            if len(out) >= MAX_LOGICAL:
+                overflow = True
+                continue
             start = ebr + rel
             if start < ext_start or start + count > ext_end:
                 findings.append(
@@ -295,21 +336,30 @@ def _logical_partitions(source, sector_size, ext_start, ext_count, findings):
                     "logical_partition": True, "ebr_lba": ebr,
                     "type_id": "0x%02X" % ptype,
                     "type": MBR_TYPES.get(ptype, "Unknown (0x%02X)" % ptype),
-                    "bootable": bool(e1[0] & 0x80),
+                    "bootable": bool(e[0] & 0x80),
                     "start_sector": start, "sector_count": count,
                     "offset": start * sector_size,
                     "size": count * sector_size,
                 })
-        ntype = e2[4]
-        nrel, ncount = struct.unpack("<II", e2[8:16])
-        if not ntype or not ncount:
-            break
-        if ntype not in EXTENDED_TYPES:
+        if len(here) > 1:
             findings.append(
-                "The extended boot record at LBA %d links to a type 0x%02X "
-                "entry where the next record belongs; the chain stops there."
-                % (ebr, ntype))
+                "The extended boot record at LBA %d describes %d logical "
+                "partitions (entries %s); a standard record describes one. "
+                "All of them are listed."
+                % (ebr, len(here), ", ".join(str(i + 1) for i in here)))
+        elif here and here[0] != 0:
+            findings.append(
+                "The extended boot record at LBA %d describes its logical "
+                "partition in entry %d rather than the first; it is listed."
+                % (ebr, here[0] + 1))
+        if link is None:
+            if overflow:
+                findings.append(
+                    "The extended partition describes more than %d logical "
+                    "partitions; only the first %d are listed."
+                    % (MAX_LOGICAL, MAX_LOGICAL))
             break
+        ntype, nrel, ncount = link
         nxt = ext_start + nrel
         if not ext_start <= nxt < ext_end:
             findings.append(
@@ -524,15 +574,18 @@ def scan(source):
     if not parts:
         at_zero = identify_fs(source, 0)
         if at_zero:
+            whole = {
+                "scheme": "-", "slot": "Whole image", "type": at_zero,
+                "detected": at_zero, "type_id": "-",
+                "start_sector": 0, "sector_count": source.size // ss,
+                "offset": 0, "size": source.size, "allocated": True,
+                "label": volume_label(source, 0, at_zero),
+            }
+            short = _short_fat_note(source, 0, source.size, at_zero)
+            if short:
+                whole["note"] = short
             return {"scheme": "None (unpartitioned)",
-                    "findings": gpt_findings,
-                    "partitions": [{
-                        "scheme": "-", "slot": "Whole image", "type": at_zero,
-                        "detected": at_zero, "type_id": "-",
-                        "start_sector": 0, "sector_count": source.size // ss,
-                        "offset": 0, "size": source.size, "allocated": True,
-                        "label": volume_label(source, 0, at_zero),
-                    }]}
+                    "findings": gpt_findings, "partitions": [whole]}
         scheme, parts = parse_mbr(source, ss, gpt_findings)
         if scheme == "GPT protective":
             gpt_findings.append(
@@ -575,6 +628,9 @@ def scan(source):
                          % (detected, p["type"]))
         elif not detected and p["type"] not in GENERIC_TYPES:
             p["note"] = _absent_fs_note(source, p)
+        short = _short_fat_note(source, p["offset"], p["size"], detected)
+        if short:
+            p["note"] = (p["note"] + " " + short) if p.get("note") else short
 
     regions = sorted(parts, key=lambda p: p["offset"])
     containers = [(p["offset"], p["offset"] + p["size"]) for p in parts

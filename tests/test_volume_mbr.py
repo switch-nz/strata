@@ -135,6 +135,44 @@ class LogicalPartitions(unittest.TestCase):
         self.assertTrue(any("lies outside the extended partition" in f
                             for f in layout["findings"]))
 
+    def test_an_ebr_with_two_partitions_lists_both(self):
+        # As in DFTT test 1: the first EBR holds a logical partition in
+        # entries 1 and 2 and the link to the next EBR in entry 3.
+        d = Disk(8192)
+        d.entry(0, 0, 0x05, 1000, 6000)
+        d.entry(1000, 0, 0x06, 63, 500)
+        d.entry(1000, 1, 0x05, 1000, 1500)
+        d.entry(2000, 0, 0x06, 63, 400)
+        d.entry(2000, 1, 0x06, 500, 400)
+        d.entry(2000, 2, 0x05, 3000, 1000)
+        d.entry(4000, 0, 0x83, 63, 500)
+        layout = volume.scan(d)
+        self.assertEqual([s for s in slots(layout) if s[0] != "Gap"], [
+            ("MBR 1", "Extended", 1000, 6000),
+            ("MBR 5", "FAT16", 1063, 500),
+            ("MBR 6", "FAT16", 2063, 400),
+            ("MBR 7", "FAT16", 2500, 400),
+            ("MBR 8", "Linux", 4063, 500),
+        ])
+        self.assertEqual(
+            [f for f in layout["findings"] if "LBA 2000" in f],
+            ["The extended boot record at LBA 2000 describes 2 logical "
+             "partitions (entries 1, 2); a standard record describes one. "
+             "All of them are listed."])
+
+    def test_a_partition_and_link_in_swapped_entries_are_both_read(self):
+        d = Disk(4096)
+        d.entry(0, 0, 0x05, 1000, 3000)
+        d.entry(1000, 0, 0x05, 1000, 1000)       # link first
+        d.entry(1000, 1, 0x83, 63, 100)          # partition second
+        d.entry(2000, 0, 0x83, 63, 100)
+        layout = volume.scan(d)
+        self.assertEqual([s[:3] for s in slots(layout) if s[0] != "Gap"], [
+            ("MBR 1", "Extended", 1000), ("MBR 5", "Linux", 1063),
+            ("MBR 6", "Linux", 2063)])
+        self.assertTrue(any("in entry 2 rather than the first" in f
+                            for f in layout["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

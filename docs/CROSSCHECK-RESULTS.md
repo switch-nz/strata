@@ -61,6 +61,9 @@ they are fixed.
    the second slot only as a link, finds a FAT16 entry there, records "the
    chain stops there", and lists four of the six partitions. TSK and
    libvsmbr both list six. The two missing volumes are never read.
+   *Fixed since:* every entry of each EBR is now read, all six partitions
+   are listed and agree with both references, and a finding notes the EBR
+   that holds two.
 2. **FAT short names are shown in upper case when the directory entry says
    to show them in lower case** (`dftt-5-fat-daylight`, `dftt-9-fat-label`,
    `nps-2010-emails`, `tsk-fat32-efs`). Windows NT and later store a name such
@@ -69,11 +72,17 @@ they are fixed.
    `desktop.ini`. Strata ignores the flags and shows `DESKTOP.INI`; TSK,
    libfsfat and Windows itself show `desktop.ini`. Content is right; paths in
    reports and searches differ from what the user saw.
+   *Fixed since:* the flags are applied, and all four images agree with
+   both references entry for entry.
 3. **A FAT volume one sector shorter than its boot sector declares is
    refused outright** (`dftt-6-undel-fat`). Strata stops with "No supported
    filesystem found" because the declared size exceeds the volume; TSK and
    libfsfat both open it. A volume imaged without its last sector is common
    in practice, and every file in it is within the part that is there.
+   *Fixed since:* a FAT volume shorter than its boot sector declares is
+   read as long as its data area begins inside it, with a finding that
+   says how many sectors are missing and whether any cluster is among
+   them; this image now agrees with both references.
 
 ## Where the readers differ, and why that is accepted
 
