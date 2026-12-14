@@ -1,0 +1,58 @@
+[
+  {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "differs",
+    "key": "/$BadClus",
+    "reason": "$BadClus:$Bad is a sparse stream as long as the volume. Strata reads sparse ranges as zeros, as Windows does; libfsntfs and The Sleuth Kit both return no bytes for it. Size agrees on all three."
+  },
+  {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "/<1[2-5]>",
+    "reason": "MFT records 12-15 are reserved, in use and nameless. Strata lists them under the root, flagged as system files, with placeholder names <12>..<15>, as it lists $MFT and the other metadata files; neither libfsntfs nor The Sleuth Kit lists them. A choice of presentation, not a content difference. (Awaiting confirmation that the placeholders are wanted.)"
+  },
+  {
+    "case": "public:nps-2009-hfsjtest1",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "/\u0000\u0000\u0000\u0000HFS+ Private Data",
+    "reason": "The hard-link folder's name begins with four NUL characters. Strata keeps them as on disk; libfshfs shows each as U+2400 and The Sleuth Kit as '^'. The same folder, spelled three ways (as in the synthetic hfsplus.links case)."
+  },
+  {
+    "case": "public:nps-2009-hfsjtest1",
+    "facet": "fs",
+    "kind": "only_ref",
+    "key": "/*HFS+ Private Data",
+    "reason": "The same folder as the entry above, as libfshfs and The Sleuth Kit spell it."
+  },
+  {
+    "case": "public:circl-2023-wiped",
+    "facet": "volumes",
+    "kind": "error",
+    "key": "libvsgpt:OSError",
+    "reason": "The primary GPT of this disk was wiped and only the backup at the end remains. libvsgpt does not fall back to the backup; Strata and The Sleuth Kit both do, and agree on both partitions."
+  },
+  {
+    "case": "public:circl-2023-wiped",
+    "facet": "fs",
+    "kind": "error",
+    "key": "strata:EncryptedVolume@*",
+    "reason": "The second partition is LUKS. Strata names the encryption and asks for a key, as intended; the image comes with no key and no reference reads LUKS, so there is nothing to compare."
+  },
+  {
+    "case": "public:nps-2008-nano0",
+    "facet": "fs",
+    "kind": "error",
+    "key": "strata:ValueError@0",
+    "reason": "An iPod nano's FAT32 with 4096-byte sectors whose boot sector has no FAT size. Strata refuses it (zero-length FAT), The Sleuth Kit refuses it (invalid sectors per FAT) and libfsfat opens it but finds no entries. Not yet established where the FAT really starts; all three agree that the boot sector as written does not describe it."
+  },
+  {
+    "case": "public:nps-2008-nano0",
+    "facet": "fs",
+    "kind": "error",
+    "key": "sleuthkit:refused",
+    "reason": "As the entry above."
+  }
+]

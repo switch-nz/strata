@@ -25,6 +25,15 @@ records, not how the code changed.
   "fragmented" as before, and records which check confirmed the split. A
   split that no CRC confirms is not made, and other types are left as
   before ([#66](https://github.com/switch-nz/strata/issues/66)).
+- The comparison against independent readers (`tests/crosscheck.py`) now
+  also runs over 28 published test images made by Windows, macOS, Linux,
+  cameras, an iPod, FTK Imager and dc3dd (`--public`), and uses The Sleuth
+  Kit as a second, separately written reference for NTFS, FAT, exFAT, ext and
+  HFS+, libfsapfs for APFS, and libvsmbr and The Sleuth Kit for MBR
+  partition tables. The first run is written up in
+  `docs/CROSSCHECK-RESULTS.md`: containers, GPT, ext, exFAT, APFS and HFS+
+  agree; it found three places where Strata reads FAT and MBR disks
+  differently from Windows and both references, which are not fixed yet.
 
 ### Fixed
 

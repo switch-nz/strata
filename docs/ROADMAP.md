@@ -289,10 +289,13 @@ Agreeing with another tool is agreement, not verification.
 
 ## Open questions
 
-- **Independent validation.** `tests/crosscheck.py` now compares containers,
-  GPT and four filesystems against established readers on the synthetic
-  corpus (see `docs/CROSSCHECK.md`). Still open: running it over real images,
-  and references for encryption, artefacts, APFS and exFAT.
+- **Independent validation.** `tests/crosscheck.py` compares containers,
+  MBR and GPT, and six filesystems against the libyal libraries and The
+  Sleuth Kit, on the synthetic corpus and on 28 published test images (see
+  `docs/CROSSCHECK.md` and `docs/CROSSCHECK-RESULTS.md`). Still open: the
+  three Strata faults that run found, large Windows system disks, real
+  decmpfs/hard-link HFS+ and FileVault samples, and references for
+  encryption and artefacts.
 - **Fuzz corpus growth.** The saved corpus is small; a standing fuzz job with
   coverage feedback would find the next #15 before a user does.
 

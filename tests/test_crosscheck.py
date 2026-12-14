@@ -2,11 +2,16 @@
 into the same pieces on both sides, finds differences, keeps the baseline
 honest, and withholds names. None of this needs a reference reader."""
 
+import fnmatch
+import hashlib
+import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -14,6 +19,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import crosscheck as cc                                       # noqa: E402
 import crosscheck_lib as lib                                  # noqa: E402
+import crosscheck_public as public                            # noqa: E402
 import crosscheck_refs as refs                                # noqa: E402
 import crosscheck_strata as ours                              # noqa: E402
 
@@ -110,6 +116,25 @@ class Baseline(unittest.TestCase):
         with self.assertRaises(lib.BaselineError):
             lib.load_baseline(self.write([self.good(case="image:12345678")]))
 
+    def test_public_images_can_be_listed(self):
+        self.assertEqual(len(lib.load_baseline(self.write(
+            [self.good(case="public:dftt-*")]))), 1)
+
+    def test_shipped_public_baseline_is_valid(self):
+        ids = {i.id for i in public.images()}
+        for e in lib.load_baseline(cc.PUBLIC_BASELINE):
+            self.assertTrue(e["case"].startswith("public:"))
+            self.assertTrue(any(fnmatch.fnmatchcase(i, e["case"])
+                                for i in ids), e["case"])
+
+    def test_entry_naming_a_reference_covers_only_that_one(self):
+        e = self.good(reference="libfsfat")
+        d = lib.difference("fs", "synthetic:x", lib.DIFFERS, "/abc")
+        self.assertFalse(lib.covers(e, d))
+        self.assertFalse(lib.covers(e, dict(d, reference="sleuthkit")))
+        self.assertTrue(lib.covers(e, dict(d, reference="libfsfat")))
+        self.assertTrue(lib.covers(self.good(), dict(d, reference="any")))
+
     def test_unknown_kind_refused(self):
         with self.assertRaises(lib.BaselineError):
             lib.load_baseline(self.write([self.good(kind="odd")]))
@@ -123,6 +148,72 @@ class Baseline(unittest.TestCase):
         self.assertEqual([d["key"] for d in explained], ["/abc"])
         self.assertEqual(len(unexplained), 2)
         self.assertEqual([e["key"] for e in stale], ["/never"])
+
+
+class PublicCorpus(unittest.TestCase):
+    """The manifest of published test images, and that a download is used
+    only when its digest matches. Uses file:// URLs: no network."""
+
+    def test_manifest_is_well_formed(self):
+        seen = set()
+        for i in public.images():
+            e = i.entry
+            self.assertNotIn(e["id"], seen)
+            seen.add(e["id"])
+            self.assertTrue(e["url"].startswith("https://"), e["url"])
+            self.assertIn("/corpora/drives/", e["url"])
+            self.assertRegex(e["sha256"], "^[0-9a-f]{64}$")
+            if "member" in e:
+                self.assertRegex(e["member_sha256"], "^[0-9a-f]{64}$")
+            self.assertTrue(e["exercises"])
+
+    def test_patterns_select_images(self):
+        chosen = public.images(["dftt-*"])
+        self.assertTrue(chosen)
+        self.assertTrue(all(i.id.startswith("public:dftt-") for i in chosen))
+        self.assertEqual(public.images(["public:no-such-*"]), [])
+
+    def corpus(self, files):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        src = os.path.join(root, "src", "corpora", "drives", "t")
+        os.makedirs(src)
+        for name, data in files.items():
+            with open(os.path.join(src, name), "wb") as fh:
+                fh.write(data)
+        return root, "file://" + src.replace(os.sep, "/") + "/"
+
+    def image(self, url, data, **kw):
+        e = {"id": "t", "url": url, "sha256": hashlib.sha256(data).hexdigest()}
+        e.update(kw)
+        return public.Image(e)
+
+    def test_fetch_checks_the_digest(self):
+        root, base = self.corpus({"a.bin": b"disk"})
+        cache = os.path.join(root, "cache")
+        got = public.fetch(self.image(base + "a.bin", b"disk"), cache,
+                           log=lambda *_: None)
+        with open(got, "rb") as fh:
+            self.assertEqual(fh.read(), b"disk")
+        bad = self.image(base + "a.bin", b"other")
+        os.remove(got)
+        with self.assertRaises(ValueError):
+            public.fetch(bad, cache, log=lambda *_: None)
+        self.assertFalse(os.path.exists(got))
+        self.assertFalse(os.path.exists(got + ".part"))
+
+    def test_fetch_extracts_and_checks_a_member(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("inner/disk.dd", b"volume")
+        root, base = self.corpus({"z.zip": buf.getvalue()})
+        img = self.image(base + "z.zip", buf.getvalue(),
+                         member="inner/disk.dd",
+                         member_sha256=hashlib.sha256(b"volume").hexdigest())
+        got = public.fetch(img, os.path.join(root, "cache"),
+                           log=lambda *_: None)
+        with open(got, "rb") as fh:
+            self.assertEqual(fh.read(), b"volume")
 
 
 class Redaction(unittest.TestCase):

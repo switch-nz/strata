@@ -6,6 +6,8 @@
   python3 tests/crosscheck.py --list           what is installed, and the cases
   python3 tests/crosscheck.py --case 'hfs*'    only cases matching a pattern
   python3 tests/crosscheck.py --images PATH... real images (names withheld)
+  python3 tests/crosscheck.py --public         published test images (fetched
+                                               once, checked by sha256)
 
 A run reads each image with Strata and with each reference reader that
 handles its format, layer by layer (the disk container, the partition table,
@@ -39,10 +41,12 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import crosscheck_corpus as corpus                            # noqa: E402
 import crosscheck_lib as lib                                  # noqa: E402
+import crosscheck_public as public                            # noqa: E402
 import crosscheck_refs as refs                                # noqa: E402
 import crosscheck_strata as ours                              # noqa: E402
 
 BASELINE = os.path.join(HERE, "crosscheck_baseline.json")
+PUBLIC_BASELINE = os.path.join(HERE, "crosscheck_public_baseline.json")
 
 # coverage statuses
 AGREE, DIFFER, NO_REF, MISSING = "agree", "differ", "no reference", "missing"
@@ -59,7 +63,12 @@ class Run(object):
     def cover(self, case, layer, reference, status, note=""):
         self.coverage.append((case, layer, reference, status, note))
 
-    def add(self, found):
+    def add(self, found, reference=None):
+        """Record differences; `reference` names the reader they were
+        found against, when there was one."""
+        for d in found:
+            if reference and "reference" not in d:
+                d["reference"] = reference
         self.diffs.extend(found)
 
 
@@ -100,29 +109,40 @@ def check_container(run, case, path, img):
             run.cover(case, "container", ref.name, DIFFER, "one side failed")
             continue
         found = lib.compare_disks(case, mine, theirs)
-        run.add(found)
+        run.add(found, ref.name)
         run.cover(case, "container", ref.name, DIFFER if found else AGREE)
 
 
 def check_volumes(run, case, img):
-    layout, mine = ours.partitions(img)
-    scheme = layout.get("scheme")
-    if scheme != "GPT":
+    scheme, layout, mine = ours.partitions(img)
+    if scheme not in ("GPT", "MBR"):
         return layout, mine
-    for ref in refs.references_for("volumes", "gpt"):
+    for ref in refs.references_for("volumes", scheme.lower()):
         ok, why = ref.available()
         if not ok:
-            run.cover(case, "volumes", ref.name, MISSING, why)
+            run.cover(case, "volumes " + scheme, ref.name, MISSING, why)
             continue
         theirs = guarded(run, case, "volumes", ref.name,
                          lambda: ref.run(lib.SliceIO(img)))
         if theirs is None:
-            run.cover(case, "volumes", ref.name, DIFFER, "reference failed")
+            run.cover(case, "volumes " + scheme, ref.name, DIFFER,
+                      "reference failed")
             continue
-        found = lib.compare_lists(case, "volumes", mine, theirs,
-                                  lambda p: "partition %s" % p["index"])
-        run.add(found)
-        run.cover(case, "volumes", ref.name, DIFFER if found else AGREE)
+        # compare what this reference reports and nothing more; one that
+        # does not number partitions the way Strata does is matched by offset
+        fields = set().union(*[set(t) for t in theirs]) if theirs else \
+            {"offset", "size"}
+        if "index" in fields:
+            label = lambda p: "partition %s" % p["index"]     # noqa: E731
+        else:
+            label = lambda p: "partition at %d" % p["offset"]  # noqa: E731
+        projected = [{k: v for k, v in p.items() if k in fields}
+                     for p in mine]
+        found = lib.compare_lists(case, "volumes", projected, theirs, label)
+        run.add(found, ref.name)
+        run.cover(case, "volumes " + scheme, ref.name,
+                  DIFFER if found else AGREE,
+                  "%d partitions / %d" % (len(mine), len(theirs)))
     return layout, mine
 
 
@@ -131,36 +151,46 @@ def check_filesystems(run, case, img):
     for p in layout["partitions"]:
         if p.get("allocated") is False or not p.get("detected"):
             continue
-        label = "%s@%d" % (p["detected"], p["offset"])
+        label = "fs %s@%d" % (p["detected"], p["offset"])
         try:
             fs = ours.open_partition(img, p["offset"], p["size"])
+            kind, mine = ours.fs_kind(fs), None
         except Exception as exc:                               # noqa: BLE001
-            run.cover(case, "fs " + label, "-", NO_REF,
-                      "Strata cannot open it: %s" % type(exc).__name__)
-            continue
-        kind = ours.fs_kind(fs)
+            # Strata recognised the filesystem but cannot open it: still ask
+            # the references, so it is known whether they can.
+            fs, kind = None, ours.detected_kind(p["detected"])
+            run.add([lib.difference(
+                "fs", case, lib.ERROR, "strata:%s@%d" % (
+                    type(exc).__name__, p["offset"]), str(exc)[:240])])
         candidates = refs.references_for("fs", kind)
         if not candidates:
-            run.cover(case, "fs " + label, "-", NO_REF, "filesystem %s" % kind)
+            run.cover(case, label, "-", NO_REF, "filesystem %s%s" % (
+                kind, "" if fs else "; Strata cannot open it"))
             continue
-        mine = guarded(run, case, "fs", "strata",
-                       lambda: ours.tree(fs, run.opts.hash_bytes))
+        if fs is not None:
+            mine = guarded(run, case, "fs", "strata",
+                           lambda: ours.tree(fs, run.opts.hash_bytes))
         for ref in candidates:
             ok, why = ref.available()
             if not ok:
-                run.cover(case, "fs " + label, ref.name, MISSING, why)
+                run.cover(case, label, ref.name, MISSING, why)
                 continue
             theirs = guarded(
                 run, case, "fs", ref.name,
                 lambda: ref.run(lib.SliceIO(img, p["offset"], p["size"]),
                                 run.opts.hash_bytes))
+            if fs is None:
+                run.cover(case, label, ref.name, DIFFER,
+                          "Strata cannot open it; the reference %s" % (
+                              "failed too" if theirs is None else
+                              "read %d entries" % len(theirs)))
+                continue
             if mine is None or theirs is None:
-                run.cover(case, "fs " + label, ref.name, DIFFER,
-                          "one side failed")
+                run.cover(case, label, ref.name, DIFFER, "one side failed")
                 continue
             found = lib.compare_trees(case, mine, theirs)
-            run.add(found)
-            run.cover(case, "fs " + label, ref.name,
+            run.add(found, ref.name)
+            run.cover(case, label, ref.name,
                       DIFFER if found else AGREE,
                       "%d entries / %d" % (len(mine), len(theirs)))
 
@@ -201,6 +231,9 @@ def print_list():
     print("\nSynthetic cases:")
     for c in corpus.synthetic():
         print("  " + c.id)
+    print("\nPublic images (--public):")
+    for i in public.images():
+        print("  %-30s %s" % (i.id, i.exercises))
 
 
 def report(run, baseline, redact):
@@ -249,6 +282,13 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--case", action="append", metavar="PATTERN")
     ap.add_argument("--images", nargs="+", metavar="PATH")
+    ap.add_argument("--public", nargs="*", metavar="PATTERN",
+                    help="the published test images of "
+                    "tests/crosscheck_public.json (all, or those matching)")
+    ap.add_argument("--cache", default=os.path.join(
+        os.path.dirname(HERE), "crosscheck-cache"),
+        help="where --public keeps its downloads")
+    ap.add_argument("--public-baseline", default=PUBLIC_BASELINE)
     ap.add_argument("--names", action="store_true",
                     help="show file and folder names of real images")
     ap.add_argument("--baseline", default=BASELINE)
@@ -271,6 +311,9 @@ def main(argv=None):
 
     run = Run(opts)
     real = bool(opts.images)
+    if real and opts.public is not None:
+        print("--images and --public cannot be combined", file=sys.stderr)
+        return 2
     redact = lib.Redactor(real and not opts.names)
     with tempfile.TemporaryDirectory(prefix="crosscheck-") as tmp:
         if real:
@@ -282,6 +325,15 @@ def main(argv=None):
                 cid = real_case_id(p)
                 print("running %s" % cid)
                 run_case(run, cid, p)
+        elif opts.public is not None:
+            chosen = public.images(opts.public)
+            if not chosen:
+                print("no public image matches", file=sys.stderr)
+                return 2
+            for image in chosen:
+                path = public.fetch(image, opts.cache)
+                print("running %s" % image.id)
+                run_case(run, image.id, path)
         else:
             for case in synthetic_cases(opts):
                 print("running %s" % case.id)
@@ -295,7 +347,12 @@ def main(argv=None):
                         fh.write(data)
                 run_case(run, case.id, path)
 
-    baseline = [] if real else lib.load_baseline(opts.baseline)
+    if real:
+        baseline = []
+    elif opts.public is not None:
+        baseline = lib.load_baseline(opts.public_baseline)
+    else:
+        baseline = lib.load_baseline(opts.baseline)
     explained, unexplained, stale = report(run, baseline, redact)
     if not opts.no_save:
         save(run, opts.out, explained, unexplained, stale, redact)

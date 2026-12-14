@@ -23,11 +23,28 @@ finding's input is written to --out with a JSON summary, and can be replayed:
     python3 tests/fuzz.py --target ext4 --cases 2000 --seed 7
     python3 tests/fuzz.py --replay fuzz-findings/ext4-hang-1a2b3c4d.bin
 
+Corpus and coverage feedback.  With --corpus DIR, every mutated input that
+reaches engine code no earlier case reached is kept in DIR/<target>/, and
+later cases mutate those inputs as well as the built seed, so the fuzzer
+works outward from what it has already reached instead of always starting
+from the seed.  A run begins by replaying the saved corpus unmutated to
+learn what it already covers; an entry that adds nothing is dropped, which
+keeps the corpus small as the engine changes.  The CI workflow carries DIR
+from one scheduled run to the next.
+
+    python3 tests/fuzz.py --minutes 10 --corpus fuzz-corpus
+
+Coverage comes from sys.monitoring (Python 3.12+): lines of engine/ on
+3.12 and 3.13, lines and branch directions on 3.14+.  Each location
+reports once per worker and is then switched off, so the cost is small.
+On older Pythons, or with --no-coverage, the fuzzer mutates blind.
+
 This is meant for CI (see .github/workflows/fuzz.yml).  The memory cap uses
 RLIMIT_AS and is only enforced on Linux.
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -40,6 +57,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -516,6 +534,129 @@ def _where(tb):
     return "%s:%d" % (fr.filename, fr.lineno) if fr else "?"
 
 
+# --- coverage --------------------------------------------------------------
+
+def coverage_start():
+    """Start reporting engine/ code locations the first time each runs.
+
+    Returns a list that fills with location keys as they are first reached
+    (the caller drains it after each case), or None when sys.monitoring is
+    unavailable.  A location is switched off once reported, so after warm-up
+    the cost is close to nothing; the parent keeps the set of everything
+    seen, across workers, and decides what is new."""
+    mon = getattr(sys, "monitoring", None)
+    if mon is None:
+        return None
+    tool = mon.COVERAGE_ID
+    try:
+        mon.use_tool_id(tool, "strata-fuzz")
+    except ValueError:
+        return None
+    engine = os.path.join(ROOT, "engine") + os.sep
+    names = {}
+    fresh = []
+    disable = mon.DISABLE
+
+    def ours(code):
+        f = code.co_filename
+        rel = names.get(f)
+        if rel is None:
+            path = os.path.abspath(f)
+            rel = names[f] = (os.path.relpath(path, ROOT).replace(os.sep, "/")
+                              if path.startswith(engine) else "")
+        return rel
+
+    def on_line(code, line):
+        rel = ours(code)
+        if rel:
+            fresh.append("%s:%d" % (rel, line))
+        return disable
+
+    def on_branch(code, src, dst):
+        rel = ours(code)
+        if rel:
+            fresh.append("%s:%s@%d>%d" % (rel, code.co_qualname, src, dst))
+        return disable
+
+    ev = mon.events
+    events = ev.LINE
+    mon.register_callback(tool, ev.LINE, on_line)
+    # Before 3.14 a branch event is one location for both directions, so
+    # switching it off after the first report would hide the other one.
+    if hasattr(ev, "BRANCH_LEFT"):
+        events |= ev.BRANCH_LEFT | ev.BRANCH_RIGHT
+        mon.register_callback(tool, ev.BRANCH_LEFT, on_branch)
+        mon.register_callback(tool, ev.BRANCH_RIGHT, on_branch)
+    mon.set_events(tool, events)
+    return fresh
+
+
+# --- corpus ----------------------------------------------------------------
+
+def corpus_read(path):
+    with open(path, "rb") as fh:
+        data = fh.read()
+    return gzip.decompress(data) if path.endswith(".gz") else data
+
+
+def corpus_write(directory, data):
+    """Store one input under its content hash; returns the path.  Inputs
+    are gzipped: most seeds are disk images that are largely zeros."""
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory,
+                        hashlib.sha256(data).hexdigest()[:16] + ".bin.gz")
+    if not os.path.exists(path):
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(gzip.compress(data, 6, mtime=0))
+        os.replace(tmp, path)
+    return path
+
+
+def corpus_load(root, name):
+    d = os.path.join(root, name)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for f in sorted(os.listdir(d)):
+        if not f.endswith((".bin", ".bin.gz")):
+            continue
+        path = os.path.join(d, f)
+        try:
+            corpus_read(path)
+        except (OSError, EOFError, gzip.BadGzipFile, zlib.error):
+            # A half-written or half-restored entry: drop it rather than
+            # let the worker fail on it.
+            os.remove(path)
+            continue
+        out.append(path)
+    return out
+
+
+class Inputs:
+    """Rebuilds a case's input from (target, base, case seed).
+
+    base is None for the built seed, else a corpus path.  case_seed None
+    means the base unmutated (corpus warm-up)."""
+
+    def __init__(self, table):
+        self.table = table
+        self.seeds = {}
+
+    def base(self, name, base):
+        if base is None:
+            if name not in self.seeds:
+                self.seeds[name] = self.table[name][0]()
+            return self.seeds[name]
+        return corpus_read(base)
+
+    def case(self, name, base, case_seed):
+        data = self.base(name, base)
+        if case_seed is None:
+            return data
+        return mutate(data, random.Random(case_seed))
+
+
 # --- worker ----------------------------------------------------------------
 
 def worker(args):
@@ -526,14 +667,15 @@ def worker(args):
     sys.setrecursionlimit(4000)
     table = targets()
     clean = _clean_types()
-    seeds = {}
+    inputs = Inputs(table)
+    fresh = None if args.no_coverage else coverage_start()
     out = sys.stdout
     for line in sys.stdin:
-        name, case_seed = line.split()
-        build, run = table[name]
-        if name not in seeds:
-            seeds[name] = build()
-        data = mutate(seeds[name], random.Random(int(case_seed)))
+        name, case_seed, base = json.loads(line)
+        run = table[name][1]
+        data = inputs.case(name, base, case_seed)
+        if fresh is not None:
+            del fresh[:]    # seed building and imports are not the case
         out.write("start\n")
         out.flush()
         result = {"ok": True}
@@ -552,6 +694,9 @@ def worker(args):
             result = {"ok": False, "kind": "exception",
                       "type": type(exc).__name__, "message": str(exc)[:200],
                       "where": _where(sys.exc_info()[2])}
+        if fresh:
+            result["cov"] = fresh[:]
+            del fresh[:]
         out.write(json.dumps(result) + "\n")
         out.flush()
 
@@ -561,6 +706,8 @@ class Worker:
     def __init__(self, args):
         cmd = [sys.executable, os.path.abspath(__file__), "--worker",
                "--memory-mb", str(args.memory_mb)]
+        if args.no_coverage:
+            cmd.append("--no-coverage")
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE,
                                      universal_newlines=True, bufsize=1)
@@ -573,10 +720,10 @@ class Worker:
             self.lines.put(line)
         self.lines.put(None)
 
-    def run(self, name, case_seed, timeout):
+    def run(self, name, case_seed, base, timeout):
         """Returns a result dict, with kind hang/memory on worker loss."""
         try:
-            self.proc.stdin.write("%s %d\n" % (name, case_seed))
+            self.proc.stdin.write(json.dumps([name, case_seed, base]) + "\n")
             self.proc.stdin.flush()
         except (BrokenPipeError, OSError):
             return {"ok": False, "kind": "memory", "type": "worker died"}
@@ -615,9 +762,8 @@ class Worker:
 
 # --- driver ----------------------------------------------------------------
 
-def record(args, name, case_seed, result, findings):
-    build, _ = targets()[name]
-    data = mutate(build(), random.Random(case_seed))
+def record(args, inputs, name, case_seed, base, result, findings):
+    data = inputs.case(name, base, case_seed)
     key = "%s|%s|%s|%s" % (name, result["kind"], result.get("type"),
                            result.get("where"))
     if key in findings:
@@ -629,10 +775,122 @@ def record(args, name, case_seed, result, findings):
     with open(os.path.join(args.out, stem + ".bin"), "wb") as fh:
         fh.write(data)
     entry = dict(result, target=name, case_seed=case_seed, count=1,
+                 base=os.path.basename(base) if base else "seed",
                  input=stem + ".bin")
     entry.pop("ok", None)
+    entry.pop("cov", None)
     findings[key] = entry
     return True
+
+
+class Session:
+    """One fuzzing run: the worker, the findings and the coverage seen."""
+
+    def __init__(self, args, table):
+        self.args = args
+        self.inputs = Inputs(table)
+        self.findings = {}
+        self.seen = set()
+        self.w = Worker(args)
+
+    def run(self, name, case_seed, base):
+        args = self.args
+        result = self.w.run(name, case_seed, base, args.case_timeout)
+        if result.get("ok"):
+            return result
+        if record(args, self.inputs, name, case_seed, base, result,
+                  self.findings):
+            print("finding: %s %s %s at %s" % (
+                name, result["kind"], result.get("type"),
+                result.get("where", "?")))
+            sys.stdout.flush()
+        if result["kind"] in ("hang", "memory"):
+            self.w.kill()
+            self.w = Worker(args)
+        return result
+
+    def new_coverage(self, result):
+        """Locations in a clean result that no earlier case reached.  A
+        case that raised is a finding, not a corpus entry, so its coverage
+        is left for a clean input to claim."""
+        if not result.get("ok"):
+            return set()
+        new = set(result.get("cov", ())) - self.seen
+        self.seen |= new
+        return new
+
+
+def warm_up(s, names, corpus, stats, until):
+    """Replay the seeds, then the saved corpus, unmutated.  An entry that
+    reaches nothing the seeds and earlier entries did not is dropped, as is
+    one that now raises (its input is kept with the findings instead).
+    Entries left unreplayed when time runs out are kept as they are."""
+    replayed = 0
+    for name in names:
+        s.new_coverage(s.run(name, None, None))
+        replayed += 1
+    for name in names:
+        keep = []
+        for path in corpus[name]:
+            if until and time.time() >= until:
+                keep.append(path)
+                continue
+            result = s.run(name, None, path)
+            replayed += 1
+            if s.new_coverage(result):
+                keep.append(path)
+                continue
+            os.remove(path)
+            stats[name]["pruned"] += 1
+        corpus[name] = keep
+    return replayed
+
+
+def report(args, summary, history):
+    kinds = {}
+    for f in summary["findings"]:
+        kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
+    print("fuzz: %d cases, %d distinct findings %s"
+          % (summary["cases"], len(summary["findings"]),
+             json.dumps(kinds, sort_keys=True)))
+    cov = summary["coverage"]
+    if cov["enabled"]:
+        print("coverage: %d engine locations; corpus %d entries "
+              "(+%d new, -%d pruned)" % (cov["locations"], cov["entries"],
+                                         cov["added"], cov["pruned"]))
+    md = os.environ.get("GITHUB_STEP_SUMMARY")
+    if md:
+        with open(md, "a") as fh:
+            fh.write(summary_markdown(summary, history))
+    return kinds
+
+
+def summary_markdown(summary, history):
+    cov = summary["coverage"]
+    lines = ["## Fuzz run", "",
+             "%d cases, %d distinct findings." % (
+                 summary["cases"], len(summary["findings"])), ""]
+    if not cov["enabled"]:
+        lines += ["Coverage feedback was off (needs Python 3.12+).", ""]
+        return "\n".join(lines) + "\n"
+    lines += ["Engine locations reached: **%d**. Corpus: %d entries "
+              "(%d new this run, %d pruned)." % (
+                  cov["locations"], cov["entries"], cov["added"],
+                  cov["pruned"]), ""]
+    if len(history) > 1:
+        lines += ["| Run | Python | Cases | Locations | Corpus | Findings |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for h in history[-8:]:
+            lines.append("| %s | %s | %d | %d | %d | %d |" % (
+                h["time"], h.get("python", "?"), h["cases"], h["locations"],
+                h["entries"], h["findings"]))
+        lines.append("")
+    grew = [(n, t["added"]) for n, t in sorted(summary["per_target"].items())
+            if t["added"]]
+    if grew:
+        lines += ["New corpus entries: " + ", ".join(
+            "%s +%d" % g for g in grew), ""]
+    return "\n".join(lines) + "\n"
 
 
 def fuzz(args):
@@ -642,60 +900,121 @@ def fuzz(args):
     if unknown:
         sys.exit("unknown target: %s (have: %s)"
                  % (", ".join(unknown), ", ".join(sorted(table))))
+    if not hasattr(sys, "monitoring"):
+        args.no_coverage = True
+    coverage = not args.no_coverage
+    root = args.corpus
+    scratch = None
+    if coverage and not root:
+        # Without --corpus the feedback still works within the run.
+        root = scratch = tempfile.mkdtemp(prefix="strata-fuzz-corpus-")
+    corpus = dict((n, corpus_load(root, n) if root else []) for n in names)
+    stats = dict((n, {"cases": 0, "added": 0, "pruned": 0}) for n in names)
     rng = random.Random(args.seed)
-    stop_at = time.time() + args.minutes * 60 if args.minutes else None
-    findings = {}
-    counts = dict((n, 0) for n in names)
-    w = Worker(args)
-    done = 0
+    start = time.time()
+    stop_at = start + args.minutes * 60 if args.minutes else None
+    s = Session(args, table)
+    done = replayed = 0
     try:
+        if coverage:
+            # At most half the budget, so a short PR run still fuzzes.
+            until = stop_at and start + args.minutes * 30
+            replayed = warm_up(s, names, corpus, stats, until)
         while True:
             if args.cases and done >= args.cases:
                 break
             if stop_at and time.time() >= stop_at:
                 break
             name = names[done % len(names)]
+            pool = corpus[name]
+            # Mostly the corpus once there is one; the seed stays in the mix
+            # so the fuzzer keeps an unmodified starting point.
+            base = (rng.choice(pool) if pool and rng.random() >= args.seed_share
+                    else None)
             case_seed = rng.getrandbits(48)
-            result = w.run(name, case_seed, args.case_timeout)
+            result = s.run(name, case_seed, base)
             done += 1
-            counts[name] += 1
-            if result.get("ok"):
-                continue
-            if record(args, name, case_seed, result, findings):
-                print("finding: %s %s %s at %s" % (
-                    name, result["kind"], result.get("type"),
-                    result.get("where", "?")))
-                sys.stdout.flush()
-            if result["kind"] in ("hang", "memory"):
-                w.kill()
-                w = Worker(args)
+            stats[name]["cases"] += 1
+            if (coverage and s.new_coverage(result)
+                    and len(pool) < args.corpus_max):
+                data = s.inputs.case(name, base, case_seed)
+                pool.append(corpus_write(os.path.join(root, name), data))
+                stats[name]["added"] += 1
     finally:
-        w.kill()
+        s.w.kill()
+        if scratch:
+            import shutil
+            shutil.rmtree(scratch, ignore_errors=True)
 
-    summary = {"cases": done, "per_target": counts,
-               "findings": sorted(findings.values(),
+    entries = sum(len(p) for p in corpus.values())
+    summary = {"cases": done, "warmup_cases": replayed,
+               "per_target": dict((n, dict(t, entries=len(corpus[n])))
+                                  for n, t in stats.items()),
+               "coverage": {"enabled": coverage, "locations": len(s.seen),
+                            "entries": entries,
+                            "added": sum(t["added"] for t in stats.values()),
+                            "pruned": sum(t["pruned"]
+                                          for t in stats.values())},
+               "findings": sorted(s.findings.values(),
                                   key=lambda f: (f["kind"], f["target"]))}
+    history = []
+    if coverage and args.corpus:
+        history = write_history(args.corpus, summary)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)
-    kinds = {}
-    for f in findings.values():
-        kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
-    print("fuzz: %d cases, %d distinct findings %s"
-          % (done, len(findings), json.dumps(kinds, sort_keys=True)))
+    kinds = report(args, summary, history)
     fatal = kinds.get("hang", 0) + kinds.get("memory", 0)
     if args.strict:
         fatal += kinds.get("exception", 0)
     return 1 if fatal else 0
 
 
+def write_history(root, summary):
+    """One line per run in DIR/history.json, so coverage can be compared
+    from run to run.  Location counts depend on the Python version (branch
+    directions are only counted on 3.14+), so each row says which."""
+    path = os.path.join(root, "history.json")
+    try:
+        with open(path) as fh:
+            history = json.load(fh)
+    except (OSError, ValueError):
+        history = []
+    cov = summary["coverage"]
+    history.append({
+        "time": time.strftime("%Y-%m-%d %H:%M", time.gmtime()),
+        "python": "%d.%d" % sys.version_info[:2],
+        "cases": summary["cases"], "locations": cov["locations"],
+        "entries": cov["entries"], "added": cov["added"],
+        "pruned": cov["pruned"], "findings": len(summary["findings"])})
+    history = history[-100:]
+    os.makedirs(root, exist_ok=True)
+    with open(path, "w") as fh:
+        json.dump(history, fh, indent=1)
+    return history
+
+
+def replay_target(names, path):
+    """The target a saved input belongs to.  A finding is named
+    <target>-<kind>-<hash>.bin and a target name can itself hold a dash
+    (pst-ansi, vhd-diff); a corpus entry sits in a directory named for its
+    target."""
+    path = os.path.abspath(path)
+    base = os.path.basename(path)
+    match = [n for n in names if base.startswith(n + "-")]
+    if match:
+        return max(match, key=len)
+    parent = os.path.basename(os.path.dirname(path))
+    return parent if parent in names else None
+
+
 def replay(args):
-    name = os.path.basename(args.replay).split("-")[0]
     table = targets()
-    if name not in table:
+    path = args.replay
+    name = replay_target(table, path)
+    if name is None:
         sys.exit("cannot tell the target from %s" % args.replay)
-    with open(args.replay, "rb") as fh:
-        data = fh.read()
+    data = corpus_read(path)
     table[name][1](data)
     print("replay: %s returned without raising" % name)
     return 0
@@ -711,6 +1030,14 @@ def main():
     ap.add_argument("--memory-mb", type=int, default=1024)
     ap.add_argument("--out", default=os.path.join(ROOT, "fuzz-findings"))
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--corpus", help="directory to load and grow the corpus")
+    ap.add_argument("--corpus-max", type=int, default=200,
+                    help="most entries kept per target")
+    ap.add_argument("--seed-share", type=float, default=0.2,
+                    help="share of cases that mutate the built seed rather "
+                    "than a corpus entry")
+    ap.add_argument("--no-coverage", action="store_true",
+                    help="mutate blind, without coverage feedback")
     ap.add_argument("--replay")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()

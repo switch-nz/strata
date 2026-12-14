@@ -206,6 +206,9 @@ def compare_trees(case, ours, ref):
 
 # -- the baseline ------------------------------------------------------------------
 
+BASELINE_CASES = ("synthetic:", "public:")
+
+
 class BaselineError(ValueError):
     pass
 
@@ -214,7 +217,8 @@ def load_baseline(path):
     """The accepted differences, checked. Each says which case, facet and kind
     it covers, a pattern for the key, and why it is accepted; an entry
     without a reason is refused, and so is one about a real image, so the file
-    can never name anyone's evidence."""
+    can never name anyone's evidence. Synthetic cases and the published test
+    images of tests/crosscheck_public.json are the only ones allowed."""
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as fh:
@@ -223,10 +227,10 @@ def load_baseline(path):
         for need in ("case", "facet", "kind", "key", "reason"):
             if not e.get(need):
                 raise BaselineError("baseline entry %d has no %s" % (i, need))
-        if not e["case"].startswith("synthetic:"):
+        if not e["case"].startswith(BASELINE_CASES):
             raise BaselineError(
-                "baseline entry %d is about %r; only synthetic cases may be "
-                "listed" % (i, e["case"]))
+                "baseline entry %d is about %r; only synthetic cases and "
+                "public test images may be listed" % (i, e["case"]))
         if e["kind"] not in KINDS:
             raise BaselineError("baseline entry %d: unknown kind %r"
                                 % (i, e["kind"]))
@@ -234,6 +238,11 @@ def load_baseline(path):
 
 
 def covers(entry, diff):
+    """An entry may also name a `reference`; it then covers only what that
+    reference disagreed about, so that a reader known to fail on one image
+    does not hide what the others found there."""
+    if entry.get("reference") and entry["reference"] != diff.get("reference"):
+        return False
     return (fnmatch.fnmatchcase(diff["case"], entry["case"])
             and entry["facet"] == diff["facet"]
             and entry["kind"] == diff["kind"]
@@ -293,6 +302,8 @@ def summarise(diffs, redact):
         detail = d.get("detail") or ""
         if d["facet"] == "fs" and redact.enabled:
             detail = redact.text(detail) if detail else ""
-        lines.append("    [%s] %s %s%s" % (
-            d["kind"], d["case"], key, (" -- " + detail) if detail else ""))
+        ref = (" (%s)" % d["reference"]) if d.get("reference") else ""
+        lines.append("    [%s] %s%s %s%s" % (
+            d["kind"], d["case"], ref, key,
+            (" -- " + detail) if detail else ""))
     return lines

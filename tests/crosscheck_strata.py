@@ -39,6 +39,15 @@ def fs_kind(fs):
     return None
 
 
+def detected_kind(detected):
+    """The reference key for what volume.scan says a partition holds."""
+    name = (detected or "").upper()
+    for prefix, kind in FS_KINDS:
+        if name.startswith(prefix):
+            return kind
+    return None
+
+
 def open_image(path):
     return ewf.open_image(path)
 
@@ -48,17 +57,23 @@ def container(img, plan, chunk=lib.CHUNK):
 
 
 def partitions(img):
-    """The GPT partitions Strata found, one dict each, with what a
-    reference partition reader also reports."""
+    """The partition table Strata found: its scheme ("GPT", "MBR", or
+    whatever volume.scan says) and the partitions in it, one dict each, with
+    what a reference partition reader also reports. Extended (container)
+    entries of an MBR are not partitions and are left out."""
     layout = volume.scan(img)
+    schemes = set(p.get("scheme") for p in layout["partitions"]
+                  if p.get("scheme") in ("GPT", "MBR"))
+    scheme = schemes.pop() if len(schemes) == 1 else None
     out = []
     for p in layout["partitions"]:
-        if p.get("allocated") is False or p.get("scheme") != "GPT":
+        if p.get("allocated") is False or p.get("scheme") != scheme \
+                or p.get("container"):
             continue
         out.append({"index": p["index"], "offset": p["offset"],
                     "size": p["size"], "type": p["type_id"],
                     "identifier": p.get("guid")})
-    return layout, out
+    return scheme, layout, out
 
 
 def open_partition(img, offset, size):
@@ -74,6 +89,19 @@ def _read(fs, entry, limit, stream=""):
     return lib.sha(data or b"")
 
 
+def _named_streams(fs, e, hash_bytes):
+    streams = {}
+    if hasattr(fs, "streams"):
+        try:
+            for s in fs.streams(e):
+                if not s.get("default"):
+                    streams[s["name"]] = (
+                        s["size"], _read(fs, e, hash_bytes, s["name"]))
+        except Exception:                          # noqa: BLE001
+            pass
+    return streams
+
+
 def tree(fs, hash_bytes, budget=500000):
     """Every live file and folder, as the shared walker finds them."""
     root = getattr(fs, "root_node", 0)
@@ -86,19 +114,14 @@ def tree(fs, hash_bytes, budget=500000):
             if e.get("is_dir"):
                 skipped.append(path)
             continue
-        if e.get("is_dir"):
-            out.append(lib.entry_observation(path, "dir"))
+        if e.get("type") == "symlink":
+            out.append(lib.entry_observation(path, "link"))
+            continue
+        streams = _named_streams(fs, e, hash_bytes)
+        if e.get("is_dir"):            # NTFS folders can carry streams too
+            out.append(lib.entry_observation(path, "dir", streams=streams))
             continue
         size = e.get("size") or 0
-        streams = {}
-        if hasattr(fs, "streams"):
-            try:
-                for s in fs.streams(e):
-                    if not s.get("default"):
-                        streams[s["name"]] = (
-                            s["size"], _read(fs, e, hash_bytes, s["name"]))
-            except Exception:                      # noqa: BLE001
-                pass
         if e.get("resource_size"):
             streams["rsrc"] = (e["resource_size"],
                                _read(fs, e, hash_bytes, "rsrc"))

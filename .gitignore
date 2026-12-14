@@ -48,3 +48,5 @@ engine/native/*/
 
 # Output of tests/crosscheck.py; may describe real evidence.
 /crosscheck-out/
+# Downloads of tests/crosscheck.py --public (published test images)
+/crosscheck-cache/
