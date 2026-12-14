@@ -23,6 +23,17 @@ records, not how the code changed.
   agree; it found three places where Strata reads FAT and MBR disks
   differently from Windows and both references, which are not fixed yet.
 
+### Fixed
+
+- **Logical partitions are no longer missed when an extended boot record
+  describes more than one.** Strata read only the first entry of each
+  record as a partition and the second as the link to the next, so a disk
+  edited to hold a partition in another entry (DFTT test image 1) showed
+  four of its six partitions. Every entry is now read, as Windows, Linux
+  and The Sleuth Kit do, and a finding names any record that is laid out
+  differently from the standard. Disks examined before may have partitions
+  that were not listed.
+
 ## [0.9.1] - 2026-11-14
 
 ### Security
