@@ -11,6 +11,18 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- The comparison against independent readers (`tests/crosscheck.py`) now
+  also runs over 28 published test images made by Windows, macOS, Linux,
+  cameras, an iPod, FTK Imager and dc3dd (`--public`), and uses The Sleuth
+  Kit as a second, separately written reference for NTFS, FAT, exFAT, ext and
+  HFS+, libfsapfs for APFS, and libvsmbr and The Sleuth Kit for MBR
+  partition tables. The first run is written up in
+  `docs/CROSSCHECK-RESULTS.md`: containers, GPT, ext, exFAT, APFS and HFS+
+  agree; it found three places where Strata reads FAT and MBR disks
+  differently from Windows and both references, which are not fixed yet.
+
 ## [0.9.1] - 2026-11-14
 
 ### Security

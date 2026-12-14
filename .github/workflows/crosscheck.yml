@@ -1,7 +1,7 @@
 name: Cross-check
 
 # Reads the synthetic corpus with Strata and with independent readers (the
-# libyal libraries, qemu-img) and fails on any difference that
+# libyal libraries, The Sleuth Kit, qemu-img) and fails on any difference that
 # tests/crosscheck_baseline.json does not explain. See docs/CROSSCHECK.md.
 
 on:
@@ -36,8 +36,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-utils
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
-            libvmdk-python libvsgpt-python libfsntfs-python libfshfs-python \
-            libfsext-python libfsfat-python
+            libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
+            libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
+            pytsk3
       - name: List what is installed
         run: python3 tests/crosscheck.py --list
       - name: Compare

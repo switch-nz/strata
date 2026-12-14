@@ -1,0 +1,45 @@
+name: Cross-check (public images)
+
+# Reads the published test images listed in tests/crosscheck_public.json
+# (Digital Corpora, DFTT, The Sleuth Kit's test data) with Strata and with
+# the reference readers, and fails on any difference that
+# tests/crosscheck_public_baseline.json does not explain. About 410 MB is
+# downloaded once and cached; each file is checked against its sha256.
+# Run by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crosscheck-public:
+    name: Public images against reference readers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils
+          python3 -m pip install libewf-python libvhdi-python libqcow-python \
+            libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
+            libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
+            pytsk3
+      - name: Restore the downloaded images
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache
+          key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json') }}
+      - name: Compare
+        run: python3 tests/crosscheck.py --public --strict
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crosscheck-public
+          path: crosscheck-out/

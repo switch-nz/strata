@@ -1,0 +1,229 @@
+{
+  "about": "Public disk images for tests/crosscheck.py --public. All are published for testing forensic tools: the Digital Corpora drive collection (Garfinkel et al., NPS), Brian Carrier's Digital Forensics Tool Testing images (GPL) and The Sleuth Kit's test data, both mirrored in the same bucket. Each download is checked against its sha256 before use.",
+  "images": [
+    {
+      "id": "dftt-1-extend-part",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/1-extend-part.zip",
+      "sha256": "771cc763798ed23d85f6362de4adff503bf83c33c56c5ac8dea689a3996c8ce3",
+      "bytes": 167678,
+      "member": "1-extend-part/ext-part-test-2.dd",
+      "member_sha256": "b075ed83211765dd14f24390389b77b20ef688d70aaf69385e026b5513bdd8d2",
+      "exercises": "MBR with an extended partition whose second EBR has three entries; six FAT16 volumes"
+    },
+    {
+      "id": "dftt-2-kwsrch-fat",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/2-kwsrch-fat.zip",
+      "sha256": "393fe92862994ad3ac7394a00e887fa42a4a9e8d137da986b9535663493925dd",
+      "bytes": 397124,
+      "member": "2-kwsrch-fat/fat-img-kw.dd",
+      "member_sha256": "b173fd82a052e2637cfeb89cf21a603817f072799a63decffbfc948fc19a06e6",
+      "exercises": "FAT16 volume, long names, a file split across clusters"
+    },
+    {
+      "id": "dftt-3-kwsrch-ntfs",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/3-kwsrch-ntfs.zip",
+      "sha256": "47dae2f11f01cf52619146ab28062894d5c1e294dcc3eee77431a06607522440",
+      "bytes": 6034758,
+      "member": "3-kwsrch-ntfs/ntfs-img-kw-1.dd",
+      "member_sha256": "cad097e8fcf4538a928c980a01bc64dcf36ca062432b0f6d5c3962e3bc0c4060",
+      "exercises": "NTFS volume (Windows XP); alternate data streams on files and folders"
+    },
+    {
+      "id": "dftt-4-kwsrch-ext3",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/4-kwsrch-ext3.zip",
+      "sha256": "c9e21c1e9dd1f50a19743112f38e0d346cdc456e21fe389c3fb931752fe20fb5",
+      "bytes": 3954200,
+      "member": "4-kwsrch-ext3/ext3-img-kw-1.dd",
+      "member_sha256": "2065c9b3fa3f1f59fd5ee2ec0ad83a987d988e9ae898497a0b48e4986010f686",
+      "exercises": "ext3 volume"
+    },
+    {
+      "id": "dftt-5-fat-daylight",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/5-fat-daylight.zip",
+      "sha256": "87be74e9e40cc79c4bf5bdf6216dbb38c7a546ff15f118ca3f93996373e80c03",
+      "bytes": 11034,
+      "member": "5-fat-daylight/daylight.dd",
+      "member_sha256": "a81dc8aeefb28b75e0625c1c8b54db9f46ec1c6c28e16595539d1cb00bbd45b5",
+      "exercises": "FAT12 volume; short names stored upper-case and flagged to show lower-case"
+    },
+    {
+      "id": "dftt-6-undel-fat",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/6-undel-fat.zip",
+      "sha256": "75886edee473a9e4a6e9bc2386ec9ba3f3fa926b9b29d57ff78204e3d33709e5",
+      "bytes": 32001,
+      "member": "6-undel-fat/6-fat-undel.dd",
+      "member_sha256": "e6f1f3bc53d426ae6f81b2d7b75598bc95f7447853e38b8f9ca1d1b65f7b3512",
+      "exercises": "FAT16 volume one sector shorter than its boot sector declares; deleted files"
+    },
+    {
+      "id": "dftt-7-undel-ntfs",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/7-undel-ntfs.zip",
+      "sha256": "be2a85eb4e4e210d0c974254483d5ecacd4ea23f1e19f2110249ba306f72b5b7",
+      "bytes": 195983,
+      "member": "7-undel-ntfs/7-ntfs-undel.dd",
+      "member_sha256": "4138cc42148e3381e3c66eb50090f4a30416ae8c20247c2b9bad27cf8c764d88",
+      "exercises": "NTFS volume with deleted, fragmented and resident files"
+    },
+    {
+      "id": "dftt-8-jpeg-search",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/8-jpeg-search.zip",
+      "sha256": "fdc681ae976291e47fdd3db3b7958493cbcc8879e867a0fc372e7190de153bdb",
+      "bytes": 1944066,
+      "member": "8-jpeg-search/8-jpeg-search.dd",
+      "member_sha256": "9c43d6a2dd5132cf6afc29e5c644cde0cb747c64998a68e73f2efb787887b126",
+      "exercises": "NTFS volume of disguised and embedded JPEGs"
+    },
+    {
+      "id": "dftt-9-fat-label",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/9-fat-label.zip",
+      "sha256": "9d0c9073028506f06d7cadc2d38a933327436a06a92b2ef48a54915b2304aad3",
+      "bytes": 130472,
+      "member": "9-fat-label/9-fat-label.dd",
+      "member_sha256": "ca312b0582c78e1b379eca318aa7a9d7fc4a809bfcfd25be093f5298e72a81ab",
+      "exercises": "FAT16 volume with volume-label entries in odd places"
+    },
+    {
+      "id": "dftt-10-ntfs-disk",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/10b-ntfs-autodetect.zip",
+      "sha256": "dfdad02b3d7e2e51e75ce42e612814816b1b47e184e5983f18e8856412bf650b",
+      "bytes": 950411,
+      "member": "10-ntfs-autodetect/10-ntfs-disk.dd",
+      "member_sha256": "4d2edfe4a8ee0079720a4b9e258ecf59ffa17783465a5a013101614b4ac64049",
+      "exercises": "MBR disk with two NTFS volumes"
+    },
+    {
+      "id": "dftt-exfat1",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/exfat1.E01",
+      "sha256": "9249cbb06fef129cc411b5e1e65a6780cafad4dfa9f3566c583b5968504e5153",
+      "bytes": 274722,
+      "exercises": "EWF; GPT; exFAT volume"
+    },
+    {
+      "id": "dftt-mmls-e01",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/imageformat_mmls_1.E01",
+      "sha256": "5125bbc40154a6acdf96b7aded0fc28686e9c0882afb5b95ddf2dc8345ccf44e",
+      "bytes": 414941,
+      "exercises": "EWF; MBR with two NTFS volumes"
+    },
+    {
+      "id": "dftt-mmls-vhd",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/imageformat_mmls_1.vhd",
+      "sha256": "eb2d0de0a1c45d9516202d0193b8659789e74e204bc5850b8ba4579bc564be57",
+      "bytes": 18919424,
+      "exercises": "the same disk as VHD"
+    },
+    {
+      "id": "dftt-mmls-vmdk",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/imageformat_mmls_1.vmdk",
+      "sha256": "787a1a151cbafff6a9c59ef9401f930b0a74d923a2165448c4e228776532cd18",
+      "bytes": 5832704,
+      "exercises": "the same disk as VMDK"
+    },
+    {
+      "id": "nps-2008-nano0",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2008-nano0/ipod_nano_virgin.E01",
+      "sha256": "f9d2aa7aa3f4a8ec311eb1ac3de1cfec8045a9965a3acc06d1556870cff63b0a",
+      "bytes": 23393551,
+      "exercises": "EWF of an iPod nano; FAT32 with 4096-byte sectors"
+    },
+    {
+      "id": "nps-2009-canon2-gen6",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-canon2/nps-2009-canon2-gen6.E01",
+      "sha256": "10483722d84e0cefcb693b11dea2d32dbd3ad2f06f8c9656688c8c730fe41579",
+      "bytes": 31144390,
+      "exercises": "EWF of a camera card; MBR; FAT12"
+    },
+    {
+      "id": "nps-2009-casper-rw",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-casper-rw/ubnist1.casper-rw.gen3.E01",
+      "sha256": "f2ad970ab2c8ed41e2d26d0c7e821aaee0bb6fe71063ae17bea894306a8e55ff",
+      "bytes": 168365166,
+      "exercises": "EWF; ext3 persistence volume of an Ubuntu live USB, ~1,500 entries, symbolic links"
+    },
+    {
+      "id": "nps-2009-hfsjtest1",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-hfsjtest1/image.gen1.dmg",
+      "sha256": "beb7795dd6d1a5319f9c20101855ffff9665fcc11c6b23de822d50c0d1e388ee",
+      "bytes": 10485760,
+      "exercises": "raw HFS+ (journaled) volume made on macOS; hard-link folders"
+    },
+    {
+      "id": "nps-2009-ntfs1-gen2",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-ntfs1/ntfs1-gen2.E01",
+      "sha256": "2badead91bef56c80155d7731671ad1d93c08f32cd4ce17566fdf02d5769feea",
+      "bytes": 36083007,
+      "exercises": "EWF; NTFS volume made on Windows"
+    },
+    {
+      "id": "nps-2010-emails",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2010-emails/nps-2010-emails.E01",
+      "sha256": "c9ffd969954c2f9b9f97f459916c3d2e8755f596eda952c306ab3f9bc0d43bf1",
+      "bytes": 518680,
+      "exercises": "EWF; FAT16 written by macOS, lower-case 8.3 names"
+    },
+    {
+      "id": "nps-2013-canon1",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2013-canon1/nps-2013-canon1.E01",
+      "sha256": "71e549a48f8227dbbb321881ffd33ae6089799fd9ffa5cca68fa23db85bc1f3f",
+      "bytes": 5982328,
+      "exercises": "EWF of a camera card; MBR; FAT16"
+    },
+    {
+      "id": "nps-2014-usb-dc3dd",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2014-usb-non-deterministic/linux-dc3dd-first.E01",
+      "sha256": "c473e88868c26423bb908f7cb4feede8c015c2730492c42ad4cfc0d682a452b5",
+      "bytes": 10117021,
+      "exercises": "EWF written by dc3dd"
+    },
+    {
+      "id": "nps-2014-usb-ftkimager",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2014-usb-non-deterministic/windows-ftkimager-first.E01",
+      "sha256": "d423e721ef568202462f4d030c46348b67e19b481db326344ffc1431006082e0",
+      "bytes": 10625491,
+      "exercises": "EWF written by FTK Imager"
+    },
+    {
+      "id": "circl-2023-wiped",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/circl-2023-wiped/wiped_disk.E01",
+      "sha256": "c4a8145bcbfd5485cd7b36a0603bdec68674c2f27e6c2dcf3ef25aa7a4f4ef15",
+      "bytes": 54459115,
+      "exercises": "EWF; GPT whose primary table is wiped (backup only); LUKS volume"
+    },
+    {
+      "id": "tsk-apfs-pool",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/tsk-2024/sleuthkit_test_data.zip",
+      "sha256": "41c3a784b7f4c2af3d2fc6e1decb1ab0f66d103c29a956114d2fcc75b8a68f71",
+      "bytes": 18207384,
+      "member": "sleuthkit_test_data/apfs/apfs_pool.E01",
+      "member_sha256": "f08a7bb7565ee1778faa95a279215f3aca5fabfbffe0e34b96e0887059548400",
+      "exercises": "EWF; APFS container"
+    },
+    {
+      "id": "tsk-gpt-130",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/tsk-2024/sleuthkit_test_data.zip",
+      "sha256": "41c3a784b7f4c2af3d2fc6e1decb1ab0f66d103c29a956114d2fcc75b8a68f71",
+      "bytes": 18207384,
+      "member": "sleuthkit_test_data/gpt/gpt_130_partitions.E01",
+      "member_sha256": "c2ca9d37af9c8f249a9667b2a319bc25861d3b80ebdbdb7f4c74863e410a490f",
+      "exercises": "EWF; GPT with 130 partitions"
+    },
+    {
+      "id": "tsk-fat32-efs",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/tsk-2024/sleuthkit_test_data.zip",
+      "sha256": "41c3a784b7f4c2af3d2fc6e1decb1ab0f66d103c29a956114d2fcc75b8a68f71",
+      "bytes": 18207384,
+      "member": "sleuthkit_test_data/from_brian/fat32_with_efs_file.E01",
+      "member_sha256": "705109dfc554eceec4dc588bb489a8fc0cecd877eb9cd4a7044549338caa1f71",
+      "exercises": "EWF; FAT32 with an EFS-encrypted file and a Recycle Bin"
+    },
+    {
+      "id": "tsk-ext2-image",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/tsk-2024/sleuthkit_test_data.zip",
+      "sha256": "41c3a784b7f4c2af3d2fc6e1decb1ab0f66d103c29a956114d2fcc75b8a68f71",
+      "bytes": 18207384,
+      "member": "sleuthkit_test_data/ufs/image.E01",
+      "member_sha256": "e94dfb49e8a6dc72b952127ebd32eba01396b4dfb62f359a38b89f360cbbbf30",
+      "exercises": "EWF; ext2 volume with a symbolic link"
+    }
+  ]
+}
