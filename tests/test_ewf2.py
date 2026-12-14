@@ -348,5 +348,33 @@ class ChunkIndexBound(TempDir):
         img.close()
 
 
+
+class FuzzRegressions(TempDir):
+    """Found by the Ex01 fuzz target (tests/fuzz.py)."""
+
+    def test_missing_sectors_per_chunk_uses_the_default(self):
+        # With no usable "sb" in the case data the chunk size stayed 0 and
+        # every read raised ZeroDivisionError.
+        data = bytes(range(256)) * 256           # two 32 KiB chunks
+        for sb in (0, "x", -4):
+            with self.subTest(sb=sb):
+                path = self.write("a.Ex01", build.build_ex01(
+                    data, chunk_size=32768, case_tags={"sb": sb}))
+                img = ewf2.Ewf2Image(path)
+                self.assertEqual(img.chunk_size, 32768)
+                self.assertEqual(img.read_at(0, img.size), data)
+                self.assertTrue(any("default" in f for f in img.findings))
+                img.close()
+
+    def test_negative_sector_count_reads_as_unsized(self):
+        data = bytes(range(256)) * 8
+        path = self.write("a.Ex01", build.build_ex01(
+            data, chunk_size=1024, device_tags={"ts": -8}))
+        img = ewf2.Ewf2Image(path)
+        self.assertGreaterEqual(img.size, 0)
+        self.assertEqual(img.read_at(0, len(data)), data)
+        img.close()
+
+
 if __name__ == "__main__":
     unittest.main()

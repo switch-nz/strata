@@ -53,6 +53,10 @@ class Ole2:
         self.root = None
         try:
             self._parse()
+        except MemoryError:
+            # Not a damaged-file symptom to note and move past: a parser
+            # that runs out of memory is a bug, and the fuzzer has to see it.
+            raise
         except Exception as exc:
             self.findings.append("Structure could not be read (%s)."
                                  % type(exc).__name__)
@@ -97,24 +101,41 @@ class Ole2:
 
     def _read_fat(self):
         d = self.data
-        fat_sectors = list(struct.unpack_from("<109I", d, 76))
+        # No file needs more FAT sectors than it has sectors.  A DIFAT
+        # chain that loops, or that lists the same FAT sector over and
+        # over, would otherwise build a table of billions of entries out
+        # of a few sectors.
+        most = len(d) // self.sector
+        fat_sectors = [s for s in struct.unpack_from("<109I", d, 76)
+                       if s <= MAXREGSECT]
         nxt, guard = self.first_difat, 0
         per = self.sector // 4 - 1
-        while nxt not in (ENDOFCHAIN, FREESECT) and guard < MAX_CHAIN:
+        seen = set()
+        while nxt not in (ENDOFCHAIN, FREESECT) and guard < MAX_CHAIN \
+                and len(fat_sectors) <= most:
             guard += 1
+            if nxt in seen:
+                self.findings.append("The DIFAT chain loops back on itself; "
+                                     "it was followed only as far as the "
+                                     "repeat.")
+                break
+            seen.add(nxt)
             blk = self._sector(nxt)
             if len(blk) < self.sector:
                 self.findings.append("A DIFAT sector is past the end of the "
                                      "file; the allocation table is partial.")
                 break
             vals = struct.unpack_from("<%dI" % (per + 1), blk, 0)
-            fat_sectors.extend(vals[:per])
+            fat_sectors.extend(s for s in vals[:per] if s <= MAXREGSECT)
             nxt = vals[per]
 
+        if len(fat_sectors) > most:
+            self.findings.append(
+                "The header and DIFAT list more FAT sectors than the file "
+                "holds; the extra entries were ignored.")
+            del fat_sectors[most:]
         fat = []
         for sec in fat_sectors:
-            if sec > MAXREGSECT:
-                continue
             blk = self._sector(sec)
             if len(blk) < self.sector:
                 continue

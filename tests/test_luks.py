@@ -4,6 +4,7 @@ refusals, and the LUKS1 regression path, fed images from
 imagebuild_luks.  Argon2 correctness itself is pinned by the RFC 9106
 section 5 test vectors."""
 
+import json
 import os
 import sys
 import unittest
@@ -182,6 +183,55 @@ class MalformedHeaders(unittest.TestCase):
         res = vol.unlock(PW)
         self.assertFalse(res["unlocked"])
         self.assertIn("outside the image", res["reason"])
+
+
+
+class FuzzRegressions(unittest.TestCase):
+    """Found by the LUKS fuzz targets (tests/fuzz.py)."""
+
+    def test_luks1_header_cut_short_is_refused(self):
+        # A header shorter than the key slot table raised struct.error.
+        blob, _ = build.build_luks1(PW)
+        for cut in (8, 300, 591):
+            with self.subTest(cut=cut):
+                vol = Luks(MemSource(blob[:cut]), cut)
+                self.assertFalse(vol.valid)
+                self.assertFalse(vol.unlock(PW)["unlocked"])
+                self.assertTrue(vol.info()["findings"])
+
+    def _with_json(self, edit):
+        blob, _ = build.build_luks2(PW, kdf="pbkdf2")
+        end = blob.index(b"\x00", 4096)
+        meta = json.loads(blob[4096:end])
+        edit(meta)
+        text = json.dumps(meta).encode()
+        self.assertLessEqual(len(text), 8192 - 4096 - 1)
+        raw = bytearray(blob)
+        raw[4096:8192] = text.ljust(4096, b"\x00")
+        return bytes(raw)
+
+    def test_luks2_metadata_of_the_wrong_shape_is_refused(self):
+        # JSON that parses but holds a number where LUKS2 has an object
+        # raised AttributeError or TypeError out of the parser.
+        edits = {
+            "keyslot is a number": lambda m: m["keyslots"].update({"0": 5}),
+            "keyslot id not a number":
+                lambda m: m["keyslots"].update({"x": m["keyslots"]["0"]}),
+            "segments is a list": lambda m: m.update({"segments": [1]}),
+            "digest keyslots not a list":
+                lambda m: [d.update({"keyslots": 7})
+                           for d in m["digests"].values()],
+            "sector size of 3":
+                lambda m: [s.update({"sector_size": 3})
+                           for s in m["segments"].values()],
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                raw = self._with_json(edit)
+                vol = Luks(MemSource(raw), len(raw))
+                self.assertFalse(vol.valid)
+                self.assertFalse(vol.unlock(PW)["unlocked"])
+                self.assertTrue(any("shape" in f for f in vol.findings))
 
 
 if __name__ == "__main__":

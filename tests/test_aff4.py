@@ -341,5 +341,51 @@ class InflateBounds(unittest.TestCase):
         img.close()
 
 
+
+class FuzzRegressions(unittest.TestCase):
+    """Found by the AFF4 fuzz target (tests/fuzz.py)."""
+
+    def _image(self):
+        return build.build_disk_image([(0, bytes(range(256)) * 4)],
+                                      chunk_size=256, chunks_per_segment=3)
+
+    def test_signature_in_the_last_bytes_does_not_hide_the_real_record(self):
+        # "PK\x05\x06" within 22 bytes of the end was taken as the record
+        # and unpacking it raised struct.error.
+        raw = self._image() + b"PK\x05\x06\x00"
+        img = _open(raw, "tail.aff4")
+        self.assertEqual(img.read_at(0, 1024), bytes(range(256)) * 4)
+        img.close()
+
+    def test_member_size_past_the_end_reads_only_what_is_there(self):
+        # A Zip64 size of up to 2**64 went straight to read(), which sizes
+        # its buffer from the request: MemoryError or OverflowError.
+        path = _write(self._image(), "huge.aff4")
+        with open(path, "rb") as fh:
+            zf = aff4._Zip(fh, os.path.getsize(path))
+            e = zf.entries["information.turtle"]
+            whole = zf.read_member("information.turtle")
+            e.compressed = 1 << 62
+            self.assertTrue(zf.read_member("information.turtle")
+                            .startswith(whole))
+            e.local_offset = 1 << 62
+            e.data_offset = None
+            with self.assertRaises(aff4.Aff4Error):
+                zf.read_member("information.turtle")
+
+    def test_impossible_chunk_size_is_refused(self):
+        # A chunk size from information.turtle was used as is: one of
+        # 2**60 made bytes(chunk_size) a MemoryError.  The turtle member is
+        # stored, so the edit keeps its length.
+        raw = build.build_bare_image_stream(b"x" * 100, chunk_size=256)
+        old = b"aff4:chunkSize 256 ;\n    aff4:chunksInSegment 4 ;"
+        self.assertIn(old, raw)
+        for bad in (b"-1", str(1 << 60).encode()):
+            with self.subTest(chunk_size=bad):
+                new = (b"aff4:chunkSize " + bad + b" ;").ljust(len(old))
+                with self.assertRaises(aff4.Aff4Error):
+                    _open(raw.replace(old, new), "chunk.aff4")
+
+
 if __name__ == "__main__":
     unittest.main()
