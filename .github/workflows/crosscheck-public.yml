@@ -5,9 +5,19 @@ name: Cross-check (public images)
 # the reference readers, and fails on any difference that
 # tests/crosscheck_public_baseline.json does not explain. About 410 MB is
 # downloaded once and cached; each file is checked against its sha256.
-# Run by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
+# Runs weekly, on any change to the image list or its baseline, and by
+# hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
 on:
+  schedule:
+    # Mondays 15:00 UTC (early Tuesday morning in New Zealand).
+    - cron: "0 15 * * 1"
+  pull_request:
+    paths:
+      - 'tests/crosscheck.py'
+      - 'tests/crosscheck_public.json'
+      - 'tests/crosscheck_public_baseline.json'
+      - '.github/workflows/crosscheck-public.yml'
   workflow_dispatch:
 
 permissions:
