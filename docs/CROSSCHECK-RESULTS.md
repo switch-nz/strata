@@ -74,6 +74,10 @@ they are fixed.
    filesystem found" because the declared size exceeds the volume; TSK and
    libfsfat both open it. A volume imaged without its last sector is common
    in practice, and every file in it is within the part that is there.
+   *Fixed since:* a FAT volume shorter than its boot sector declares is
+   read as long as its data area begins inside it, with a finding that
+   says how many sectors are missing and whether any cluster is among
+   them; this image now agrees with both references.
 
 ## Where the readers differ, and why that is accepted
 

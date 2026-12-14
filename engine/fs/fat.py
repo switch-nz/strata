@@ -90,10 +90,6 @@ class FatFS:
             raise ValueError("Zero total sectors.")
         declared = (total16 or total32) * self.bytes_per_sector
         limit = getattr(source, "size", 0)
-        if limit and declared > limit:
-            raise ValueError(
-                "Boot sector declares %d bytes but the volume is %d."
-                % (declared, limit))
 
         self.fat_size = fat16_size or fat32_size
         self.total_sectors = total16 or total32
@@ -113,6 +109,38 @@ class FatFS:
             self.bits, self.name = 16, "FAT16"
         else:
             self.bits, self.name = 32, "FAT32"
+
+        # A volume imaged without its last sectors is common.  It is still
+        # read as long as its boot sector, FATs and (FAT12/16) root folder
+        # are all there; anything stored in the missing part reads short,
+        # and a finding says where the volume stops.
+        self.findings = []
+        self.missing_bytes = 0
+        if limit and declared > limit:
+            if limit < self.first_data_sector * self.bytes_per_sector:
+                raise ValueError(
+                    "Boot sector declares %d bytes but the volume is %d, "
+                    "which ends before its data area begins."
+                    % (declared, limit))
+            self.missing_bytes = declared - limit
+            missing_sectors = -(-self.missing_bytes // self.bytes_per_sector)
+            first_lost = 2 + ((limit // self.bytes_per_sector
+                               - self.first_data_sector)
+                              // self.sectors_per_cluster)
+            if first_lost > self.cluster_count + 1:
+                where = ("The missing part lies after the last cluster, "
+                         "so no file content is lost.")
+            else:
+                where = ("Content from cluster %d onwards is not in the "
+                         "evidence, and any file stored there reads short."
+                         % first_lost)
+            self.findings.append(
+                "The boot sector declares %d sectors, but the volume holds "
+                "%d: the last %d sector%s %s missing, so it was imaged or "
+                "partitioned short. %s"
+                % (self.total_sectors, limit // self.bytes_per_sector,
+                   missing_sectors, "" if missing_sectors == 1 else "s",
+                   "is" if missing_sectors == 1 else "are", where))
 
         self.root_cluster = struct.unpack("<I", b[44:48])[0] if self.bits == 32 else 0
         self.data_offset = self.first_data_sector * self.bytes_per_sector
@@ -346,6 +374,8 @@ class FatFS:
             "fat_count": self.num_fats, "fat_size_sectors": self.fat_size,
             "first_data_offset": self.first_data_sector * self.bytes_per_sector,
             "root_cluster": self.root_cluster,
+            "missing_bytes": self.missing_bytes,
+            "findings": list(self.findings),
         }
 
     def allocated_extents(self):
