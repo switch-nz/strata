@@ -70,7 +70,11 @@ class _Chunk:
         self.names[offset] = name
         return name
 
-def _value(vtype, raw, chunk=None):
+def _value(vtype, raw, chunk=None, offset=None, depth=0):
+    """One substitution value. `offset` is where `raw` sits in the chunk,
+    needed for embedded binary XML (0x21): a template it instantiates may be
+    defined right there, inline, and has to be stepped over to reach the
+    values that follow the definition."""
     if vtype & 0x80:
         base = vtype & 0x7F
         return _array(base, raw, chunk)
@@ -121,7 +125,8 @@ def _value(vtype, raw, chunk=None):
         if vtype == 0x15:
             return "0x%016X" % struct.unpack_from("<Q", raw, 0)[0]
         if vtype == 0x21 and chunk is not None:
-            return _parse_fragment(chunk, raw, 0, [], depth=1)[0]
+            return _parse_fragment(chunk, raw, 0, [], depth=depth + 1,
+                                   data_offset=offset)[0]
     except (struct.error, ValueError, IndexError):
         return None
     return raw.hex() if raw else None
@@ -343,8 +348,9 @@ def _template_instance(chunk, data, pos, depth, data_offset=None):
     subs = []
     for size, vtype in descriptors:
         raw = data[pos:pos + size]
+        at = None if data_offset is None else data_offset + pos
         pos += size
-        subs.append(_value(vtype, raw, chunk))
+        subs.append(_value(vtype, raw, chunk, at, depth + 1))
 
     el, _ = _parse_fragment(chunk, tdata, 0, subs, depth + 1,
                             data_offset=def_off + 24)
@@ -417,7 +423,8 @@ def count_records(data):
     while pos + CHUNK_SIZE <= len(data):
         cdata = data[pos:pos + CHUNK_SIZE]
         if cdata[:8] != CHUNK_MAGIC:
-            break
+            pos += CHUNK_SIZE       # zeroed or damaged: later chunks still count
+            continue
         free_offset, = struct.unpack_from("<I", cdata, 0x30)
         limit = min(free_offset if free_offset > CHUNK_DATA_START else CHUNK_SIZE,
                     CHUNK_SIZE)
@@ -452,6 +459,20 @@ def _header_info(head):
             "The log was not closed cleanly (dirty flag set); the last chunk "
             "may hold records the header does not count.")
     return info, findings
+
+def _gap_finding(gap):
+    """The finding for a run of chunks without a chunk signature that is
+    followed by a chunk with one. `gap` is the file offsets of the run. A
+    run at the end of the log is not reported: a log grows into space
+    Windows has already set aside, so unused chunks at its end are
+    normal."""
+    if len(gap) == 1:
+        where, it = "The chunk at offset 0x%X has" % gap[0], "it"
+    else:
+        where, it = ("%d chunks from offset 0x%X have" % (len(gap), gap[0]),
+                     "them")
+    return ("%s no chunk signature (zeroed or damaged); the chunks after "
+            "%s were still read." % (where, it))
 
 def _record_spans(cdata, findings):
     """(offset, size) of each whole record in one chunk, in order."""
@@ -507,13 +528,19 @@ def parse(data, max_records=None, progress=None, offset=0):
     pos = HEADER_SIZE
     seen_records = 0
     skipped = 0
+    gap = []
     span = max(1, len(data) - HEADER_SIZE)
     while pos + CHUNK_SIZE <= len(data):
         if progress:
             progress((pos - HEADER_SIZE) / span)
         cdata = data[pos:pos + CHUNK_SIZE]
         if cdata[:8] != CHUNK_MAGIC:
-            break
+            gap.append(pos)
+            pos += CHUNK_SIZE
+            continue
+        if gap:
+            out["findings"].append(_gap_finding(gap))
+            gap = []
         out["chunks"] += 1
         chunk = _Chunk(cdata, pos)
         for rp, size in _record_spans(cdata, out["findings"]):
@@ -560,10 +587,18 @@ class LogScan:
     def records(self):
         if not self.valid:
             return
+        gap = []
         while self.position + CHUNK_SIZE <= self.size:
             cdata = self.read_at(self.position, CHUNK_SIZE)
-            if len(cdata) < CHUNK_SIZE or cdata[:8] != CHUNK_MAGIC:
+            if len(cdata) < CHUNK_SIZE:
                 break
+            if cdata[:8] != CHUNK_MAGIC:
+                gap.append(self.position)
+                self.position += CHUNK_SIZE
+                continue
+            if gap:
+                self.findings.append(_gap_finding(gap))
+                gap = []
             self.chunks += 1
             chunk = _Chunk(cdata, self.position)
             for rp, size in _record_spans(cdata, self.findings):

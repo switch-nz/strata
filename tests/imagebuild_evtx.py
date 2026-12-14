@@ -210,3 +210,72 @@ def template_log(records, provider="Microsoft-Windows-Security-Auditing"):
     struct.pack_into("<IHH", head, 32, 128, 1, 3)
     struct.pack_into("<HH", head, 40, HEADER_SIZE, 1)
     return bytes(head) + bytes(chunk)
+
+
+# ---------------------------------------------------------------------------
+# A template whose EventData is a substitution of embedded binary XML (type
+# 0x21) that instantiates a second template, defined inline right where it is
+# first used. Windows writes most Security and Operational records this way.
+
+def nested_template_log(name, value):
+    """One record: the outer template (System, then EventData as
+    substitution 3, of type 0x21), and in that substitution an inner
+    template, defined inline, of <Data Name=`name`>{value}</Data>."""
+    rp = CHUNK_HEADER
+    payload_at = rp + 24
+    outer = [(0x06, struct.pack("<H", 4624)), (0x04, bytes([0])),
+             (0x11, struct.pack("<Q", filetime(2024, 3, 1, 9, 0)))]
+    head_len = 4 + 10 + 4 + 4 * (len(outer) + 1)
+    inner_at = payload_at + head_len + sum(len(r) for _, r in outer)
+
+    # the embedded binary XML: a template instance whose definition follows
+    # it inline, then the inner template's one value
+    def_at = inner_at + 4 + 10
+    body = _TemplatePayload(def_at + 24)
+    body.b += bytes([0x41]) + struct.pack("<HI", 0, 0)
+    body._name("Data")
+    body.b += struct.pack("<I", 0) + b"\x06"
+    body._name("Name")
+    body._string(name)
+    body.b += b"\x02\x0D" + struct.pack("<HB", 0, 0x01) + b"\x04\x00"
+    text = value.encode("utf-16-le")
+    inner = (b"\x0f\x01\x01\x00" + b"\x0c\x01" + struct.pack("<II", 2, def_at)
+             + struct.pack("<I", 0) + bytes(16)
+             + struct.pack("<I", len(body.b)) + bytes(body.b)
+             + struct.pack("<I", 1) + struct.pack("<HBB", len(text), 0x01, 0)
+             + text)
+
+    values = outer + [(0x21, inner)]
+    payload = bytearray(b"\x0f\x01\x01\x00")
+    payload += b"\x0c\x01" + struct.pack("<II", 1, TEMPLATE_AT)
+    payload += struct.pack("<I", len(values))
+    for vtype, raw in values:
+        payload += struct.pack("<HBB", len(raw), vtype, 0)
+    for vtype, raw in values:
+        payload += raw
+    payload += b"\x00"
+
+    p = _TemplatePayload(TEMPLATE_AT + 24)
+    p.open_el("Event")
+    p.open_el("System")
+    p.element("Provider", {"Name": "Microsoft-Windows-Security-Auditing"})
+    p.sub_text_el("EventID", 0, 0x06)
+    p.sub_text_el("Level", 1, 0x04)
+    p.sub_attr_el("TimeCreated", "SystemTime", 2, 0x11)
+    p.b += b"\x04"
+    p.sub_text_el("EventData", 3, 0x21)
+    p.b += b"\x04\x00"
+    outer_def = (struct.pack("<I", 0) + bytes(16)
+                 + struct.pack("<I", len(p.b)) + bytes(p.b))
+
+    chunk = bytearray(CHUNK_SIZE)
+    chunk[0:8] = b"ElfChnk\x00"
+    size = 24 + len(payload) + 4
+    chunk[rp:rp + size] = (b"\x2a\x2a\x00\x00"
+                           + struct.pack("<IQQ", size, 1,
+                                         filetime(2024, 3, 1, 9, 0))
+                           + bytes(payload) + struct.pack("<I", size))
+    chunk[TEMPLATE_AT:TEMPLATE_AT + len(outer_def)] = outer_def
+    struct.pack_into("<QQQQ", chunk, 8, 1, 1, 1, 1)
+    struct.pack_into("<I", chunk, 0x30, rp + size)
+    return _header(1, 1, False) + bytes(chunk)

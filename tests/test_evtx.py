@@ -72,6 +72,67 @@ class Records(unittest.TestCase):
         self.assertIsNone(evtx.parse(b"MZ" + bytes(8000)))
 
 
+class TemplatesInsideValues(unittest.TestCase):
+    """Most Security and Operational records carry their EventData as a
+    value of embedded binary XML that instantiates a second template, and
+    the first record to use that template defines it right there, inline.
+    Found by tests/crosscheck.py --artefacts: the values of every such
+    record were read as empty, against python-evtx."""
+
+    def test_the_values_after_an_inline_definition_are_read(self):
+        r = evtx.parse(build.nested_template_log("Status", "0x00000000"))
+        rec = r["records"][0]
+        self.assertEqual(rec["fields"]["Event/EventData/Status"],
+                         "0x00000000")
+        self.assertEqual(rec["event_id"], 4624)
+        self.assertNotIn("unsupported", rec)
+
+    def test_the_chunked_reader_reads_them_too(self):
+        data = build.nested_template_log("TargetUserName", "bob")
+        scan = evtx.LogScan(lambda o, n: data[o:o + n], len(data))
+        self.assertEqual([r["event_id"] for r in scan.records()], [4624])
+        self.assertEqual(
+            evtx.parse(data)["records"][0]["fields"][
+                "Event/EventData/TargetUserName"], "bob")
+
+
+class ChunksAfterAGap(unittest.TestCase):
+    """A chunk with no signature (zeroed, or damaged) used to end the log
+    there, losing every chunk after it; libevtx, python-evtx and Dissect
+    all read past it."""
+
+    def log(self):
+        first = [build.event(4624, SEC, "2024-03-01T10:00:00.000Z")]
+        last = [build.event(1102, "Microsoft-Windows-Eventlog",
+                            "2024-03-01T11:00:00.000Z")]
+        data = bytearray(build.build_log_chunks([first, first, last]))
+        gap = build.HEADER_SIZE + build.CHUNK_SIZE
+        data[gap:gap + build.CHUNK_SIZE] = bytes(build.CHUNK_SIZE)
+        return bytes(data), gap
+
+    def test_records_after_a_zeroed_chunk_are_read_and_the_gap_said(self):
+        data, gap = self.log()
+        r = evtx.parse(data)
+        self.assertEqual([x["event_id"] for x in r["records"]],
+                         ["4624", "1102"])
+        self.assertIn("The chunk at offset 0x%X has no chunk signature" % gap,
+                      " ".join(r["findings"]))
+        self.assertEqual(evtx.count_records(data), 2)
+
+    def test_the_chunked_reader_reads_past_it_too(self):
+        data, gap = self.log()
+        scan = evtx.LogScan(lambda o, n: data[o:o + n], len(data))
+        self.assertEqual(len(list(scan.records())), 2)
+        self.assertTrue(any("0x%X" % gap in f for f in scan.findings))
+
+    def test_unused_chunks_at_the_end_are_not_a_finding(self):
+        data = build.build_log(
+            [build.event(4624, SEC, "2024-03-01T10:00:00.000Z")])
+        r = evtx.parse(data + bytes(build.CHUNK_SIZE * 2))
+        self.assertEqual(len(r["records"]), 1)
+        self.assertFalse(any("chunk signature" in f for f in r["findings"]))
+
+
 class Sweep(unittest.TestCase):
 
     def logs(self, extra=()):
@@ -351,15 +412,15 @@ class Streaming(unittest.TestCase):
         self.assertTrue(all(0 <= a <= 1 for a in calls))
         self.assertEqual(calls, sorted(calls))
 
-    def test_a_log_that_fails_partway_keeps_what_was_read(self):
+    def test_a_damaged_chunk_loses_only_its_own_records(self):
         data = bytearray(self.data)
-        # Damage the third chunk's magic: reading stops there, quietly (a
-        # damaged chunk ends a log, as it does for parse()).
+        # Damage the third chunk's magic: that chunk is skipped and the rest
+        # are read, as parse() does (and as libevtx and python-evtx do).
         third = 4096 + 2 * evtx.CHUNK_SIZE
         data[third:third + 8] = b"XXXXXXXX"
         r = evtx.sweep([("Big.evtx", "/Big.evtx",
                          CountingReader(bytes(data)))])
-        self.assertEqual(r["logs"][0]["records"], 2 * PER_CHUNK)
+        self.assertEqual(r["logs"][0]["records"], 39 * PER_CHUNK)
         self.assertNotIn("error", r["logs"][0])
 
 
