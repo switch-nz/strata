@@ -88,7 +88,8 @@ class Signature:
                  sizer=None, header_offset=0, strict=False, default_size=None,
                  category="documents", footer_last=False, footer_extra=0,
                  missing_footer=None, stop_at_allocated=True,
-                 stop_at_zeros=False, custom=False):
+                 stop_at_zeros=False, custom=False,
+                 header_repeats=False):
         self.ext = ext
         self.name = name
         self.head = Pattern(header)
@@ -108,6 +109,9 @@ class Signature:
         self.stop_at_allocated = stop_at_allocated
         self.stop_at_zeros = stop_at_zeros
         self.custom = custom
+        # The header also opens structures inside one file (a ZIP's local
+        # file headers), so a second match is not the start of a new file.
+        self.header_repeats = header_repeats
 
 def _size_png(buf):
     if len(buf) < 8:
@@ -155,11 +159,20 @@ def _size_gif(buf):
     return None
 
 def _size_zip(buf):
-    end = buf.rfind(b"PK\x05\x06")
-    if end < 0 or end + 22 > len(buf):
-        return None
-    comment_len = struct.unpack("<H", buf[end + 20:end + 22])[0]
-    return end + 22 + comment_len
+    # The first end-of-central-directory record whose directory could
+    # belong to this archive: it must say the directory starts no later than
+    # it actually does (later is a gap between two fragments). A ZIP's local
+    # headers repeat its signature, so the probe is not cut at the next one,
+    # and a later, unrelated archive's record must not be taken instead.
+    end = buf.find(b"PK\x05\x06")
+    while 0 <= end and end + 22 <= len(buf):
+        cd_size, cd_off = struct.unpack("<II", buf[end + 12:end + 20])
+        if 0xFFFFFFFF in (cd_size, cd_off) or cd_off <= end - cd_size:
+            comment_len = struct.unpack("<H", buf[end + 20:end + 22])[0]
+            if end + 22 + comment_len <= len(buf):
+                return end + 22 + comment_len
+        end = buf.find(b"PK\x05\x06", end + 1)
+    return None
 
 def _size_pdf(buf):
     end = buf.rfind(b"%%EOF")
@@ -332,7 +345,8 @@ SIGNATURES = [
     Signature("rtf", "Rich text", b"{\\rtf", b"}", max_size=16 << 20,
               category="documents"),
     Signature("zip", "ZIP / OOXML container", b"PK\x03\x04", sizer=_size_zip,
-              max_size=64 << 20, strict=True, category="archives"),
+              max_size=64 << 20, strict=True, category="archives",
+              header_repeats=True),
     Signature("gz", "gzip archive", b"\x1f\x8b\x08", max_size=64 << 20,
               default_size=4 << 20, category="archives"),
     Signature("rar", "RAR archive", b"Rar!\x1a\x07", max_size=64 << 20,
@@ -569,6 +583,367 @@ def _bifragment(sig, abs_pos, length, merged):
         return None
     return [[abs_pos, frag1_len], [frag2_off, frag2_len]]
 
+# Gap carving in unallocated space: when a header and its end marker are
+# not separated by a tracked allocated extent, but the bytes between them do
+# not form a valid file, search for the one gap whose removal makes them
+# valid. Only types whose structure carries checksums are attempted, so a
+# split is accepted on a CRC match rather than on a guess.
+GAP_SEARCH_LIMIT = PROBE          # only hits up to this size are searched
+GAP_STEP_BUDGET = 50000           # break points tried per PNG hit
+GAP_ZIP_MAX_ENTRY = 64 << 20      # largest ZIP member inflated to check it
+GAP_INFLATE_BUDGET = 256 << 20    # compressed bytes inflated per ZIP hit
+GAP_INFLATE_WINDOW = 512          # break points kept to retry, per member
+
+def _view(data, e1, gap, a, b):
+    """Bytes [a, b) of data with data[e1:e1 + gap] removed."""
+    if b <= e1:
+        return data[a:b]
+    if a >= e1:
+        return data[a + gap:b + gap]
+    return data[a:e1] + data[e1 + gap:b + gap]
+
+def _png_walk(buf, pos, end):
+    """Walks CRC-checked PNG chunks from pos. Returns (True, end) if they
+    run to an IEND chunk ending exactly at end, otherwise (False, offset of
+    the first chunk that does not check out)."""
+    while pos + 12 <= end:
+        length = struct.unpack(">I", buf[pos:pos + 4])[0]
+        nxt = pos + 12 + length
+        if nxt > end:
+            return False, pos
+        stored = struct.unpack(">I", buf[nxt - 4:nxt])[0]
+        if zlib.crc32(buf[pos + 4:nxt - 4]) & 0xFFFFFFFF != stored:
+            return False, pos
+        if buf[pos + 4:pos + 8] == b"IEND":
+            return nxt == end, pos
+        pos = nxt
+    return False, pos
+
+def _png_split(data, phase, sector):
+    n = len(data)
+    ok, s = _png_walk(data, 8, n)
+    if ok:
+        return None
+    # Every chunk before s checked out, so the break is at or after s and
+    # before the end of the chunk at s. If the break is past that chunk's
+    # 8-byte header, the header (and so where the chunk ends) is genuine.
+    first = s + (-(phase + s) % sector)
+
+    def whole_ok(e1, gap):
+        return _png_walk(data[:e1] + data[e1 + gap:], s, n - gap)[0]
+
+    # Break inside the chunk's header: at most one sector boundary there,
+    # so try every gap with the header read through the gap.
+    if first < s + 8:
+        e1 = first
+        for gap in range(sector, n - e1 - 12 + 1, sector):
+            head = _view(data, e1, gap, s, s + 8)
+            if not head[4:8].isalpha():
+                continue
+            cend = s + 12 + struct.unpack(">I", head[:4])[0]
+            vn = n - gap
+            if cend > vn or (cend != vn and not _view(
+                    data, e1, gap, cend + 4, cend + 8).isalpha()):
+                continue
+            if whole_ok(e1, gap):
+                return e1, gap
+        first += sector
+    if s + 8 > n or not data[s + 4:s + 8].isalpha():
+        return None
+    cend = s + 12 + struct.unpack(">I", data[s:s + 4])[0]
+    if cend > n:
+        return None
+    # Break inside the chunk body: where the chunk ends after the gap, the
+    # next chunk header (or the end of the file) must follow. That depends
+    # only on the gap size, which leaves few gaps to try the break points
+    # for, each checked against the chunk's CRC.
+    stored_at = cend - 4
+    points = list(range(first, cend, sector))
+    body_points = [e for e in points if e <= stored_at]
+    late_points = [e for e in points if e > stored_at]
+    steps = [GAP_STEP_BUDGET]
+    for gap in range(sector, n - cend + 1, sector):
+        vn = n - gap
+        if cend != vn and not data[cend + gap + 4:cend + gap + 8].isalpha():
+            continue
+        # A break inside the 4-byte CRC itself: at most one point.
+        for e1 in late_points:
+            chunk = _view(data, e1, gap, s + 4, cend)
+            if zlib.crc32(chunk[:-4]) & 0xFFFFFFFF == \
+                    struct.unpack(">I", chunk[-4:])[0] and whole_ok(e1, gap):
+                return e1, gap
+        want = struct.unpack(">I", data[stored_at + gap:cend + gap])[0]
+        for e1 in _crc_breaks(data, s + 4, body_points, gap, stored_at,
+                              want, steps):
+            if whole_ok(e1, gap):
+                return e1, gap
+        if steps[0] < 0:
+            return None
+    return None
+
+def _crc_breaks(data, lo, points, gap, hi, want, steps):
+    """Yields each break point e1 (from points, all in [lo, hi], ascending)
+    for which the CRC-32 of data[lo:e1] + data[e1 + gap:hi + gap] is want.
+    Walks the points from last to first carrying the CRC of the bytes after
+    the break, and the operator that shifts a CRC across that many bytes,
+    so each point costs a fixed amount of work rather than a pass over the
+    rest of the region. steps is a one-item budget list, decremented."""
+    if not points:
+        return
+    prefix, crc, prev = [], zlib.crc32(data[lo:points[0]]), points[0]
+    for e1 in points:
+        crc = zlib.crc32(data[prev:e1], crc)
+        prev = e1
+        prefix.append(crc)
+    tail_end, suffix, shift = hi + gap, 0, _gf2_identity()
+    for idx in range(len(points) - 1, -1, -1):
+        steps[0] -= 1
+        if steps[0] < 0:
+            return
+        e1 = points[idx]
+        block = data[e1 + gap:tail_end]
+        tail_end = e1 + gap
+        suffix ^= _gf2_apply(shift, zlib.crc32(block))
+        shift = _gf2_compose(shift, _zeros_shift(len(block)))
+        if suffix ^ _gf2_apply(shift, prefix[idx]) == want:
+            yield e1
+
+# CRC-32 is affine in its starting value: crc32(B, c) == crc32(B, 0) ^
+# L(c), where L is a linear map on 32-bit values that depends only on
+# len(B). These keep L as the images of the 32 unit vectors.
+
+def _gf2_apply(mat, vec):
+    out, i = 0, 0
+    while vec:
+        if vec & 1:
+            out ^= mat[i]
+        vec >>= 1
+        i += 1
+    return out
+
+def _gf2_compose(a, b):
+    return [_gf2_apply(a, col) for col in b]
+
+def _gf2_identity():
+    return [1 << i for i in range(32)]
+
+_ZEROS_SHIFT = {}
+
+def _zeros_shift(length):
+    mat = _ZEROS_SHIFT.get(length)
+    if mat is None:
+        zeros = bytes(length)
+        base = zlib.crc32(zeros)
+        mat = [zlib.crc32(zeros, 1 << i) ^ base for i in range(32)]
+        if len(_ZEROS_SHIFT) < 64:
+            _ZEROS_SHIFT[length] = mat
+    return mat
+
+def _zip_member_ok(buf, at, entry):
+    """Checks one ZIP member whose local header starts at `at` in buf by
+    inflating it and comparing the CRC the central directory records."""
+    flags, method, crc, csize, usize = entry[1:]
+    if buf[at:at + 4] != b"PK\x03\x04" or at + 30 > len(buf):
+        return False
+    nlen, elen = struct.unpack("<HH", buf[at + 26:at + 30])
+    start = at + 30 + nlen + elen
+    comp = buf[start:start + csize]
+    if len(comp) != csize:
+        return False
+    if method == 0:
+        out = comp
+    elif method == 8:
+        try:
+            out = zlib.decompressobj(-15).decompress(comp, usize + 1)
+        except zlib.error:
+            return False
+    else:
+        return False
+    return len(out) == usize and zlib.crc32(out) & 0xFFFFFFFF == crc
+
+def _inflate_breaks(data, start, points, gap, end, usize, want, budget):
+    """Yields break points e1 for which the raw deflate stream
+    data[start:e1] + data[e1 + gap:end + gap] inflates to exactly usize
+    bytes with CRC-32 want. The stream is first inflated straight through,
+    gap included: it inflates cleanly up to the break, and usually fails
+    soon after it, once the gap's unrelated bytes are read as deflate data.
+    So the points just before that failure are tried first, latest first,
+    each from a saved copy of the inflater. budget is a one-item list of
+    compressed bytes that may be fed."""
+    if not points:
+        return
+    d = zlib.decompressobj(-15)
+    got, crc, pos = 0, 0, start
+    saved = []
+    step = points[1] - points[0] if len(points) > 1 else 512
+    stop = min(len(data), end + gap)
+    marks = list(points)
+    m = points[-1] + step
+    while m < stop:
+        marks.append(m)
+        m += step
+    marks.append(stop)
+    for i, m in enumerate(marks):
+        if m > pos:
+            budget[0] -= m - pos
+            if budget[0] < 0:
+                return
+            try:
+                out = d.decompress(data[pos:m], usize + 1 - got)
+            except zlib.error:
+                break
+            pos = m
+            got += len(out)
+            crc = zlib.crc32(out, crc)
+            if d.unconsumed_tail or got > usize:
+                break
+        if i < len(points):
+            saved.append((m, d.copy(), got, crc))
+            if len(saved) > GAP_INFLATE_WINDOW:
+                saved.pop(0)
+        if d.eof:
+            break
+    for e1, state, n, k in reversed(saved):
+        c, p = state.copy(), e1 + gap
+        ok = True
+        while p < end + gap:
+            piece = data[p:min(p + 8192, end + gap)]
+            budget[0] -= len(piece)
+            if budget[0] < 0:
+                return
+            p += len(piece)
+            try:
+                out = c.decompress(piece, usize + 1 - n)
+            except zlib.error:
+                ok = False
+                break
+            n += len(out)
+            k = zlib.crc32(out, k)
+            if c.unconsumed_tail or n > usize:
+                ok = False
+                break
+        if ok and c.eof and n == usize and k & 0xFFFFFFFF == want:
+            yield e1
+
+def _zip_member_breaks(data, entry, lo, hi, phase, sector, gap, steps,
+                       inflate):
+    """Break points in [lo, hi] at which splicing out the gap makes the
+    member whose local header is at entry[0] check out."""
+    at = entry[0]
+    flags, method, crc, csize, usize = entry[1:]
+    first = lo + (-(phase + lo) % sector)
+    points = list(range(first, hi + 1, sector))
+    nlen, elen = struct.unpack("<HH", data[at + 26:at + 30])
+    start = at + 30 + nlen + elen
+    # A break inside the local header itself: few points, checked whole.
+    for e1 in [e for e in points if e < start]:
+        if _zip_member_ok(data[:e1] + data[e1 + gap:], at, entry):
+            yield e1
+    body = [e for e in points if start <= e <= start + csize]
+    if method == 0:
+        for e1 in _crc_breaks(data, start, body, gap, start + csize, crc,
+                              steps):
+            yield e1
+    elif method == 8:
+        for e1 in _inflate_breaks(data, start, body, gap, start + csize,
+                                  usize, crc, inflate):
+            yield e1
+    # A break after the member's data and before the next header leaves
+    # the member intact; the whole-archive check below decides it.
+    for e1 in [e for e in points if e > start + csize]:
+        yield e1
+
+def _zip_split(data, phase, sector):
+    n = len(data)
+    eocd = data.rfind(b"PK\x05\x06", max(0, n - 22 - 0xFFFF))
+    if eocd < 0 or eocd + 22 > n:
+        return None
+    count, cd_size, cd_off = struct.unpack("<HII", data[eocd + 10:eocd + 20])
+    if 0xFFFFFFFF in (cd_size, cd_off) or count == 0xFFFF:
+        return None                       # ZIP64: not attempted
+    cd_at = eocd - cd_size
+    gap = cd_at - cd_off
+    # The central directory records where it should start; if it actually
+    # starts later, that difference is the size of the gap.
+    if gap <= 0 or gap % sector:
+        return None
+    entries, p = [], cd_at
+    for _ in range(count):
+        if data[p:p + 4] != b"PK\x01\x02" or p + 46 > eocd:
+            return None
+        flags, method = struct.unpack("<HH", data[p + 8:p + 12])
+        crc, csize, usize = struct.unpack("<III", data[p + 16:p + 28])
+        nlen, elen, clen = struct.unpack("<HHH", data[p + 28:p + 34])
+        lho = struct.unpack("<I", data[p + 42:p + 46])[0]
+        if flags & 1 or usize > GAP_ZIP_MAX_ENTRY or lho >= cd_off:
+            return None                   # encrypted, huge or inconsistent
+        entries.append((lho, flags, method, crc, csize, usize))
+        p += 46 + nlen + elen + clen
+    if not entries:
+        return None
+    entries.sort()
+    m = len(entries)
+    lfh = b"PK\x03\x04"
+    front = [True] * (m + 1)
+    for i in range(m):
+        front[i + 1] = front[i] and data[entries[i][0]:
+                                         entries[i][0] + 4] == lfh
+    back = [True] * (m + 1)
+    for i in range(m - 1, -1, -1):
+        at = entries[i][0] + gap
+        back[i] = back[i + 1] and data[at:at + 4] == lfh
+    # k members sit before the break, the rest after it; the break falls
+    # inside member k-1 (or between it and member k).
+    for k in range(m, 0, -1):
+        if not (front[k] and back[k]):
+            continue
+        lo = entries[k - 1][0] + 4
+        hi = entries[k][0] if k < m else cd_off
+        for e1 in _zip_member_breaks(data, entries[k - 1], lo, hi, phase,
+                                     sector, gap, [GAP_STEP_BUDGET],
+                                     [GAP_INFLATE_BUDGET]):
+            whole = data[:e1] + data[e1 + gap:]
+            if _zip_member_ok(whole, entries[k - 1][0], entries[k - 1]) and \
+                    _zip_all_ok(whole, entries, budget=GAP_INFLATE_BUDGET):
+                return e1, gap
+    return None
+
+def _zip_all_ok(buf, entries, budget):
+    """Every member's local header is where the central directory says,
+    and every stored or deflated member's CRC agrees."""
+    for entry in entries:
+        at, method = entry[0], entry[2]
+        if buf[at:at + 4] != b"PK\x03\x04":
+            return False
+        if method in (0, 8):
+            budget -= entry[4]
+            if budget < 0 or not _zip_member_ok(buf, at, entry):
+                return False
+    return True
+
+_GAP_RESOLVERS = {"png": ("png_crc", _png_split),
+                  "zip": ("zip_crc", _zip_split)}
+
+def _gap_carve(source, sig, abs_pos, length, sector, align_base):
+    """Looks for a single unallocated gap inside a header-to-end-marker
+    span of a checksummed type. Returns (fragments, check) or None."""
+    found = _GAP_RESOLVERS.get(sig.ext)
+    if found is None or length > GAP_SEARCH_LIMIT:
+        return None
+    check, resolver = found
+    data = source.read_at(abs_pos, length)
+    if len(data) != length:
+        return None
+    try:
+        split = resolver(data, (abs_pos - align_base) % sector, sector)
+    except (struct.error, ValueError, IndexError):
+        return None
+    if split is None:
+        return None
+    e1, gap = split
+    return ([[abs_pos, e1], [abs_pos + e1 + gap, length - e1 - gap]],
+            check)
+
 def _first_empty_sector(buf, size):
     zero = bytes(size)
     i = size
@@ -618,9 +993,15 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     source, sig, abs_pos, end, merged=merged, sector=sector)
                 if not length:
                     continue
-                fragments = None
+                fragments, split_by = None, None
                 if method == "footer" and merged:
                     fragments = _bifragment(sig, abs_pos, length, merged)
+                    split_by = "allocated_extent" if fragments else None
+                if fragments is None and method in BOUNDED:
+                    found = _gap_carve(source, sig, abs_pos, length,
+                                       sector, align_base)
+                    if found:
+                        fragments, split_by = found
                 head_len = fragments[0][1] if fragments else length
                 head = source.read_at(abs_pos, min(512, head_len))
                 hit = {
@@ -635,6 +1016,7 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                 if fragments:
                     gap_off = fragments[0][0] + fragments[0][1]
                     hit["fragments"] = fragments
+                    hit["split_by"] = split_by
                     hit["gap"] = {"offset": gap_off,
                                  "length": fragments[1][0] - gap_off}
                 if sig.custom:
@@ -665,7 +1047,8 @@ def _determine_length(source, sig, abs_pos, end, merged=None, sector=512):
     def read_probe():
         if not probe_cache:
             buf = source.read_at(abs_pos, min(cap, PROBE))
-            nxt = sig.head.find(buf, sig.header_offset + 1)
+            nxt = (-1 if sig.header_repeats
+                   else sig.head.find(buf, sig.header_offset + 1))
             nxt = nxt - sig.header_offset if nxt >= 0 else -1
             if nxt > 0:
                 probe_cache.append((buf[:nxt], True))

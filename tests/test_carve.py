@@ -139,5 +139,187 @@ class BifragmentGapCarving(unittest.TestCase):
         self.assertNotIn("fragments", hits[0])
 
 
+def _png(idat_chunks=6, chunk_len=1500, seed=1, first_len=None):
+    """A real PNG with several IDAT chunks, so a break can land in any of
+    them. Pixel content comes from a fixed-seed generator."""
+    import random
+    import struct
+    import zlib
+    rng = random.Random(seed)
+
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body +
+                struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+    raw = bytes(rng.getrandbits(8) for _ in range(idat_chunks * chunk_len))
+    out = b"\x89PNG\r\n\x1a\n"
+    out += chunk(b"IHDR", struct.pack(">IIBBBBB", 30, 30, 8, 2, 0, 0, 0))
+    if first_len:
+        out += chunk(b"IDAT", raw[:first_len])
+        raw = raw[first_len:]
+    for i in range(idat_chunks):
+        out += chunk(b"IDAT", raw[i * chunk_len:(i + 1) * chunk_len])
+    return out + chunk(b"IEND", b"")
+
+
+def _zip(members=4, size=3000, seed=2, method=None):
+    import io
+    import random
+    import zipfile
+    rng = random.Random(seed)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method or zipfile.ZIP_DEFLATED) as z:
+        for i in range(members):
+            body = bytes(rng.getrandbits(8) for _ in range(size // 2)) + \
+                b"text " * (size // 10)
+            z.writestr("member%d.bin" % i, body)
+    return buf.getvalue()
+
+
+def _noise(n, seed=3):
+    import random
+    rng = random.Random(seed)
+    return bytes(rng.getrandbits(8) for _ in range(n))
+
+
+class UnallocatedGapCarving(unittest.TestCase):
+    """Two fragments in unallocated space with unrelated deleted data
+    between them -- no allocated extent marks the gap, so it is found by
+    which split makes the file's own checksums agree."""
+
+    S = 512
+
+    def _image(self, blob, split, gap_sectors, lead=2):
+        lead_bytes = _noise(lead * self.S, seed=9)
+        gap = _noise(gap_sectors * self.S, seed=10)
+        data = lead_bytes + blob[:split] + gap + blob[split:] + \
+            b"\x00" * (4 * self.S)
+        return data, len(lead_bytes)
+
+    def _rebuild(self, data, h):
+        return b"".join(data[o:o + n] for o, n in h["fragments"])
+
+    def _only(self, hits, ext):
+        hits = [h for h in hits if h["ext"] == ext]
+        self.assertEqual(len(hits), 1, hits)
+        return hits[0]
+
+    def test_png_split_inside_a_chunk_is_rejoined(self):
+        png = _png()
+        data, at = self._image(png, 7 * self.S, 3)
+        hits = carve.carve(FakeSource(data), extensions=["png"],
+                           alignment=self.S)
+        h = self._only(hits, "png")
+        self.assertEqual(h["offset"], at)
+        self.assertEqual(h["split_by"], "png_crc")
+        self.assertEqual(h["gap"], {"offset": at + 7 * self.S,
+                                    "length": 3 * self.S})
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_png_split_on_a_chunk_boundary_is_rejoined(self):
+        # Signature + IHDR is 33 bytes; a first IDAT of 979 bytes of data
+        # (991 with its length, type and CRC) ends at exactly 1024, so the
+        # break falls between two whole chunks.
+        png = _png(first_len=979)
+        self.assertEqual(png[1024 + 4:1024 + 8], b"IDAT")
+        data, at = self._image(png, 2 * self.S, 1)
+        h = self._only(carve.carve(FakeSource(data), extensions=["png"],
+                                   alignment=self.S), "png")
+        self.assertEqual(h["gap"]["offset"], at + 2 * self.S)
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_contiguous_png_is_not_split(self):
+        png = _png()
+        data, at = self._image(png, len(png), 0)
+        h = self._only(carve.carve(FakeSource(data), extensions=["png"],
+                                   alignment=self.S), "png")
+        self.assertNotIn("fragments", h)
+        self.assertEqual(h["length"], len(png))
+
+    def test_corrupt_png_without_a_gap_is_left_unsplit(self):
+        png = bytearray(_png())
+        png[3000] ^= 0xFF
+        data, at = self._image(bytes(png), len(png), 0)
+        h = self._only(carve.carve(FakeSource(data), extensions=["png"],
+                                   alignment=self.S), "png")
+        self.assertNotIn("fragments", h)
+
+    def test_allocated_gap_is_still_split_by_the_extent(self):
+        png = _png()
+        data, at = self._image(png, 7 * self.S, 3)
+        gap = [at + 7 * self.S, at + 10 * self.S]
+        h = self._only(carve.carve(FakeSource(data), extensions=["png"],
+                                   alignment=self.S, exclude=[gap]), "png")
+        self.assertEqual(h["split_by"], "allocated_extent")
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_zip_split_is_rejoined_and_opens(self):
+        import io
+        import zipfile
+        z = _zip()
+        data, at = self._image(z, 9 * self.S, 4)
+        h = self._only(carve.carve(FakeSource(data), extensions=["zip"],
+                                   alignment=self.S), "zip")
+        self.assertEqual(h["offset"], at)
+        self.assertEqual(h["split_by"], "zip_crc")
+        self.assertEqual(h["gap"]["length"], 4 * self.S)
+        out = self._rebuild(data, h)
+        self.assertEqual(out, z)
+        self.assertIsNone(zipfile.ZipFile(io.BytesIO(out)).testzip())
+
+    def test_zip_split_late_in_a_large_incompressible_member(self):
+        # Random bytes deflate to stored blocks, which read the gap's bytes
+        # without complaint until the block ends; the break is still found.
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("photo.jpg", _noise(600 * 1024, seed=11))
+            zf.writestr("notes.txt", b"examiner notes " * 50)
+        z = buf.getvalue()
+        data, at = self._image(z, 1000 * self.S, 37)
+        h = self._only(carve.carve(FakeSource(data), extensions=["zip"],
+                                   alignment=self.S), "zip")
+        self.assertEqual(h["gap"], {"offset": at + 1000 * self.S,
+                                    "length": 37 * self.S})
+        self.assertEqual(self._rebuild(data, h), z)
+
+    def test_contiguous_zip_is_not_split(self):
+        z = _zip()
+        data, at = self._image(z, len(z), 0)
+        h = self._only(carve.carve(FakeSource(data), extensions=["zip"],
+                                   alignment=self.S), "zip")
+        self.assertNotIn("fragments", h)
+        self.assertEqual(h["length"], len(z))
+
+    def test_stored_zip_split_is_rejoined(self):
+        import zipfile
+        z = _zip(method=zipfile.ZIP_STORED)
+        data, at = self._image(z, 5 * self.S, 2)
+        h = self._only(carve.carve(FakeSource(data), extensions=["zip"],
+                                   alignment=self.S), "zip")
+        self.assertEqual(self._rebuild(data, h), z)
+
+
+class ZipLength(unittest.TestCase):
+
+    def test_a_multi_member_zip_is_carved_whole(self):
+        # Each member's local header repeats the ZIP signature; that must
+        # not be taken as the start of the next file.
+        z = _zip()
+        data = b"\x00" * 512 + z + b"\x00" * 600
+        hits = carve.carve(FakeSource(data), extensions=["zip"])
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(512, len(z))])
+        self.assertNotIn("fragments", hits[0])
+
+    def test_two_zips_back_to_back_are_two_hits(self):
+        a, b = _zip(seed=4), _zip(seed=5)
+        pad = b"\x00" * (-len(a) % 512)
+        data = a + pad + b
+        hits = carve.carve(FakeSource(data), extensions=["zip"])
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(0, len(a)), (len(a) + len(pad), len(b))])
+
+
 if __name__ == "__main__":
     unittest.main()
