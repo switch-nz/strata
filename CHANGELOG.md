@@ -46,7 +46,19 @@ records, not how the code changed.
   every volume after the first was misread. Each version is now read from
   where it keeps these fields. All 54 of Eric Zimmerman's published test
   prefetch files now agree with libscca.
-
+- **Event log records now show their EventData and UserData values where
+  they had been read as empty.** Most Security and Operational records
+  carry their event data as a second template nested inside the first, and
+  the first record in a chunk to use that template defines it in place.
+  Strata did not step over that definition, so it read the field names but
+  every value as empty: across the 43 published test logs compared, 6,915
+  of 105,727 records. Found by comparing with python-evtx on those logs.
+- **Event log chunks after a zeroed or damaged chunk are now read.** A chunk
+  without a signature used to end the log, so every record after it was
+  missing (on a log recovered from a shadow copy, 5 of 1,160 records; on
+  one with a damaged chunk, 254 of 270). The chunk is now skipped, its
+  records are still lost, and the log's findings say where it was. libevtx,
+  python-evtx and Dissect all read past it the same way.
 - **ZIP files with more than one member are carved.** Each member's local
   header repeats the ZIP signature, and carving treated the second one as
   the start of a new file, so the archive's end record was never in reach
