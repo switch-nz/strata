@@ -282,10 +282,17 @@ def _libregf(path):
         return [(s.name, s) for s in k.sub_keys]
 
     def values(k):
+        # libregf cuts string data (REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ) at
+        # its terminator, and returns data of under four bytes kept in the
+        # value record itself as zeros (Dissect and python-registry read
+        # those bytes as Strata does), so for those only the type is
+        # compared
         for v in k.values:
             data = v.data or b""
-            yield (v.name or "", {"type": v.type, "data_len": len(data),
-                                  "data": digest(data)})
+            fields = {"type": v.type}
+            if v.type not in (1, 2, 7) and v.data_size >= 4:
+                fields.update(data_len=len(data), data=digest(data))
+            yield (v.name or "", fields)
     try:
         return _walk_ref(root, children, describe, values)
     finally:
@@ -314,13 +321,23 @@ def _python_registry(path):
 
     def values(k):
         for v in k.values():
-            data = v.raw_data()
+            # raw_data() gives all four bytes of data kept in the value
+            # record itself, however many are declared, and value_type()
+            # masks off the high bits of device-property types; the record's
+            # own length and type are what the hive says
+            vk = v._vkrecord
+            vtype = vk.unpack_dword(0xC)
+            fields = {"type": vtype}
+            resident = bool(vk.unpack_dword(0x4) & 0x80000000)
+            if not (resident and vtype & 0xFFF == 7):
+                # it returns no bytes at all for a REG_MULTI_SZ kept in the
+                # value record, so for those only the type is compared
+                data = v.raw_data()[:vk.data_length()]
+                fields.update(data_len=len(data), data=digest(data))
             # python-registry names the default value "(default)"; a value
             # really called that is told apart by its name length, which
             # python-registry does not give, so this can hide one
-            yield ("" if v.name() == "(default)" else v.name(),
-                   {"type": v.value_type(), "data_len": len(data),
-                              "data": digest(data)})
+            yield ("" if v.name() == "(default)" else v.name(), fields)
     return _walk_ref(root, children, describe, values)
 
 
@@ -395,17 +412,46 @@ def _dissect_regf(path):
 # written, its event id, provider, channel, computer, level and creation time,
 # and the values of its EventData or UserData in order.
 
-def _data_digest(vals):
-    """A digest of event data values in order. Hexadecimal numbers are
-    compared without regard to case: Strata writes 0x3E7 where python-evtx
-    writes 0x3e7, both of the same 64-bit value."""
-    norm = []
+_HEX = re.compile(r"^0x[0-9A-Fa-f]+$")
+_GUID = re.compile(r"^\{?([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+                   r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\}?$")
+_WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?"
+                   r"(Z|\+00:00)?$")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_ARRAY = re.compile(r"<string>(.*?)</string>", re.S)
+
+
+def _event_value(v):
+    """One event data value in a form the renderers agree on. What differs
+    between them is how a typed value is written, not what it is: Strata
+    writes hexadecimal numbers in upper case (0x3E7) and python-evtx in lower
+    (0x3e7); times with a T and a Z, or with a space; GUIDs with or without
+    braces; XML turns CR LF into LF, and cannot carry control characters at
+    all."""
+    v = "" if v is None else str(v)
+    if _HEX.match(v):
+        return v.lower()
+    m = _GUID.match(v)
+    if m:
+        return m.group(1).lower()
+    if _WHEN.match(v):
+        return iso_us(v)
+    return _CONTROL.sub("", v.replace("\r\n", "\n")).strip()
+
+
+def _data_set(vals):
+    """The event data values compared: each one written as _event_value
+    writes it, the empty ones left out, as a sorted list. Compared as a set,
+    not in order: Strata keeps the values by name and shows a name that
+    appears twice with the same value once, and leaves out an element with
+    no text, where the XML renderers show both."""
+    out = set()
     for v in vals:
-        v = "" if v is None else str(v)
-        if re.match(r"^0x[0-9A-Fa-f]+$", v):
-            v = v.lower()
-        norm.append(v)
-    return digest("\x1f".join(norm).encode("utf-8"))
+        for x in (v if isinstance(v, list) else [v]):
+            x = _event_value(x)
+            if x:
+                out.add(x)
+    return sorted(out)
 
 
 def _event_values(flat):
@@ -414,7 +460,7 @@ def _event_values(flat):
         if "/EventData/" in k or "/UserData/" in k:
             if "@" in k.rsplit("/", 1)[-1]:
                 continue
-            vals.append("" if v is None else str(v))
+            vals.append(v)
     return vals
 
 
@@ -433,12 +479,13 @@ def strata_evtx(path):
         out.add("record %d" % r["record_id"],
                 written=iso_us(r.get("written_at")),
                 event_id=_int(r.get("event_id")),
-                provider=r.get("provider"),
-                channel=r.get("channel"),
-                computer=r.get("computer"),
+                provider=r.get("provider") or None,
+                channel=r.get("channel") or None,
+                computer=r.get("computer") or None,
                 level=_int(level),
                 created=iso_us(r.get("created")),
-                data=_data_digest(_event_values(f)),
+                data=digest("\x1f".join(
+                    _data_set(_event_values(f))).encode("utf-8")),
                 decoded="unsupported" not in r)
     return out.items
 
@@ -450,11 +497,17 @@ def _int(v):
         return v
 
 
+def _blank(v):
+    """An empty name or a FILETIME of 0, as python-evtx renders them ("",
+    the year 1), is no value."""
+    return None if v in ("", "Z", "0001-01-01T00:00:00Z") else v
+
+
 @reference("artefact", ("evtx",), "libevtx", modules=("pyevtx",),
            hint="pip install libevtx-python")
 def _libevtx(path):
-    """Header fields only: libevtx gives an event's strings without saying
-    which are EventData and which UserData."""
+    """Each record as libevtx renders it to XML, and the written time from
+    its record header."""
     import pyevtx
     f = pyevtx.file()
     try:
@@ -466,60 +519,42 @@ def _libevtx(path):
         for i in range(f.number_of_records):
             try:
                 r = f.get_record(i)
+                rid = r.identifier
+                written = ft_iso(r.get_written_time_as_integer())
             except Exception:                                  # noqa: BLE001
-                continue
-            fields = dict(
-                written=ft_iso(r.get_written_time_as_integer()),
-                event_id=r.event_identifier,
-                provider=r.source_name,
-                channel=r.channel_name,
-                computer=r.computer_name,
-                level=r.event_level)
-            if fields["provider"] is None:
-                # libevtx names the provider only where the record's
-                # template gives it in a form it reads; None is "not read",
-                # not "none", so it is left out of the comparison
-                del fields["provider"]
-            out.add("record %d" % r.identifier, **fields)
+                continue        # a record libevtx cannot read is not listed
+            try:
+                fields = _xml_fields(r.xml_string)
+            except Exception:                                  # noqa: BLE001
+                # it read the record but cannot write it out as XML (an
+                # unpaired UTF-16 surrogate, say): compared on its header
+                fields = {}
+            out.add("record %d" % rid, written=written, **fields)
     finally:
         f.close()
     return out.items
 
 
-def _xml_fields(xml):
-    """The fields compared, from one record's XML as python-evtx and
-    dissect render it."""
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring(xml)
-
-    def local(tag):
-        return tag.rsplit("}", 1)[-1]
-    sysel = next((c for c in root if local(c.tag) == "System"), None)
-    out = {}
-    if sysel is not None:
-        for c in sysel:
-            t = local(c.tag)
-            if t == "EventID":
-                out["event_id"] = _int(c.text)
-            elif t == "Provider":
-                out["provider"] = c.get("Name")
-            elif t == "Channel":
-                out["channel"] = c.text
-            elif t == "Computer":
-                out["computer"] = c.text
-            elif t == "Level":
-                out["level"] = _int(c.text)
-            elif t == "TimeCreated":
-                out["created"] = iso_us(c.get("SystemTime"))
-    vals = []
-    for c in root:
-        if local(c.tag) in ("EventData", "UserData"):
-            for el in c.iter():
-                if el is c:
-                    continue
-                if len(el) == 0:
-                    vals.append(el.text or "")
-    out["data"] = _data_digest(vals)
+def _binary_renderings(root):
+    """python-evtx writes binary values (type 0x0E) in base64, where Strata
+    writes them in hex: base64 text -> hex, for every binary substitution in
+    the record, nested templates included."""
+    import Evtx.Nodes as N
+    out, stack = {}, [root]
+    while stack:
+        node = stack.pop()
+        try:
+            subs = node.substitutions()
+        except Exception:                                      # noqa: BLE001
+            continue
+        for sub in subs:
+            if isinstance(sub, N.BinaryTypeNode):
+                out[sub.string()] = sub.binary().hex()
+            elif isinstance(sub, N.BXmlTypeNode):
+                try:
+                    stack.append(sub._root)
+                except AttributeError:
+                    pass
     return out
 
 
@@ -527,7 +562,9 @@ def _xml_fields(xml):
            hint="pip install python-evtx")
 def _python_evtx(path):
     """python-evtx renders times through floats: they are allowed to be a
-    few microseconds out."""
+    few microseconds out. A string array is written as <string> elements
+    inside the text, and binary in base64; both are taken back to their
+    elements and to hex."""
     import Evtx.Evtx as E
     out = Items()
     with E.Evtx(path) as log:
@@ -536,12 +573,26 @@ def _python_evtx(path):
                 continue
             for r in chunk.records():
                 try:
-                    fields = _xml_fields(r.xml())
+                    binary = _binary_renderings(r.root())
+
+                    def rewrite(text, binary=binary):
+                        if text in binary:
+                            return binary[text]
+                        if text.startswith("<string>"):
+                            return _ARRAY.findall(text)
+                        return text
+                    fields = _xml_fields(r.xml(), rewrite)
                 except Exception:                              # noqa: BLE001
                     fields = {}
+                for k in ("provider", "channel", "computer", "created"):
+                    if k in fields:
+                        fields[k] = _blank(fields[k])
                 out.add("record %d" % r.record_num(),
-                        written=dt_iso(r.timestamp()), **fields)
+                        written=_blank(dt_iso(r.timestamp())), **fields)
     return out.items
+
+
+_python_evtx.time_tolerance_us = 10
 
 
 @reference("artefact", ("evtx",), "dissect.eventlog",
@@ -576,7 +627,6 @@ def _dissect_evtx(path):
     return out.items
 
 
-_python_evtx.time_tolerance_us = 10
 _dissect_evtx.time_tolerance_us = 10
 
 
