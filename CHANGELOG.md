@@ -23,6 +23,16 @@ records, not how the code changed.
   agree; it found three places where Strata reads FAT and MBR disks
   differently from Windows and both references, which are not fixed yet.
 
+### Fixed
+
+- **FAT short names are shown in lower case where Windows shows them so.**
+  Windows NT and later store a name such as `desktop.ini` as `DESKTOP.INI`
+  with a flag saying to show it in lower case; Strata ignored the flag and
+  showed `DESKTOP.INI`. Names now match what the user saw, and what The
+  Sleuth Kit and libfsfat report. Content was always right, but names and
+  paths in earlier reports, exports and searches of FAT volumes may be in
+  upper case.
+
 ## [0.9.1] - 2026-11-14
 
 ### Security

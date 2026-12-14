@@ -69,6 +69,8 @@ they are fixed.
    `desktop.ini`. Strata ignores the flags and shows `DESKTOP.INI`; TSK,
    libfsfat and Windows itself show `desktop.ini`. Content is right; paths in
    reports and searches differ from what the user saw.
+   *Fixed since:* the flags are applied, and all four images agree with
+   both references entry for entry.
 3. **A FAT volume one sector shorter than its boot sector declares is
    refused outright** (`dftt-6-undel-fat`). Strata stops with "No supported
    filesystem found" because the declared size exceeds the volume; TSK and

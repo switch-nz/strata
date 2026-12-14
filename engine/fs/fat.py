@@ -232,8 +232,17 @@ class FatFS:
                 lfn.append((seq, part, e[13]))
                 continue
             deleted = e[0] == 0xE5
-            short = e[0:8].decode("latin-1").rstrip()
-            ext = e[8:11].decode("latin-1").rstrip()
+            # Windows NT and later store a name such as "readme.txt" as
+            # README  TXT and set bit 0x08 (base) or 0x10 (extension) of
+            # byte 12 to show that part in lower case.  bytes.lower() is
+            # ASCII-only, as Windows' own handling of these flags is.
+            base_raw, ext_raw = e[0:8], e[8:11]
+            if e[12] & 0x08:
+                base_raw = base_raw.lower()
+            if e[12] & 0x10:
+                ext_raw = ext_raw.lower()
+            short = base_raw.decode("latin-1").rstrip()
+            ext = ext_raw.decode("latin-1").rstrip()
             if deleted:
                 short = "_" + short[1:]
             sname = short + ("." + ext if ext else "")
