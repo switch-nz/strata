@@ -37,6 +37,16 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Prefetch run counts and last-run times are now right for Windows XP,
+  2003, Vista, 7 and 10.** Only Windows 8's layout was read correctly.
+  Elsewhere the run count came from the wrong offset (0 for XP to 7 and for
+  many Windows 10 files, or a nonsense figure such as 1,200,000,000), Vista
+  and 7 showed a second "run time" made of unrelated bytes (often a date in
+  1601), XP and 2003 listed no files or volumes at all, and on Vista and 7
+  every volume after the first was misread. Each version is now read from
+  where it keeps these fields. All 54 of Eric Zimmerman's published test
+  prefetch files now agree with libscca.
+
 - **ZIP files with more than one member are carved.** Each member's local
   header repeats the ZIP signature, and carving treated the second one as
   the start of a new file, so the archive's end record was never in reach
