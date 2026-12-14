@@ -346,11 +346,19 @@ class FatInMbrPartition(unittest.TestCase):
         self.assertIn("FAT12", part.get("note", ""))
 
 
+def fs_cluster(data):
+    return fat.FatFS(BytesImage(data)).cluster_size
+
+
 class FatRobustness(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.good = build.build_fat(12)
+
+    def setUp(self):
+        self.files = ImageFiles()
+        self.addCleanup(self.files.close)
 
     def open_bytes(self, data):
         return ntfs.open_fs(OffsetReader(BytesImage(data), 0, len(data)))
@@ -382,6 +390,39 @@ class FatRobustness(unittest.TestCase):
         image = files.open(self.good[:4096])
         with self.assertRaises(ValueError):
             ntfs.open_fs(OffsetReader(image, 0, image.size))
+
+    def test_volume_a_sector_short_is_read_and_says_so(self):
+        # As in DFTT test 6: imaged without its last sector.
+        short = self.good[:-512]
+        fs = fat.FatFS(BytesImage(short))
+        self.assertIn("HELLO.TXT", {e["name"] for e in fs.listdir(0)})
+        self.assertEqual(fs.info()["missing_bytes"], 512)
+        self.assertEqual(len(fs.findings), 1)
+        self.assertIn("the last 1 sector is missing", fs.findings[0])
+        image = self.files.open(short)
+        layout = volume.scan(image)
+        self.assertIn("the last 1 is missing",
+                      layout["partitions"][0]["note"])
+        self.assertIsInstance(ntfs.open_fs(OffsetReader(image, 0, image.size)),
+                              fat.FatFS)
+
+    def test_the_finding_names_the_first_missing_cluster(self):
+        fs = fat.FatFS(BytesImage(self.good[:-8 * fs_cluster(self.good)]))
+        self.assertRegex(fs.findings[0],
+                         r"Content from cluster \d+ onwards is not in the "
+                         r"evidence")
+
+    def test_a_whole_volume_has_no_short_note(self):
+        fs = fat.FatFS(BytesImage(self.good))
+        self.assertEqual((fs.findings, fs.info()["missing_bytes"]), ([], 0))
+        layout = volume.scan(self.files.open(self.good))
+        self.assertNotIn("note", layout["partitions"][0])
+
+    def test_a_short_partition_is_noted(self):
+        disk = build.wrap_mbr(self.good[:-2048], 63, 0x06)
+        part = next(p for p in volume.scan(self.files.open(disk))["partitions"]
+                    if p["slot"] == "MBR 1")
+        self.assertIn("the last 4 are missing", part.get("note") or "")
 
     def test_listing_a_nonsense_cluster_is_empty(self):
         fs = fat.FatFS(BytesImage(self.good))
@@ -461,6 +502,52 @@ class LongNameChecksum(unittest.TestCase):
                                deleted=True),
             bytes(short))
         self.assertEqual(got["_EPORT~1.TXT"]["name"], "Quarterly report.txt")
+
+
+class LowerCaseFlags(unittest.TestCase):
+    """Windows NT stores an all-lower-case 8.3 name in upper case, with
+    bits in byte 12 saying which parts to show in lower case."""
+
+    volume_with = LongNameChecksum.volume_with
+
+    def entry(self, name11, flags, attr=0x20):
+        e = bytearray(build.short_entry(name11, attr, 0, 0))
+        e[12] = flags
+        return bytes(e)
+
+    def names(self, *entries):
+        return {e["name"]: e["short_name"]
+                for e in self.volume_with(*entries).values()}
+
+    def test_each_flag_lowers_its_own_part(self):
+        got = self.names(self.entry(b"DESKTOP INI", 0x18),
+                         self.entry(b"README  TXT", 0x08),
+                         self.entry(b"MAKEFILEMK ", 0x10),
+                         self.entry(b"PLAIN   TXT", 0x00))
+        self.assertIn("desktop.ini", got)
+        self.assertIn("readme.TXT", got)
+        self.assertIn("MAKEFILE.mk", got)
+        self.assertIn("PLAIN.TXT", got)
+        self.assertEqual(got["desktop.ini"], "desktop.ini")
+
+    def test_a_folder_name_is_lowered_too(self):
+        got = self.names(self.entry(b"DIR1       ", 0x08, attr=0x10))
+        self.assertIn("dir1", got)
+
+    def test_a_long_name_still_wins(self):
+        got = self.names(*build.lfn_entries("Notes.txt", b"NOTES   TXT"),
+                         self.entry(b"NOTES   TXT", 0x18))
+        self.assertIn("Notes.txt", got)
+        self.assertEqual(got["Notes.txt"], "notes.txt")
+
+    def test_a_deleted_entry_keeps_its_marker(self):
+        e = bytearray(self.entry(b"SECRET  TXT", 0x18))
+        e[0] = 0xE5
+        self.assertIn("_ecret.txt", self.names(bytes(e)))
+
+    def test_non_ascii_bytes_are_left_alone(self):
+        got = self.names(self.entry(b"CAF\xc9    TXT", 0x18))
+        self.assertIn("caf\xc9.txt", got)
 
 
 if __name__ == "__main__":
