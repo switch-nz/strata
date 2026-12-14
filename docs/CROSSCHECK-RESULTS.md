@@ -124,4 +124,6 @@ nothing for an HFS+ volume whose root folder records no permissions.
 - **Large Windows system disks.** Digital Corpora's M57 "Jean" (3 GB) and
   domexusers (4.4 GB) disks are public and would exercise NTFS at scale; they
   were not part of this first run.
-- **Encryption, artefact parsers, AFF4.** No reference is wired in yet.
+- **Encryption and AFF4.** No reference is wired in yet. Artefact parsers
+  are compared separately: see
+  [`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md).

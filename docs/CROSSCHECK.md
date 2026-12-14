@@ -123,10 +123,28 @@ both sides report, and compared item by item:
 
 A reference is compared only on the fields it reports: regipy hands values
 back decoded rather than as bytes, so it is compared on keys and value names;
-libevtx and Dissect are compared on the System fields. python-evtx and
-Dissect render times through floating point, so a time of theirs within a
-microsecond of Strata's is taken as the same. Differences that are understood
-are kept, with reasons, in `tests/crosscheck_artefacts_baseline.json`.
+libevtx and Dissect are compared on the System fields. Some references read
+some values in their own way, and the comparison follows them rather than
+counting it as a difference every time:
+
+- libregf cuts strings (`REG_SZ`, `REG_EXPAND_SZ`, `REG_MULTI_SZ`) at their
+  terminator and returns zeroes for data under four bytes kept in the value
+  record, so for those it is compared on the value type only.
+- python-registry masks the type of device property values (0xFFFF0000
+  bits): the raw type from the value record is used instead. It returns
+  nothing for a `REG_MULTI_SZ` kept in the value record, so that data is not
+  compared.
+- python-evtx renders binary values as base64 and arrays as separate
+  `<string>` elements; they are turned back into hex and lists first.
+- Event data is compared as a set of non-empty values, each written one way
+  (hex in lower case, GUIDs without braces, times to the microsecond, line
+  ends as LF), because the readers differ on empty values and duplicates.
+
+python-evtx and Dissect render times through floating point, so a time of
+theirs within 10 microseconds of Strata's is taken as the same. Differences
+that are understood are kept, with reasons, in
+`tests/crosscheck_artefacts_baseline.json`. Results of the first run are in
+[`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md).
 
 ## Real images
 

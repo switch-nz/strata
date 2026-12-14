@@ -293,6 +293,14 @@ def print_list():
 
 def report(run, baseline, redact):
     explained, unexplained, stale = lib.classify(run.diffs, baseline)
+    # An entry about a case or reference this run did not compare (a run
+    # over some kinds or some files only) is not stale, just not tested.
+    ran = set((c[0], c[2]) for c in run.coverage
+              if c[3] not in (MISSING, NO_REF, SKIPPED))
+    stale = [e for e in stale if any(
+        fnmatch.fnmatchcase(case, e["case"])
+        and (not e.get("reference") or e["reference"] == ref)
+        for case, ref in ran)]
     print("\nCoverage")
     width = max([len(c[0]) for c in run.coverage] + [10])
     for case, layer, ref, status, note in run.coverage:

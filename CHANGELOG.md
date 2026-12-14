@@ -34,6 +34,16 @@ records, not how the code changed.
   `docs/CROSSCHECK-RESULTS.md`: containers, GPT, ext, exFAT, APFS and HFS+
   agree; it found three places where Strata reads FAT and MBR disks
   differently from Windows and both references, which are not fixed yet.
+- The comparison against independent readers now covers artefacts as well
+  as disks (`tests/crosscheck.py --artefacts`): registry hives against
+  libregf, python-registry, regipy and Dissect; event logs against libevtx,
+  python-evtx and Dissect; prefetch against libscca; shortcuts against
+  liblnk; PST and OST against libpff; and Office 97-2003 files and jump
+  lists against olefile and libolecf. It runs over 390 published test files
+  from those projects and from Eric Zimmerman's tools. Shortcuts, OLE2
+  files, mail stores and registry hives agree; the prefetch and event log
+  faults it found are fixed below. Results are in
+  `docs/CROSSCHECK-ARTEFACTS-RESULTS.md`.
 
 ### Fixed
 
