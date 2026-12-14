@@ -197,6 +197,29 @@ def probe_vbr(source, offset):
         return BOOTABLE_UNKNOWN
     return None
 
+def _short_fat_note(source, offset, available, detected):
+    """A FAT volume whose boot sector declares more sectors than the space
+    it has: read, but worth saying, since its last clusters are missing."""
+    if not detected or not detected.startswith("FAT"):
+        return None
+    d = source.read_at(offset, 512)
+    if len(d) < 512:
+        return None
+    bps = struct.unpack_from("<H", d, 11)[0]
+    total = struct.unpack_from("<H", d, 19)[0] or \
+        struct.unpack_from("<I", d, 32)[0]
+    if bps not in (512, 1024, 2048, 4096) or not total:
+        return None
+    available = min(available, max(0, source.size - offset))
+    if total * bps <= available:
+        return None
+    missing = -(-(total * bps - available) // bps)
+    return ("The boot sector declares %d sectors but only %d are here: the "
+            "last %d %s missing, so the volume was imaged or partitioned "
+            "short. It is read; anything stored in the missing part is not "
+            "in the evidence." % (total, available // bps, missing,
+                                  "is" if missing == 1 else "are"))
+
 def _absent_fs_note(source, part):
     try:
         head = source.read_at(part["offset"], 65536)
@@ -551,15 +574,18 @@ def scan(source):
     if not parts:
         at_zero = identify_fs(source, 0)
         if at_zero:
+            whole = {
+                "scheme": "-", "slot": "Whole image", "type": at_zero,
+                "detected": at_zero, "type_id": "-",
+                "start_sector": 0, "sector_count": source.size // ss,
+                "offset": 0, "size": source.size, "allocated": True,
+                "label": volume_label(source, 0, at_zero),
+            }
+            short = _short_fat_note(source, 0, source.size, at_zero)
+            if short:
+                whole["note"] = short
             return {"scheme": "None (unpartitioned)",
-                    "findings": gpt_findings,
-                    "partitions": [{
-                        "scheme": "-", "slot": "Whole image", "type": at_zero,
-                        "detected": at_zero, "type_id": "-",
-                        "start_sector": 0, "sector_count": source.size // ss,
-                        "offset": 0, "size": source.size, "allocated": True,
-                        "label": volume_label(source, 0, at_zero),
-                    }]}
+                    "findings": gpt_findings, "partitions": [whole]}
         scheme, parts = parse_mbr(source, ss, gpt_findings)
         if scheme == "GPT protective":
             gpt_findings.append(
@@ -602,6 +628,9 @@ def scan(source):
                          % (detected, p["type"]))
         elif not detected and p["type"] not in GENERIC_TYPES:
             p["note"] = _absent_fs_note(source, p)
+        short = _short_fat_note(source, p["offset"], p["size"], detected)
+        if short:
+            p["note"] = (p["note"] + " " + short) if p.get("note") else short
 
     regions = sorted(parts, key=lambda p: p["offset"])
     containers = [(p["offset"], p["offset"] + p["size"]) for p in parts

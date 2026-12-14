@@ -346,11 +346,19 @@ class FatInMbrPartition(unittest.TestCase):
         self.assertIn("FAT12", part.get("note", ""))
 
 
+def fs_cluster(data):
+    return fat.FatFS(BytesImage(data)).cluster_size
+
+
 class FatRobustness(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.good = build.build_fat(12)
+
+    def setUp(self):
+        self.files = ImageFiles()
+        self.addCleanup(self.files.close)
 
     def open_bytes(self, data):
         return ntfs.open_fs(OffsetReader(BytesImage(data), 0, len(data)))
@@ -382,6 +390,39 @@ class FatRobustness(unittest.TestCase):
         image = files.open(self.good[:4096])
         with self.assertRaises(ValueError):
             ntfs.open_fs(OffsetReader(image, 0, image.size))
+
+    def test_volume_a_sector_short_is_read_and_says_so(self):
+        # As in DFTT test 6: imaged without its last sector.
+        short = self.good[:-512]
+        fs = fat.FatFS(BytesImage(short))
+        self.assertIn("HELLO.TXT", {e["name"] for e in fs.listdir(0)})
+        self.assertEqual(fs.info()["missing_bytes"], 512)
+        self.assertEqual(len(fs.findings), 1)
+        self.assertIn("the last 1 sector is missing", fs.findings[0])
+        image = self.files.open(short)
+        layout = volume.scan(image)
+        self.assertIn("the last 1 is missing",
+                      layout["partitions"][0]["note"])
+        self.assertIsInstance(ntfs.open_fs(OffsetReader(image, 0, image.size)),
+                              fat.FatFS)
+
+    def test_the_finding_names_the_first_missing_cluster(self):
+        fs = fat.FatFS(BytesImage(self.good[:-8 * fs_cluster(self.good)]))
+        self.assertRegex(fs.findings[0],
+                         r"Content from cluster \d+ onwards is not in the "
+                         r"evidence")
+
+    def test_a_whole_volume_has_no_short_note(self):
+        fs = fat.FatFS(BytesImage(self.good))
+        self.assertEqual((fs.findings, fs.info()["missing_bytes"]), ([], 0))
+        layout = volume.scan(self.files.open(self.good))
+        self.assertNotIn("note", layout["partitions"][0])
+
+    def test_a_short_partition_is_noted(self):
+        disk = build.wrap_mbr(self.good[:-2048], 63, 0x06)
+        part = next(p for p in volume.scan(self.files.open(disk))["partitions"]
+                    if p["slot"] == "MBR 1")
+        self.assertIn("the last 4 are missing", part.get("note") or "")
 
     def test_listing_a_nonsense_cluster_is_empty(self):
         fs = fat.FatFS(BytesImage(self.good))

@@ -40,6 +40,13 @@ records, not how the code changed.
   Sleuth Kit and libfsfat report. Content was always right, but names and
   paths in earlier reports, exports and searches of FAT volumes may be in
   upper case.
+- **A FAT volume shorter than its boot sector says is now read, not
+  refused.** A volume imaged or partitioned without its last sectors (DFTT
+  test image 6 is one sector short) gave "No supported filesystem found".
+  It is now opened, as Windows, The Sleuth Kit and libfsfat do, as long as
+  its data area starts inside it. The partition, and the volume's own
+  findings, say how many sectors are missing and from which cluster
+  content is absent, or that the missing part holds no cluster at all.
 
 ## [0.9.1] - 2026-11-14
 
