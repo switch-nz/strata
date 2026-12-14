@@ -463,5 +463,51 @@ class LongNameChecksum(unittest.TestCase):
         self.assertEqual(got["_EPORT~1.TXT"]["name"], "Quarterly report.txt")
 
 
+class LowerCaseFlags(unittest.TestCase):
+    """Windows NT stores an all-lower-case 8.3 name in upper case, with
+    bits in byte 12 saying which parts to show in lower case."""
+
+    volume_with = LongNameChecksum.volume_with
+
+    def entry(self, name11, flags, attr=0x20):
+        e = bytearray(build.short_entry(name11, attr, 0, 0))
+        e[12] = flags
+        return bytes(e)
+
+    def names(self, *entries):
+        return {e["name"]: e["short_name"]
+                for e in self.volume_with(*entries).values()}
+
+    def test_each_flag_lowers_its_own_part(self):
+        got = self.names(self.entry(b"DESKTOP INI", 0x18),
+                         self.entry(b"README  TXT", 0x08),
+                         self.entry(b"MAKEFILEMK ", 0x10),
+                         self.entry(b"PLAIN   TXT", 0x00))
+        self.assertIn("desktop.ini", got)
+        self.assertIn("readme.TXT", got)
+        self.assertIn("MAKEFILE.mk", got)
+        self.assertIn("PLAIN.TXT", got)
+        self.assertEqual(got["desktop.ini"], "desktop.ini")
+
+    def test_a_folder_name_is_lowered_too(self):
+        got = self.names(self.entry(b"DIR1       ", 0x08, attr=0x10))
+        self.assertIn("dir1", got)
+
+    def test_a_long_name_still_wins(self):
+        got = self.names(*build.lfn_entries("Notes.txt", b"NOTES   TXT"),
+                         self.entry(b"NOTES   TXT", 0x18))
+        self.assertIn("Notes.txt", got)
+        self.assertEqual(got["Notes.txt"], "notes.txt")
+
+    def test_a_deleted_entry_keeps_its_marker(self):
+        e = bytearray(self.entry(b"SECRET  TXT", 0x18))
+        e[0] = 0xE5
+        self.assertIn("_ecret.txt", self.names(bytes(e)))
+
+    def test_non_ascii_bytes_are_left_alone(self):
+        got = self.names(self.entry(b"CAF\xc9    TXT", 0x18))
+        self.assertIn("caf\xc9.txt", got)
+
+
 if __name__ == "__main__":
     unittest.main()
