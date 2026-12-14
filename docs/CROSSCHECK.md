@@ -15,6 +15,12 @@ Layer by layer, each side given the same input:
 | Disk container (EWF, VHD, QCOW2, VMDK, VDI, DMG) | the engine's reader | libewf, libvhdi, libqcow, libvmdk, qemu-img |
 | Partition table (GPT, MBR) | `volume.scan` | libvsgpt, libvsmbr, The Sleuth Kit |
 | Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, APFS) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs, The Sleuth Kit (all but APFS) |
+| Registry hive | `registry.open_hive`, as the registry viewer walks it | libregf, python-registry, regipy (keys and value names), Dissect (`dissect.regf`) |
+| Windows event log (EVTX) | `evtx.parse` | libevtx (System fields), python-evtx, Dissect (`dissect.eventlog`, System fields) |
+| Prefetch | `prefetch.parse` | libscca |
+| Shell link (LNK) | `lnk.parse` | liblnk |
+| Mail store (PST, OST) | `pst.open_pst(...).mail()` | libpff |
+| OLE2 compound file (Office 97-2003, jump lists) | `ole2.Ole2` | olefile, libolecf |
 
 The Sleuth Kit (through `pytsk3`) shares no code with the libyal libraries, so
 for most filesystems there are two independent references: where Strata and
@@ -87,6 +93,41 @@ understood on them are kept, with reasons, in
 `tests/crosscheck_public_baseline.json`. The latest results are written up
 in [`CROSSCHECK-RESULTS.md`](CROSSCHECK-RESULTS.md).
 
+## Artefact files
+
+`--artefacts` runs over single artefact files rather than disk images:
+registry hives, event logs, prefetch files, shortcuts, mail stores and OLE2
+compound files, listed in `tests/crosscheck_artefacts.json`. They are the
+test files of the reference parsers themselves (regipy, python-evtx, the
+`evtx` crate, java-libpst, olefile) and of Eric Zimmerman's tools, whose test
+files are the most widely used public corpus of Windows artefacts. Each is
+fetched from its repository at the commit listed, checked against its
+sha256, and kept in `crosscheck-cache/artefacts/` (about 250 MB). regipy
+publishes its hives xz-compressed; they are decompressed after the check.
+
+    python3 tests/crosscheck.py --artefacts                 all of them
+    python3 tests/crosscheck.py --artefacts regf evtx       some kinds
+    python3 tests/crosscheck.py --artefacts 'ez-prefetch/Win7/*'
+
+Each artefact is reduced to a list of items, each with a name and the fields
+both sides report, and compared item by item:
+
+| Kind | Items | Fields |
+|---|---|---|
+| `regf` | each key (`\a\b`) and value (`\a\b@name`, `@` for the default) | last written, number of subkeys and values; value type, data length, digest of the data |
+| `evtx` | each record, by its record number | written, event id, provider, channel, computer, level, created, a digest of the EventData or UserData values in order |
+| `prefetch` | the header, each volume | executable, hash, format version, run count, last run times, file names (count and digest), volume device, serial and creation time |
+| `lnk` | the link | target times and size, description, relative path, working directory, arguments, icon, target path, volume label and serial, machine id, droid identifiers |
+| `pst` | each folder, each message (folder and subject) | messages listed; delivery and submit times, number of attachments |
+| `ole2` | each stream | size, digest of the content |
+
+A reference is compared only on the fields it reports: regipy hands values
+back decoded rather than as bytes, so it is compared on keys and value names;
+libevtx and Dissect are compared on the System fields. python-evtx and
+Dissect render times through floating point, so a time of theirs within a
+microsecond of Strata's is taken as the same. Differences that are understood
+are kept, with reasons, in `tests/crosscheck_artefacts_baseline.json`.
+
 ## Real images
 
 `--images` runs the same comparison over images you supply. File and folder
@@ -98,8 +139,11 @@ ignores. Review what you share from a real image before sharing it.
 
 ## Not yet covered
 
-Encryption (BitLocker, LUKS, FileVault), artefact parsers (event logs,
-registry, mail, shortcuts, prefetch) and AFF4 have no reference wired in.
+Encryption (BitLocker, LUKS, FileVault) and AFF4 have no reference wired
+in. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
+browser history, jump list DestList streams, the recycle bin, shellbags and
+the registry transaction logs have none yet; the mail stores compared are
+three small ones.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their
 baseline entries); the public images cover those filesystems instead.

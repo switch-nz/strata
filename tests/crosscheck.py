@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
+import crosscheck_artefacts as artefacts                      # noqa: E402
 import crosscheck_corpus as corpus                            # noqa: E402
 import crosscheck_lib as lib                                  # noqa: E402
 import crosscheck_public as public                            # noqa: E402
@@ -47,9 +48,11 @@ import crosscheck_strata as ours                              # noqa: E402
 
 BASELINE = os.path.join(HERE, "crosscheck_baseline.json")
 PUBLIC_BASELINE = os.path.join(HERE, "crosscheck_public_baseline.json")
+ARTEFACT_BASELINE = os.path.join(HERE, "crosscheck_artefacts_baseline.json")
 
 # coverage statuses
 AGREE, DIFFER, NO_REF, MISSING = "agree", "differ", "no reference", "missing"
+SKIPPED = "skipped"
 
 
 class Run(object):
@@ -211,6 +214,55 @@ def run_case(run, case_id, path):
         img.close()
 
 
+def check_artefact(run, sample, path):
+    """One artefact file, read by Strata and by every reference for its kind,
+    compared item by item on the fields each reference reports."""
+    case, kind = sample.id, sample.kind
+    label = "artefact " + kind
+    mine = guarded(run, case, "artefact", "strata",
+                   lambda: artefacts.STRATA[kind](path))
+    candidates = artefacts.references_for(kind)
+    if not candidates:
+        run.cover(case, label, "-", NO_REF, "")
+        return
+    for ref in candidates:
+        ok, why = ref.available()
+        if not ok:
+            run.cover(case, label, ref.name, MISSING, why)
+            continue
+        limit = getattr(ref.run, "max_bytes", None)
+        if limit and os.path.getsize(path) > limit:
+            run.cover(case, label, ref.name, SKIPPED,
+                      "larger than the %d MB this reader is given" % (
+                          limit >> 20))
+            continue
+        found_before = len(run.diffs)
+        theirs = guarded(run, case, "artefact", ref.name,
+                         lambda: ref.run(path))
+        for d in run.diffs[found_before:]:
+            d["reference"] = ref.name
+        if mine is None or theirs is None:
+            run.cover(case, label, ref.name, DIFFER, "%s refused it" % (
+                "both" if mine is None and theirs is None else
+                "Strata" if mine is None else "the reference"))
+            continue
+        tolerance = getattr(ref.run, "time_tolerance_us", None)
+        if tolerance:
+            theirs = artefacts.align_times(mine, theirs, tolerance)
+        # compared on what the reference reports about each item; an item
+        # it does not have at all is compared on what it reports about any
+        fields = set().union(*[set(t) for t in theirs]) if theirs else set()
+        by_path = {t["path"]: set(t) for t in theirs}
+        projected = [{k: v for k, v in m.items()
+                      if k in by_path.get(m["path"], fields) or k == "path"}
+                     for m in mine]
+        found = lib.compare_lists(case, "artefact", projected, theirs,
+                                  lambda e: e["path"])
+        run.add(found, ref.name)
+        run.cover(case, label, ref.name, DIFFER if found else AGREE,
+                  "%d items / %d" % (len(mine), len(theirs)))
+
+
 def synthetic_cases(opts):
     wanted = opts.case or ["*"]
     return [c for c in corpus.synthetic()
@@ -234,6 +286,9 @@ def print_list():
     print("\nPublic images (--public):")
     for i in public.images():
         print("  %-30s %s" % (i.id, i.exercises))
+    print("\nPublic artefact files (--artefacts):")
+    for s in artefacts.samples():
+        print("  %s" % s.id)
 
 
 def report(run, baseline, redact):
@@ -285,6 +340,12 @@ def main(argv=None):
     ap.add_argument("--public", nargs="*", metavar="PATTERN",
                     help="the published test images of "
                     "tests/crosscheck_public.json (all, or those matching)")
+    ap.add_argument("--artefacts", nargs="*", metavar="PATTERN",
+                    help="the published artefact files of "
+                    "tests/crosscheck_artefacts.json (all, or those whose "
+                    "name or kind matches: regf, evtx, pst, prefetch, lnk, "
+                    "ole2)")
+    ap.add_argument("--artefact-baseline", default=ARTEFACT_BASELINE)
     ap.add_argument("--cache", default=os.path.join(
         os.path.dirname(HERE), "crosscheck-cache"),
         help="where --public keeps its downloads")
@@ -311,8 +372,10 @@ def main(argv=None):
 
     run = Run(opts)
     real = bool(opts.images)
-    if real and opts.public is not None:
-        print("--images and --public cannot be combined", file=sys.stderr)
+    if sum([real, opts.public is not None,
+            opts.artefacts is not None]) > 1:
+        print("--images, --public and --artefacts cannot be combined",
+              file=sys.stderr)
         return 2
     redact = lib.Redactor(real and not opts.names)
     with tempfile.TemporaryDirectory(prefix="crosscheck-") as tmp:
@@ -325,6 +388,15 @@ def main(argv=None):
                 cid = real_case_id(p)
                 print("running %s" % cid)
                 run_case(run, cid, p)
+        elif opts.artefacts is not None:
+            chosen = artefacts.samples(opts.artefacts)
+            if not chosen:
+                print("no artefact file matches", file=sys.stderr)
+                return 2
+            for sample in chosen:
+                path = artefacts.fetch(sample, opts.cache)
+                print("running %s" % sample.id)
+                check_artefact(run, sample, path)
         elif opts.public is not None:
             chosen = public.images(opts.public)
             if not chosen:
@@ -349,6 +421,8 @@ def main(argv=None):
 
     if real:
         baseline = []
+    elif opts.artefacts is not None:
+        baseline = lib.load_baseline(opts.artefact_baseline)
     elif opts.public is not None:
         baseline = lib.load_baseline(opts.public_baseline)
     else:

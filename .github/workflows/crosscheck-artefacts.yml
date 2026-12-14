@@ -1,0 +1,45 @@
+name: Cross-check (public artefact files)
+
+# Reads the published artefact files listed in tests/crosscheck_artefacts.json
+# (registry hives, event logs, prefetch files, shortcuts, mail stores and OLE2
+# files from the test suites of the reference parsers and of Eric Zimmerman's
+# tools) with Strata and with independent parsers, and fails on any
+# difference that tests/crosscheck_artefacts_baseline.json does not explain.
+# About 250 MB is downloaded once and cached; each file is checked against its
+# sha256. Run by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crosscheck-artefacts:
+    name: Public artefact files against reference parsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference parsers
+        run: |
+          python3 -m pip install libregf-python python-registry regipy \
+            dissect.regf libevtx-python python-evtx dissect.eventlog \
+            libscca-python liblnk-python libpff-python olefile \
+            libolecf-python
+      - name: Restore the downloaded files
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache/artefacts
+          key: crosscheck-artefacts-${{ hashFiles('tests/crosscheck_artefacts.json') }}
+      - name: Compare
+        run: python3 tests/crosscheck.py --artefacts --strict
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crosscheck-artefacts
+          path: crosscheck-out/
