@@ -25,6 +25,21 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Logical partitions are no longer missed when an extended boot record
+  describes more than one.** Strata read only the first entry of each
+  record as a partition and the second as the link to the next, so a disk
+  edited to hold a partition in another entry (DFTT test image 1) showed
+  four of its six partitions. Every entry is now read, as Windows, Linux
+  and The Sleuth Kit do, and a finding names any record that is laid out
+  differently from the standard. Disks examined before may have partitions
+  that were not listed.
+- **FAT short names are shown in lower case where Windows shows them so.**
+  Windows NT and later store a name such as `desktop.ini` as `DESKTOP.INI`
+  with a flag saying to show it in lower case; Strata ignored the flag and
+  showed `DESKTOP.INI`. Names now match what the user saw, and what The
+  Sleuth Kit and libfsfat report. Content was always right, but names and
+  paths in earlier reports, exports and searches of FAT volumes may be in
+  upper case.
 - **A FAT volume shorter than its boot sector says is now read, not
   refused.** A volume imaged or partitioned without its last sectors (DFTT
   test image 6 is one sector short) gave "No supported filesystem found".
