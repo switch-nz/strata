@@ -5,6 +5,12 @@ name: Fuzz
 # completion, and a finding is something to triage, not a reason to block an
 # unrelated PR.  Findings are uploaded as an artifact with their inputs, and
 # each can be replayed locally with `python3 tests/fuzz.py --replay <file>`.
+#
+# The corpus (inputs that reached new engine code) is carried from run to
+# run as the fuzz-corpus artifact.  An artifact rather than actions/cache:
+# a cache untouched for 7 days is evicted, which is exactly the gap between
+# two weekly runs.  Only scheduled and manual runs on the default branch
+# save it; a PR run starts from it but its changes are thrown away.
 
 on:
   pull_request:
@@ -25,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  actions: read     # find and download the previous run's corpus
 
 concurrency:
   group: fuzz-${{ github.ref }}
@@ -43,13 +50,43 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - name: Restore the corpus
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p fuzz-corpus
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus&per_page=100" \
+            --jq "[.artifacts[] | select(.expired | not)
+                   | select(.workflow_run.head_branch == \"$DEFAULT_BRANCH\")]
+                  | sort_by(.created_at) | last | .id // empty")
+          if [ -z "$id" ]; then
+            echo "No saved corpus yet; starting from the seeds."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > corpus.zip
+          unzip -q corpus.zip -d fuzz-corpus
+          rm corpus.zip
+          echo "Restored corpus artifact $id: $(find fuzz-corpus -name '*.bin*' | wc -l) entries"
       - name: Run the fuzzer
         env:
           MINUTES: ${{ github.event_name == 'pull_request' && '3' || github.event.inputs.minutes || '45' }}
           TARGET: ${{ github.event.inputs.target || 'all' }}
         run: |
           python tests/fuzz.py --minutes "$MINUTES" --target "$TARGET" \
-            --seed "${{ github.run_id }}" --out fuzz-findings
+            --seed "${{ github.run_id }}" --out fuzz-findings \
+            --corpus fuzz-corpus
+      - name: Save the corpus
+        if: >-
+          always() && github.event_name != 'pull_request' &&
+          github.ref_name == github.event.repository.default_branch
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus
+          path: fuzz-corpus/
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Upload findings
         if: always()
         uses: actions/upload-artifact@v7
