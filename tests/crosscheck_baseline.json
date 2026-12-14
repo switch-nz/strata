@@ -82,5 +82,40 @@
     "kind": "error",
     "key": "qemu-img:refused",
     "reason": "The fixture's blocks are LZFSE-compressed and qemu-img's LZFSE module is not installed, so it cannot read them. Strata decodes LZFSE against known-good vectors."
+  },
+  {
+    "case": "synthetic:ntfs*",
+    "facet": "fs",
+    "kind": "error",
+    "key": "sleuthkit:OSError",
+    "reason": "The Sleuth Kit cannot open a directory of the synthetic NTFS image: it finds no $INDEX_ROOT (0x90) attribute where it expects one (tsk_fs_attrlist_get: Attribute 144 not found). Strata and libfsntfs both read the tree. Not yet established whether the builder leaves out something every real NTFS writer writes; the real NTFS images in the public corpus are read by all three."
+  },
+  {
+    "case": "synthetic:fat1?",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "/SUBDIR/FILE??.DAT",
+    "reason": "The fixture's fourteen empty filler entries in SUBDIR (start cluster 0, size 0, all date fields zero) are listed by Strata and libfsfat but not by The Sleuth Kit, whose directory-entry sanity checks reject them. Not a content difference; kept so the rest of the FAT tree is still compared with TSK."
+  },
+  {
+    "case": "synthetic:ext?",
+    "facet": "fs",
+    "kind": "error",
+    "key": "sleuthkit:refused",
+    "reason": "The synthetic ext builder does not mark its inodes in the inode bitmap. The Sleuth Kit takes allocation from the bitmap, so it would show every file as deleted; the adapter refuses such a volume rather than report a whole tree of false differences. Real ext images (public corpus) are compared with TSK."
+  },
+  {
+    "case": "synthetic:apfs",
+    "facet": "fs",
+    "kind": "error",
+    "key": "libfsapfs:refused",
+    "reason": "libfsapfs refuses the synthetic APFS container's superblock because its object header carries object type 0. The builder writes no object headers; Strata does not check them. The real APFS image in the public corpus (TSK's apfs_pool) is the comparison that counts."
+  },
+  {
+    "case": "synthetic:hfsplus.fragmented",
+    "facet": "fs",
+    "kind": "error",
+    "key": "sleuthkit:OSError",
+    "reason": "The Sleuth Kit stops at the fragmented fixture's catalog (hfs_cat_traverse: did not find any keys in index node 21); Strata and libfshfs both read it. Not yet established whether the fixture's catalog B-tree is malformed in a way only TSK notices."
   }
 ]
