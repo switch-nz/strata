@@ -61,6 +61,9 @@ they are fixed.
    the second slot only as a link, finds a FAT16 entry there, records "the
    chain stops there", and lists four of the six partitions. TSK and
    libvsmbr both list six. The two missing volumes are never read.
+   *Fixed since:* every entry of each EBR is now read, all six partitions
+   are listed and agree with both references, and a finding notes the EBR
+   that holds two.
 2. **FAT short names are shown in upper case when the directory entry says
    to show them in lower case** (`dftt-5-fat-daylight`, `dftt-9-fat-label`,
    `nps-2010-emails`, `tsk-fat32-efs`). Windows NT and later store a name such
