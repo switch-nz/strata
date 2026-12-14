@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import pathlib
 import shutil
 import sys
 import tempfile
@@ -181,7 +182,9 @@ class PublicCorpus(unittest.TestCase):
         for name, data in files.items():
             with open(os.path.join(src, name), "wb") as fh:
                 fh.write(data)
-        return root, "file://" + src.replace(os.sep, "/") + "/"
+        # as_uri() gives file:///C:/... on Windows; "file://" + path would
+        # read the drive letter as a host name.
+        return root, pathlib.Path(src).as_uri() + "/"
 
     def image(self, url, data, **kw):
         e = {"id": "t", "url": url, "sha256": hashlib.sha256(data).hexdigest()}

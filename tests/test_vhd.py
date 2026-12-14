@@ -355,9 +355,11 @@ class SparseBounds(VhdCase):
         self.assertEqual(len(img._bat), 2000)
         # The peak also holds the open file's read buffer, which Python
         # 3.14 grew from 8 KiB to 128 KiB (io.DEFAULT_BUFFER_SIZE, or the
-        # file system's block size when larger); only the rest is the table.
+        # file system's block size when larger; Windows reports none);
+        # only the rest is the table.
         import io
-        buffer = max(io.DEFAULT_BUFFER_SIZE, os.stat(path).st_blksize)
+        buffer = max(io.DEFAULT_BUFFER_SIZE,
+                     getattr(os.stat(path), "st_blksize", 0))
         self.assertLess(peak - buffer, 64 * 1024)
 
 
