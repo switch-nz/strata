@@ -222,6 +222,33 @@ class Damaged(unittest.TestCase):
                 self.assertEqual(p.bbt(), {})
                 self.assertEqual(p.mail()["count"], 0)
 
+    def test_branch_entries_shorter_than_a_btentry_are_skipped(self):
+        # found by coverage-guided fuzzing (#84): the same corrupt cbEnt on
+        # a level-1 page, where each entry is read as a BTENTRY
+        for name, ansi in FORMATS:
+            with self.subTest(name):
+                s, p = store(ansi, tree_levels=2)
+                raw = bytearray(s.raw)
+                body = 496 if ansi else 488
+                for ib in (p.nbt_ib, p.bbt_ib):
+                    self.assertEqual(raw[ib + body + 3], 1)   # cLevel
+                    raw[ib + body + 2] = 4                    # cbEnt
+                p = pst.open_pst(bytes(raw))
+                self.assertEqual(p.nbt(), {})
+                self.assertEqual(p.mail()["count"], 0)
+
+    def test_a_row_id_of_the_wrong_type_is_ignored(self):
+        # found by coverage-guided fuzzing (#84): a contents table whose row
+        # id column is not 4 bytes wide gave raw bytes, and mail() crashed
+        # masking them as a NID
+        for name, ansi in FORMATS:
+            with self.subTest(name):
+                _, p = store(ansi, row_id_width=3)
+                r = p.mail()
+                self.assertEqual(r["count"], 1)       # found as an orphan
+                inbox = [f for f in r["folders"] if f["name"] == "Inbox"]
+                self.assertEqual(inbox[0]["messages"], [])
+
     def test_ansi_header_shorter_than_512_bytes_is_refused(self):
         s, _ = store(True)
         self.assertIsNone(pst.open_pst(s.raw[:511]))

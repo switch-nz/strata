@@ -166,16 +166,18 @@ def _property_context(properties, spill):
     return hn.build(_bth(hn, records, 2, 6))
 
 
-def _table_context(row_ids, ansi):
+def _table_context(row_ids, ansi, row_id_width=4):
     """A TC with the two mandatory columns (row id, row version) and one
-    row per id. TCROWID records are 8 bytes Unicode, 6 bytes ANSI."""
+    row per id. TCROWID records are 8 bytes Unicode, 6 bytes ANSI.
+    row_id_width other than 4 declares the row id column with that cbData,
+    which a reader takes as raw bytes rather than an integer."""
     hn = HeapBuilder(CLIENT_TC)
     row_index = [struct.pack("<I" + ("H" if ansi else "I"), rid, i)
                  for i, rid in enumerate(row_ids)]
     hid_index = _bth(hn, row_index, 4, 2 if ansi else 4)
     rows = b"".join(struct.pack("<II", rid, 0) + b"\xc0" for rid in row_ids)
     hid_rows = hn.alloc(rows) if rows else 0
-    cols = [(PID_LTP_ROW_ID << 16 | PT_INT32, 0, 4, 0),
+    cols = [(PID_LTP_ROW_ID << 16 | PT_INT32, 0, row_id_width, 0),
             (PID_LTP_ROW_VER << 16 | PT_INT32, 4, 4, 1)]
     info = struct.pack("<BB4HIII", CLIENT_TC, len(cols), 8, 8, 8, 9,
                        hid_index, hid_rows, 0)
@@ -367,7 +369,7 @@ def build_store(ansi=False, crypt=CRYPT_NONE, attachment_count=1,
                 attachment=ATTACHMENT_BYTES, tree_levels=1, xx=False,
                 sub_split=False, folders=True, subject=MESSAGE_SUBJECT,
                 codepage=None, version=None, first_index=1,
-                binary_folder_name=False):
+                binary_folder_name=False, row_id_width=4):
     """A store holding one message. Returns a Store: the raw bytes, a
     stand-in `node` dict for Pst.attachments(), the attachment nids, and
     the message nid.
@@ -379,6 +381,8 @@ def build_store(ansi=False, crypt=CRYPT_NONE, attachment_count=1,
                     otherwise it is an orphan
     codepage        declared in PidTagMessageCodepage (ANSI text in it)
     binary_folder_name  store the folder names as PtypBinary, a wrong type
+    row_id_width    cbData of the row id column in the contents table; not
+                    4 makes the row ids raw bytes, as a damaged TCINFO can
     first_index     where BID numbering starts; a large value gives BIDs
                     with the high word set, which the cyclic cipher keys on"""
     lay = Layout(ansi, crypt, first_index)
@@ -420,7 +424,9 @@ def build_store(ansi=False, crypt=CRYPT_NONE, attachment_count=1,
                      if binary_folder_name
                      else (PID_DISPLAY_NAME,) + text(name))
             pc_bid = lay.add_block(_property_context([named], lambda v: 0))
-            tc_bid = lay.add_block(_table_context(table_rows, ansi))
+            width = (row_id_width if table_type == NID_TYPE_CONTENTS_TABLE
+                     else 4)
+            tc_bid = lay.add_block(_table_context(table_rows, ansi, width))
             return [(nid, pc_bid, 0, 0),
                     ((nid & ~0x1F) | table_type, tc_bid, 0, 0)]
         nodes += folder(ROOT_FOLDER_NID, ROOT_NAME, [INBOX_NID],

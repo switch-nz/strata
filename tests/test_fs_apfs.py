@@ -3,6 +3,7 @@ container images from imagebuild_apfs, including snapshot listing and
 read-only snapshot volume access."""
 
 import os
+import struct
 import sys
 import unittest
 
@@ -118,6 +119,46 @@ class DatalessSnapshot(unittest.TestCase):
             self.fs.snapshot_volume(build.SNAP_NAME)
         self.assertIn("dataless", str(ctx.exception))
 
+
+
+class TruncatedObjects(unittest.TestCase):
+    """Found by coverage-guided fuzzing (#84): an object cut short by the end
+    of the image -- a volume superblock or a B-tree node -- was unpacked
+    field by field and raised struct.error instead of being refused or
+    skipped with a finding."""
+
+    def cut(self, block, keep):
+        return build.build_apfs()[:block * build.BLOCK_SIZE + keep]
+
+    def test_truncated_volume_superblock_is_refused(self):
+        # Past the APSB magic, short of the fields ApfsVolume reads.
+        with self.assertRaises(ValueError):
+            mount(self.cut(build.BLK_VOL, 100))
+
+    def test_truncated_container_omap_node_is_refused(self):
+        with self.assertRaises(ValueError):
+            mount(self.cut(build.BLK_CONT_OMAP_TREE, 40))
+
+    def test_truncated_volume_omap_node_is_skipped_with_a_finding(self):
+        fs = mount(self.cut(build.BLK_VOL_OMAP_TREE, 40))
+        self.assertEqual(fs.listdir(2, "/"), [])
+        self.assertTrue(any("Object map node at block %d is truncated"
+                            % build.BLK_VOL_OMAP_TREE in f
+                            for f in fs.c.findings))
+
+    def test_short_node_is_refused(self):
+        with self.assertRaises(ValueError):
+            apfs.BTreeNode(bytes(40), build.BLOCK_SIZE)
+
+    def test_fixed_size_toc_at_the_end_of_the_node(self):
+        # Two fixed-size entries whose table of contents starts 4 bytes
+        # before the end: the first kvoff_t fits, the second does not.
+        buf = bytearray(64)
+        struct.pack_into("<HHIHH", buf, 32,
+                         apfs.BTNODE_LEAF | apfs.BTNODE_FIXED_KV_SIZE, 0,
+                         2, 4, 8)
+        node = apfs.BTreeNode(bytes(buf), build.BLOCK_SIZE)
+        self.assertEqual(len(list(node.items())), 1)
 
 if __name__ == "__main__":
     unittest.main()

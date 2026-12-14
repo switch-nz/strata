@@ -112,6 +112,21 @@ def decode_runlist(data, cluster_count=None, findings=None):
             runs.append((None, length))
     return runs
 
+# Windows writes 2^4-cluster compression units; the field is 16 bits, so a
+# hostile value would otherwise ask for 2^65535 clusters per unit.
+MAX_COMPRESSION_UNIT_SHIFT = 16
+MAX_COMPRESSION_UNIT_BYTES = 64 << 20
+
+
+def compression_unit_clusters(attr):
+    """Clusters per compression unit, or None when the header's value is
+    implausible."""
+    shift = attr.compression_unit or 4
+    if shift > MAX_COMPRESSION_UNIT_SHIFT:
+        return None
+    return 1 << shift
+
+
 class Attribute:
     def __init__(self, type_id, name, resident, header, body, runs=None,
                  alloc_size=0, real_size=0, flags=0, start_vcn=0,
@@ -507,8 +522,13 @@ class NtfsFS:
             return b"\x00" * want
 
     def read_compressed_range(self, attr, offset, length):
-        cu_clusters = 1 << (attr.compression_unit or 4)
-        cu_bytes = cu_clusters * self.cluster_size
+        cu_clusters = compression_unit_clusters(attr)
+        cu_bytes = cu_clusters * self.cluster_size if cu_clusters else 0
+        if not cu_clusters or cu_bytes > MAX_COMPRESSION_UNIT_BYTES:
+            raise ValueError(
+                "Compressed $DATA attribute has an implausible compression "
+                "unit (2^%d clusters); its content cannot be decoded."
+                % attr.compression_unit)
         end = min(offset + length, attr.real_size)
         if offset < 0 or offset >= end or cu_bytes <= 0:
             return b""
@@ -763,7 +783,8 @@ class NtfsFS:
                     "size": a.real_size, "compressed": a.compressed,
                     "encrypted": a.encrypted, "sparse": a.sparse}
             if a.compressed:
-                item["compression_unit_clusters"] = 1 << (a.compression_unit or 4)
+                item["compression_unit_clusters"] = \
+                    compression_unit_clusters(a)
             if not a.resident:
                 item["runs"] = self.attribute_extents(a)
             info["attributes"].append(item)
@@ -791,12 +812,14 @@ class NtfsFS:
         for a in rec.data_attrs():
             if a.name == want and a.compressed:
                 info["runs_compressed"] = True
+                cu = compression_unit_clusters(a)
                 info["note"] = (
-                    "Attribute is LZNT1 compressed in %d-cluster units. The "
+                    "Attribute is LZNT1 compressed in %s units. The "
                     "runs below point at compressed bytes — the hex view will "
                     "not show file content at those offsets, and carving will "
                     "not recognise it. Use the extracted content instead."
-                    % (1 << (a.compression_unit or 4)))
+                    % ("%d-cluster" % cu if cu else
+                       "implausible (2^%d-cluster)" % a.compression_unit))
             if a.name == want and a.encrypted:
                 info["note"] = ("Attribute is EFS encrypted. The runs point at "
                                 "ciphertext; this build does not decrypt.")
