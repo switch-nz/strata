@@ -11,6 +11,30 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **PNG and ZIP files split into two fragments in unallocated space are
+  now rejoined.** Until now a gap was only recognised when it was a
+  still-allocated extent; when both fragments, and the unrelated deleted
+  data between them, sit in unallocated space, the hit came out with that
+  data spliced into the middle. For PNG and ZIP, where the format carries
+  CRCs, Strata now looks for the one sector-aligned gap whose removal makes
+  every CRC agree and splits the hit there: a PNG's chunk CRCs, and a ZIP's
+  member CRC (the gap's size is read from where the central directory says
+  it starts against where it actually does). The hit is flagged
+  "fragmented" as before, and records which check confirmed the split. A
+  split that no CRC confirms is not made, and other types are left as
+  before ([#66](https://github.com/switch-nz/strata/issues/66)).
+
+### Fixed
+
+- **ZIP files with more than one member are carved.** Each member's local
+  header repeats the ZIP signature, and carving treated the second one as
+  the start of a new file, so the archive's end record was never in reach
+  and the hit was dropped. Only single-member archives (and the trailing
+  member of a longer one, when it happened to fall on a sector boundary)
+  were being recovered.
+
 ## [0.9.1] - 2026-11-14
 
 ### Security
