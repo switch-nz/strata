@@ -57,6 +57,11 @@ def looks_like_apfs(source):
     d = source.read_at(0, 64)
     return len(d) >= 36 and d[32:36] == NX_MAGIC
 
+# Fixed fields of an apfs_superblock_t read unconditionally (through
+# apfs_snap_meta_tree_oid); later fields are read only when present.
+APSB_MIN = 160
+
+
 class ObjHeader:
     __slots__ = ("cksum", "oid", "xid", "type", "subtype", "valid")
 
@@ -77,6 +82,9 @@ class ObjHeader:
 class BTreeNode:
 
     def __init__(self, buf, block_size):
+        if len(buf) < 56:
+            raise ValueError("APFS B-tree node is truncated (%d bytes)."
+                             % len(buf))
         self.buf = buf
         self.hdr = ObjHeader(buf)
         self.flags, self.level = struct.unpack("<HH", buf[32:36])
@@ -116,7 +124,7 @@ class BTreeNode:
             yield key, val
 
     def _fixed_key_len(self, i):
-        if self.nkeys < 2:
+        if self.nkeys < 2 or self.toc_start + 8 > len(self.buf):
             return 16
         a = struct.unpack("<H", self.buf[self.toc_start:self.toc_start + 2])[0]
         b = struct.unpack("<H", self.buf[self.toc_start + 4:
@@ -124,7 +132,7 @@ class BTreeNode:
         return abs(b - a) or 16
 
     def _fixed_val_len(self, i):
-        if self.nkeys < 2:
+        if self.nkeys < 2 or self.toc_start + 8 > len(self.buf):
             return 16
         a = struct.unpack("<H", self.buf[self.toc_start + 2:
                                          self.toc_start + 4])[0]
@@ -235,8 +243,10 @@ class ApfsContainer:
             return
         seen.add(node_block)
         buf = self.read_block(node_block, label="omap node")
-        if len(buf) < 56 or ObjHeader(buf).kind != OBJ_BTREE_NODE and depth:
-            pass
+        if len(buf) < 56:
+            self.findings.append("Object map node at block %d is truncated; "
+                                 "skipped." % node_block)
+            return
         node = BTreeNode(buf, self.block_size)
         for key, val in node.items():
             if len(key) < 16:
@@ -272,6 +282,10 @@ class ApfsContainer:
                 self.findings.append("Object %d at block %d is not an APSB."
                                      % (oid, blk))
                 continue
+            if len(buf) < APSB_MIN:
+                self.findings.append("Volume superblock %d at block %d is "
+                                     "truncated; skipped." % (oid, blk))
+                continue
             out.append(ApfsVolume(self, buf, blk, oid))
         return out
 
@@ -306,6 +320,9 @@ class ApfsVolume:
         self.block = block
         self.oid = oid
         self.findings = []
+        if len(buf) < APSB_MIN:
+            raise ValueError("APFS volume superblock at block %d is truncated "
+                             "(%d bytes)." % (block, len(buf)))
         h = ObjHeader(buf)
         self.xid = h.xid
         self.fs_index = struct.unpack("<I", buf[36:40])[0]
@@ -828,7 +845,7 @@ class ApfsVolume:
         if blk is None:
             blk = r["sblock_oid"]
         buf = self.c.read_block(blk, label="snapshot superblock")
-        if len(buf) < 36 or buf[32:36] != APFS_MAGIC:
+        if len(buf) < APSB_MIN or buf[32:36] != APFS_MAGIC:
             raise ValueError("Snapshot %r: object %d is not a readable "
                              "volume superblock." % (name, r["sblock_oid"]))
         v = ApfsVolume(self.c, buf, blk, r["sblock_oid"])

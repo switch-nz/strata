@@ -374,6 +374,25 @@ class NtfsRobustness(unittest.TestCase):
         self.assertEqual(rec.attrs, [])
         self.assertEqual(fs.read_file({"mft": REC["hello"]}), b"")
 
+    def test_implausible_compression_unit_is_refused(self):
+        # Found by coverage-guided fuzzing (#84): the compression unit is a
+        # 16-bit shift, so a damaged header asked for 2^65535-cluster units
+        # and a zero-fill of real_size bytes (MemoryError).
+        data = bytearray(self.good)
+        base = self.record_offset(REC["compressed"])
+        attr = self.good.index(struct.pack("<HH", 72, 4), base,
+                               base + build.RECORD) - 32
+        struct.pack_into("<H", data, attr + 34, 0xFFFF)
+        struct.pack_into("<Q", data, attr + 48, 1 << 40)     # real size
+        fs = ntfs.NtfsFS(BytesImage(bytes(data)))
+        entry = {"mft": REC["compressed"]}
+        with self.assertRaises(ValueError):
+            fs.read_file(entry, 4096)
+        with self.assertRaises(ValueError):
+            fs.read_range(entry, 0, 100)
+        info = fs.stat(entry)
+        self.assertIn("implausible", info["note"])
+
     def with_valid_data_length(self, vdl):
         data = bytearray(self.good)
         base = self.record_offset(REC["big"])

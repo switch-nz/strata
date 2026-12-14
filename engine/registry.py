@@ -212,6 +212,8 @@ class Hive:
         if not cell:
             return b""
         if size > self.BIG_DATA_LIMIT and cell[:2] == b"db":
+            if len(cell) < 8:
+                return b""
             count = _u16(cell, 2)
             list_off = _u32(cell, 4)
             seglist = self.cell(list_off) or b""

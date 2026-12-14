@@ -382,7 +382,10 @@ class Pst:
                 break
             e = page[off:off + cbEnt]
             if cLevel > 0:
-                # BTENTRY: btkey, then the BREF whose ib is the child page
+                # BTENTRY: btkey, then the BREF whose ib is the child page;
+                # a cbEnt too small to hold it is a corrupt page.
+                if cbEnt < (12 if self.ansi else 24):
+                    break
                 if self.ansi:
                     child_ib = struct.unpack_from("<I", e, 8)[0]
                 else:
@@ -674,7 +677,8 @@ class Pst:
                 "depth": depth,
                 "message_count": len(rows),
                 "messages": [r.get(PID_LTP_ROW_ID) for r in rows
-                             if r.get(PID_LTP_ROW_ID)],
+                             if isinstance(r.get(PID_LTP_ROW_ID), int)
+                             and r.get(PID_LTP_ROW_ID)],
                 "created": props.get(PID_CREATION_TIME),
                 "modified": props.get(PID_LAST_MODIFICATION_TIME),
             })

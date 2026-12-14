@@ -65,6 +65,15 @@ records, not how the code changed.
   its data area starts inside it. The partition, and the volume's own
   findings, say how many sectors are missing and from which cluster
   content is absent, or that the missing part holds no cluster at all.
+- **Damaged or deliberately malformed evidence no longer crashes the APFS,
+  NTFS, registry hive and PST readers.** It is refused or skipped with a
+  finding instead. An APFS image cut short inside a volume superblock or
+  B-tree node is reported as unreadable rather than failing with an internal
+  error. An NTFS compressed file whose header claims an implausible
+  compression unit is reported as undecodable instead of exhausting memory.
+  A registry value whose big-data cell is truncated reads as empty, and a
+  PST whose index pages or contents tables are corrupt is opened with the
+  damaged parts left out. All were found by coverage-guided fuzzing.
 
 ## [0.9.1] - 2026-11-14
 

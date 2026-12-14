@@ -396,5 +396,23 @@ class OversizedLog(unittest.TestCase):
                             for f in report["findings"]))
 
 
+
+class DamagedBigData(HiveFixture):
+    """Found by coverage-guided fuzzing (#84): a "db" cell too short to hold
+    its segment list offset raised struct.error out of values()."""
+
+    def test_short_db_cell_reads_as_empty(self):
+        v = self.values()["Big"]
+        vk = self.hive.cell(v["offset"])
+        db = registry.BASE_BLOCK + struct.unpack_from("<I", vk, 8)[0]
+        data = bytearray(self.data)
+        self.assertEqual(data[db + 4:db + 6], b"db")
+        struct.pack_into("<i", data, db, -8)        # 4 bytes of cell body
+        hive = registry.open_hive(bytes(data), "SOFTWARE")
+        self.assertEqual(hive.value_bytes(v["offset"]), b"")
+        names = [x["name"] for x in
+                 hive.values(hive.open_path("Software\\Strata"))]
+        self.assertIn("Big", names)
+
 if __name__ == "__main__":
     unittest.main()
