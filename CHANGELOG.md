@@ -33,6 +33,30 @@ records, not how the code changed.
   seven of them with part of the next file appended. To carve only whole
   files, send `"partial": false` with the carve request.
 
+- **JPEG, GIF and PDF files split across unallocated space are now
+  rejoined.** Until now only PNG and ZIP files were rejoined when another
+  file's data sat in the middle of them, because only their checksums
+  could confirm where the gap was. A PDF is now rejoined when every object
+  and cross-reference section lands exactly where its cross-reference table
+  records it with the gap out, and the compressed stream the gap falls in
+  inflates whole; a break that nothing confirms is not joined. A JPEG or
+  GIF has nothing like that, so it is rejoined only across a gap that is
+  plainly not picture data at both ends (empty, text, mostly zeros or
+  another file's start), when its compressed data then decodes all the way
+  to its end: for a JPEG, every block complete and every restart marker in
+  place up to the end marker; for a GIF, every picture's codes valid and
+  coming to exactly its pixel count. Exactly one way of rejoining it may
+  work. A gap made of other photos is not rejoined, and the photo is
+  carved as before. Rejoined hits show "Rejoin confirmed by" with the check
+  used (`verified_by`: `pdf_xref`, `jpeg_decode` or `gif_lzw`); a JPEG or
+  GIF split only around allocated files is now confirmed the same way. On
+  the DFTT carving test 2 image this takes the ext2 indirect blocks out of
+  all six JPEG, GIF and PDF files, which now match their published hashes
+  (one did before); on `nps-2009-canon2-gen6`, four of the photos carved
+  as partial are now carved whole, the rest of each found past the photo
+  written into their gap. Progressive JPEGs, PDFs with cross-reference
+  streams, and JPEGs broken inside their headers are not rejoined.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

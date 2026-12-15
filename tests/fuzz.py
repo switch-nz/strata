@@ -170,6 +170,27 @@ def run_hive(data):
     hive.carve_deleted(limit=500)
 
 
+def _rejoin_seed(ext):
+    """A file of ext with a 1 KiB gap of block numbers after its first
+    6 KiB, as ext2 leaves one, so the carver's gap search runs."""
+    import imagebuild_rejoin
+    if ext == "jpg":
+        blob = imagebuild_rejoin.jpeg(width=96, height=64, restart=4)
+    elif ext == "gif":
+        blob = imagebuild_rejoin.gif(width=80, height=60, frames=2)
+    else:
+        import test_carve_pdf
+        blob = test_carve_pdf._sample(streams=(2500, 1200))[0]
+    gap = b"".join(struct.pack("<I", 9000 + i) for i in range(128))
+    return bytes(1024) + blob[:6144] + gap + bytes(512) + blob[6144:] + \
+        bytes(2048)
+
+
+def run_carve(data, ext):
+    from engine import carve
+    carve.carve(BytesImage(data), extensions=[ext], alignment=512)
+
+
 def run_reglog(data, _pair=[]):
     import imagebuild_registry
     from engine import reglog
@@ -619,6 +640,11 @@ def targets():
         [["Title", "Body text"], ["Second"]]),
         lambda d: run_office(d, "t.ppt"))
     out["office-docx"] = (_docx_seed, lambda d: run_office(d, "t.docx"))
+    # Carving, where JPEGs, GIFs and PDFs are followed through their
+    # compressed data to look for gaps.
+    for ext in ("jpg", "gif", "pdf"):
+        out["carve-" + ext] = (lambda ext=ext: _rejoin_seed(ext),
+                               lambda d, ext=ext: run_carve(d, ext))
     # An AD1 opens through the filesystem dispatcher, like a volume.
     out["ad1"] = (lambda: imagebuild_ad1.build_ad1()[0], run_fs)
     return out
