@@ -36,11 +36,12 @@ class Scan:
     Huffman table each block of an MCU is read with, how many MCUs the
     picture has and the restart interval."""
 
-    def __init__(self, start, blocks, mcus, restart):
+    def __init__(self, start, blocks, mcus, restart, columns):
         self.start = start
         self.blocks = blocks
         self.mcus = mcus
         self.restart = restart
+        self.columns = columns          # MCUs per row
 
     def initial(self):
         """Decoder state at the start of the scan data."""
@@ -167,17 +168,18 @@ def _scan(buf, start, body, frame, tables, restart):
             return None
         _, h, v = by_id[cid]
         count = h * v if ns > 1 else 1
-        blocks.extend([(dc, ac)] * count)
+        blocks.extend([(dc, ac, k)] * count)
     if ns > 1:
-        mcus = -(-width // (8 * hmax)) * -(-height // (8 * vmax))
+        columns = -(-width // (8 * hmax))
+        mcus = columns * -(-height // (8 * vmax))
     else:
         _, h, v = comps[0]
-        mcus = -(-(-(-width * h // hmax)) // 8) * \
-            -(-(-(-height * v // vmax)) // 8)
-    return Scan(start, tuple(blocks), mcus, restart)
+        columns = -(-(-(-width * h // hmax)) // 8)
+        mcus = columns * -(-(-(-height * v // vmax)) // 8)
+    return Scan(start, tuple(blocks), mcus, restart, columns)
 
 
-def run(buf, scan, state, budget=None, checkpoint=0):
+def run(buf, scan, state, budget=None, checkpoint=0, dcs=None, starts=None):
     """Decodes buf from state (pos, acc, bits, mcu, rst), as given by
     Scan.initial() or a checkpoint. Returns (result, pos, checkpoints):
     with END, pos is just past the end-of-image marker; with ERROR, the
@@ -186,7 +188,13 @@ def run(buf, scan, state, budget=None, checkpoint=0):
     With checkpoint, the decoder state is kept at the first MCU boundary
     after each multiple of that many bytes, so that decoding can resume
     from near any point. budget, a one-item list, is decremented by the
-    bytes read; decoding stops with SHORT when it runs out."""
+    bytes read; decoding stops with SHORT when it runs out.
+
+    With dcs (a list, and decoding from Scan.initial()), the DC value of
+    the first block of each MCU -- the brightness of its top-left corner,
+    in quantised units -- is appended to it, and with starts, the offset
+    each MCU's data starts at (the byte holding its first bit)."""
+    preds = [0, 0, 0, 0]
     pos, acc, nb, mcu, rst = state
     n = len(buf)
     blocks, total, interval = scan.blocks, scan.mcus, scan.restart
@@ -194,6 +202,7 @@ def run(buf, scan, state, budget=None, checkpoint=0):
     next_cp = (pos // checkpoint + 1) * checkpoint if checkpoint else n + 1
     start_pos = pos
     marker = False
+    dc_bits = None
     while True:
         if mcu == total or (interval and mcu and mcu % interval == 0 and
                             mcu != state[3]):
@@ -217,6 +226,7 @@ def run(buf, scan, state, budget=None, checkpoint=0):
             pos += 2
             rst = (rst + 1) & 7
             marker = False
+            preds = [0, 0, 0, 0]
             state = (pos, 0, 0, mcu, rst)
         if pos >= next_cp:
             cps.append((pos, acc & ((1 << nb) - 1), nb, mcu, rst))
@@ -226,7 +236,10 @@ def run(buf, scan, state, budget=None, checkpoint=0):
                 start_pos = pos
                 if budget[0] < 0:
                     return SHORT, pos, cps
-        for dc, ac in blocks:
+        if starts is not None:
+            starts.append(pos - nb // 8)
+        first = True
+        for dc, ac, comp in blocks:
             lut = dc
             k = 0
             while True:
@@ -274,6 +287,7 @@ def run(buf, scan, state, budget=None, checkpoint=0):
                     size = e & 0xFF
                     k = 1
                     lut = ac
+                    dc_bits = size
                 need = length + size
                 if need > nb:
                     # The value's bits run past the look-ahead.
@@ -300,6 +314,16 @@ def run(buf, scan, state, budget=None, checkpoint=0):
                             return SHORT, n, cps
                         return ERROR, pos, cps
                 nb -= need
+                if dc_bits is not None:
+                    if dcs is not None:
+                        v = acc >> nb & ((1 << dc_bits) - 1)
+                        if dc_bits and v < 1 << (dc_bits - 1):
+                            v -= (1 << dc_bits) - 1
+                        preds[comp] += v
+                        if first:
+                            dcs.append(preds[comp])
+                            first = False
+                    dc_bits = None
                 if k >= 64:
                     break
         mcu += 1

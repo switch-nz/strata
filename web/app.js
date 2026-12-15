@@ -5444,7 +5444,8 @@ function showCarveHit(h, part) {
       { bytes: gapBytes })}</div>` : ''}
     ${gaps.length > 1 ? `<div class="notice">${txt('help.carve.fragmented_many_notice',
       { count: h.fragments.length, bytes: gapBytes })}</div>` : ''}
-    ${gaps.length && !h.verified_by ? `<div class="notice">${txt('help.carve.rejoin_unconfirmed_notice')}</div>` : ''}
+    ${gaps.length && h.split_by === 'jpeg_decode' ? `<div class="notice">${txt('help.carve.rejoin_jpeg_notice')}</div>`
+      : gaps.length && !h.verified_by ? `<div class="notice">${txt('help.carve.rejoin_unconfirmed_notice')}</div>` : ''}
     <div class="actions">
       <button class="ghost" id="btn-carve-export"${S.readOnly ? ' disabled' : ''}>${txt('ui.show_entry.export')}</button>
       <button class="ghost" id="btn-carve-mark">${txt('ui.show_carve_hit.mark')}</button>

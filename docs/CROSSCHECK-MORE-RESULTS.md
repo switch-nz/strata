@@ -135,7 +135,11 @@ baseline.
   table records it and each compressed stream a gap falls in inflates
   whole; a JPEG or GIF when its compressed data decodes to its end with the
   gap out and the gap is plainly not image data at both ends (empty, text,
-  mostly zeros, another file's header). On DFTT test 2 that removes the
+  mostly zeros, another file's header). Rejoined JPEGs are marked as
+  checked by decoding rather than confirmed: with real camera photos, about
+  one in a hundred blocks of another photo from the same camera, put where
+  a lost block was, still decodes to the end marker, so a JPEG's decoding
+  cannot rule out a wrong join the way a checksum can. On DFTT test 2 that removes the
   ext2 indirect blocks from all six JPEG, GIF and PDF files, which now
   match their published MD5s. On `canon2-gen6`, four of the photos kept as
   partial were not overwritten but fragmented, their rest further on the

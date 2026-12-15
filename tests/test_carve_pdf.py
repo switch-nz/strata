@@ -237,6 +237,24 @@ class Refusals(unittest.TestCase):
         data[at + S + 300] ^= 0xFF           # damage the stream itself
         self.assertIsNone(carvepdf.pdf_split(bytes(data), 0, S))
 
+    def test_sections_that_all_point_on_do_not_run_away(self):
+        # Each section's /Prev names the next sector, so every later
+        # section is a candidate from every earlier one: the chains to try
+        # grow exponentially. The search gives up quickly instead.
+        import time
+        out = bytearray(b"%PDF-1.4\n")
+        out += b" " * (S - len(out))
+        for i in range(30):
+            sec = (b"xref\n0 1\n0000000000 65535 f \ntrailer\n"
+                   b"<< /Size 1 /Prev %d >>\nstartxref\n0\n%%%%EOF\n"
+                   % (S * (i + 2)))
+            out += sec + b" " * (S - len(sec))
+        out += (b"xref\n0 1\n0000000000 65535 f \ntrailer\n"
+                b"<< /Size 1 /Prev 512 >>\nstartxref\n512\n%%EOF")
+        t = time.time()
+        self.assertIsNone(carvepdf.pdf_split(bytes(out), 0, S))
+        self.assertLess(time.time() - t, 5)
+
     def test_junk_never_raises(self):
         for blob in (b"", b"%PDF-", b"%PDF-1.4\nstartxref\n0\n%%EOF\n",
                      b"%PDF-1.4\nxref\ntrailer\n<<\n",

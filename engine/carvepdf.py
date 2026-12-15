@@ -19,6 +19,7 @@ import zlib
 
 MAX_GAPS = 7                      # most gaps removed from one PDF
 MAX_CHAIN = 16                    # most cross-reference sections followed
+MAX_CHAIN_TRIES = 256             # sections tried while following them
 MAX_ENTRIES = 1 << 20             # most cross-reference entries read
 MAX_DICT = 1 << 18                # longest dictionary scanned
 INFLATE_BUDGET = 256 << 20        # compressed bytes inflated per call
@@ -212,7 +213,7 @@ def _chain(data, start, sector):
     [(recorded offset, actual offset, section)], or None unless exactly
     one chain resolves. A section turns up where it is recorded plus a
     whole number of sectors (the gaps before it)."""
-    found = []
+    found, parsed, tries = [], {}, [MAX_CHAIN_TRIES]
 
     def follow(rec, chain, seen):
         if len(chain) >= MAX_CHAIN or rec in seen:
@@ -220,7 +221,16 @@ def _chain(data, start, sector):
         p = data.find(b"xref", rec)
         while p >= 0 and len(found) < 2:
             if (p - rec) % sector == 0 and p > 0 and data[p - 1] in _WS:
-                sec = _parse_section(data, p)
+                # Sections that each point on to several candidates make
+                # the chains to try grow exponentially: past a fixed
+                # number of tries the answer is taken as ambiguous.
+                tries[0] -= 1
+                if tries[0] < 0:
+                    found.extend([None, None])
+                    return
+                if p not in parsed:
+                    parsed[p] = _parse_section(data, p)
+                sec = parsed[p]
                 if sec is not None:
                     nxt = chain + [(rec, p, sec)]
                     if sec["prev"] is None:

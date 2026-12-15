@@ -44,6 +44,10 @@ def check(buf, budget=None):
                     return SHORT, n
                 size = buf[i]
                 i += 1 + size
+                if budget is not None:
+                    budget[0] -= size + 1
+                    if budget[0] < 0:
+                        return SHORT, i
                 if not size:
                     break
             if i > n:
@@ -74,6 +78,10 @@ def _picture(buf, i, pixels, budget):
     min_size = buf[i]
     if not 2 <= min_size <= 8 or not pixels:
         return ERROR, i
+    if budget is not None:
+        budget[0] -= 256              # setting up the code table
+        if budget[0] < 0:
+            return SHORT, i
     i += 1
     clear = 1 << min_size
     eoi = clear + 1

@@ -6,8 +6,11 @@ decode to its end marker exactly when its last block ends, a GIF's blocks
 and LZW codes must come to exactly its pixel count, and a PDF's objects
 must be where its cross-reference table says. For JPEGs and GIFs, whose
 data could run on through a gap of other pictures, the gap must also be
-plainly not image data at both ends. The tests here check what is
-rejoined, what is refused, and that nothing is ever rejoined wrongly."""
+plainly not image data at both ends. PDF and GIF rejoins are reported as
+confirmed; JPEG rejoins only as checked by decoding, since another photo's
+data from the same camera can decode in place of a lost block. The tests
+here check what is rejoined, what is refused, and that nothing is
+rejoined wrongly in these layouts."""
 
 import os
 import random
@@ -170,8 +173,10 @@ class JpegRejoin(unittest.TestCase):
         data, at = _split(j, [24], [_pointers(1024)])
         [h] = _carve(data, "jpg")
         self.assertEqual(h["offset"], at)
-        self.assertEqual(h["verified_by"], "jpeg_decode")
         self.assertEqual(h["split_by"], "jpeg_decode")
+        # Checked by decoding, but a JPEG has no checksum to confirm it:
+        # never reported as confirmed (see carve._OPEN_RESOLVERS).
+        self.assertNotIn("verified_by", h)
         self.assertEqual(h["gaps"], [{"offset": at + 24 * S,
                                       "length": 1024}])
         self.assertEqual(_rebuild(data, h), j)
@@ -199,7 +204,7 @@ class JpegRejoin(unittest.TestCase):
         j = build.jpeg(seed=14)
         data, at = _split(j, [30], [_noise(4 * S, 15)])
         self.assertFalse([h for h in _carve(data, "jpg")
-                          if "verified_by" in h])
+                          if "fragments" in h])
 
     def test_a_contiguous_jpeg_is_not_split(self):
         j = build.jpeg(seed=16)
@@ -214,7 +219,7 @@ class JpegRejoin(unittest.TestCase):
         gap = [at + 40 * S, at + 43 * S]
         [h] = _carve(data, "jpg", exclude=[gap])
         self.assertEqual(h["split_by"], "allocated_extent")
-        self.assertEqual(h["verified_by"], "jpeg_decode")
+        self.assertNotIn("verified_by", h)
         self.assertEqual(_rebuild(data, h), j)
 
     def test_a_photo_whose_end_is_gone_stays_partial(self):
@@ -245,7 +250,7 @@ class GifRejoin(unittest.TestCase):
         g = build.gif(seed=22)
         data, at = _split(g, [12], [_noise(2 * S, 23)])
         self.assertFalse([h for h in _carve(data, "gif")
-                          if "verified_by" in h])
+                          if "fragments" in h])
 
 
 class PdfRejoin(unittest.TestCase):

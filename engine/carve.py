@@ -1168,8 +1168,10 @@ def _gap_carve(source, sig, segments, sector, align_base):
 #   * of all the ways to rejoin it like that, exactly one works, and no
 #     sector of the result is one that cannot be image data.
 #
-# A gap made of other pictures' data is not rejoined: the photo is carved
-# as it was before (a partial file, if its end is not reached). The end of
+# Even so, a JPEG rejoined this way is not reported as confirmed (see
+# _OPEN_RESOLVERS). A gap made of other pictures' data is not rejoined: the
+# photo is carved as it was before (a partial file, if its end is not
+# reached). The end of
 # the file is wherever decoding finds it, so the search runs over the whole
 # probe rather than up to a footer.
 #
@@ -1310,6 +1312,7 @@ def _open_search(data, lo, start, err, phase, sector, depth, budget, cuts,
         # them runs out of budget rather than time.
         budget[0] -= sector
         rest = data[:e1] + data[r:]
+        budget[0] -= len(rest) >> 6       # the copy, at memcpy speed
         res, p, follow2 = resume(rest)
         if budget[0] < 0:
             return
@@ -1326,8 +1329,15 @@ def _open_search(data, lo, start, err, phase, sector, depth, budget, cuts,
             return
         r += sector
 
-_OPEN_RESOLVERS = {"jpg": ("jpeg_decode", _jpeg_split),
-                   "gif": ("gif_lzw", _gif_split)}
+# (check, resolver, whether the check confirms a rejoin). A JPEG's does
+# not: in tests with real camera photos, about one in a hundred blocks of
+# another photo from the same camera, put where a photo's own block was
+# lost, decoded to the end marker with every block in place (the decoder
+# finds its place again, and the same tables read both). So a JPEG rejoined
+# across unallocated gaps is reported as checked by decoding, not confirmed:
+# the picture shows whether it is right.
+_OPEN_RESOLVERS = {"jpg": ("jpeg_decode", _jpeg_split, False),
+                   "gif": ("gif_lzw", _gif_split, True)}
 
 
 def _open_suspect(source, sig, abs_pos, length, method, sector, align_base):
@@ -1355,7 +1365,7 @@ def _open_carve(source, sig, abs_pos, end, merged, sector, align_base):
     header, skipping allocated extents, and looks for the unallocated gaps
     whose removal makes it decode to its end. Returns (segments, check,
     gaps_removed) as _gap_carve does, or None."""
-    check, resolver = _OPEN_RESOLVERS[sig.ext]
+    check, resolver, _ = _OPEN_RESOLVERS[sig.ext]
     cap = min(sig.max_size, end - abs_pos, GAP_SEARCH_LIMIT)
     segments, at, left = [], abs_pos, cap
     i = _next_excluded_index(abs_pos, merged) if merged else None
@@ -1697,18 +1707,18 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     found = _open_carve(source, sig, abs_pos, end, merged,
                                         sector, align_base)
                     if found:
-                        segments, verified_by, removed = found
+                        segments, check, removed = found
                         length = segments[-1][0] + segments[-1][1] - abs_pos
                         method = "structure"
                         searched_heads.append((abs_pos, abs_pos +
                                                segments[0][1]))
                         if len(segments) > 1:
                             fragments = segments
-                            split_by = (verified_by if removed
-                                        else "allocated_extent")
+                            split_by = check if removed else "allocated_extent"
+                            if _OPEN_RESOLVERS[sig.ext][2]:
+                                verified_by = check
                         else:
-                            fragments, split_by, verified_by = \
-                                None, None, None
+                            fragments, split_by = None, None
                 stopped = None
                 if partial and sig.ext in _PARTIAL and fragments is None \
                         and method in ("none", "footer"):
