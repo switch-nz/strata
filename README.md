@@ -179,7 +179,7 @@ Python 3.8 or later. No install step.
 python3 run.py                                  # then open http://127.0.0.1:8722
 python3 run.py image.E01 --examiner "A. Examiner"
 python3 run.py --browser                        # open a browser once it is up
-python3 run.py --port 9000 --host 0.0.0.0       # serve the interface to another machine
+python3 run.py --port 9000 --host 0.0.0.0       # serve to other machines; prints an access link
 ```
 
 | Option | Default | |
@@ -187,9 +187,14 @@ python3 run.py --port 9000 --host 0.0.0.0       # serve the interface to another
 | `image` | none | evidence to open at start |
 | `--examiner` | `$STRATA_EXAMINER` | name recorded against every action |
 | `--port` | `8722` | |
-| `--host` | `127.0.0.1` | serving to other machines is **unauthenticated** — anyone who can reach the port can drive the session; use only on a trusted network |
+| `--host` | `127.0.0.1` | any other address serves to the network and requires the access link printed at start-up; anyone holding the link can drive the session, over plain HTTP, so use only on a trusted network |
+| `--no-token` | off | with a network `--host`, require no access link: anyone who can reach the port can drive the session |
 | `--browser` | off | open a browser at the interface |
 | `--read-only` | off | refuse export and report writing for this run; examination still works |
+
+The access token is random for each run. Set `STRATA_TOKEN` to keep one
+token across restarts, and send it as an `X-Strata-Token` header to drive
+the API from a script.
 
 Preferences are kept per examiner beside the application, never in a case.
 Set `STRATA_CONFIG_DIR` to put them somewhere else.

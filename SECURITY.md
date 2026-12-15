@@ -45,8 +45,14 @@ Out of scope:
 
 ## Notes for deployers
 
-- `python3 run.py --host 0.0.0.0` serves the interface to the network with
-  **no authentication**: anyone who can reach the port can drive the session.
-  Use it only on a trusted, isolated network.
+- `python3 run.py --host 0.0.0.0` serves the interface to the network. It
+  makes a random access token for the run and prints an access link; every
+  request must carry the token (as the cookie the link sets, or an
+  `X-Strata-Token` header). Anyone holding the link can drive the engine,
+  and the connection is plain HTTP, so the link can be read off the wire:
+  use it only on a trusted, isolated network, and share the link only with
+  the examiners who need it.
+- `--no-token` turns the token off: anyone who can reach the port can then
+  browse this machine's files, open evidence and export it.
 - Evidence is opened read-only, but the case folder is not — protect it like
   any case record.
