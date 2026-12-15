@@ -4,8 +4,11 @@ from . import ole2
 from . import lnk as lnk_mod
 
 HEADER = 0x20
-ENTRY = 0x80
-TAIL = 4
+# where an entry's path length sits: the fixed part of an entry is 0x70
+# bytes in version 1 (Windows 7 and 8) and 0x80 from version 2 (Windows 10
+# and 11), which adds an interaction count and two unknown fields
+PATH_AT_V1 = 0x70
+PATH_AT = 0x80
 MAX_PATH_CHARS = 4096
 MAX_ENTRIES = 1 << 16
 
@@ -29,22 +32,21 @@ def parse_destlist(blob):
     version, declared, pinned = struct.unpack_from("<III", blob, 0)
     meta.update({"version": version, "entries_declared": declared,
                  "pinned": pinned})
-    if version < 3:
-        meta["findings"].append(
-            "DestList version %d is the Windows 7 layout, which differs from "
-            "the modern one and is not implemented. Nothing was decoded "
-            "rather than decoding it wrongly." % version)
-        return [], meta
-    if version > 16:
+    if version == 0 or version > 16:
         meta["findings"].append(
             "DestList version %d is implausible; the stream is probably not "
             "a DestList. Nothing was decoded." % version)
         return [], meta
+    v1 = version == 1
+    path_at = PATH_AT_V1 if v1 else PATH_AT
 
     out, off = [], HEADER
-    while off + ENTRY + 2 <= len(blob) and len(out) < MAX_ENTRIES:
-        plen, = struct.unpack_from("<H", blob, off + ENTRY)
-        start = off + ENTRY + 2
+    while off + path_at + 2 <= len(blob) and len(out) < MAX_ENTRIES:
+        # version 1 ends at the declared count; what follows is slack
+        if v1 and len(out) >= declared:
+            break
+        plen, = struct.unpack_from("<H", blob, off + path_at)
+        start = off + path_at + 2
         if plen > MAX_PATH_CHARS or start + plen * 2 > len(blob):
             meta["findings"].append(
                 "An entry at offset 0x%X declares a %d-character path, which "
@@ -54,16 +56,23 @@ def parse_destlist(blob):
         num, = struct.unpack_from("<I", blob, off + 0x58)
         when, = struct.unpack_from("<Q", blob, off + 0x64)
         pin, = struct.unpack_from("<i", blob, off + 0x6C)
-        count, = struct.unpack_from("<I", blob, off + 0x74)
         out.append({
             "entry": num,
             "hostname": _hostname(blob[off + 0x48:off + 0x58]),
             "accessed": ole2.filetime(when),
-            "access_count": count,
+            # version 1 keeps no interaction count
+            "access_count": None if v1 else struct.unpack_from(
+                "<I", blob, off + 0x74)[0],
             "pinned": pin != -1,
             "path": blob[start:start + plen * 2].decode("utf-16-le", "replace"),
         })
-        off = start + plen * 2 + TAIL
+        off = start + plen * 2
+        if not v1:
+            # then the size of a property store, and the store itself
+            if off + 4 > len(blob):
+                break
+            sps, = struct.unpack_from("<I", blob, off)
+            off += 4 + sps
 
     if declared and len(out) != declared:
         meta["findings"].append(

@@ -483,5 +483,24 @@ class NtfsRobustness(unittest.TestCase):
         self.assertLessEqual(fs.record_count, most)
 
 
+
+class NameLongerThanItsContent(unittest.TestCase):
+    """Found against MFTECmd (December 2026): a $FILE_NAME whose declared
+    content length is shorter than its name, with the name still inside the
+    attribute (seen in a deleted record of a Windows XP volume), was cut to
+    the declared length: "win98.c" read as "win98"."""
+
+    def test_the_whole_name_is_read(self):
+        fn = build.file_name_body("win98.c", 5, namespace=3)
+        attr = bytearray(build.resident_attr(0x30, fn))
+        struct.pack_into("<I", attr, 16, len(fn) - 4)     # declared short
+        raw = build.mft_record(40, [build.resident_attr(0x10, build.std_info()),
+                                    bytes(attr)])
+
+        class Fs(object):
+            bytes_per_sector = build.SECTOR
+        rec = ntfs.MftRecord(40, raw, Fs(), follow_list=False)
+        self.assertEqual([n["name"] for n in rec.names], ["win98.c"])
+
 if __name__ == "__main__":
     unittest.main()
