@@ -13,6 +13,20 @@ records, not how the code changed.
 
 ### Added
 
+- **Files split into three or more fragments are now rejoined.** Until now
+  only a file in exactly two pieces was rejoined; with more, the hit came
+  out with the unrelated data between the pieces spliced into it. A PNG or
+  ZIP is now rejoined across up to seven gaps in unallocated space, each
+  gap placed only where it makes the chunk or member it breaks agree with
+  its CRC, and the whole file is checked again at the end. Any type ended
+  by a footer is split around every still-allocated extent between its
+  header and footer, as it already was around one. A hit now lists every
+  gap, and records which CRCs confirmed the rejoined file; a split around
+  allocated extents that no CRC confirms is shown as unverified. A file
+  found inside the gap of a rejoined file is no longer hidden as part of
+  it. Two breaks inside one PNG chunk or one ZIP member are not attempted,
+  and such a file is left as before
+  ([#66](https://github.com/switch-nz/strata/issues/66)).
 - **PNG and ZIP files split into two fragments in unallocated space are
   now rejoined.** Until now a gap was only recognised when it was a
   still-allocated extent; when both fragments, and the unrelated deleted

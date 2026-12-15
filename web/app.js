@@ -5419,6 +5419,8 @@ function renderCarve(part) {
 }
 
 function showCarveHit(h, part) {
+  const gaps = h.gaps || (h.gap ? [h.gap] : []);
+  const gapBytes = fmt.bytes(gaps.reduce((n, g) => n + g.length, 0));
   $('#inspect').innerHTML = `
     <div class="title">${esc(h.type)}</div>
     <div class="subtitle">${txt('ui.carved_referenced_any_directory_entry')}</div>
@@ -5428,11 +5430,17 @@ function showCarveHit(h, part) {
       [txt('ui.kv.extension'), h.ext],
       [txt('ui.kv.length_from'), carveMethod(h.method)],
       h.entropy != null && [txt('ui.kv.entropy'), h.entropy + ' bits/byte'],
-      h.gap && [txt('ui.kv.gap'), fmt.bytes(h.gap.length)],
+      h.fragments && [txt('ui.kv.fragments'), h.fragments.length],
+      gaps.length && [txt('ui.kv.gap'), gapBytes],
+      h.verified_by && [txt('ui.kv.rejoin_confirmed_by'),
+                        txt(`ui.carve.check.${h.verified_by}`)],
     ])}
     ${h.bounded ? '' : `<div class="notice">${txt('help.carve.estimated_notice')}</div>`}
-    ${h.gap ? `<div class="notice">${txt('help.carve.fragmented_notice',
-      { bytes: fmt.bytes(h.gap.length) })}</div>` : ''}
+    ${gaps.length === 1 ? `<div class="notice">${txt('help.carve.fragmented_notice',
+      { bytes: gapBytes })}</div>` : ''}
+    ${gaps.length > 1 ? `<div class="notice">${txt('help.carve.fragmented_many_notice',
+      { count: h.fragments.length, bytes: gapBytes })}</div>` : ''}
+    ${gaps.length && !h.verified_by ? `<div class="notice">${txt('help.carve.rejoin_unconfirmed_notice')}</div>` : ''}
     <div class="actions">
       <button class="ghost" id="btn-carve-export"${S.readOnly ? ' disabled' : ''}>${txt('ui.show_entry.export')}</button>
       <button class="ghost" id="btn-carve-mark">${txt('ui.show_carve_hit.mark')}</button>
