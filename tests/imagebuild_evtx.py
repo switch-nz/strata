@@ -9,11 +9,16 @@ which is enough to carry System/EventID, Provider@Name, TimeCreated
 import struct
 
 CHUNK_SIZE = 65536
+ENTITY = {'"': "quot", "&": "amp"}
 HEADER_SIZE = 4096
 CHUNK_HEADER = 512
 
 
 class _Payload:
+    # element starts carry a dependency identifier only inside a template
+    # definition, not when written directly in a record
+    dep = False
+
     def __init__(self, at):
         self.at = at            # chunk offset of the payload's first byte
         self.b = bytearray(b"\x0f\x01\x01\x00")
@@ -30,22 +35,39 @@ class _Payload:
         u = text.encode("utf-16-le")
         self.b += b"\x05\x01" + struct.pack("<H", len(text)) + u
 
+    def _text(self, text):
+        """Text as Windows writes it: a quote or an ampersand becomes an
+        entity reference (&quot; &amp;) between string values."""
+        piece = ""
+        for ch in text:
+            if ch in ENTITY:
+                if piece:
+                    self._string(piece)
+                piece = ""
+                self.b += b"\x09"
+                self._name(ENTITY[ch])
+            else:
+                piece += ch
+        if piece or not text:
+            self._string(piece)
+
     def element(self, name, attrs=None, text=None, children=()):
         attrs = list((attrs or {}).items())
-        self.b += bytes([0x41 if attrs else 0x01]) + struct.pack("<HI", 0, 0)
+        self.b += bytes([0x41 if attrs else 0x01]) + (
+            struct.pack("<HI", 0, 0) if self.dep else struct.pack("<I", 0))
         self._name(name)
         if attrs:
             self.b += struct.pack("<I", 0)
             for i, (k, v) in enumerate(attrs):
                 self.b += bytes([0x46 if i < len(attrs) - 1 else 0x06])
                 self._name(k)
-                self._string(str(v))
+                self._text(str(v))
         if text is None and not children:
             self.b += b"\x03"
             return
         self.b += b"\x02"
         if text is not None:
-            self._string(str(text))
+            self._text(str(text))
         for child in children:
             child(self)
         self.b += b"\x04"
@@ -122,6 +144,8 @@ TEMPLATE_AT = 0x8000
 
 
 class _TemplatePayload(_Payload):
+    dep = True
+
     def sub_attr_el(self, name, attr, index, vtype):
         self.b += bytes([0x41]) + struct.pack("<HI", 0, 0)
         self._name(name)

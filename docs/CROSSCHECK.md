@@ -133,7 +133,8 @@ in [`CROSSCHECK-RESULTS.md`](CROSSCHECK-RESULTS.md).
 ## Artefact files
 
 `--artefacts` runs over single artefact files rather than disk images:
-registry hives, event logs, prefetch files, shortcuts, mail stores and OLE2
+registry hives, event logs, prefetch files, shortcuts, jump lists, Recycle
+Bin records, ShimCache and Amcache, `$MFT` and `$J`, mail stores and OLE2
 compound files, listed in `tests/crosscheck_artefacts.json`. They are the
 test files of the reference parsers themselves (regipy, python-evtx, the
 `evtx` crate, java-libpst, olefile) and of Eric Zimmerman's tools, whose test
@@ -157,10 +158,16 @@ both sides report, and compared item by item:
 | `lnk` | the link | target times and size, description, relative path, working directory, arguments, icon, target path, volume label and serial, machine id, droid identifiers |
 | `pst` | each folder, each message (folder and subject) | messages listed; delivery and submit times, number of attachments |
 | `ole2` | each stream | size, digest of the content |
+| `jumplist` | each DestList entry (`entry N`); each shortcut of a custom list (`link N`) | path, host, last updated, uses, pinned; the stored shortcut's target times, size and volume serial |
+| `recyclebin` | the `$I` record, or each INFO2 record in order | original path, size, deletion time |
+| `shimcache` | each cache entry (`ControlSet00N entry I`) | path, last modified, executed (Windows 7 and 8) |
+| `amcache` | each file entry, by its path in lower case | SHA-1, size, when its key was last written |
+| `usn` | each change journal record (`usn N`) | name, MFT entry and sequence, parent's, time, reasons |
+| `mft` | each name of each `$MFT` record (`entry N-S name`), DOS names aside | in use, directory, parent, `$STANDARD_INFORMATION` and that name's `$FILE_NAME` times |
 
 A reference is compared only on the fields it reports: regipy hands values
 back decoded rather than as bytes, so it is compared on keys and value names;
-libevtx and Dissect are compared on the System fields. Some references read
+Dissect is compared on the System fields. Some references read
 some values in their own way, and the comparison follows them rather than
 counting it as a difference every time:
 
@@ -178,10 +185,43 @@ counting it as a difference every time:
   ends as LF), because the readers differ on empty values and duplicates.
 
 python-evtx and Dissect render times through floating point, so a time of
-theirs within 10 microseconds of Strata's is taken as the same. Differences
+theirs within 10 microseconds of Strata's is taken as the same (and times
+inside python-evtx's event data are compared to the millisecond).
+
+### Eric Zimmerman's tools
+
+PECmd, LECmd, JLECmd, EvtxECmd, RBCmd, AppCompatCacheParser, AmcacheParser
+and MFTECmd are references too, run on Linux under .NET 10 (they are open
+source, MIT). `tests/eztools_build.sh` builds each from a pinned commit into
+`crosscheck-cache/eztools` (or `$STRATA_EZTOOLS`); a tool that is not built
+is listed as missing, like any other reference. Each is run on the sample
+with times written to the 100-nanosecond tick, and its CSV (XML for
+EvtxECmd) is reduced to the same items (`tests/crosscheck_ez.py`). Where
+they write values their own way, the comparison follows them:
+
+- EvtxECmd joins event data values that have no name, a multi-line value's
+  lines, and an array's items, with commas: for it, both sides' event data
+  is taken apart at line breaks and commas and compared as a set of pieces.
+  It writes no record header, so the written time is not compared, and it
+  names a record by its EventRecordID.
+- AppCompatCacheParser reads a SYSTEM hive, not a bare value: the published
+  `.bin` values are put into a minimal SYSTEM hive (ControlSet001, with
+  PROCESSOR_ARCHITECTURE) that both sides read. It drops the `\??\` of NT
+  paths. Whether an entry was executed is compared for Windows 7 and 8,
+  where the insert flags say so, not for 10 and 11, where it reads a tag in
+  the entry's data that Strata does not interpret.
+- PECmd lists only the first two volumes of a prefetch file.
+- A dirty hive (Amcache, SYSTEM) is read with its transaction logs, which
+  are fetched beside it, on both sides.
+- ShellBags Explorer (SBECmd) is not open source, so shellbags have no
+  reference.
+
+ Differences
 that are understood are kept, with reasons, in
 `tests/crosscheck_artefacts_baseline.json`. Results of the first run are in
-[`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md).
+[`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md), and of
+the run with Eric Zimmerman's tools in
+[`CROSSCHECK-EZ-RESULTS.md`](CROSSCHECK-EZ-RESULTS.md).
 
 ## Carving
 
@@ -218,8 +258,7 @@ synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
 public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
 have no public test images here. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
-browser history, jump list DestList streams, the recycle bin, shellbags and
-the registry transaction logs have none yet. Six mail stores are compared,
+browser history, shellbags and the registry transaction logs have none yet. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their

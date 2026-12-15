@@ -506,6 +506,123 @@
         "src/__tests__/testdata/mtnman1965@outlook.com.ost": "b884f6313e3507aaa38c1a70fecf2d9e4689923065a3324b61d4ae12887c862d",
         "src/__tests__/testdata/pstextractortest@outlook.com.ost": "daacd8d441428634e103b7c1e37fe1e5909256cc917551667049b5e84dfcf5f0"
       }
+    },
+    {
+      "id": "ez-jumplists",
+      "repo": "EricZimmerman/JumpList",
+      "commit": "63080c43199b995bb5cf9c0ec07b35c40bad9ded",
+      "license": "MIT",
+      "kind": "jumplist",
+      "prefix": "JumpList.Test/TestFiles/",
+      "exercises": "The same jump lists read as jump lists (DestList entries and their shortcuts), plus a custom destinations list: Windows 7 to 10",
+      "files": {
+        "JumpList.Test/TestFiles/Win10/5f7b5f1e01b83767.automaticDestinations-ms": "3c1798afe43e6d3ddad8654e5dc498f21f3c7be9ec69ebf3c9002637d94c0166",
+        "JumpList.Test/TestFiles/Win10/7e4dca80246863e3.automaticDestinations-ms": "60e6f6e364dc6ea7d2031fb25ca603a367a61ea7e63fa867df4ec876b1d2f6e5",
+        "JumpList.Test/TestFiles/Win10/f01b4d95cf55d32a.automaticDestinations-ms": "a724713d2ff51d32e3f028c57ab906339f882de0c93dc9903f0f8b241c53fd56",
+        "JumpList.Test/TestFiles/Win7/1b4dd67f29cb1962.automaticDestinations-ms": "efb95b8477f4ed4968fb16c724845a52bcfc0ab671f4769a33ca05a25eef5379",
+        "JumpList.Test/TestFiles/Win80/f01b4d95cf55d32a.automaticDestinations-ms": "79fae155d5835a92a6fbeeffc90090724788df3e95022f48d9ed5ac5f90b254d",
+        "JumpList.Test/TestFiles/Win81/f01b4d95cf55d32a.automaticDestinations-ms": "a467f804a3cafbd554399660d4f339f61acef7cfde47a3eac3bf76d0b968470a",
+        "JumpList.Test/TestFiles/dtformats/1b4dd67f29cb1962.automaticDestinations-ms": "003a1b2e449f1b8bd790ca6dc3b01378b2e835836b464556d70883a6eebcf414",
+        "JumpList.Test/TestFiles/dtformats/5afe4de1b92fc382.customDestinations-ms": "c1c77214698293fcfd9fb4cae296a3faa88191092ff381e97fd947cb62bba217",
+        "JumpList.Test/TestFiles/dtformats/9d1f905ce5044aee.automaticDestinations-ms": "6c59abb4bc79f1abf51cb836fe17b95066f4dfb1b91c61f13a22316bea1d0d9f"
+      }
+    },
+    {
+      "id": "ez-recyclebin",
+      "repo": "EricZimmerman/RBCmd",
+      "commit": "404cd319d7d8760c5601be6873551b2aa4bbd6ad",
+      "license": "MIT",
+      "kind": "recyclebin",
+      "prefix": "RecycleBin.Test/TestFiles/",
+      "exercises": "Recycle Bin records from Windows XP (INFO2) and Vista to 10 ($I files, both versions)",
+      "files": {
+        "RecycleBin.Test/TestFiles/Win10 - DEFCON 2018 Desktop/$I2JRX90": "d2966f4c3de5968bffb5cdaacf75857cd34357f00c86def6fdcff67fe31d9af8",
+        "RecycleBin.Test/TestFiles/Win10 - DEFCON 2018 Desktop/$IFATB0K": "6a49ebf257e3bf193eeeb021c1bfda524594b50e71615d71711f6f588a891420",
+        "RecycleBin.Test/TestFiles/Win7 - nfury/$I6SODDB": "b21164d7a2ccd920c5425ebe29050290ef737f8ea8ecb2941ed9cb0dd865d794",
+        "RecycleBin.Test/TestFiles/Win7 - nfury/$ID5HSV3.exe": "a5c26bf3558efa659c0f26350da4917c8177e8a08355c500ebebc61a3c932b4d",
+        "RecycleBin.Test/TestFiles/Win7 - nfury/$IZI9VH9.exe": "5319559b9d59ab977b845c40c7bfd68b74de0965d414d37903c588d7ec8a35ed",
+        "RecycleBin.Test/TestFiles/Win7 - nromanoff/$IPFXZSB": "df934a29c9a98e53dd9cf67b0abd6b207ea38141007af7cdb7bc1546fb07f520",
+        "RecycleBin.Test/TestFiles/Win7 - nromanoff/$ISEBKEC.zip": "37d06f132421aa570b787e33a0df0c06f790856ea4dbda2711746c7bbc08be0d",
+        "RecycleBin.Test/TestFiles/Win8.1 - Donald Blake/$I3VPA17": "f053b2c9c4502a222091228089c63d4b5b04abc4f5eda7b8224f2f33d802269a",
+        "RecycleBin.Test/TestFiles/Win8.1 - Donald Blake/$IEMAANA": "5dfcb1bfb6b3b65aa928f2f97728317a2d200e975680a95db05fa117d0bef85b",
+        "RecycleBin.Test/TestFiles/Win8.1 - Donald Blake/$IG1VEXX.xls": "773ae47e22b87dc3331f39e88b464aed3e4f78f9a3a1f598f0b4747ef4ed60d8",
+        "RecycleBin.Test/TestFiles/Win8.1 - Donald Blake/$ISFWPA9.xls": "6e46e5ac97f4abd2cb065f74e7df17b715589984f2a2528690d0ca35a3c831aa",
+        "RecycleBin.Test/TestFiles/WinXp - mueller1/INFO2": "c479a644355c6679c7f4ba4a02b4cb21a0eaf1c0a8066047849a56b9e88fdbc5",
+        "RecycleBin.Test/TestFiles/WinXp - mueller1/INFO2_MultiFiles": "f0ccc2b6de0580a6dc55211aabc9f99a6ed223d3e7d5e223f3e073d1e3dff478"
+      }
+    },
+    {
+      "id": "ez-shimcache",
+      "repo": "EricZimmerman/AppCompatCacheParser",
+      "commit": "71f5b15ea90ef396f61410894b0cc2a7cfaf6508",
+      "license": "MIT",
+      "kind": "shimcache",
+      "prefix": "AppCompatCacheParserTest/TestFiles/",
+      "compression": "gz",
+      "exercises": "AppCompatCache values from Windows XP, Server 2008, 7 (32 and 64-bit), 8.0, 8.1 and 10, and a dirty Windows 11 SYSTEM hive with its transaction logs",
+      "files": {
+        "AppCompatCacheParserTest/TestFiles/Win10.bin": "6f175c17506bd1ae94683b791b2151a6b8266196d33db2ad4971c09287c632fa",
+        "AppCompatCacheParserTest/TestFiles/Win10Creators.bin": "1abcffb4d0c961d7accd83cbd37abf32d97e9ad283dcd4f15b4944f22d76a50c",
+        "AppCompatCacheParserTest/TestFiles/Win2k8Standard.bin": "5229f2e98e4acbe315ea36016ba4d18cd45dcba6fac90f4a1e371fb3f209c981",
+        "AppCompatCacheParserTest/TestFiles/Win80.bin": "8f8f7caa1f1a30c23bac55c7a774e6b1ee31f5299da7b81d9a22bad67cc1a433",
+        "AppCompatCacheParserTest/TestFiles/Win81.bin": "cd43718699672af5204d6e4669c0024d74a95a4b066c0feb628f062307c8aad8",
+        "AppCompatCacheParserTest/TestFiles/WinXPx86.bin": "7d08a6c65a36ed97213013f8f6a76dbc60452cc353538b53061ddc2dc80402d7",
+        "AppCompatCacheParserTest/TestFiles/win7x64.bin": "bd630d66244241516d99792d921129f9ad981c60872aded30a0aa6b32aafdeff",
+        "AppCompatCacheParserTest/TestFiles/win7x86.bin": "e6c47a8891c1c01de5884fdaf23fd7dd421a5b4bb02eacccf86bf9bb7f412f09",
+        "AppCompatCacheParserTest/TestFiles/DFIRArtifactMuseum/Win11/RathbunVM/SYSTEM.gz": "3966c5cc3b731d6c79523f1447e5b479be050e40a56abaa195166cdea8030ded"
+      },
+      "support": {
+        "AppCompatCacheParserTest/TestFiles/DFIRArtifactMuseum/Win11/RathbunVM/SYSTEM.LOG1.gz": "16c8e4c585ff20d03802ed9f890e1f608a3decb2976610571535e293bbb5f9dd",
+        "AppCompatCacheParserTest/TestFiles/DFIRArtifactMuseum/Win11/RathbunVM/SYSTEM.LOG2.gz": "17fdf6490bca62269d6562af1d9451aa095a71dd6ac13b8fc9086728c677256e"
+      }
+    },
+    {
+      "id": "ez-amcache",
+      "repo": "EricZimmerman/AmcacheParser",
+      "commit": "3906001e500c80f7b33e2592d0054746dd34f4c1",
+      "license": "MIT",
+      "kind": "amcache",
+      "prefix": "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/",
+      "compression": "gz",
+      "exercises": "Amcache.hve from Windows 10 and Server 2012 R2 (DFIR Artifact Museum), one dirty, with their transaction logs",
+      "files": {
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win10/APTSimulatorVM/Amcache.hve.gz": "479b22e693f12256e6af5d1cb3153ef7f400d1d5f98718c089b231a6f6541a63",
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win2012R2/StolenSzechuan/Amcache.hve.gz": "30c3c84f6827b6b25a60ff02957d847db18f327797715e753291810e5f200f9b"
+      },
+      "support": {
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win10/APTSimulatorVM/Amcache.hve.LOG1.gz": "3409c407eff56103e3ed5b2e952c807038bc3b89b25005240d153e197a8b4d77",
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win10/APTSimulatorVM/Amcache.hve.LOG2.gz": "525a74c7ca0e44ae89af17895ecf9b23cb5778139e2a09315c9e800d98eb4728",
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win2012R2/StolenSzechuan/Amcache.hve.LOG1.gz": "90b87a8d1f1eaeca087f62ccad4c3c415ab83281ad1c61c73ac85449823dcc6d",
+        "AmcacheParser.Test/TestFiles/DFIRArtifactMuseum/Win2012R2/StolenSzechuan/Amcache.hve.LOG2.gz": "fa45b6cb9b2039c16804a4b42578f549d0e127f48096d4bb12c685171b628124"
+      }
+    },
+    {
+      "id": "ez-mft",
+      "repo": "EricZimmerman/MFT",
+      "commit": "9e7d413eed467b16789ecd9d0beb6fce43329f25",
+      "license": "MIT",
+      "kind": "mft",
+      "prefix": "MFT.Test/TestFiles/",
+      "exercises": "$MFT files: generated, NIST CFReDS DFR-16, a Windows XP volume and a 53 MB Windows 10 volume",
+      "files": {
+        "MFT.Test/TestFiles/Generated/$MFT": "081234e05f21f28cbe59d2997b5c4e2ec8894bebfac53e6808310e6ae41b4450",
+        "MFT.Test/TestFiles/NIST/DFR-16/$MFT": "9d42474a778c6c5c817c8b0ec59607df637eff24917e6266602d78fbd97b95f6",
+        "MFT.Test/TestFiles/xw/$MFT": "2811d925d87be7e90cdc7943432a32b8c22f141c4eeb13ca708e0a67f12cfe08",
+        "MFT.Test/TestFiles/tdungan/$MFT": "bd96a16ee812f9c7724ef31a87686a71eada6c80a4e5131a94945e42500a6a2e"
+      }
+    },
+    {
+      "id": "ez-usn",
+      "repo": "EricZimmerman/MFT",
+      "commit": "9e7d413eed467b16789ecd9d0beb6fce43329f25",
+      "license": "MIT",
+      "kind": "usn",
+      "prefix": "MFT.Test/TestFiles/",
+      "exercises": "A change journal ($J) from Server 2012 R2 (DFIR Artifact Museum) and a single record",
+      "files": {
+        "MFT.Test/TestFiles/DFIRArtifactMuseum/J/Win2012R2/StolenSzechuan/$J": "3927fdb4559997abec7d46f83ef9481607808ae79a5dae574799e2dbb5332d15",
+        "MFT.Test/TestFiles/Usn/record.usn": "2ebf69bae2e2978b8d827e7e0814db15a000aa47f5e178ad545a14f77afe71dd"
+      }
     }
   ]
 }

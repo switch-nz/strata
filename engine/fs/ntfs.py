@@ -238,6 +238,12 @@ class MftRecord:
                 content_len = struct.unpack("<I", buf[off + 16:off + 20])[0]
                 content_off = struct.unpack("<H", buf[off + 20:off + 22])[0]
                 body = buf[off + content_off: off + content_off + content_len]
+                if type_id == FILE_NAME and len(body) >= 66:
+                    # a name longer than the declared content, but inside
+                    # the attribute, is read whole rather than cut short
+                    need = 66 + body[64] * 2
+                    if content_len < need <= length - content_off:
+                        body = buf[off + content_off: off + content_off + need]
                 a = Attribute(type_id, name, True, None, body,
                               real_size=len(body), flags=attr_flags)
             self.attrs.append(a)
