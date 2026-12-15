@@ -58,6 +58,15 @@ def _decrypt_region(cipher_name, mode, key, data, start_sector=0,
                                    data[i:i + sector_size],
                                    sector_size=sector_size)
         return bytes(out)
+    if mode == "ecb":
+        # ECB, block by block: a CBC decryption with a zero IV, each block
+        # then XORed with the ciphertext block before it, gives D(C_i) for
+        # every block, so the fast CBC path does the work.
+        c = aes.AES(key)
+        whole = len(data) - len(data) % 16
+        cbc = aes.cbc_decrypt(c, bytes(16), bytes(data[:whole]))
+        prev = bytes(16) + bytes(data[:whole - 16]) if whole else b""
+        return bytes(x ^ y for x, y in zip(cbc, prev)) if whole else b""
     if mode.startswith("cbc-"):
         c = aes.AES(key)
         ivmode = mode.split("-", 1)[1]
@@ -190,6 +199,8 @@ class Luks:
         self.sector_size = int(seg.get("sector_size") or SECTOR)
         if self.sector_size not in (512, 1024, 2048, 4096):
             raise ValueError("sector size %d" % self.sector_size)
+        # added to every sector number before it becomes the IV
+        self.iv_tweak = int(seg.get("iv_tweak") or 0)
 
         digests = meta.get("digests") or {}
         digest_by_slot = {}
@@ -283,8 +294,11 @@ class Luks:
             return {"unlocked": False, "reason": _t("luks.usable_luks_header")}
         if not password:
             return {"unlocked": False, "reason": _t("luks.password_supplied")}
-        if isinstance(password, bytes):
-            password = password.decode("utf-8")
+        # A passphrase is bytes to LUKS: typed text is taken as UTF-8, the
+        # way cryptsetup reads it from a terminal, and bytes (a key file, or
+        # a passphrase that is not text) are used as they are.
+        if not isinstance(password, bytes):
+            password = password.encode("utf-8")
         if self.version == 2:
             return self._unlock_v2(password, progress)
         active = [s for s in self.slots if s.active]
@@ -314,7 +328,7 @@ class Luks:
                           % (len(active), "" if len(active) == 1 else "s")}
 
     def _try_slot_v1(self, slot, password):
-        pk = hashlib.pbkdf2_hmac(self.hash_spec, password.encode("utf-8"),
+        pk = hashlib.pbkdf2_hmac(self.hash_spec, password,
                                  slot.salt, slot.iterations, self.key_bytes)
         material = self.source.read_at(slot.offset * SECTOR,
                                        self.key_bytes * slot.stripes)
@@ -375,15 +389,15 @@ class Luks:
         if cached is not None:
             return cached
         kdf = slot.kdf_params
-        area_bits = slot.area.get("key_size") or 0
-        # cryptsetup writes area key_size in bits (512 = 64-byte XTS key).
-        key_len = (area_bits // 8) or slot.key_bytes
+        # key_size is in bytes, in the keyslot and in its area alike (LUKS2
+        # On-Disk Format, and what cryptsetup writes: 64 for AES-XTS-256).
+        key_len = slot.area.get("key_size") or slot.key_bytes
         if slot.kdf_type == "pbkdf2":
             pk = hashlib.pbkdf2_hmac(kdf.get("hash") or "sha256",
-                                     password.encode("utf-8"), slot.salt,
+                                     password, slot.salt,
                                      slot.iterations, key_len)
         else:
-            pk = argon2.derive(password.encode("utf-8"), slot.salt,
+            pk = argon2.derive(password, slot.salt,
                                t=int(kdf.get("time") or 0),
                                m_kib=int(kdf.get("memory") or 0),
                                p=int(kdf.get("cpus") or 0),
@@ -399,8 +413,9 @@ class Luks:
             cipher = self.cipher_name
         else:
             cipher, mode = mode.split("-", 1)
-        split = _decrypt_region(cipher, mode, pk, material,
-                                area["offset"] // 512, 512)
+        # The key material is encrypted as its own little volume: sector
+        # numbers for the IV start at 0 at the area's start, as in LUKS1.
+        split = _decrypt_region(cipher, mode, pk, material, 0, 512)
         mk = af_merge(split, slot.key_bytes, slot.af["stripes"],
                       slot.af["hash"])
         dig = slot.digest
@@ -422,7 +437,9 @@ class Luks:
         n = ((offset + length) - start + ss - 1) // ss
         raw = self.source.read_at(self.payload_offset + start, n * ss)
         plain = _decrypt_region(self.cipher_name, self.cipher_mode,
-                                self.master_key, raw, start // ss)
+                                self.master_key, raw,
+                                start // ss + getattr(self, "iv_tweak", 0),
+                                ss)
         head = offset - start
         return plain[head:head + length]
 

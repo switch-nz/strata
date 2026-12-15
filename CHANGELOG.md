@@ -59,6 +59,30 @@ records, not how the code changed.
   array kept no place, so the values after it shifted; arrays of booleans
   and of SIDs were shown as hexadecimal. They now read as the strings,
   true/false values and SIDs they hold, in order.
+- **LUKS2 volumes made by cryptsetup can now be unlocked.** Strata read
+  the key size in the LUKS2 header as bits when cryptsetup writes bytes,
+  so every real LUKS2 volume failed with an error before the password was
+  even checked; and a passphrase that is not valid text could not be
+  used. Both are fixed, and AES-ECB volumes are now read too. Ten
+  cryptsetup-made LUKS1 and LUKS2 volumes (AES-XTS, AES-CBC with plain
+  and ESSIV IVs, ECB, PBKDF2 and Argon2id, several key slots) now decrypt
+  to the same bytes as Dissect does.
+- **BitLocker volumes now read the way Windows shows them.** Checked
+  against fourteen Windows-made volumes (Dissect's test data), read with
+  Dissect, libbde and dislocker:
+  - a startup key or recovery key file (`.BEK`) now unlocks the volume;
+    Strata derived the key from it the way it does from a password, so it
+    never did;
+  - the BitLocker metadata areas now read as zeroes, as in every other
+    tool, instead of as decrypted noise;
+  - a volume Windows had only partly encrypted, or that uses "used disk
+    space only" encryption (the Windows 10 and 11 default), is no longer
+    decrypted where Windows never encrypted it: those blocks, which can
+    hold old deleted data, used to read as noise and now read as they are
+    on disk. Such volumes were also labelled "BitLocker To Go", which they
+    are not;
+  - a volume BitLocker was turned off on opens with no key;
+  - Windows Vista BitLocker volumes are now recognised and unlocked.
 - **AFF4 images written by Evimetry and the aff4 imagers are now read.**
   Strata refused all of the published AFF4 reference images: it looked
   for a stream's data only under the volume's own name, where pyaff4

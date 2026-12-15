@@ -4,6 +4,7 @@ so this covers both the pre-existing password/recovery-password unlock
 paths (regression) and the new clear-key and startup-key (.BEK) paths."""
 
 import os
+import struct
 import sys
 import unittest
 
@@ -264,3 +265,48 @@ class KeptKey(unittest.TestCase):
             if os.path.isfile(os.path.join(path, name)):
                 with open(os.path.join(path, name), "rb") as f:
                     self.assertNotIn(key, f.read(), name)
+
+
+class ReadsAsWindowsShowsIt(unittest.TestCase):
+    """What the Windows-made volumes of Dissect's test data showed, read
+    the same way by libbde, dislocker and Dissect: the metadata blocks and
+    the moved boot sectors read as zeroes, sectors past the point a
+    conversion reached are plaintext, and a volume BitLocker was turned off
+    on needs no key."""
+
+    MARK = b"PLAINTEXT-SECTOR".ljust(build.SECTOR_SIZE, b".")
+    AT = 0x18000
+
+    def _volume(self, state=None, encrypted_size=None):
+        img, _ = build.build_bitlocker_volume(include_clear=False)
+        img = bytearray(img)
+        img[self.AT:self.AT + build.SECTOR_SIZE] = self.MARK
+        if state is not None:
+            struct.pack_into("<HH", img, build.META_OFF + 12, state, state)
+        if encrypted_size is not None:
+            struct.pack_into("<Q", img, build.META_OFF + 16, encrypted_size)
+        return bitlocker.BitLocker(MemImage(bytes(img)))
+
+    def test_metadata_and_moved_boot_sectors_read_as_zeroes(self):
+        v = self._volume()
+        self.assertTrue(v.unlock(build.PASSWORD)["unlocked"])
+        self.assertEqual(v.read(build.META_OFF, 512), bytes(512))
+        self.assertEqual(v.read(build.VH_OFF, 512), bytes(512))
+        self.assertEqual(v.read(0, 512)[3:11], b"NTFS    ")
+
+    def test_past_the_encrypted_size_is_plaintext(self):
+        v = self._volume(encrypted_size=self.AT)
+        self.assertTrue(v.unlock(build.PASSWORD)["unlocked"])
+        self.assertEqual(v.read(self.AT, len(self.MARK)), self.MARK)
+
+    def test_before_the_encrypted_size_is_decrypted(self):
+        v = self._volume(encrypted_size=self.AT + build.SECTOR_SIZE)
+        self.assertTrue(v.unlock(build.PASSWORD)["unlocked"])
+        self.assertNotEqual(v.read(self.AT, len(self.MARK)), self.MARK)
+
+    def test_a_decrypted_volume_needs_no_key(self):
+        v = self._volume(state=bitlocker.BitLocker.DECRYPTED)
+        r = v.unlock("")
+        self.assertTrue(r["unlocked"])
+        self.assertTrue(v.unlocked)
+        self.assertEqual(v.read(self.AT, len(self.MARK)), self.MARK)

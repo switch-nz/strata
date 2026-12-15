@@ -10,9 +10,13 @@ STRETCH_ROUNDS = 0x100000
 
 SIGNATURE = b"-FVE-FS-"
 
-GUID_VISTA = uuid.UUID("{4967d63b-2e29-4ad8-8399-f6a339e3d00e}")
 GUID_WIN7 = uuid.UUID("{4967d63b-2e29-4ad8-8399-f6a339e3d001}")
-GUID_TOGO = uuid.UUID("{92a84d3b-dd80-4d0e-9e4e-b1e3284eaed8}")
+# "Used disk space only" encryption (Encrypt-on-Write, Windows 8 and later).
+# BitLocker To Go uses GUID_WIN7, like a fixed disk (libbde's format notes).
+GUID_EOW = uuid.UUID("{92a84d3b-dd80-4d0e-9e4e-b1e3284eaed8}")
+EOW_SIGNATURE = b"FVE-EOW\x00"
+EOW_MAP_SIGNATURE = b"FVE-EOWBM\x00"
+EOW_RECORD_SIGNATURE = b"FVE-EOWBR\x00"
 
 ENCRYPTION_METHODS = {
     0x8000: ("AES-CBC 128 with Elephant diffuser", "cbc-diffuser", 16),
@@ -253,16 +257,33 @@ class BitLocker:
         if not looks_like_bitlocker(head):
             return
         self.sector_size = struct.unpack_from("<H", head, 0x0B)[0] or 512
+        self.sectors_per_cluster = head[0x0D] or 1
         self.guid = _guid(head[0xA0:0xB0])
-        if self.guid == GUID_VISTA:
+        if self.guid not in (GUID_WIN7, GUID_EOW):
+            # Windows Vista writes no GUID: the volume header is NTFS's with
+            # the signature changed and the MFT mirror's cluster number
+            # replaced by the first metadata block's (libbde's format notes).
             self.generation = "Vista"
-            offsets = struct.unpack_from("<3Q", head, 0xB0)
+            cluster = self.sector_size * self.sectors_per_cluster
+            first = struct.unpack_from("<Q", head, 0x38)[0] * cluster
+            offsets = [first]
+            try:
+                block = self.source.read_at(first, 64)
+                if block[:8] == SIGNATURE and \
+                        struct.unpack_from("<H", block, 10)[0] == 1:
+                    offsets = list(struct.unpack_from("<3Q", block, 32))
+                    self.mft_mirror = struct.unpack_from("<Q", block, 56)[0]
+            except Exception:
+                pass
         else:
             self.generation = ("Windows 7 or later"
                                if self.guid == GUID_WIN7 else
-                               "BitLocker To Go" if self.guid == GUID_TOGO
+                               "Windows 8 or later, used disk space only"
+                               if self.guid == GUID_EOW
                                else "unknown (%s)" % self.guid)
             offsets = struct.unpack_from("<3Q", head, 0xB0)
+            if self.guid == GUID_EOW:
+                self._read_eow(struct.unpack_from("<2Q", head, 0xC8))
         self.metadata_offsets = [o for o in offsets if 0 < o < (self.size or 1 << 62)]
         if not self.metadata_offsets:
             self.findings.append(
@@ -283,12 +304,91 @@ class BitLocker:
                 continue
         self.findings.append("None of the three metadata copies parsed.")
 
+    def _read_eow(self, offsets):
+        """Encrypt-on-Write ("used disk space only"): Windows encrypts a
+        block only once it has been written, and keeps a bitmap per region
+        of the volume saying which blocks are encrypted; the rest is still
+        plaintext, old deleted data included. Layout from libbde's format
+        notes (FVE-EOW descriptor, FVE-EOWBM block maps, FVE-EOWBR
+        records; of a block map's records the highest sequence number
+        holds)."""
+        self.eow = None
+        for off in offsets:
+            if not 0 < off < (self.size or 1 << 62):
+                continue
+            d = self.source.read_at(off, 4096)
+            if len(d) < 56 or d[:8] != EOW_SIGNATURE:
+                continue
+            (hdr_size, data_size, _lss, _pss, block, log_size, _entry,
+             count) = struct.unpack_from("<HHIIIIII", d, 8)
+            if not block or count > (len(d) - 56) // 8:
+                continue
+            maps = []
+            for bm_off in struct.unpack_from("<%dQ" % count, d, 56):
+                m = self._read_eow_map(bm_off, block)
+                if m is None:
+                    break
+                maps.append(m)
+            else:
+                self.eow = {"block": block, "maps": sorted(
+                    maps, key=lambda m: m["region"]),
+                    "reserved": [(o, data_size) for o in offsets if o] +
+                    [(m["offset"], m["size"]) for m in maps] +
+                    [(m["log"], log_size) for m in maps if m["log"]]}
+                return
+        self.findings.append(
+            "This volume encrypts used disk space only, but its map of "
+            "which blocks are encrypted did not parse; blocks Windows "
+            "never wrote will read as noise.")
+
+    def _read_eow_map(self, offset, block):
+        d = self.source.read_at(offset, 512)
+        if len(d) < 60 or d[:10] != EOW_MAP_SIGNATURE:
+            return None
+        (size, _index, region, region_size, log, rec1, rec2,
+         rec_size) = struct.unpack_from("<IIQQQIII", d, 12)
+        if not 0 < size <= 64 << 20:
+            return None
+        whole = self.source.read_at(offset, size)
+        best = None
+        for rec in (rec1, rec2):
+            r = whole[rec:rec + rec_size] if rec else b""
+            if len(r) < 36 or r[:10] != EOW_RECORD_SIGNATURE:
+                continue
+            bits, seq = struct.unpack_from("<IQ", r, 16)
+            bitmap = r[36:36 + (bits + 7) // 8]
+            if best is None or seq > best[0]:
+                best = (seq, bits, bitmap)
+        if best is None:
+            return None
+        return {"offset": offset, "size": size, "region": region,
+                "region_size": region_size, "log": log, "bits": best[1],
+                "bitmap": best[2]}
+
+    def _eow_encrypted(self, offset):
+        """Whether the block holding `offset` has been encrypted."""
+        maps = self.eow["maps"]
+        for m in reversed(maps):
+            if m["region"] <= offset:
+                bit = (offset - m["region"]) // self.eow["block"]
+                if bit >= m["bits"] or bit >= len(m["bitmap"]) * 8:
+                    return True
+                return bool(m["bitmap"][bit >> 3] & (1 << (bit & 7)))
+        return True
+
     def _read_metadata(self, offset):
         block = self.source.read_at(offset, 512)
         if len(block) < 64 or block[0:8] != SIGNATURE:
             return False
         size = struct.unpack_from("<H", block, 8)[0]
         blob = self.source.read_at(offset, max(size + 64, 4096))
+        # The block header (libbde's "FVE metadata block header"): the
+        # conversion state, and how far encryption has got -- sectors
+        # from `encrypted_size` on are still plaintext on a volume part
+        # way through being encrypted (or decrypted).
+        (self.block_version, self.current_state, self.next_state,
+         self.encrypted_size, _convert_size, self.header_sectors) = \
+            struct.unpack_from("<HHHQII", block, 10)
 
         hdr = 64
         (meta_size, meta_version, hdr_size, copy_size) = struct.unpack_from(
@@ -357,7 +457,7 @@ class BitLocker:
 
     @property
     def unlocked(self):
-        return self.fvek is not None
+        return self.fvek is not None or getattr(self, "plain", False)
 
     def export_key(self):
         return self.fvek
@@ -381,6 +481,16 @@ class BitLocker:
     def unlock(self, secret, kind=None, progress=None, bek_key=None):
         if not self.valid:
             return {"unlocked": False, "reason": _t("bitlocker.usable_bitlocker_metadata")}
+        if self.decrypted:
+            # Fully decrypted (BitLocker turned off, metadata left behind):
+            # nothing is encrypted, so there is no key to find.
+            self.plain = True
+            check = self.verify()
+            return {"unlocked": True, "protector": "none (volume decrypted)",
+                    "protector_guid": None, "encryption": "none",
+                    "verified": check.get("ok", False),
+                    "verified_filesystem": check.get("filesystem"),
+                    "reason": None}
         if self.mode is None:
             return {"unlocked": False,
                     "reason": _t("bitlocker.encryption_method_x_x") % self.method}
@@ -453,6 +563,18 @@ class BitLocker:
                            _entries(e["data"], 20, len(e["data"]))
                            if n["value_type"] == VALUE_AES_CCM]
         candidates = outer + nested
+        if protector.kind == "keyfile":
+            # A startup key (.BEK) wraps the VMK directly: there is no
+            # stretch key and no salt, unlike a password or recovery
+            # password (libbde, dislocker and Dissect all read it so).
+            if not bek_key:
+                return None
+            for blob in outer:
+                try:
+                    return _ccm_open(bek_key, blob)
+                except (ccm.MacMismatch, Unsupported):
+                    continue
+            return None
         if salt is None or not candidates:
             return None
 
@@ -461,10 +583,6 @@ class BitLocker:
             if digits is None:
                 return None
             initial = hashlib.sha256(digits).digest()
-        elif protector.kind == "keyfile":
-            if not bek_key:
-                return None
-            initial = bek_key
         else:
             # The double-SHA256 digest BitLocker itself derives from a typed
             # password, before _stretch() does the actual, expensive KDF
@@ -545,7 +663,7 @@ class BitLocker:
         return self._kc
 
     def verify(self):
-        if not self.fvek:
+        if not self.fvek and not getattr(self, "plain", False):
             return {"ok": False, "filesystem": None}
         head = self.read(0, 512)
         name = None
@@ -560,8 +678,42 @@ class BitLocker:
         ok = bool(name) and head[510:512] == b"\x55\xAA"
         return {"ok": ok, "filesystem": name}
 
+    DECRYPTED = 1
+    ENCRYPTED = 4
+
+    @property
+    def decrypted(self):
+        return getattr(self, "current_state", None) == self.DECRYPTED
+
+    def _reserved(self):
+        """Byte ranges of the volume that read as zeroes once it is
+        unlocked: the three metadata blocks, and the place the first
+        sectors of the volume were moved to (they are read at sector 0
+        instead). This is how Windows presents them, and how libbde,
+        dislocker and Dissect read them; decrypting them gives noise."""
+        got = getattr(self, "_reserved_cache", None)
+        if got is not None:
+            return got
+        ss = self.sector_size
+        if getattr(self, "block_version", 2) >= 2:
+            block = (0x10000 + ss - 1) // ss * ss
+        else:
+            cluster = ss * (getattr(self, "sectors_per_cluster", 1) or 1)
+            block = (cluster + 0x3FFF) & ~(cluster - 1)
+        ranges = [(o, block) for o in self.metadata_offsets]
+        eow = getattr(self, "eow", None)
+        if eow:
+            ranges += [(o, (n + ss - 1) // ss * ss)
+                       for o, n in eow["reserved"]]
+        vh = self.volume_header or {}
+        if vh.get("size"):
+            ranges.append((vh["offset"], vh["size"]))
+        self._reserved_cache = sorted(ranges)
+        return self._reserved_cache
+
     def read(self, offset, length):
-        if not self.fvek:
+        plain_volume = getattr(self, "plain", False)
+        if not self.fvek and not plain_volume:
             raise Unsupported(_t("bitlocker.volume_locked"))
         ss = self.sector_size
         out = bytearray()
@@ -570,14 +722,45 @@ class BitLocker:
         pos = start
         vh = self.volume_header or {}
         vh_off, vh_size = vh.get("offset", 0), vh.get("size", 0)
+        reserved = self._reserved()
+        eow = getattr(self, "eow", None)
+        # Before Encrypt-on-Write, a volume part way through conversion is
+        # encrypted up to `encrypted_size` and plaintext after it; with it,
+        # the block map says, and `encrypted_size` is just the volume size.
+        tail = 0 if eow else (getattr(self, "encrypted_size", 0) or 0)
+        vista = self.generation == "Vista"
         while pos < end:
-            src_off = pos
+            if vista and pos < 0x2000:
+                # Vista leaves its first 16 sectors unencrypted; the first
+                # is shown as the NTFS boot sector it replaced.
+                raw = bytearray(self.source.read_at(pos, ss))
+                if len(raw) < ss:
+                    break
+                if pos == 0:
+                    raw[3:11] = b"NTFS    "
+                    raw[0x38:0x40] = struct.pack(
+                        "<Q", getattr(self, "mft_mirror", 0))
+                out += raw
+                pos += ss
+                continue
             if vh_size and pos < vh_size:
                 src_off = vh_off + pos
+            elif any(o <= pos < o + n for o, n in reserved):
+                if pos >= self.size:
+                    break
+                out += bytes(ss)
+                pos += ss
+                continue
+            else:
+                src_off = pos
             raw = self.source.read_at(src_off, ss)
             if len(raw) < ss:
                 break
-            out += self.decrypt_sector(src_off, raw)
+            if plain_volume or (tail and src_off >= tail) or (
+                    eow and not self._eow_encrypted(src_off)):
+                out += raw
+            else:
+                out += self.decrypt_sector(src_off, raw)
             pos += ss
         head = offset - start
         return bytes(out[head:head + length])
