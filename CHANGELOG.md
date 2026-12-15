@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **An examiner validation pack for each release**
+  ([docs/validation](docs/validation/README.md)). One page per release
+  says what Strata was cross-checked against, on which public test images
+  (each listed with its sha256), what came out, what is not covered, and
+  how to repeat every check on your own system, as an input to your own
+  tool validation. It records cross-checking against other open-source
+  tools, not an independent validation.
+
 - **FileVault 2 volumes now unlock with a password or recovery key.** Both
   kinds macOS has written are read: encrypted APFS volumes (macOS 10.13
   on), and Core Storage volumes (Mac OS X 10.7 to macOS 10.12). An

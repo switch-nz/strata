@@ -6,6 +6,9 @@ Strata's own tests shows that Strata reads what Strata's authors expected, not
 that it reads what other tools read. A disagreement is a lead, not a verdict:
 either reader may be the one that is wrong.
 
+For each release, the [examiner validation pack](validation/README.md)
+sums up what was run, on which data (with hashes), and what came out.
+
 ## What is compared
 
 Layer by layer, each side given the same input:
