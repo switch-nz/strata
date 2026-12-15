@@ -72,6 +72,10 @@ records, not how the code changed.
   disks, or anywhere inside an evidence folder is refused before anything
   is written, including through a link. A folder opened with a trailing
   slash no longer puts its default case folder inside itself.
+- **Exporting from an AD1 image works on Windows.** An item whose path
+  holds a character Windows does not allow in a file name, such as the
+  colons in an AD1's top folder, could not be exported there. The exported
+  name now replaces those characters; the manifest keeps the original path.
 
 ## [0.10.0] - 2026-12-15
 

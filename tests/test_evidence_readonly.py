@@ -780,8 +780,10 @@ class TripwireWorks(unittest.TestCase):
     def test_the_snapshot_notices_every_kind_of_change(self):
         base = snapshot(self.ev)
         self.assertEqual(snapshot(self.ev), base)
-        os.chmod(self.target, 0o600)
+        # Read-only: the one mode bit Windows keeps.
+        os.chmod(self.target, 0o400)
         self.assertNotEqual(snapshot(self.ev), base)
+        os.chmod(self.target, 0o600)
         base = snapshot(self.ev)
         st = os.stat(self.target)
         with open(self.target, "r+b") as fh:

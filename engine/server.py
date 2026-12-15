@@ -4774,6 +4774,24 @@ _FTYP_MIME = {
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
                  "deleted", "modified", "exported_at", "examiner", "snapshot"]
 
+_WIN_BAD = set('<>:"|?*')
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
+    "%s%d" % (p, i) for p in ("COM", "LPT") for i in range(1, 10)}
+
+def _windows_rel(rel):
+    """An exported item's path made writable on Windows: a name that holds
+    : * ? " < > | or a control character (an AD1 item's top folder is
+    "image:Partition 1 ..."), ends in a dot or space, or is a device name
+    cannot be created there. The manifest keeps the original path."""
+    parts = []
+    for part in rel.split("/"):
+        part = "".join("_" if (c in _WIN_BAD or ord(c) < 32) else c
+                       for c in part).rstrip(". ")
+        if part.split(".")[0].upper() in _WIN_RESERVED:
+            part = "_" + part
+        parts.append(part or "_")
+    return "/".join(parts)
+
 def _safe_stream_name(stream):
     out = "".join(c if (c.isalnum() or c in "-_.") else "_"
                   for c in stream)[:64]
@@ -4928,6 +4946,8 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         if rel is None:
             rel = entry.get("path") or entry.get("name") or "item"
         rel = rel.lstrip("/\\").replace("\\", "/")
+        if os.name == "nt":
+            rel = _windows_rel(rel)
         if stream:
             rel = "%s.stream-%s" % (rel, _safe_stream_name(stream))
         safe = os.path.normpath(os.path.join(out_dir, rel))

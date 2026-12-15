@@ -130,5 +130,16 @@ class WriteGuard(unittest.TestCase):
         self.assertUntouched()
 
 
+class WindowsExportNames(unittest.TestCase):
+
+    def test_names_windows_cannot_create_are_made_safe(self):
+        self.assertEqual(
+            server._windows_rel("image:Partition 1 [8 MB]:NONAME [FAT]/a?.txt"),
+            "image_Partition 1 [8 MB]_NONAME [FAT]/a_.txt")
+        self.assertEqual(server._windows_rel("dir./con.txt/x "),
+                         "dir/_con.txt/x")
+        self.assertEqual(server._windows_rel("ok/name.bin"), "ok/name.bin")
+
+
 if __name__ == "__main__":
     unittest.main()
