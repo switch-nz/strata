@@ -94,7 +94,8 @@ class Definition(unittest.TestCase):
         self.assertEqual((d["name"], d["level"], d["chunk"], d["layout"]),
                          ("Set", 5, 65536, "left-symmetric"))
         self.assertIsNone(d["primary"])
-        self.assertEqual(d["members"][0], {"path": "/x/m0.img", "offset": 0})
+        self.assertEqual(d["members"][0],
+                         {"path": os.path.abspath("/x/m0.img"), "offset": 0})
 
     def test_levels_chunks_and_layouts_are_checked(self):
         for level in (2, 6, 10, "5", None, True, 5.0 + 0.5):

@@ -34,9 +34,41 @@ records, not how the code changed.
   `docs/CROSSCHECK-RESULTS.md`: containers, GPT, ext, exFAT, APFS and HFS+
   agree; it found three places where Strata reads FAT and MBR disks
   differently from Windows and both references, which are not fixed yet.
+- The comparison against independent readers now covers artefacts as well
+  as disks (`tests/crosscheck.py --artefacts`): registry hives against
+  libregf, python-registry, regipy and Dissect; event logs against libevtx,
+  python-evtx and Dissect; prefetch against libscca; shortcuts against
+  liblnk; PST and OST against libpff; and Office 97-2003 files and jump
+  lists against olefile and libolecf. It runs over 390 published test files
+  from those projects and from Eric Zimmerman's tools. Shortcuts, OLE2
+  files, mail stores and registry hives agree; the prefetch and event log
+  faults it found are fixed below. Results are in
+  `docs/CROSSCHECK-ARTEFACTS-RESULTS.md`.
 
 ### Fixed
 
+- **Prefetch run counts and last-run times are now right for Windows XP,
+  2003, Vista, 7 and 10.** Only Windows 8's layout was read correctly.
+  Elsewhere the run count came from the wrong offset (0 for XP to 7 and for
+  many Windows 10 files, or a nonsense figure such as 1,200,000,000), Vista
+  and 7 showed a second "run time" made of unrelated bytes (often a date in
+  1601), XP and 2003 listed no files or volumes at all, and on Vista and 7
+  every volume after the first was misread. Each version is now read from
+  where it keeps these fields. All 54 of Eric Zimmerman's published test
+  prefetch files now agree with libscca.
+- **Event log records now show their EventData and UserData values where
+  they had been read as empty.** Most Security and Operational records
+  carry their event data as a second template nested inside the first, and
+  the first record in a chunk to use that template defines it in place.
+  Strata did not step over that definition, so it read the field names but
+  every value as empty: across the 43 published test logs compared, 6,915
+  of 105,727 records. Found by comparing with python-evtx on those logs.
+- **Event log chunks after a zeroed or damaged chunk are now read.** A chunk
+  without a signature used to end the log, so every record after it was
+  missing (on a log recovered from a shadow copy, 5 of 1,160 records; on
+  one with a damaged chunk, 254 of 270). The chunk is now skipped, its
+  records are still lost, and the log's findings say where it was. libevtx,
+  python-evtx and Dissect all read past it the same way.
 - **ZIP files with more than one member are carved.** Each member's local
   header repeats the ZIP signature, and carving treated the second one as
   the start of a new file, so the archive's end record was never in reach

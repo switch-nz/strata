@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
+        python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -69,13 +69,22 @@ jobs:
         run: python tests/smoke.py
 
   unittest:
-    name: Unit tests (Python ${{ matrix.python }})
-    # As above: 3.8 needs the older runner.
-    runs-on: ${{ matrix.python == '3.8' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    # As above: 3.8 needs the older Ubuntu runner.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && matrix.python == '3.8') && 'ubuntu-24.04' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.8", "3.12", "3.13"]
+        os: [ubuntu-latest]
+        python: ["3.8", "3.12", "3.13", "3.14"]
+        include:
+          # Examiners run Strata on Windows too; path handling, text
+          # encodings and file locking differ there, so the suite runs on
+          # the oldest and newest supported versions.
+          - os: windows-latest
+            python: "3.8"
+          - os: windows-latest
+            python: "3.14"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -159,6 +168,24 @@ jobs:
           print("strata_selftest() ->", rc)
           sys.exit(0 if rc == 0 else 1)
           PY
+      - name: Run the unit tests with the sidecar loaded
+        # The unittest job above forces the pure-Python path, so this is
+        # where the native-vs-pure parity tests (tests/test_native_crypto.py)
+        # and every caller of AES, Argon2, Marvin32 and fuzzy hashing run
+        # against the real built library. Placed where build.sh puts it, and
+        # the loader must actually pick it up: a silent fall back to pure
+        # Python would skip the parity tests and still pass.
+        if: matrix.native_runner
+        shell: bash
+        run: |
+          mkdir -p "engine/native/${{ matrix.target }}"
+          cp native/target/${{ matrix.target }}/release/libstrata_native.so \
+             native/target/${{ matrix.target }}/release/libstrata_native.dylib \
+             native/target/${{ matrix.target }}/release/strata_native.dll \
+             "engine/native/${{ matrix.target }}/" 2>/dev/null || true
+          ls -l "engine/native/${{ matrix.target }}/"
+          python -c "from engine import native; assert native.available(), 'sidecar did not load'; print('native sidecar loaded')"
+          python -m unittest discover -s tests -p "test_*.py" -v
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:

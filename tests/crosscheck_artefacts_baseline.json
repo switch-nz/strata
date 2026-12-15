@@ -1,0 +1,454 @@
+[
+  {
+    "case": "public:artefact/ez-registry/NotAHive",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reason": "A test file that is not a hive (no regf signature). Strata and every reference refuse it."
+  },
+  {
+    "case": "public:artefact/ez-prefetch/Bad/notAPrefetch.pf",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reason": "A test file that is not a prefetch file. Strata and libscca refuse it."
+  },
+  {
+    "case": "public:artefact/ez-lnk/Bad/$I2GXWHL.*",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reason": "A recycle bin $I record saved with a .lnk name, not a shell link. Strata and liblnk refuse it."
+  },
+  {
+    "case": "public:artefact/ez-registry/SAMBadHBinHeader",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reference": "libregf",
+    "reason": "A hive bin header is damaged on purpose. libregf stops at it; Strata, python-registry, regipy and Dissect read past it and agree on every key and value."
+  },
+  {
+    "case": "public:artefact/ez-registry/SAN(OTHER)",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reference": "libregf",
+    "reason": "The base block checksum does not match (0x4261a0b0 against 0x4262a0b0). libregf refuses the hive; Strata, python-registry, regipy and Dissect read it and agree."
+  },
+  {
+    "case": "public:artefact/regipy/corrupted_system_hive.xz",
+    "facet": "artefact",
+    "kind": "error",
+    "key": "*",
+    "reason": "regipy's deliberately corrupted SYSTEM hive: a subkey list points outside the hive. Every reference stops at the first such key; Strata lists what it can reach. Not confirmed by a reference."
+  },
+  {
+    "case": "public:artefact/ez-registry/NTUSER slack.DAT",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Key names stored as 8-bit text with characters above 0x7F (Gespr\u00e4chsannahme). regipy decodes them as ASCII and replaces those characters; Strata, libregf, python-registry and Dissect read them as Latin-1 and agree."
+  },
+  {
+    "case": "public:artefact/ez-registry/NTUSER slack.DAT",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Key names stored as 8-bit text with characters above 0x7F (Gespr\u00e4chsannahme). regipy decodes them as ASCII and replaces those characters; Strata, libregf, python-registry and Dissect read them as Latin-1 and agree."
+  },
+  {
+    "case": "public:artefact/regipy/ntuser_software_partial.xz",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Key names stored as 8-bit text with characters above 0x7F (Gespr\u00e4chsannahme). regipy decodes them as ASCII and replaces those characters; Strata, libregf, python-registry and Dissect read them as Latin-1 and agree."
+  },
+  {
+    "case": "public:artefact/regipy/ntuser_software_partial.xz",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Key names stored as 8-bit text with characters above 0x7F (Gespr\u00e4chsannahme). regipy decodes them as ASCII and replaces those characters; Strata, libregf, python-registry and Dissect read them as Latin-1 and agree."
+  },
+  {
+    "case": "public:artefact/ez-registry/DRIVERS",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Values of type 0x200000 (a device property type). regipy skips them on purpose ('unknown data type'); Strata, libregf, python-registry and Dissect list them and agree."
+  },
+  {
+    "case": "public:artefact/regipy/SYSTEM_2.xz",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "regipy",
+    "reason": "Values of type 0x200000 (a device property type). regipy skips them on purpose ('unknown data type'); Strata, libregf, python-registry and Dissect list them and agree."
+  },
+  {
+    "case": "public:artefact/ez-registry/NTUSER.DAT",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*@*",
+    "reference": "python-registry",
+    "reason": "python-registry reads the data of some values from the wrong place: a REG_DWORD declared longer than four bytes (it returns the data cell's offset), and data kept in the value record of some device property types (it returns the type field). Strata, libregf and Dissect agree on these values."
+  },
+  {
+    "case": "public:artefact/ez-registry/SYSTEM",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*@*",
+    "reference": "python-registry",
+    "reason": "python-registry reads the data of some values from the wrong place: a REG_DWORD declared longer than four bytes (it returns the data cell's offset), and data kept in the value record of some device property types (it returns the type field). Strata, libregf and Dissect agree on these values."
+  },
+  {
+    "case": "public:artefact/regipy/SYSTEM_2.xz",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*@*",
+    "reference": "python-registry",
+    "reason": "python-registry reads the data of some values from the wrong place: a REG_DWORD declared longer than four bytes (it returns the data cell's offset), and data kept in the value record of some device property types (it returns the type field). Strata, libregf and Dissect agree on these values."
+  },
+  {
+    "case": "public:artefact/regipy/SYSTEM_B.xz",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*@*",
+    "reference": "python-registry",
+    "reason": "python-registry reads the data of some values from the wrong place: a REG_DWORD declared longer than four bytes (it returns the data cell's offset), and data kept in the value record of some device property types (it returns the type field). Strata, libregf and Dissect agree on these values."
+  },
+  {
+    "case": "public:artefact/regipy/SYSTEM_WIN_10_1709.xz",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*@*",
+    "reference": "python-registry",
+    "reason": "python-registry reads the data of some values from the wrong place: a REG_DWORD declared longer than four bytes (it returns the data cell's offset), and data kept in the value record of some device property types (it returns the type field). Strata, libregf and Dissect agree on these values."
+  },
+  {
+    "case": "public:artefact/java-libpst/dist-list.pst",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "message /Freebusy Data|LocalFreebusy",
+    "reference": "libpff",
+    "reason": "A free/busy record (IPM.Microsoft.ScheduleData.FreeBusy). libpff returns it as a plain item, not a message, and gives no attachment count for it."
+  },
+  {
+    "case": "public:artefact/java-libpst/passworded.pst",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "message /Freebusy Data|LocalFreebusy",
+    "reference": "libpff",
+    "reason": "A free/busy record (IPM.Microsoft.ScheduleData.FreeBusy). libpff returns it as a plain item, not a message, and gives no attachment count for it."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-system-Security-dirty.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_7-System.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Application.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/E_Windows_system32_winevt_logs_Microsoft-Windows-Shell-Core%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-WorkFolders%4WHC.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/sysmon.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/system.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "python-evtx",
+    "reason": "python-evtx reads only as many chunks as the file header counts. This log has more (it was not closed cleanly, or its chunks were reused in a ring), and Strata, libevtx and Dissect read them."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Archive-ForwardedEvents-test.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Archive-ForwardedEvents-test.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/MSExchange_Management_wec.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/MSExchange_Management_wec.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_short_selected.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_short_selected.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/issue_201.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/issue_201.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/new-user-security.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/new-user-security.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/python-evtx/dns_log_malformed.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/python-evtx/dns_log_malformed.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_38.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_38.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Dissect names each record by the EventRecordID inside its XML, the others by the record number in the record header. In forwarded, exported and recovered logs the two differ, so the same record is listed under two names (and records that share an EventRecordID are paired wrongly)."
+  },
+  {
+    "case": "public:artefact/evtx-rs/windows/types.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Records Dissect cannot read (it stops with an error on their binary XML). python-evtx reads them, or libevtx does, and agrees with Strata."
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample_with_a_bad_chunk_magic.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Records Dissect cannot read (it stops with an error on their binary XML). python-evtx reads them, or libevtx does, and agrees with Strata."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-HelloForBusiness%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Records Dissect cannot read (it stops with an error on their binary XML). python-evtx reads them, or libevtx does, and agrees with Strata."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-LanguagePackSetup%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Records Dissect cannot read (it stops with an error on their binary XML). python-evtx reads them, or libevtx does, and agrees with Strata."
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_43.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "dissect.eventlog",
+    "reason": "Records Dissect cannot read (it stops with an error on their binary XML). python-evtx reads them, or libevtx does, and agrees with Strata."
+  },
+  {
+    "case": "public:artefact/evtx-rs/E_ShadowCopy6_windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/E_Windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-HelloForBusiness%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-WorkFolders%4WHC.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample_with_a_bad_chunk_magic.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/windows/types.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reference": "libevtx",
+    "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  }
+]
