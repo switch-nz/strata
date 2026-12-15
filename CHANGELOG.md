@@ -106,6 +106,23 @@ records, not how the code changed.
   A registry value whose big-data cell is truncated reads as empty, and a
   PST whose index pages or contents tables are corrupt is opened with the
   damaged parts left out. All were found by coverage-guided fuzzing.
+- **Malformed AFF4, Ex01, VHDX and LUKS images are refused or read with a
+  finding instead of crashing or exhausting memory.** An AFF4 image whose
+  Zip directory claims a member far larger than the file, or an impossible
+  chunk size, no longer runs Strata out of memory, and trailing bytes that
+  happen to look like a Zip end record no longer stop it opening. An Ex01
+  that never says how many sectors make a chunk is read with the EnCase
+  default of 64 sectors and a finding saying so, where every read used to
+  fail. A VHDX with a short or impossible metadata item, a sector size
+  other than 512 or 4096, a disk size over the 64 TiB the format allows,
+  or a block or region offset past the end of the file is refused or
+  reads the missing blocks as zeros with a finding. A LUKS1 header cut
+  short, or LUKS2 metadata that is JSON but not in the shape LUKS2 gives
+  it, is reported as an unusable header. A legacy Word, Excel or
+  PowerPoint file (or any OLE2 compound file) whose allocation table chain
+  loops no longer uses up memory and then shows as unreadable; it opens,
+  with a finding. All were found by new fuzz targets, which also cover
+  BitLocker.
 
 ## [0.9.1] - 2026-11-14
 

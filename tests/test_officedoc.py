@@ -724,5 +724,44 @@ class Ole2Framing(unittest.TestCase):
         self.assertEqual(res["kind"], "Word document (legacy .doc)")
 
 
+class Ole2AllocationTable(unittest.TestCase):
+    """Found by the Office fuzz targets (tests/fuzz.py)."""
+
+    def _with_difat(self, entries, next_sector):
+        """build_doc() with one DIFAT sector appended: `entries` FAT sector
+        numbers, then the chain pointer `next_sector` (None: itself)."""
+        raw = bytearray(ib.build_doc())
+        index = len(raw) // 512 - 1          # the appended sector's number
+        nxt = index if next_sector is None else next_sector
+        raw += struct.pack("<127I", *entries) + struct.pack("<I", nxt)
+        struct.pack_into("<II", raw, 68, index, 1)   # first DIFAT, count
+        return bytes(raw)
+
+    def test_looping_difat_chain_does_not_build_an_endless_table(self):
+        # A DIFAT sector naming itself as the next one was followed 4
+        # million times, 127 FAT sector numbers each: the table ran to
+        # billions of entries and memory ran out.  Ole2 caught the
+        # MemoryError, so the document only looked unreadable.
+        first_fat = struct.unpack_from("<I", ib.build_doc(), 76)[0]
+        raw = self._with_difat([first_fat] * 127, None)
+        o = ole2.Ole2(raw, "t.doc")
+        self.assertTrue(o.valid)
+        self.assertTrue(any("loops" in f or "more FAT sectors" in f
+                            for f in o.findings))
+        self.assertLessEqual(len(o.fat), (len(raw) // 512) * 128)
+        # The document still reads: the table it needs is all there.
+        self.assertIn("Second uncompressed", parse(raw, "t.doc")["text"])
+
+    def test_memory_error_is_not_swallowed(self):
+        raw = ib.build_doc()
+        o = ole2.Ole2.__new__(ole2.Ole2)
+
+        def boom():
+            raise MemoryError
+        o._parse = boom
+        with self.assertRaises(MemoryError):
+            ole2.Ole2.__init__(o, raw, "t.doc")
+
+
 if __name__ == "__main__":
     unittest.main()

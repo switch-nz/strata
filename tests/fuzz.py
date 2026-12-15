@@ -401,6 +401,138 @@ def _hfsplus_seed():
         private_dirs=[hb.Dir("dir_101", [hb.File("in", b"x")], cnid=101)])
 
 
+def run_aff4(data):
+    run_ewf(data, name="image.aff4")
+
+
+def _aff4_seed():
+    import imagebuild_aff4
+    return imagebuild_aff4.build_disk_image(
+        [(0, bytes(range(256)) * 8), (3000, b"strata " * 100)],
+        stream_size=4096, chunk_size=256, chunks_per_segment=3)
+
+
+def run_ex01(data):
+    run_ewf(data, name="case.Ex01")
+
+
+def _ex01_seed():
+    import imagebuild_ewf2
+    data = bytes(range(256)) * 16 + b"\x00" * 2048 + b"strata " * 300
+    data += bytes(-len(data) % 512)
+    return imagebuild_ewf2.build_ex01(data, chunk_size=1024)
+
+
+_VHDX_SPLIT = []
+
+
+def _vhdx_seed():
+    """The metadata region then the BAT.  Headers and region tables are
+    checksummed, so mutating them only exercises the refusal; run_vhdx
+    wraps the fuzzed areas in valid ones instead."""
+    import imagebuild_vhdx
+    metadata, bat, payload = imagebuild_vhdx.small_parts()
+    _VHDX_SPLIT[:] = [len(metadata), payload]
+    return metadata + bat
+
+
+def run_vhdx(data, _dir=[]):
+    import imagebuild_vhdx
+    if not _VHDX_SPLIT:
+        _vhdx_seed()
+    cut, payload = _VHDX_SPLIT
+    try:
+        raw = imagebuild_vhdx.assemble(data[:cut], data[cut:], payload)
+    except ValueError:
+        return
+    run_ewf(raw, _dir=_dir, name="disk.vhdx")
+
+
+class _MemSource:
+    def __init__(self, data):
+        self.data = data
+        self.size = len(data)
+
+    def read_at(self, offset, length):
+        if offset < 0 or length <= 0:
+            return b""
+        return self.data[offset:offset + length]
+
+
+_LUKS_KEYS = {}
+
+
+def _luks_seed(version):
+    import imagebuild_luks
+    if version == 1:
+        blob, mk = imagebuild_luks.build_luks1("fuzz")
+    else:
+        blob, mk = imagebuild_luks.build_luks2("fuzz", kdf="pbkdf2")
+    _LUKS_KEYS[version] = mk
+    return blob
+
+
+def run_luks(data, version):
+    """Parse the header and keyslots, then read through the payload with
+    the known master key.  No password unlock: the KDF cost comes from the
+    header, and a mutated iteration count or memory size is a slow unlock
+    by design, not a parser fault."""
+    from engine import luks
+    if version not in _LUKS_KEYS:
+        _luks_seed(version)
+    vol = luks.Luks(_MemSource(data))
+    vol.info()
+    if not vol.valid:
+        return
+    vol.master_key = _LUKS_KEYS[version]
+    for off in (0, 512, 4096, 1 << 15):
+        vol.read(off, 1024)
+
+
+def _bitlocker_seed():
+    import imagebuild_bitlocker
+    return imagebuild_bitlocker.build_bitlocker_volume(include_clear=True)[0]
+
+
+def run_bitlocker(data):
+    """Parse the metadata, unlock through the clear-key protector (no KDF,
+    so it is cheap) and read the decrypted volume."""
+    from engine import bitlocker
+    vol = bitlocker.BitLocker(_MemSource(data))
+    vol.info()
+    res = vol.unlock(None)
+    if not res.get("unlocked"):
+        return
+    vol.verify()
+    for off in (0, 512, 8192, 1 << 16):
+        vol.read(off, 1024)
+
+
+def run_office(data, name):
+    from engine import officedoc
+    officedoc.parse(data, name)
+
+
+def _docx_seed():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml",
+                   '<w:document xmlns:w="%s"><w:body><w:p><w:r><w:t>'
+                   'Strata fuzz</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p>'
+                   '<w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+                   '</w:body></w:document>' % w)
+        z.writestr("docProps/core.xml",
+                   '<cp:coreProperties xmlns:cp="http://schemas.openxml'
+                   'formats.org/package/2006/metadata/core-properties" '
+                   'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                   '<dc:creator>fuzz</dc:creator></cp:coreProperties>')
+    return buf.getvalue()
+
+
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
@@ -471,6 +603,22 @@ def targets():
         out["vss"] = (imagebuild_vss.build_vss_disk, run_vss)
     except ImportError:
         pass
+    out["aff4"] = (_aff4_seed, run_aff4)
+    out["ex01"] = (_ex01_seed, run_ex01)
+    out["vhdx"] = (_vhdx_seed, run_vhdx)
+    out["luks1"] = (lambda: _luks_seed(1), lambda d: run_luks(d, 1))
+    out["luks2"] = (lambda: _luks_seed(2), lambda d: run_luks(d, 2))
+    out["bitlocker"] = (_bitlocker_seed, run_bitlocker)
+    import imagebuild_office
+    out["office-doc"] = (imagebuild_office.build_doc,
+                         lambda d: run_office(d, "t.doc"))
+    out["office-xls"] = (lambda: imagebuild_office.build_xls(
+        [("Sheet1", [("s", 0, 0, "alpha"), ("n", 1, 0, 3.5)])]),
+        lambda d: run_office(d, "t.xls"))
+    out["office-ppt"] = (lambda: imagebuild_office.build_ppt(
+        [["Title", "Body text"], ["Second"]]),
+        lambda d: run_office(d, "t.ppt"))
+    out["office-docx"] = (_docx_seed, lambda d: run_office(d, "t.docx"))
     # An AD1 opens through the filesystem dispatcher, like a volume.
     out["ad1"] = (lambda: imagebuild_ad1.build_ad1()[0], run_fs)
     return out
@@ -512,10 +660,10 @@ def mutate(seed, rng):
 
 def _clean_types():
     """Exception classes a parser may raise to say "this input is bad"."""
-    from engine import ewf
+    from engine import aff4, bitlocker, ewf, ewf2, luks, vhdx
     from engine.fs import ntfs
     types = [ValueError]
-    for mod in (ewf, ntfs):
+    for mod in (ewf, ntfs, aff4, ewf2, vhdx, luks, bitlocker):
         for obj in vars(mod).values():
             if (isinstance(obj, type) and issubclass(obj, Exception)
                     and obj.__module__.startswith("engine")):

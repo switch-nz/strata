@@ -58,6 +58,7 @@ SECTION_TYPES = {
 MAX_OBJECT_STRING = 4 << 20
 MAX_CHUNK_SIZE = 64 << 20
 MAX_UNSIZED_CHUNKS = 1 << 22
+DEFAULT_SECTORS_PER_CHUNK = 64
 MAX_TABLE_ENTRIES = 1 << 20
 SECTOR_SIZES = (512, 1024, 2048, 4096)
 
@@ -208,6 +209,15 @@ class Ewf2Image:
 
         if not chunk_by_index:
             raise Ewf2Error(_t("ewf2.chunk_table_found_evidence"))
+
+        if not self.chunk_size:
+            # The device information never said how many sectors make a
+            # chunk.  Every reader divides by the chunk size, so fall back
+            # to the EnCase default and say so.
+            self.sectors_per_chunk = DEFAULT_SECTORS_PER_CHUNK
+            self.chunk_size = DEFAULT_SECTORS_PER_CHUNK * self.bytes_per_sector
+            self.findings.append(
+                _t("ewf2.chunk_size_missing") % self.chunk_size)
 
         if self.sector_count and self.bytes_per_sector and self.chunk_size:
             total = -(-self.sector_count * self.bytes_per_sector
@@ -376,7 +386,7 @@ class Ewf2Image:
                 pass
         if "ts" in tags:
             try:
-                self.sector_count = int(tags["ts"])
+                self.sector_count = max(0, int(tags["ts"]))
             except ValueError:
                 pass
 

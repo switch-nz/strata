@@ -10,6 +10,7 @@ from .text import t as _t
 MAGIC = b"LUKS\xba\xbe"
 SLOT_ENABLED = 0x00AC71F3
 SECTOR = 512
+LUKS1_HEADER = 592
 
 class Unsupported(Exception):
     pass
@@ -120,9 +121,21 @@ class Luks:
             return
         self.version = struct.unpack_from(">H", head, 6)[0]
         if self.version == 1:
+            if len(head) < LUKS1_HEADER:
+                self.findings.append(_t("luks.header_truncated"))
+                return
             self._parse_v1(head)
         elif self.version == 2:
-            self._parse_v2()
+            try:
+                self._parse_v2()
+            except (AttributeError, TypeError, ValueError, KeyError,
+                    OverflowError) as exc:
+                # The JSON parsed but does not have the shape LUKS2
+                # gives it: a number where an object belongs, a slot id
+                # that is not a number, and so on.
+                self.slots = []
+                self.valid = False
+                self.findings.append(_t("luks.metadata_malformed") % exc)
         else:
             self.findings.append("Unknown LUKS version %d." % self.version)
 
@@ -175,6 +188,8 @@ class Luks:
         self.cipher_name = bits[0]
         self.cipher_mode = "-".join(bits[1:]) or "xts-plain64"
         self.sector_size = int(seg.get("sector_size") or SECTOR)
+        if self.sector_size not in (512, 1024, 2048, 4096):
+            raise ValueError("sector size %d" % self.sector_size)
 
         digests = meta.get("digests") or {}
         digest_by_slot = {}

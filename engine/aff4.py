@@ -63,6 +63,7 @@ DEFLATE_URIS = (
 DEFAULT_CHUNK_SIZE = 32 * 1024
 DEFAULT_CHUNKS_IN_SEGMENT = 1024
 BEVY_CACHE = 4
+MAX_CHUNK_SIZE = 64 << 20
 
 
 class Aff4Error(Exception):
@@ -339,6 +340,13 @@ class _Zip:
         self._parse()
 
     def _read(self, offset, length):
+        # Offsets and lengths come from the central directory and local
+        # headers, so they can name anything up to 2**64.  Never ask the
+        # file object for more than the file holds: read(n) sizes its
+        # buffer from n before it knows how much it will get.
+        if offset < 0 or offset >= self.file_size or length <= 0:
+            return b""
+        length = min(length, self.file_size - offset)
         with self._lock:
             self._fh.seek(offset)
             return self._fh.read(length)
@@ -347,6 +355,10 @@ class _Zip:
         tail_len = min(self.file_size, 65536 + 22)
         tail = self._read(self.file_size - tail_len, tail_len)
         i = tail.rfind(EOCD_SIG)
+        while i >= 0 and i + 22 > len(tail):
+            # The signature bytes turned up inside the last 21 bytes, too
+            # close to the end to be a whole record.
+            i = tail.rfind(EOCD_SIG, 0, i)
         if i < 0:
             raise Aff4Error(_t("aff4.no_end_of_central_directory"))
         eocd = self.file_size - tail_len + i
@@ -472,6 +484,10 @@ class _ImageStream:
             or DEFAULT_CHUNK_SIZE
         self.chunks_per_segment = _int(
             _first(graph, urn, P_CHUNKS_IN_SEGMENT)) or DEFAULT_CHUNKS_IN_SEGMENT
+        if not (0 < self.chunk_size <= MAX_CHUNK_SIZE) or \
+                self.chunks_per_segment <= 0 or self.size < 0:
+            raise Aff4Error(_t("aff4.stream_geometry_invalid")
+                            % (urn, self.chunk_size, self.chunks_per_segment))
         compression = _uri(_first(graph, urn, P_COMPRESSION))
         if compression is not None and compression not in DEFLATE_URIS:
             raise Aff4Error(_t("aff4.compression_method_unsupported") % compression)

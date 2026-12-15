@@ -26,6 +26,10 @@ UNMAPPED = 3
 FULLY_PRESENT = 6
 PARTIALLY_PRESENT = 7
 
+# MS-VHDX limits: blocks of 1 MiB to 256 MiB, disks up to 64 TiB.
+MAX_BLOCK_SIZE = 256 << 20
+MAX_DISK_SIZE = 64 << 40
+
 class VhdxError(Exception):
 
     def __init__(self, message, advice=""):
@@ -103,10 +107,20 @@ def _regions(fh):
         return out, findings
     return {}, findings
 
-def _metadata(fh, region):
-    fh.seek(region["offset"])
-    raw = fh.read(min(region["length"], 1 << 20))
+def _read(fh, offset, length, file_size):
+    """At most what the file holds: offsets and lengths come from the
+    region table and BAT, and read(n) sizes its buffer from n."""
+    if offset < 0 or offset >= file_size or length <= 0:
+        return b""
+    fh.seek(offset)
+    return fh.read(min(length, file_size - offset))
+
+def _metadata(fh, region, file_size):
+    raw = _read(fh, region["offset"], min(region["length"], 1 << 20),
+                file_size)
     if raw[:8] != b"metadata":
+        raise VhdxError(_t("vhdx.metadata_region_does_start"))
+    if len(raw) < 32:
         raise VhdxError(_t("vhdx.metadata_region_does_start"))
     count, = struct.unpack_from("<H", raw, 10)
     items = {}
@@ -131,6 +145,7 @@ class VhdxImage:
         self._pos = 0
         self._io_lock = threading.Lock()
         self._fh = open(path, "rb")
+        self._file_size = os.fstat(self._fh.fileno()).st_size
 
         try:
             self._load()
@@ -186,22 +201,27 @@ class VhdxImage:
                     "A required region is one the writer says must be "
                     "understood to read the file correctly.")
 
-        meta = _metadata(fh, regions[METADATA_REGION])
+        meta = _metadata(fh, regions[METADATA_REGION], self._file_size)
         if META_FILE_PARAMETERS not in meta or META_VIRTUAL_DISK_SIZE not in meta:
             raise VhdxError(_t("vhdx.vhdx_metadata_missing_file"))
-        self.block_size, flags = struct.unpack("<II",
-                                               meta[META_FILE_PARAMETERS][:8])
+
+        def item(guid, fmt):
+            need = struct.calcsize(fmt)
+            if len(meta[guid]) < need:
+                raise VhdxError(_t("vhdx.metadata_item_short")
+                                % (guid, len(meta[guid]), need))
+            return struct.unpack_from(fmt, meta[guid])
+
+        self.block_size, flags = item(META_FILE_PARAMETERS, "<II")
         self.leave_allocated = bool(flags & 1)
         self.has_parent = bool(flags & 2)
-        self.size, = struct.unpack("<Q", meta[META_VIRTUAL_DISK_SIZE][:8])
+        self.size, = item(META_VIRTUAL_DISK_SIZE, "<Q")
         self.bytes_per_sector = 512
         if META_LOGICAL_SECTOR_SIZE in meta:
-            self.bytes_per_sector, = struct.unpack(
-                "<I", meta[META_LOGICAL_SECTOR_SIZE][:4])
+            self.bytes_per_sector, = item(META_LOGICAL_SECTOR_SIZE, "<I")
         self.physical_sector_size = None
         if META_PHYSICAL_SECTOR_SIZE in meta:
-            self.physical_sector_size, = struct.unpack(
-                "<I", meta[META_PHYSICAL_SECTOR_SIZE][:4])
+            self.physical_sector_size, = item(META_PHYSICAL_SECTOR_SIZE, "<I")
         self.disk_id = None
         if META_PAGE83 in meta and len(meta[META_PAGE83]) >= 16:
             self.disk_id = str(uuid.UUID(bytes_le=meta[META_PAGE83][:16]))
@@ -213,9 +233,15 @@ class VhdxImage:
                 "given it. Merge the chain first, or examine the parent and "
                 "this file as separate exhibits knowing neither is whole.")
 
-        if not self.block_size or self.block_size % (1 << 20):
+        if not self.block_size or self.block_size % (1 << 20) or \
+                self.block_size > MAX_BLOCK_SIZE:
             raise VhdxError(_t("vhdx.implausible_vhdx_block_size")
                             % (self.block_size,))
+        if self.bytes_per_sector not in (512, 4096):
+            raise VhdxError(_t("vhdx.implausible_sector_size")
+                            % self.bytes_per_sector)
+        if self.size > MAX_DISK_SIZE:
+            raise VhdxError(_t("vhdx.implausible_disk_size") % self.size)
 
         self.chunk_ratio = ((1 << 23) * self.bytes_per_sector) // self.block_size
         self.block_count = -(-self.size // self.block_size)
@@ -231,22 +257,23 @@ class VhdxImage:
                 "(%d bytes for %d entries); blocks past the end read as "
                 "zeros." % (region["length"], need))
             want = region["length"]
-        self._fh.seek(region["offset"])
-        raw = self._fh.read(want)
+        raw = _read(self._fh, region["offset"], want, self._file_size)
+        # Kept as bytes and decoded per block: a list of tuples for a
+        # 64 TiB disk would cost gigabytes before a single read.
+        self._bat_raw = raw
 
-        self._bat = []
         counts = {}
+        held = 0
         for n in range(self.block_count):
             idx = n + n // self.chunk_ratio
             if (idx + 1) * 8 > len(raw):
-                self._bat.append((NOT_PRESENT, 0))
-                counts[NOT_PRESENT] = counts.get(NOT_PRESENT, 0) + 1
-                continue
-            entry, = struct.unpack_from("<Q", raw, idx * 8)
-            state = entry & 0x7
-            offset = (entry >> 20) << 20
-            self._bat.append((state, offset))
+                break
+            state = raw[idx * 8] & 0x7
             counts[state] = counts.get(state, 0) + 1
+            held += 1
+        if held < self.block_count:
+            counts[NOT_PRESENT] = counts.get(NOT_PRESENT, 0) + \
+                self.block_count - held
         self.block_states = counts
 
         if counts.get(PARTIALLY_PRESENT):
@@ -254,6 +281,14 @@ class VhdxImage:
                 "%d block(s) are marked partially present, which only has a "
                 "meaning on a differencing disk. The sectors they do not hold "
                 "read as zeros." % counts[PARTIALLY_PRESENT])
+
+    def _entry(self, n):
+        """(state, file offset) of block n."""
+        idx = n + n // self.chunk_ratio
+        if (idx + 1) * 8 > len(self._bat_raw):
+            return NOT_PRESENT, 0
+        entry, = struct.unpack_from("<Q", self._bat_raw, idx * 8)
+        return entry & 0x7, (entry >> 20) << 20
 
     def read_at(self, offset, length):
         if offset < 0 or offset >= self.size or length <= 0:
@@ -265,11 +300,10 @@ class VhdxImage:
             n = pos // self.block_size
             within = pos - n * self.block_size
             take = min(self.block_size - within, length - len(out))
-            state, at = self._bat[n] if n < len(self._bat) else (NOT_PRESENT, 0)
+            state, at = self._entry(n)
             if state in (FULLY_PRESENT, PARTIALLY_PRESENT):
                 with self._io_lock:
-                    self._fh.seek(at + within)
-                    got = self._fh.read(take)
+                    got = _read(self._fh, at + within, take, self._file_size)
                 if len(got) < take:
                     got = got + bytes(take - len(got))
                     if "truncated" not in "".join(self.findings):
