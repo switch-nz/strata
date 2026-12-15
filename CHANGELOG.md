@@ -79,7 +79,14 @@ records, not how the code changed.
   browser history, downloads and cookies view found nothing, and opening
   a database in the SQLite viewer ended in an error. Nothing in a case
   was wrong; these views were simply unavailable.
-
+- **Unlocking a LUKS2 volume with a password now takes seconds instead of
+  many minutes when the native sidecar is installed.** Unlocking from the
+  app never used the sidecar for the Argon2id key derivation that
+  cryptsetup uses by default, so one volume could take over ten minutes;
+  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
+  default). The unlock progress bar no longer moves during that step. The
+  keys are the same either way, and without the sidecar Strata still
+  derives them in pure Python.
 - **Potentially damaged event log records are now marked.** Windows writes
   a record's size at both its ends; where the two differ, the record was cut
   short or partly overwritten, typically in a log recovered from a shadow

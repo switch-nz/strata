@@ -590,6 +590,11 @@ def main(argv=None):
             if not chosen:
                 print("no public image matches", file=sys.stderr)
                 return 2
+            # Which Argon2 (and AES-XTS) Strata used: the sidecar, or the
+            # pure-Python fallback, which the weekly run checks on purpose.
+            from engine import native
+            print("Strata crypto: %s" % ("native sidecar" if native.available()
+                                         else "pure Python"))
             for image in chosen:
                 path = public.fetch(image, opts.cache)
                 run.unlocks[image.id] = public.unlocks(image, opts.cache)
