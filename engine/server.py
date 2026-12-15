@@ -14,7 +14,7 @@ import traceback
 import uuid
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, urlencode
+from urllib.parse import urlparse, parse_qs, urlencode, quote
 from html import escape as _html_escape
 
 from . import carve as carve_mod
@@ -1159,7 +1159,11 @@ class Handler(BaseHTTPRequestHandler):
             return False
         rest = [(k, v) for k, vs in self.query.items() if k != TOKEN_QUERY
                 for v in vs]
-        target = (u.path or "/") + ("?" + urlencode(rest) if rest else "")
+        # Percent-encode the path (no CR/LF or backslash can reach the
+        # header) and keep it to one leading slash, so the redirect can
+        # never name another host.
+        path = "/" + quote(u.path or "/", safe="/-._~!$'()*+,;=:@%").lstrip("/")
+        target = path + ("?" + urlencode(rest) if rest else "")
         self.send_response(303)
         self.send_header("Set-Cookie", token_cookie_value(expected))
         self.send_header("Location", target)

@@ -166,6 +166,16 @@ class OverHttp(_StateMixin):
         self.assertEqual(r.status, 303)
         self.assertEqual(r.getheader("Location"), "/index.html?a=1&b=2")
 
+    def test_link_redirect_stays_on_this_host(self):
+        for path, want in (("///evil.example/x?token=good-token",
+                            "/evil.example/x"),
+                           ("/%0d%0aSet-Cookie:x=1?token=good-token",
+                            "/%0d%0aSet-Cookie:x=1"),
+                           ("/a\\b?token=good-token", "/a%5Cb")):
+            r, _ = self.get(path)
+            self.assertEqual(r.status, 303, path)
+            self.assertEqual(r.getheader("Location"), want)
+
     def test_header_reaches_the_api(self):
         r, _ = self.get("/api/state", {"X-Strata-Token": "good-token"})
         self.assertNotEqual(r.status, 401)
