@@ -234,10 +234,44 @@ Strata reads as zeroes over its whole length as Windows does. They are left
 out of a default `--public` run (about 7.4 GB to download); name them to run
 them: `--public nps-2008-m57-jean nps-2009-domexusers`.
 
-## What this does not cover
+## FileVault
 
-- **FileVault 2** (APFS encryption): Strata detects it but does not
-  decrypt it, so there is nothing to compare.
+Added after the runs above (issue #56). References: libfvde 20260923 for
+Core Storage, libfsapfs 20261030 for encrypted APFS, libfshfs 20260922 and
+The Sleuth Kit 4.15 for the HFS+ inside.
+
+- **Public**: dfVFS's test data (`log2timeline/dfvfs` at a fixed commit):
+  `fvdetest.qcow2`, a 160 MiB Core Storage volume made by Mac OS X
+  (password `fvde-TEST`), and `apfs_encrypted.dmg`, an encrypted APFS
+  volume (password `apfs-TEST`). libfvde and Strata give the same
+  167,772,160 bytes of plaintext; the HFS+ inside agrees with libfshfs and
+  TSK on all 11 entries apart from the private-data folder's name, which
+  begins with four NULs that the references print differently (baseline).
+  libfsapfs and Strata agree on all 9 entries of the APFS volume, contents
+  hashed.
+- **Synthetic** (`--case 'filevault*'`): a Core Storage volume with a gap
+  between its two segments, unlocked by password and by recovery key; a
+  system volume whose context is only in a wipekey file; and encrypted
+  APFS with a 256-bit key and with a 128-bit Core Storage compatible key,
+  with crypto IDs that differ from block numbers and a file several blocks
+  long. libfvde, libfshfs and libfsapfs agree on all of them.
+
+What the references and tests showed was wrong in the first version:
+
+- An APFS volume was taken to be encrypted from the wrong superblock
+  fields; it is the absence of the "unencrypted" flag together with
+  encrypted object-map entries.
+- An APFS key blob written by recent macOS has a 22-byte metadata field
+  and a wrapped key always 40 bytes long, even for a 128-bit key; Strata
+  expected 8 and 24.
+- Core Storage plists repeat a value as an empty element carrying IDREF
+  (`<string IDREF="1"/>`); only `<reference>` was resolved.
+- APFS symbolic links were listed as files.
+
+
+- **FileVault 2** beyond the two dfVFS volumes (see "FileVault" above):
+  no public image of a Core Storage system volume with its Recovery HD, of
+  a Fusion Drive, or of an APFS volume with more than one user.
 - **LUKS volumes of any size**: Dissect's LUKS volumes hold 2 KiB of
   plaintext each. A cryptsetup-made LUKS2 volume holding a FAT filesystem
   (Argon2id, AES-XTS) was unlocked and read correctly by hand, but no such

@@ -139,7 +139,9 @@ recognised and refused by name today; these entries are about *reading* it.
       verified against synthetic images built to cryptsetup's layout; real
       cryptsetup-written volumes still need to be confirmed before this can
       be called done.
-- [ ] **FileVault 2** (APFS and Core Storage).
+- [x] **FileVault 2** (APFS and Core Storage). Not covered: Fusion Drives
+      (Core Storage over several disks), and volumes whose key is held by
+      the T2 or Apple silicon Secure Enclave and not wrapped by a password.
 
 ---
 

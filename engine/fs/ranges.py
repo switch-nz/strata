@@ -3,6 +3,9 @@ def read_runs(source, runs, off, length):
         return b""
     out = bytearray()
     pos = 0
+    # A source that decrypts per extent (an unlocked APFS volume) reads a
+    # run with its own tweak; anything else is read by offset.
+    read_run = getattr(source, "read_run", None)
     for r in runs:
         run_len = r["length"]
         if run_len <= 0:
@@ -17,7 +20,8 @@ def read_runs(source, runs, off, length):
         if r.get("sparse") or not r.get("initialised", True):
             out += b"\x00" * take
         else:
-            out += source.read_at(r["offset"] + skip, take)
+            out += read_run(r, skip, take) if read_run else \
+                source.read_at(r["offset"] + skip, take)
         pos += run_len
         if len(out) >= length:
             break

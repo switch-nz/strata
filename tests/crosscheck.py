@@ -164,14 +164,25 @@ def check_filesystems(run, case, img, prefix=""):
         if enc and not prefix:
             check_encrypted(run, case, img, p, enc)
             continue
-        check_fs(run, case, img, p["offset"], p["size"], p["detected"],
-                 prefix)
+        # APFS encrypts inside the filesystem: the keys go to the filesystem
+        # readers, Strata's and the references', and the trees are compared.
+        keys = [u for u in run.unlocks.get(case, [])
+                if u.get("offset", p["offset"]) == p["offset"]] \
+            if (p["detected"] or "").upper() == "APFS" else []
+        for how in keys or [None]:
+            check_fs(run, case, img, p["offset"], p["size"], p["detected"],
+                     prefix, unlock=how)
 
 
-def check_fs(run, case, img, offset, size, detected, prefix=""):
+def check_fs(run, case, img, offset, size, detected, prefix="",
+             unlock=None):
     label = "%sfs %s@%d" % (prefix, detected, offset)
+    if unlock is not None:
+        label += "/" + (unlock.get("name") or unlock.get("kind"))
     try:
         fs = ours.open_partition(img, offset, size)
+        if unlock is not None:
+            ours.unlock_fs(fs, unlock)
         kind, mine = ours.fs_kind(fs), None
     except Exception as exc:                                   # noqa: BLE001
         # Strata recognised the filesystem but cannot open it: still ask
@@ -197,7 +208,8 @@ def check_fs(run, case, img, offset, size, detected, prefix=""):
         theirs = guarded(
             run, case, "fs", ref.name,
             lambda: ref.run(lib.SliceIO(img, offset, size),
-                            run.opts.hash_bytes))
+                            run.opts.hash_bytes,
+                            **({"unlock": unlock} if unlock else {})))
         if prefix:
             for d in run.diffs[found_before:]:
                 d["key"] = prefix + d["key"]
@@ -617,6 +629,7 @@ def main(argv=None):
                 for name, data in case.companions().items():
                     with open(os.path.join(folder, name), "wb") as fh:
                         fh.write(data)
+                run.unlocks[case.id] = case.unlock(folder)
                 run_case(run, case.id, path)
 
     if real:

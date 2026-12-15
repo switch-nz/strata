@@ -79,7 +79,7 @@ jobs:
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
-            pytsk3 libbde-python libluksde-python dissect.fve
+            pytsk3 libbde-python libluksde-python libfvde-python dissect.fve
       - name: Restore the downloaded images
         uses: actions/cache@v6
         with:

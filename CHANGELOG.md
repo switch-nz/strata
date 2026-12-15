@@ -13,6 +13,20 @@ records, not how the code changed.
 
 ### Added
 
+- **FileVault 2 volumes now unlock with a password or recovery key.** Both
+  kinds macOS has written are read: encrypted APFS volumes (macOS 10.13
+  on), and Core Storage volumes (Mac OS X 10.7 to macOS 10.12). An
+  encrypted APFS volume was listed as empty before; a Core Storage volume
+  was not recognised at all. A Core Storage system volume keeps its key
+  material on the Recovery HD beside it, not in the volume: Strata finds
+  that file (EncryptedRoot.plist.wipekey) on the same disk and logs which
+  one it used, or takes a copy the examiner points it at. The case log
+  records which user or recovery key unlocked the volume, as for BitLocker
+  and LUKS. Checked against libfvde and libfsapfs on the dfVFS project's
+  FileVault test volumes, which agree byte for byte. Not covered: Fusion
+  Drives (Core Storage across two disks), and Macs whose key is held by
+  the T2 or Apple silicon security chip with no password wrapping it
+  ([#56](https://github.com/switch-nz/strata/issues/56)).
 - **Photos whose end was overwritten are now carved as partial files
   instead of being left out.** A JPEG or PNG with no end, because another
   file was written over the rest of it or it was cut off, used to be
