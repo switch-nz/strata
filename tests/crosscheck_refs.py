@@ -353,6 +353,32 @@ def _libluksde(fileobj, unlock, plan, chunk):
         vol.close()
 
 
+@reference("decrypt", ("filevault",), "libfvde", modules=("pyfvde",),
+           hint="pip install libfvde-python")
+def _libfvde(fileobj, unlock, plan, chunk):
+    """libfvde's volume interface over a single-disk Core Storage volume:
+    the logical volume's plaintext."""
+    import pyfvde
+    vol = pyfvde.volume()
+    kind = unlock.get("kind")
+    if unlock.get("wipekey_path"):
+        vol.read_encrypted_root_plist(unlock["wipekey_path"])
+    if kind == "recovery":
+        vol.set_recovery_password(unlock["secret"])
+    else:
+        vol.set_password(unlock["secret"])
+    try:
+        vol.open_file_object(fileobj)
+    except OSError as exc:
+        raise Rejected(str(exc).split(". ")[0][:200] or "refused")
+    try:
+        if vol.is_locked() and not vol.unlock():
+            raise Rejected("did not unlock")
+        return _libyal_volume(vol, plan, chunk)
+    finally:
+        vol.close()
+
+
 @reference("decrypt", ("bitlocker",), "dislocker", tools=("dislocker-file",),
            hint="apt-get install dislocker")
 def _dislocker(fileobj, unlock, plan, chunk):
@@ -551,9 +577,10 @@ def _libfsfat(fileobj, hash_bytes):
 
 @reference("fs", ("apfs",), "libfsapfs", modules=("pyfsapfs",),
            hint="pip install libfsapfs-python")
-def _libfsapfs(fileobj, hash_bytes):
+def _libfsapfs(fileobj, hash_bytes, unlock=None):
     """The container's first volume, which is the one Strata opens by
-    default for a container with no volume chosen."""
+    default for a container with no volume chosen; unlocked with the
+    password or recovery key in `unlock` when it is encrypted."""
     import pyfsapfs
     container = pyfsapfs.container()
     try:
@@ -564,6 +591,15 @@ def _libfsapfs(fileobj, hash_bytes):
         if not container.number_of_volumes:
             raise Rejected("the container has no volumes")
         volume = container.get_volume(0)
+        if volume.is_locked() and unlock:
+            if unlock.get("kind") == "recovery":
+                volume.set_recovery_password(unlock.get("secret", ""))
+            else:
+                volume.set_password(unlock.get("secret", ""))
+            try:
+                volume.unlock()
+            except OSError as exc:
+                raise Rejected(str(exc).split(". ")[0][:240])
         if volume.is_locked():
             raise Rejected("the first volume is encrypted")
 

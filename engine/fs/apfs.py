@@ -1,8 +1,10 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
+from . import apfskeys
 from .. import decmpfs
 from .. import xattr as xattr_mod
 from ..text import t as _t
+from ..crypto import aes
 import datetime
 import struct
 
@@ -178,6 +180,8 @@ class ApfsContainer:
             "omap_oid": struct.unpack("<Q", buf[160:168])[0],
             "reaper_oid": struct.unpack("<Q", buf[168:176])[0],
             "max_file_systems": struct.unpack("<I", buf[180:184])[0],
+            "keylocker": struct.unpack_from("<QQ", buf, 1296)
+            if len(buf) >= 1312 else (0, 0),
             "block": 0,
         }
         fs_oids = []
@@ -346,7 +350,12 @@ class ApfsVolume:
         self.label = ""
         if len(buf) >= 960:
             self.label = buf[704:960].split(b"\x00")[0].decode("utf-8", "replace")
-        self.encrypted = bool(self.incompat & 0x2) or bool(self.features & 0x4)
+        # APFS_FS_UNENCRYPTED in apfs_fs_flags: clear means the volume's
+        # metadata and files are encrypted with its volume key.
+        self.fs_flags = struct.unpack("<Q", buf[264:272])[0] \
+            if len(buf) >= 272 else 1
+        self.keys = None
+        self.unlocked_by = None
 
         self.omap = {}
         if self.omap_oid:
@@ -355,11 +364,122 @@ class ApfsVolume:
             if len(buf2) >= 56:
                 tree = struct.unpack("<Q", buf2[48:56])[0]
                 container._walk_omap(tree, self.omap)
+        # Encrypted when apfs_fs_flags lacks APFS_FS_UNENCRYPTED and the
+        # object map marks objects encrypted: both, so a volume whose flag
+        # word is merely zero (some tools write none) is not taken as one.
+        self.encrypted = not (self.fs_flags & 0x1) and any(
+            v[3] & self.OMAP_VAL_ENCRYPTED for v in self.omap.values())
         self._records = None
 
     def resolve(self, oid):
         hit = self.omap.get(oid)
         return hit[0] if hit else None
+
+    # --- encryption ------------------------------------------------------
+    OMAP_VAL_ENCRYPTED = 0x4
+
+    @property
+    def locked(self):
+        return self.encrypted and self.keys is None
+
+    def _encrypted_blocks(self):
+        got = self.__dict__.get("_enc_blocks")
+        if got is None:
+            got = {v[0] for v in self.omap.values()
+                   if v[3] & self.OMAP_VAL_ENCRYPTED}
+            self._enc_blocks = got
+        return got
+
+    def _node(self, block, label=""):
+        """A block of this volume's own trees: decrypted with the volume key
+        when the object map marks it encrypted, then checksummed."""
+        if not self.encrypted or block not in self._encrypted_blocks():
+            return self.c.read_block(block, label=label)
+        if self.keys is None:
+            # Ciphertext parses as nonsense; give the tree walk nothing.
+            return b""
+        raw = self.source.read_at(block * self.block_size, self.block_size)
+        buf = apfskeys.decrypt_sectors(
+            self.keys[0], self.keys[1],
+            block * self.block_size // apfskeys.SECTOR, raw)
+        if len(buf) >= 32:
+            stored = struct.unpack("<Q", buf[0:8])[0]
+            if stored and stored != fletcher64(buf):
+                self.findings.append(
+                    "Checksum mismatch on block %d%s after decryption." % (
+                        block, " (" + label + ")" if label else ""))
+        return buf
+
+    @property
+    def data(self):
+        """Where file contents are read from: the image, or a decrypting
+        view of it once the volume is unlocked."""
+        return _DataReader(self)
+
+    def keybag_users(self):
+        try:
+            _k1, _k2, _how, users = apfskeys.unlock_volume(
+                self.source, self.block_size,
+                bytes.fromhex(self.c.nx["uuid"]), self.c.nx["keylocker"],
+                bytes.fromhex(self.uuid), None)
+        except (apfskeys.KeybagError, ValueError, struct.error):
+            return []
+        return users
+
+    def unlock(self, password, progress=None):
+        """Unlock with a user password or the recovery key. Returns a result
+        shaped like BitLocker's and LUKS's."""
+        if not self.encrypted:
+            return {"unlocked": True, "encryption": "none",
+                    "verified": True, "reason": None}
+        if not password:
+            return {"unlocked": False, "reason": _t("luks.password_supplied")}
+        try:
+            k1, k2, how, users = apfskeys.unlock_volume(
+                self.source, self.block_size,
+                bytes.fromhex(self.c.nx["uuid"]), self.c.nx["keylocker"],
+                bytes.fromhex(self.uuid), password, progress)
+        except (apfskeys.KeybagError, ValueError, struct.error) as exc:
+            return {"unlocked": False,
+                    "reason": _t("apfs.keybag_unreadable") % exc}
+        if progress:
+            progress(1.0)
+        if k1 is None:
+            if how == "incorrect password":
+                n = len(users)
+                return {"unlocked": False,
+                        "reason": _t("filevault.incorrect_password") % (
+                            n, "" if n == 1 else "s")}
+            return {"unlocked": False,
+                    "reason": _t("apfs.keybag_unreadable") % how}
+        self.set_keys(k1, k2)
+        self.unlocked_by = how
+        return {"unlocked": True, "protector": how,
+                "encryption": "AES-XTS 128",
+                "verified": True, "reason": None}
+
+    def set_keys(self, k1, k2):
+        self.keys = (aes.AES(bytes(k1)), aes.AES(bytes(k2)))
+        self._raw_keys = bytes(k1) + bytes(k2)
+        self._records = None
+        self.__dict__.pop("_compressed", None)
+
+    def export_key(self):
+        return getattr(self, "_raw_keys", None)
+
+    def restore_key(self, key):
+        if not key or len(key) != 32:
+            return False
+        prev = self.keys
+        self.set_keys(key[:16], key[16:])
+        root = self.resolve(self.root_tree_oid)
+        buf = self._node(root, "catalog root") if root is not None else b""
+        if len(buf) >= 32 and struct.unpack("<Q", buf[0:8])[0] == \
+                fletcher64(buf):
+            return True
+        self.keys = prev
+        self._records = None
+        return False
 
     def _catalog(self):
         if self._records is not None:
@@ -382,7 +502,7 @@ class ApfsVolume:
         if depth > 24 or block in seen:
             return
         seen.add(block)
-        buf = self.c.read_block(block, label="catalog node")
+        buf = self._node(block, label="catalog node")
         if len(buf) < 56:
             return
         node = BTreeNode(buf, self.block_size)
@@ -415,6 +535,7 @@ class ApfsVolume:
                         "length": len_flags & 0x00FFFFFFFFFFFFFF,
                         "crypto": len_flags >> 56,
                         "phys": phys,
+                        "crypto_id": struct.unpack("<Q", val[16:24])[0],
                     })
             elif rtype == TYPE_DSTREAM_ID:
                 recs["dstream"][oid] = val
@@ -550,7 +671,7 @@ class ApfsVolume:
                 stream, size = x["stream_id"], x["size"]
                 runs = self.runs(stream, size)
                 return (lambda off, n: read_runs(
-                    self.source, runs, off, min(n, max(0, size - off)))), size
+                    self.data, runs, off, min(n, max(0, size - off)))), size
         return None, 0
 
     def _decompressed(self, entry):
@@ -591,8 +712,10 @@ class ApfsVolume:
                             for x in recs["xattr"].get(d["file_id"], [])],
                 "id": "apfs:%d" % d["file_id"],
             })
+            if (ino.get("mode") or 0) & 0xF000 == 0xA000:
+                out[-1]["type"] = "symlink"
         for e in out:
-            if not e["is_dir"] and not self.encrypted \
+            if not e["is_dir"] and not self.locked \
                     and recs["inode"].get(e["oid"], {}).get("bsd_flags", 0) \
                     & UF_COMPRESSED:
                 self._compression(e["oid"], recs["inode"][e["oid"]], recs, e)
@@ -622,6 +745,8 @@ class ApfsVolume:
                 "sparse": e["phys"] == 0,
                 "used": max(0, min(e["length"], remaining)),
             })
+            if self.encrypted:
+                out[-1]["crypto_id"] = e.get("crypto_id", 0)
             remaining -= e["length"]
         return out
 
@@ -645,7 +770,7 @@ class ApfsVolume:
             if r["sparse"]:
                 out += b"\x00" * take
             else:
-                out += self.source.read_at(r["offset"], take)
+                out += self.data.read_run(r, 0, take)
         return bytes(out[:limit])
 
     def read_range(self, entry, off, length, stream=""):
@@ -657,7 +782,7 @@ class ApfsVolume:
         if oid is None:
             return b""
         size = entry.get("size") or self._size_of(oid, self._catalog())
-        return read_runs(self.source, self.runs(oid), off,
+        return read_runs(self.data, self.runs(oid), off,
                          min(length, max(0, size - off)))
 
     def stat(self, entry):
@@ -689,9 +814,8 @@ class ApfsVolume:
                                 "an extended attribute (small files and "
                                 "compressed files often are) or the file may "
                                 "be a clone sharing another file's extents.")
-        if self.encrypted:
-            info["note"] = ("Volume is encrypted. Extents point at ciphertext; "
-                            "this build does not decrypt.")
+        if self.locked:
+            info["note"] = _t("apfs.locked_note")
         if recs["xattr"].get(oid):
             info["xattrs"] = xattr_mod.for_client(recs["xattr"][oid])
         if ino and ino.get("size") is None and recs["extent"].get(oid):
@@ -731,6 +855,7 @@ class ApfsVolume:
             "blocks_allocated": self.alloc_count,
             "last_unmount": self.unmount_time,
             "encrypted": self.encrypted,
+            "locked": self.locked,
             "catalog_root": self.root_tree_oid,
             "objects_mapped": len(self.omap),
             "findings": list(self.c.findings) + list(self.findings),
@@ -754,7 +879,7 @@ class ApfsVolume:
         root = self.resolve(self.snap_meta_oid)
         if root is None:
             root = self.snap_meta_oid
-        buf = self.c.read_block(root, label="snapshot metadata tree")
+        buf = self._node(root, label="snapshot metadata tree")
         if (len(buf) < 56
                 or ObjHeader(buf).kind != OBJ_BTREE_NODE):
             self.findings.append("Snapshot metadata tree %d is not in the "
@@ -774,7 +899,7 @@ class ApfsVolume:
         if depth > 24 or block in seen:
             return
         seen.add(block)
-        buf = self.c.read_block(block, label="snapshot metadata node")
+        buf = self._node(block, label="snapshot metadata node")
         if len(buf) < 56:
             return
         node = BTreeNode(buf, self.block_size)
@@ -849,6 +974,102 @@ class ApfsVolume:
             raise ValueError("Snapshot %r: object %d is not a readable "
                              "volume superblock." % (name, r["sblock_oid"]))
         v = ApfsVolume(self.c, buf, blk, r["sblock_oid"])
+        if self.keys is not None and v.encrypted:
+            v.keys = self.keys
+            v._raw_keys = self._raw_keys
         v.snap_name = name
         v.snapshot_xid = r["xid"]
         return v
+
+
+class _DataReader:
+    """File contents of an encrypted, unlocked volume. Each extent carries
+    a crypto_id: the XTS tweak of its first block, counted in blocks and
+    turned into 512-byte sector numbers (as libfsapfs does)."""
+
+    def __init__(self, vol):
+        self.v = vol
+
+    def read_at(self, offset, length):
+        return self.v.source.read_at(offset, length)
+
+    def read_run(self, run, skip, take):
+        v = self.v
+        if not v.encrypted or v.keys is None or "crypto_id" not in run:
+            return v.source.read_at(run["offset"] + skip, take)
+        bs = v.block_size
+        first = skip - skip % bs
+        n = ((skip + take) - first + bs - 1) // bs * bs
+        raw = v.source.read_at(run["offset"] + first, n)
+        if len(raw) < n:
+            raw += bytes(n - len(raw))
+        tweak = (run["crypto_id"] + first // bs) * (bs // apfskeys.SECTOR)
+        plain = apfskeys.decrypt_sectors(v.keys[0], v.keys[1], tweak, raw)
+        head = skip - first
+        return plain[head:head + take]
+
+
+class ApfsVault:
+    """An encrypted APFS volume presented the way Strata presents a
+    BitLocker or LUKS volume, so the same unlock flow serves it. Unlike
+    those, nothing sits under the filesystem: APFS encrypts its own tree
+    nodes and file extents, so the unlocked volume is the filesystem."""
+
+    def __init__(self, source, size=None):
+        self.source = source
+        self.size = size if size is not None else getattr(source, "size", 0)
+        self.container = ApfsContainer(source)
+        self.volume = self.container.default_volume()
+        self.valid = True
+        self.plaintext_size = self.size
+
+    @property
+    def encrypted(self):
+        return self.volume.encrypted
+
+    @property
+    def unlocked(self):
+        return not self.volume.locked
+
+    @property
+    def filesystem(self):
+        return self.volume
+
+    def unlock(self, password, progress=None):
+        return self.volume.unlock(password, progress=progress)
+
+    def export_key(self):
+        return self.volume.export_key()
+
+    def restore_key(self, key):
+        return self.volume.restore_key(key)
+
+    def read(self, offset, length):
+        raise ValueError(_t("apfs.no_plaintext_device"))
+
+    def info(self):
+        users = self.volume.keybag_users()
+        findings = []
+        if self.encrypted and not users:
+            findings.append(_t("apfs.no_unlock_records"))
+        return {
+            "type": "apfs",
+            "valid": True,
+            "volume": self.volume.label,
+            "volume_uuid": self.volume.uuid,
+            "volume_count": len(self.container.nx["fs_oids"]),
+            "encryption": "AES-XTS",
+            "users": users,
+            "recoverable": bool(users),
+            "accepts": sorted({u["kind"] for u in users}),
+            "findings": findings,
+        }
+
+
+def open_vault(source, size=None):
+    """An ApfsVault when the container's volume is encrypted, else None."""
+    try:
+        v = ApfsVault(source, size)
+    except (ValueError, struct.error, IndexError):
+        return None
+    return v if v.encrypted else None

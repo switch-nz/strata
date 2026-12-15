@@ -1340,7 +1340,7 @@ em.kind.notable    { color: var(--amber); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px;
       font-size: 12px; }
 .kv dt { color: var(--dim); white-space: nowrap; }
-.kv dd { margin: 0; word-break: break-all; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
 .kv dd.num { color: var(--amber); }
 
 .xattr-urls { list-style: none; padding: 0; margin: 4px 0 0;

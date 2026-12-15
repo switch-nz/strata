@@ -124,8 +124,10 @@ def strata(path, work):
             md5 = hashlib.md5()
             for at, n in runs:
                 md5.update(src.read_at(at, n))
-            out.append(_hit(h["offset"], h["length"], md5.hexdigest(),
-                            h["ext"]))
+            hit = _hit(h["offset"], h["length"], md5.hexdigest(), h["ext"])
+            if h.get("partial"):
+                hit["partial"] = h["partial"]["reason"]
+            out.append(hit)
         return out
     finally:
         src.close()

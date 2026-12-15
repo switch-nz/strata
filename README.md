@@ -58,7 +58,9 @@ unallocated space are reachable throughout.
 | **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, and transparently compressed files (zlib, LZVN) |
 
 **Encrypted volumes** — BitLocker (FVE), LUKS1 and LUKS2 (Argon2id/i/d and
-PBKDF2 keyslots) unlock with a password or recovery key. The key is held for
+PBKDF2 keyslots), and FileVault 2 (encrypted APFS volumes, and Core Storage
+volumes from Mac OS X 10.7 to macOS 10.12, including system volumes whose
+key material sits on the Recovery HD) unlock with a password or recovery key. The key is held for
 the session only, and is never written into the case.
 
 ## The core sample
@@ -129,6 +131,8 @@ carries its own length, that length is used instead of scanning for a footer;
 every hit records how its length was decided. A file split into up to eight
 fragments is rejoined when the gaps between them are still-allocated extents,
 or, for PNG and ZIP, when removing the gaps makes the file's own CRCs agree.
+A JPEG or PNG photo whose end was overwritten is kept up to where its own
+data stops, and marked as partial with the reason it stops there.
 Custom header/footer signatures can be added.
 
 **Hashing** — MD5, SHA-1 and SHA-256, with hash-set import and matching
@@ -165,9 +169,10 @@ separate from the tool's suggestions, and never promotes one to the other.
 
 ## Not implemented
 
-EWF v2 logical evidence (Lx01), FileVault, reconstructing events from
-`$LogFile`, and carving across an unallocated gap for types without
-checksums to confirm the split.
+EWF v2 logical evidence (Lx01), Fusion Drives and T2/Apple silicon
+hardware-bound encryption, reconstructing events from `$LogFile`, and
+carving across an unallocated gap for types without checksums to confirm
+the split.
 
 ---
 
