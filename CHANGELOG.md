@@ -33,6 +33,46 @@ records, not how the code changed.
   seven of them with part of the next file appended. To carve only whole
   files, send `"partial": false` with the carve request.
 
+### Fixed
+
+Found by cross-checking against Eric Zimmerman's tools (PECmd, LECmd,
+JLECmd, EvtxECmd, RBCmd, AppCompatCacheParser, AmcacheParser, MFTECmd) on
+their published test files; see `docs/CROSSCHECK-EZ-RESULTS.md`.
+
+- **ShimCache from Windows XP to 8.1 is now read.** Only the Windows 10
+  and 11 layout was read. Windows 7 and 8 caches were taken for one another
+  and gave no entries, or a thousand made of unrelated bytes; XP, Vista and
+  Server 2003/2008 caches were not recognised. All are now read, 32- and
+  64-bit, with whether the entry was executed where Windows 7 and 8 record
+  it, and XP's cache is found under its own key. The Windows 10 format
+  before the Creators Update is no longer labelled Windows 8.1.
+- **Windows 7 and 8 jump lists now list their entries.** Their DestList
+  (version 1) was reported as not implemented. And on Windows 10 and 11, an
+  entry carrying a property store no longer throws the entries after it
+  out of line.
+- **Amcache from Windows 7, 8 and Server 2012 (the File layout) showed a
+  timestamp as the file size and the size as the version.** The value
+  numbers are now read as published: size, version, link date and the
+  file's modified and created times.
+- **Event logs: text with a quote or an ampersand lost the rest of the
+  record.** Windows writes such characters as entity references; Strata
+  stopped at the first one without saying so, dropping every later value
+  of the record (HTTP headers in CAPI2 logs, command lines, XML in event
+  data). They are now read in text and in attribute values.
+- **Forwarded and exported event logs are now decoded.** Records written
+  without templates (Windows Event Forwarding writes them so) showed no
+  event id, provider, channel or data. All 653 records of the evtx crate's
+  ForwardedEvents sample now read.
+- **Event logs: a record with an impossible size no longer loses the rest
+  of its chunk.** Reading resumes at the next record, and a finding says
+  where (114 of 449 records were lost in one published sample).
+- **Event data with the same name twice keeps both values** where they
+  differ (Security 4648 has two LogonGuid values); the second was lost.
+- **Event data of type SizeT is shown in hex** (`0x24c`), as Windows shows
+  it, rather than in decimal.
+- **NTFS: a file name longer than its attribute's declared content** (seen
+  in deleted records) is read whole rather than cut short.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

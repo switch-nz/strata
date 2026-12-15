@@ -167,6 +167,73 @@ class ArrayValues(unittest.TestCase):
                          ["S-1-5-18", "010500"])
 
 
+class LiteralText(unittest.TestCase):
+    """Found against libevtx and EvtxECmd (December 2026): text and
+    attribute values that hold a quote or an ampersand are written as a
+    string, an entity reference and another string. The rest of the record
+    used to be lost from the first entity on, with no word that it was."""
+
+    def record(self, **data):
+        log = build.build_log([build.event(
+            4624, SEC, "2024-03-01T10:00:00.000Z", data=data)])
+        return evtx.parse(log)["records"][0]
+
+    def test_quotes_and_ampersands_in_text(self):
+        r = self.record(Header='Via: 1.1 ["proxy"] (squid)', After="kept",
+                        Both='a & "b"')
+        f = r["fields"]
+        self.assertEqual(f["Event/EventData/Header"],
+                         'Via: 1.1 ["proxy"] (squid)')
+        self.assertEqual(f["Event/EventData/After"], "kept")
+        self.assertEqual(f["Event/EventData/Both"], 'a & "b"')
+        self.assertNotIn("unsupported", r)
+
+    def test_entities_in_an_attribute_value(self):
+        log = build.build_log([build.E(
+            "Event", None, None,
+            build.E("System", None, None,
+                    build.E("Provider", {"Name": 'A "quoted" & co'}),
+                    build.E("EventID", None, "1")))])
+        r = evtx.parse(log)["records"][0]
+        self.assertEqual(r["provider"], 'A "quoted" & co')
+        self.assertEqual(str(r["event_id"]), "1")
+
+    def test_a_name_used_twice_keeps_both_values(self):
+        log = build.build_log([build.E(
+            "Event", None, None,
+            build.E("System", None, None, build.E("EventID", None, "4648")),
+            build.E("EventData", None, None,
+                    build.E("Data", {"Name": "LogonGuid"}, "first"),
+                    build.E("Data", {"Name": "LogonGuid"}, "second")))])
+        f = evtx.parse(log)["records"][0]["fields"]
+        self.assertEqual(f["Event/EventData/LogonGuid"], "first")
+        self.assertEqual(f["Event/EventData/LogonGuid#2"], "second")
+
+
+class DamagedRecordSize(unittest.TestCase):
+    """Found against EvtxECmd (December 2026): a record whose size field is
+    impossible ended its chunk, and every record after it in the chunk was
+    lost (114 of 449 in the evtx crate's sample-with-zero-data-size-event).
+    Reading now resumes at the next record, and says so."""
+
+    def test_records_after_it_are_read(self):
+        log = bytearray(build.build_log([
+            build.event(i, SEC, "2024-03-01T10:00:0%d.000Z" % i)
+            for i in range(1, 4)]))
+        first = build.HEADER_SIZE + build.CHUNK_HEADER
+        struct.pack_into("<I", log, first + 4, 0xFFFFFF00)   # record 1
+        parsed = evtx.parse(bytes(log))
+        self.assertEqual([r["record_id"] for r in parsed["records"]], [2, 3])
+        self.assertTrue(any("resumed at the next record" in f
+                            for f in parsed["findings"]))
+
+
+class SizeT(unittest.TestCase):
+
+    def test_size_t_is_written_in_hex_as_windows_writes_it(self):
+        self.assertEqual(evtx._value(0x10, struct.pack("<Q", 588)), "0x24c")
+
+
 class DamagedRecords(unittest.TestCase):
     """A record whose two size fields differ (cut short, or partly
     overwritten, as in logs recovered from a shadow copy) is kept but

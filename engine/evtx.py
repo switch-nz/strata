@@ -112,7 +112,8 @@ def _value(vtype, raw, chunk=None, offset=None, depth=0):
         if vtype == 0x0F:
             return str(uuid.UUID(bytes_le=raw[:16]))
         if vtype == 0x10:
-            return int.from_bytes(raw, "little")
+            # SizeT: written in hex, as Windows writes it
+            return "0x%x" % int.from_bytes(raw, "little")
         if vtype == 0x11:
             return filetime(struct.unpack_from("<Q", raw, 0)[0])
         if vtype == 0x12:
@@ -165,7 +166,47 @@ def _array(base, raw, chunk):
         out.append(_value(base, raw[i:i + w], chunk))
     return out
 
-def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None):
+ENTITIES = {"quot": '"', "amp": "&", "lt": "<", "gt": ">", "apos": "'"}
+
+def _text_token(chunk, data, pos, data_offset=None):
+    """A piece of literal text: a string value, a character reference, an
+    entity reference (&quot; and the like, whose name may be written inline
+    right after it) or CDATA. (text, new pos); text is None for a value of
+    a type other than a string, which is not read."""
+    base = data[pos] & 0x0F
+    if base == TOK_VALUE:
+        vtype = data[pos + 1]
+        if vtype != 0x01:
+            return None, pos
+        n = struct.unpack_from("<H", data, pos + 2)[0]
+        start = pos + 4
+        return data[start:start + n * 2].decode("utf-16-le", "replace"), \
+            start + n * 2
+    if base == TOK_CHARREF:
+        code = struct.unpack_from("<H", data, pos + 1)[0]
+        return chr(code), pos + 3
+    if base == TOK_ENTITYREF:
+        name_off = struct.unpack_from("<I", data, pos + 1)[0]
+        pos += 5
+        name = chunk.name_at(name_off) if name_off + 8 <= len(chunk.data) \
+            else ""
+        if data_offset is not None and name_off == data_offset + pos:
+            n_chars = struct.unpack_from("<H", chunk.data, name_off + 6)[0]
+            pos += 10 + n_chars * 2
+        return ENTITIES.get(name, "&%s;" % name), pos
+    if base == TOK_CDATA:
+        n = struct.unpack_from("<H", data, pos + 1)[0]
+        start = pos + 3
+        return data[start:start + n * 2].decode("utf-16-le", "replace"), \
+            start + n * 2
+    return None, pos
+
+def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None,
+                    has_dep=False):
+    """Binary XML from `pos`. `has_dep`: element starts carry a 2-byte
+    dependency identifier, which they do only inside a template definition;
+    elements written directly in a record (forwarded and exported events
+    often are) or in a nested BinXml value have none."""
     if depth > 24:
         return None, pos
     root = None
@@ -187,7 +228,8 @@ def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None):
 
         if base == TOK_OPEN_START:
             pos += 1
-            pos += 2
+            if has_dep:
+                pos += 2
             pos += 4
             if pos + 4 > len(data):
                 break
@@ -244,20 +286,18 @@ def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None):
                 stack.pop()
             continue
 
-        if base == TOK_VALUE:
-            pos += 1
-            vtype = data[pos]
-            pos += 1
-            if vtype == 0x01:
-                n = struct.unpack_from("<H", data, pos)[0]
-                pos += 2
-                text = data[pos:pos + n * 2].decode("utf-16-le", "replace")
-                pos += n * 2
-                if stack:
-                    stack[-1]["text"] = ((stack[-1]["text"] or "") + text)
-            else:
-                unsupported.add("value type 0x%02X" % vtype)
+        if base in (TOK_VALUE, TOK_CHARREF, TOK_ENTITYREF, TOK_CDATA):
+            try:
+                text, after = _text_token(chunk, data, pos, data_offset)
+            except struct.error:
+                unsupported.add("truncated text")
                 break
+            if text is None:
+                unsupported.add("value type 0x%02X" % data[pos + 1])
+                break
+            pos = after
+            if stack:
+                stack[-1]["text"] = ((stack[-1]["text"] or "") + text)
             continue
 
         if base in (TOK_NORMAL_SUB, TOK_OPTIONAL_SUB):
@@ -272,20 +312,6 @@ def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None):
                     prev = stack[-1]["text"]
                     stack[-1]["text"] = val if prev is None else \
                         "%s%s" % (prev, val if val is not None else "")
-            continue
-
-        if base == TOK_CHARREF:
-            pos += 3
-            continue
-
-        if base == TOK_ENTITYREF:
-            pos += 5
-            continue
-
-        if base == TOK_CDATA:
-            pos += 1
-            n = struct.unpack_from("<H", data, pos)[0]
-            pos += 2 + n * 2
             continue
 
         if base == TOK_TEMPLATE:
@@ -305,26 +331,32 @@ def _parse_fragment(chunk, data, pos, subs, depth=0, data_offset=None):
     return root, pos
 
 def _attr_value(chunk, data, pos, subs, depth, data_offset=None):
+    """An attribute's value: one substitution, or literal text, which may
+    run over several tokens (a string, then &quot;, then a string)."""
     if pos >= len(data):
         return None, pos
     token = data[pos] & 0x0F
-    if token == TOK_VALUE:
-        pos += 1
-        vtype = data[pos]
-        pos += 1
-        if vtype == 0x01:
-            n = struct.unpack_from("<H", data, pos)[0]
-            pos += 2
-            v = data[pos:pos + n * 2].decode("utf-16-le", "replace")
-            pos += n * 2
-            return v, pos
-        return None, pos
     if token in (TOK_NORMAL_SUB, TOK_OPTIONAL_SUB):
         pos += 1
         index, _vtype = struct.unpack_from("<HB", data, pos)
         pos += 3
         return (subs[index] if index < len(subs) else None), pos
-    return None, pos
+    out = None
+    # what follows a value is the next attribute or the end of the start
+    # tag, never more text, so every text token here is part of it
+    while pos < len(data) and data[pos] & 0x0F in (
+            TOK_VALUE, TOK_CHARREF, TOK_ENTITYREF, TOK_CDATA):
+        try:
+            text, after = _text_token(chunk, data, pos, data_offset)
+        except struct.error:
+            break
+        if text is None:
+            # a value of another type: stepped over, not shown
+            pos += 2
+            break
+        pos = after
+        out = (out or "") + text
+    return out, pos
 
 def _template_instance(chunk, data, pos, depth, data_offset=None):
     pos += 1
@@ -370,7 +402,7 @@ def _template_instance(chunk, data, pos, depth, data_offset=None):
         subs.append(_value(vtype, raw, chunk, at, depth + 1))
 
     el, _ = _parse_fragment(chunk, tdata, 0, subs, depth + 1,
-                            data_offset=def_off + 24)
+                            data_offset=def_off + 24, has_dep=True)
     return el, pos
 
 def _flatten(el, out=None, path=""):
@@ -383,7 +415,8 @@ def _flatten(el, out=None, path=""):
     attrs = el.get("attrs") or {}
 
     if name == "Data" and attrs.get("Name"):
-        out["%s/%s" % (path, attrs["Name"])] = el.get("text")
+        # a name used twice keeps both values (#2), unless they are equal
+        _put(out, "%s/%s" % (path, attrs["Name"]), el.get("text"))
         return out
 
     for k, v in attrs.items():
@@ -491,23 +524,55 @@ def _gap_finding(gap):
     return ("%s no chunk signature (zeroed or damaged); the chunks after "
             "%s were still read." % (where, it))
 
+def _next_record(cdata, start, limit):
+    """The offset of the next plausible record from `start`: its signature,
+    a size that fits the chunk, and the copy of that size at its end
+    agreeing. None if there is none."""
+    pos = start
+    while True:
+        pos = cdata.find(RECORD_MAGIC, pos, limit)
+        if pos < 0 or pos + 24 > limit:
+            return None
+        size, = struct.unpack_from("<I", cdata, pos + 4)
+        if 24 <= size and pos + size <= CHUNK_SIZE and struct.unpack_from(
+                "<I", cdata, pos + size - 4)[0] == size:
+            return pos
+        pos += 1
+
 def _record_spans(cdata, findings):
-    """(offset, size) of each whole record in one chunk, in order."""
+    """(offset, size) of each whole record in one chunk, in order. Past a
+    record that cannot be read (an impossible size, or something other than
+    a record where one should start), reading resumes at the next record
+    that can, and a finding says what was stepped over."""
     free_offset, = struct.unpack_from("<I", cdata, 0x30)
     limit = min(free_offset if free_offset > CHUNK_DATA_START else CHUNK_SIZE,
                 CHUNK_SIZE)
     rp = CHUNK_DATA_START
     while rp + 24 <= limit:
-        if cdata[rp:rp + 4] != RECORD_MAGIC:
-            break
         size, = struct.unpack_from("<I", cdata, rp + 4)
-        if size < 24 or rp + size > CHUNK_SIZE:
-            findings.append(
-                "A record at chunk offset 0x%X declares an impossible size."
-                % rp)
+        good = cdata[rp:rp + 4] == RECORD_MAGIC
+        if good and 24 <= size and rp + size <= CHUNK_SIZE:
+            yield rp, size
+            rp += size
+            continue
+        if not good and free_offset <= CHUNK_DATA_START:
+            # without a trustworthy end of the used part, what follows may
+            # be slack: not read as live records
             break
-        yield rp, size
-        rp += size
+        nxt = _next_record(cdata, rp + 8, limit)
+        if good:
+            findings.append(
+                "A record at chunk offset 0x%X declares an impossible size%s."
+                % (rp, "" if nxt is None else
+                   "; reading resumed at the next record, at 0x%X" % nxt))
+        elif nxt is not None:
+            findings.append(
+                "Chunk offset 0x%X holds no record where one should start; "
+                "%d bytes were stepped over to the next record, at 0x%X."
+                % (rp, nxt - rp, nxt))
+        if nxt is None:
+            break
+        rp = nxt
 
 def _decode_record(chunk, cdata, rp, size, findings, keep_fields=True):
     """One record as a dict. `keep_fields` keeps every flattened field, a
