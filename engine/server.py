@@ -86,6 +86,11 @@ WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 _BOUND = {"host": "127.0.0.1", "port": 8722}
 
+# Largest request body the engine will read. Every API body is a small JSON
+# object (paths, names, notes); the largest the interface sends are notes
+# and templates, far below this.
+MAX_BODY = 16 * 1024 * 1024
+
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
 # Set once by serve() from --read-only, before the server starts accepting
@@ -1029,6 +1034,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1094,13 +1101,42 @@ class Handler(BaseHTTPRequestHandler):
         self._write_range(body, ctype, start, end, total, partial)
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        """The request's JSON object, or None after a refusal has been sent.
+        Bodies are read whole into memory, so the length is checked before
+        anything is read: a missing length is an empty body, a chunked or
+        unreadable length is refused, and anything over MAX_BODY is refused
+        unread. A body that is not a JSON object is refused rather than
+        treated as empty, so a request is never acted on with defaults it
+        did not ask for."""
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            return self._refuse_body(411, "server.body.length_required")
+        raw = (self.headers.get("Content-Length") or "").strip()
+        if not raw:
+            return {}
+        if not raw.isdigit():
+            return self._refuse_body(400, "server.body.bad_length")
+        n = int(raw)
+        if n > MAX_BODY:
+            return self._refuse_body(413, "server.body.too_large")
         if not n:
             return {}
+        data = self.rfile.read(n)
         try:
-            return json.loads(self.rfile.read(n))
+            got = json.loads(data)
         except ValueError:
-            return {}
+            return self._refuse_body(400, "server.body.not_json")
+        if not isinstance(got, dict):
+            return self._refuse_body(400, "server.body.not_json")
+        return got
+
+    def _refuse_body(self, code, key):
+        # The body may be left unread, so this connection cannot be reused.
+        self.close_connection = True
+        msg = _t(key)
+        if code == 413:
+            msg = msg % fmt_bytes(MAX_BODY)
+        self._send(code, {"error": msg})
+        return None
 
     def _q(self, key, default=None, cast=None):
         v = self.query.get(key, [default])[0]
@@ -1119,22 +1155,22 @@ class Handler(BaseHTTPRequestHandler):
         # as the next request.
         host = self.headers.get("Host")
         if not host_allowed(host):
-            self._send(421, {"error": _t("server.gate.host")})
             self.close_connection = True
+            self._send(421, {"error": _t("server.gate.host")})
             return False
         origin = self.headers.get("Origin")
         site = (self.headers.get("Sec-Fetch-Site") or "").lower()
         if site and site not in ("same-origin", "same-site", "none"):
-            self._send(403, {"error": _t("server.gate.origin")})
             self.close_connection = True
+            self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not origin_allowed(origin, host):
-            self._send(403, {"error": _t("server.gate.origin")})
             self.close_connection = True
+            self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not token_allowed(self.headers):
-            self._refuse_token()
             self.close_connection = True
+            self._refuse_token()
             return False
         return True
 
@@ -1204,7 +1240,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._gate():
                 return
-            return self._api_post(u.path, self._body())
+            body = self._body()
+            if body is None:
+                return
+            return self._api_post(u.path, body)
         except Exception as exc:
             return self._fail(exc)
 
