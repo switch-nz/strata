@@ -129,6 +129,8 @@ carries its own length, that length is used instead of scanning for a footer;
 every hit records how its length was decided. A file split into up to eight
 fragments is rejoined when the gaps between them are still-allocated extents,
 or, for PNG and ZIP, when removing the gaps makes the file's own CRCs agree.
+A JPEG or PNG photo whose end was overwritten is kept up to where its own
+data stops, and marked as partial with the reason it stops there.
 Custom header/footer signatures can be added.
 
 **Hashing** — MD5, SHA-1 and SHA-256, with hash-set import and matching

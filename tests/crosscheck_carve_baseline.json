@@ -13,28 +13,13 @@
     "kind": "differs",
     "key": "file *",
     "reference": "answer key",
-    "reason": "What this image tests: ext2 put an indirect block (1 KiB of block numbers) inside each of these files' runs, and the published MD5s are of the files without it. No carver removes indirect blocks: Strata, PhotoRec, Foremost and Scalpel all keep it (only main_dive.jpg, which has none, is exact from any of them). Strata's OLE sizing refuses stats.xls (its tables are no longer where its header says) and falls back to the next file's start."
+    "reason": "What this image tests: ext2 put an indirect block (1 KiB of block numbers) inside each of these files' runs, and the published MD5s are of the files without it. No carver removes indirect blocks: Strata, PhotoRec, Foremost and Scalpel all keep it (only main_dive.jpg, which has none, is exact from any of them). Strata's OLE sizing refuses stats.xls (its tables are no longer where its header says) and falls back to the next file's start. sherry.jpg: Strata keeps the first 12 KiB, up to the indirect block, as a partial photo; Foremost and Scalpel carve header to footer with the block inside."
   },
   {
-    "case": "public:dftt-12-carve-ext2",
+    "case": "public:dftt-8-jpeg-search",
     "facet": "carve",
     "kind": "only_ref",
-    "key": "file sherry.jpg",
-    "reference": "answer key",
-    "reason": "The indirect block lands in the JPEG's scan data, so its markers no longer parse and Strata refuses the file, as PhotoRec does. Foremost and Scalpel carve header to footer and return it with the 1 KiB block inside (see the entries below)."
-  },
-  {
-    "case": "public:dftt-12-carve-ext2",
-    "facet": "carve",
-    "kind": "only_ref",
-    "key": "@363*",
-    "reason": "sherry.jpg (entry above) and a JPEG header Scalpel found inside it."
-  },
-  {
-    "case": "public:nps-2009-canon2-gen6",
-    "facet": "carve",
-    "kind": "only_ref",
-    "key": "@* jpg",
-    "reason": "Seven photos whose scan data runs into the start of another JPEG at a cluster boundary: the rest of each was overwritten. Foremost joins the surviving part to the other file up to that file's first end marker (its thumbnail's); Scalpel runs on to its 5 MB limit. PhotoRec refuses them, as Strata does: Strata does not carve a JPEG whose structure runs into another file."
+    "key": "@4718592 txt",
+    "reason": "A plain text file; Strata has no text signature. It used to be counted as covered because it lay inside a 1.68 MB header-to-footer JPEG hit at byte 3424256: that JPEG is the alternate data stream 'here' of MFT entry 44, fragmented after its first 10 clusters. Strata now keeps only those 5,120 bytes (exactly the first run, per The Sleuth Kit's istat) as a partial photo, so the text file is no longer inside any hit."
   }
 ]

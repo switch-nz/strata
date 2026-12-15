@@ -116,6 +116,18 @@ baseline.
   must mark its own sectors, so a moved or broken file is not sized).
 - Windows Media (ASF) files and QuickTime movies that start with `moov`
   had no signature; Foremost and PhotoRec found them.
+- Photos whose end was overwritten were dropped (as PhotoRec drops them),
+  while Foremost kept them. Strata now keeps the part checked to still be
+  the photo and marks it partial with the reason it stops (see below). On
+  `canon2-gen6` that is 8 photos, all of which decode: the 7 Foremost
+  returns, each stopping exactly where the next JPEG starts (Foremost runs
+  on into that JPEG up to its thumbnail's end marker), and one more whose
+  start was overwritten, kept from where its main image's start-of-image
+  survives. On DFTT test 2, `sherry.jpg` is kept up to the indirect block
+  (its 12 direct blocks, 12,288 bytes). On DFTT test 8, a JPEG in an
+  alternate data stream that is fragmented after its first 10 clusters was
+  carved header to footer across 1.68 MB of other files; it is now the
+  5,120 bytes of that first run, which The Sleuth Kit's `istat` confirms.
 
 DFTT carving test 1, the 8 published files recovered exactly:
 
@@ -151,11 +163,30 @@ declares.
   file, and the published MD5s are of the files without it. No carver
   removes it; all four keep it, so only the one unfragmented file is exact
   from any of them. Foremost and Scalpel also return a JPEG (`sherry.jpg`)
-  whose scan data the indirect block breaks; Strata and PhotoRec refuse it.
+  whose scan data the indirect block breaks, with the block inside;
+  PhotoRec refuses it, and Strata keeps the part before the block as a
+  partial photo.
 - **Carvers** on the camera card `canon2-gen6`: seven photos were
   overwritten part-way. Foremost joins what is left of each to the next
   file up to its thumbnail's end marker, and Scalpel runs on to its 5 MB
-  limit; PhotoRec and Strata refuse them.
+  limit; PhotoRec refuses them. Strata keeps what is left of each as a
+  partial photo, ending where the next file starts.
+- **PhotoRec** on DFTT test 8 finds a text file Strata has no signature
+  for. It used to count as covered only because it sat inside Strata's
+  header-to-footer hit for the fragmented JPEG above.
+
+How Strata decides where a partial photo stops. A JPEG's headers must all
+parse, with a frame header and a scan header of sane layout. Its compressed
+data is then followed to the first of: a sector that is one byte value
+throughout, plain text, a quarter zero bytes, or the start of another
+file's header; a marker that cannot appear in compressed data (cut back to
+the sector it falls in); restart markers out of sequence; or, in a photo
+with restart markers, twice the longest interval so far with no marker. A
+PNG keeps every chunk whose CRC checks, and needs at least one image data
+chunk. Nothing is added to the bytes. Without decoding the image, data
+that has no 0xFF bytes and is not text, zeros or a known header can still
+run on unnoticed in a photo without restart markers; tests built that way
+over-run by up to the 32 KiB of such data given.
 - **libpff** returns Outlook.com contact items (IPM.Contact,
   IPM.AbchPerson) without delivery or submit times, though the properties
   are there; Strata shows them.

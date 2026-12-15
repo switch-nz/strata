@@ -5357,6 +5357,7 @@ async function doCarve() {
     part,
     unallocated_only: $('#carve-unalloc').checked,
     alignment: $('#carve-aligned').checked ? 0 : 1,
+    partial: $('#carve-partial').checked,
     extensions: pick.extensions,
     custom: pick.custom,
   }).catch(() => null);
@@ -5395,7 +5396,8 @@ function renderCarve(part) {
       <div class="top">
         <span class="kind">${esc(h.ext.toUpperCase())}</span>
         <span>${fmt.bytes(h.length)}</span>
-        ${h.bounded ? '' : `<span class="flag warn">${txt('ui.carve.estimated')}</span>`}
+        ${h.partial ? `<span class="flag warn">${txt('ui.carve.partial')}</span>`
+          : h.bounded ? '' : `<span class="flag warn">${txt('ui.carve.estimated')}</span>`}
         ${h.fragments ? `<span class="flag warn">${txt('ui.carve.fragmented')}</span>` : ''}
         ${h.custom ? `<span class="flag">${txt('ui.carve.custom_flag')}</span>` : ''}
         <span class="off">0x${fmt.hex(h.offset, 8)}</span>
@@ -5413,7 +5415,7 @@ function renderCarve(part) {
     return h && rangeMenu({ offset: h.offset, length: h.length,
                             part: carvePart(el), ext: h.ext,
                             fragments: h.fragments,
-                            label: `Carved ${(h.ext || '').toUpperCase()}` });
+                            label: carveLabel(h) });
   });
   core.draw();
 }
@@ -5435,7 +5437,9 @@ function showCarveHit(h, part) {
       h.verified_by && [txt('ui.kv.rejoin_confirmed_by'),
                         txt(`ui.carve.check.${h.verified_by}`)],
     ])}
-    ${h.bounded ? '' : `<div class="notice">${txt('help.carve.estimated_notice')}</div>`}
+    ${h.partial ? `<div class="notice">${txt('help.carve.partial_notice',
+      { reason: carvePartialReason(h.partial.reason) })}</div>`
+      : h.bounded ? '' : `<div class="notice">${txt('help.carve.estimated_notice')}</div>`}
     ${gaps.length === 1 ? `<div class="notice">${txt('help.carve.fragmented_notice',
       { bytes: gapBytes })}</div>` : ''}
     ${gaps.length > 1 ? `<div class="notice">${txt('help.carve.fragmented_many_notice',
@@ -5447,11 +5451,12 @@ function showCarveHit(h, part) {
     </div>`;
   $('#btn-carve-export').addEventListener('click', async () => {
     const r = await api.post('export', { part, offset: h.offset,
-      length: h.length, ext: h.ext, fragments: h.fragments });
+      length: h.length, ext: h.ext, fragments: h.fragments,
+      partial: !!h.partial });
     toast(txt('messages.toast.exported_with_digest', { size: fmt.bytes(r.bytes), digest: r.sha256.slice(0, 16) }), 'action');
   });
   $('#btn-carve-mark').addEventListener('click', () =>
-    saveMark(h.offset + (part || 0), h.length, `Carved ${h.ext.toUpperCase()}`,
+    saveMark(h.offset + (part || 0), h.length, carveLabel(h),
              'carver'));
 }
 
@@ -5470,12 +5475,31 @@ const CARVE_METHOD = {
   next_header: 'ui.carve.method.next_header',
   allocated: 'ui.carve.method.allocated',
   empty_sector: 'ui.carve.method.empty_sector', limit: 'ui.carve.method.limit',
+  partial: 'ui.carve.method.partial',
+};
+const CARVE_PARTIAL_REASON = {
+  allocated: 'ui.carve.partial_reason.allocated',
+  checksum: 'ui.carve.partial_reason.checksum',
+  empty_sector: 'ui.carve.partial_reason.empty_sector',
+  end_of_data: 'ui.carve.partial_reason.end_of_data',
+  limit: 'ui.carve.partial_reason.limit',
+  next_header: 'ui.carve.partial_reason.next_header',
+  not_image_data: 'ui.carve.partial_reason.not_image_data',
+  other_file: 'ui.carve.partial_reason.other_file',
 };
 
 let carveRunning = false;
 
 function carveMethod(m) {
   return CARVE_METHOD[m] ? txt(CARVE_METHOD[m]) : m;
+}
+
+function carveLabel(h) {
+  return `Carved ${(h.ext || '').toUpperCase()}${h.partial ? ' (partial)' : ''}`;
+}
+
+function carvePartialReason(r) {
+  return CARVE_PARTIAL_REASON[r] ? txt(CARVE_PARTIAL_REASON[r]) : r;
 }
 
 async function loadCarveTypes() {
