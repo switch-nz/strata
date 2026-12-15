@@ -49,6 +49,14 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A refused request on a network-served case now always gets its
+  refusal.** When Strata is served to the network and a request was turned
+  away (no access token, wrong host or origin), the connection was closed
+  with the request's body still unread. On Windows that close becomes a
+  reset, so the browser or script could see "connection aborted" instead
+  of the 401, 403 or 421 explaining why. Strata now reads a small body (up
+  to 64 KB) before closing; nothing about what is refused has changed.
+
 Found by cross-checking against Eric Zimmerman's tools (PECmd, LECmd,
 JLECmd, EvtxECmd, RBCmd, AppCompatCacheParser, AmcacheParser, MFTECmd) on
 their published test files; see `docs/CROSSCHECK-EZ-RESULTS.md`.
