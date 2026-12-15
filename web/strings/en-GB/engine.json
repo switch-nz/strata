@@ -278,6 +278,7 @@
   "server.export_folder.folder": "That is not a folder.",
   "server.gate.host": "Refused: this request is addressed to a host name this engine does not answer to. Reach it by the address it is listening on.",
   "server.gate.origin": "Refused: this request came from another site. The Strata interface is the only thing allowed to drive this API.",
+  "server.gate.token": "This Strata engine is served to the network and needs its access link. Ask the examiner who started it for the link printed when it started.",
   "server.index_relocate.detail": "Writing the index afresh in the case's cache folder with its text compressed, then swapping it in. Nothing indexed is lost, and searching keeps working until it is done.",
   "server.index_relocate.label": "Updating the content index",
   "server.journal.filesystem_journal_strata_read": "This filesystem has no journal Strata can read.",

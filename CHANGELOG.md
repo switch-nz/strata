@@ -136,6 +136,18 @@ records, not how the code changed.
   with a finding. All were found by new fuzz targets, which also cover
   BitLocker.
 
+### Security
+
+- **Serving to the network now needs an access link.** With `--host` set
+  to anything other than loopback, Strata makes a random access token at
+  start-up and prints a link carrying it. Opening the link once lets that
+  browser in; without it every page and API call is refused, so another
+  machine on the network can no longer browse the examiner's disk, open
+  evidence or export just by reaching the port. Scripts can send the token
+  in an `X-Strata-Token` header, and `STRATA_TOKEN` sets a fixed token that
+  survives restarts. `--no-token` restores the old open behaviour, with a
+  warning at start-up. Running on loopback, the default, is unchanged.
+
 ## [0.9.1] - 2026-11-14
 
 ### Security

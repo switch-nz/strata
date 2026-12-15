@@ -1,10 +1,12 @@
 import base64
 import csv
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -12,7 +14,8 @@ import traceback
 import uuid
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode
+from html import escape as _html_escape
 
 from . import carve as carve_mod
 from .nodes import node_of
@@ -108,6 +111,72 @@ def set_bound_address(host, port):
     _BOUND["host"] = host or "127.0.0.1"
     _BOUND["port"] = int(port)
 
+# Network access token. Set by serve() when the engine is bound to anything
+# other than loopback, unless the examiner opts out with --no-token. While it
+# is set, every request -- the interface's own files included -- must carry
+# it, either as the cookie the access link sets or as an X-Strata-Token
+# header. None means no token is required (loopback, or --no-token).
+_ACCESS = {"token": None}
+
+TOKEN_HEADER = "X-Strata-Token"
+TOKEN_QUERY = "token"
+
+def is_loopback_bind(host):
+    return (host or "127.0.0.1").lower() in _LOOPBACK_NAMES
+
+def set_access_token(token):
+    _ACCESS["token"] = token or None
+
+def access_token():
+    return _ACCESS["token"]
+
+def new_access_token():
+    # 192 bits, URL-safe, so it can travel in the access link unescaped.
+    return secrets.token_urlsafe(24)
+
+def token_cookie_name():
+    # Cookies are not scoped by port, so two engines on one machine must not
+    # overwrite each other's token.
+    return "strata_token_%d" % _BOUND["port"]
+
+def token_cookie_value(token):
+    return ("%s=%s; Path=/; HttpOnly; SameSite=Lax"
+            % (token_cookie_name(), token))
+
+def _token_matches(offered, expected):
+    if not offered or not expected:
+        return False
+    return hmac.compare_digest(offered.encode("utf-8", "replace"),
+                               expected.encode("utf-8", "replace"))
+
+def _cookie_token(header):
+    want = token_cookie_name()
+    for part in (header or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == want and v:
+            return v
+    return None
+
+def token_allowed(headers):
+    """True when no token is required, or the request carries the right
+    one in the token cookie or the X-Strata-Token header."""
+    expected = _ACCESS["token"]
+    if not expected:
+        return True
+    return (_token_matches(headers.get(TOKEN_HEADER), expected)
+            or _token_matches(_cookie_token(headers.get("Cookie")), expected))
+
+def access_link(host, port, token):
+    """The URL an examiner hands to colleagues. A wildcard bind has no single
+    address to name, so the placeholder says what to put there."""
+    h = host or ""
+    if h in ("0.0.0.0", "::", "[::]", ""):
+        h = "<this-machine's-address>"
+    elif ":" in h and not h.startswith("["):
+        h = "[%s]" % h
+    url = "http://%s:%d/" % (h, port)
+    return url + ("?%s=%s" % (TOKEN_QUERY, token) if token else "")
+
 def _split_host(value):
     v = (value or "").strip()
     if v.startswith("["):
@@ -152,6 +221,12 @@ def origin_allowed(origin, host_header):
     if not host_allowed(authority):
         return False
     return _split_host(authority)[0] == _split_host(host_header)[0]
+
+# Shown to a browser that reaches a token-protected engine without the
+# access link. Plain, self-contained and script-free.
+_TOKEN_PAGE = ("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+               "<title>Strata</title></head><body>"
+               "<h1>Strata</h1><p>%s</p></body></html>")
 
 # The interface's own pages. Everything it runs is its own files: no inline
 # script and no inline handlers, so evidence text that reaches the page
@@ -1039,18 +1114,59 @@ class Handler(BaseHTTPRequestHandler):
         return v
 
     def _gate(self):
+        # Every refusal closes the connection: a refused POST leaves its body
+        # unread, and on a kept-alive connection that body would be parsed
+        # as the next request.
         host = self.headers.get("Host")
         if not host_allowed(host):
             self._send(421, {"error": _t("server.gate.host")})
+            self.close_connection = True
             return False
         origin = self.headers.get("Origin")
         site = (self.headers.get("Sec-Fetch-Site") or "").lower()
         if site and site not in ("same-origin", "same-site", "none"):
             self._send(403, {"error": _t("server.gate.origin")})
+            self.close_connection = True
             return False
         if not origin_allowed(origin, host):
             self._send(403, {"error": _t("server.gate.origin")})
+            self.close_connection = True
             return False
+        if not token_allowed(self.headers):
+            self._refuse_token()
+            self.close_connection = True
+            return False
+        return True
+
+    def _refuse_token(self):
+        path = urlparse(getattr(self, "path", "") or "").path
+        if path.startswith("/api/"):
+            return self._send(401, {"error": _t("server.gate.token")})
+        return self._send(401, _TOKEN_PAGE % _html_escape(
+            _t("server.gate.token")), "text/html; charset=utf-8")
+
+    def _accept_token_link(self, u):
+        """GET with ?token=: if it is the right token, set the token cookie
+        and redirect to the same path without it, so the token does not stay
+        in the address bar or browser history. A wrong token falls through to
+        the gate and is refused like no token at all."""
+        expected = _ACCESS["token"]
+        offered = (self.query.get(TOKEN_QUERY) or [None])[0]
+        if not expected or offered is None \
+                or not _token_matches(offered, expected):
+            return False
+        if not host_allowed(self.headers.get("Host")):
+            return False
+        rest = [(k, v) for k, vs in self.query.items() if k != TOKEN_QUERY
+                for v in vs]
+        target = (u.path or "/") + ("?" + urlencode(rest) if rest else "")
+        self.send_response(303)
+        self.send_header("Set-Cookie", token_cookie_value(expected))
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
         return True
 
     def _fail(self, exc):
@@ -1064,6 +1180,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         self.query = parse_qs(u.query)
         try:
+            if TOKEN_QUERY in self.query and self._accept_token_link(u):
+                return
             if not self._gate():
                 return
             if u.path.startswith("/api/"):
@@ -4955,14 +5073,20 @@ class _Server(ThreadingHTTPServer):
         self.server_port = port
 
 def serve(host="127.0.0.1", port=8722, image=None, examiner=None,
-          read_only=False, on_ready=None):
+          read_only=False, on_ready=None, require_token=True, token=None):
+    """require_token only matters for a non-loopback bind: there a random
+    access token (or `token`, if given) is required on every request unless
+    require_token is False. A loopback bind never needs one."""
     global READ_ONLY
     READ_ONLY = bool(read_only)
     if image:
         SESSION.open(image, examiner=examiner)
     set_bound_address(host, port)
+    configure_access(host, require_token, token)
     httpd = _Server((host, port), Handler)
     print("Strata engine listening on http://%s:%d" % (host, port))
+    for line in access_banner(host, port):
+        print(line)
     if image:
         print("Evidence: %s" % image)
     if on_ready is not None:
@@ -4976,6 +5100,35 @@ def serve(host="127.0.0.1", port=8722, image=None, examiner=None,
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down.")
+
+def configure_access(host, require_token=True, token=None):
+    """Decide whether this run needs an access token and set it. Returns the
+    token, or None when none is required."""
+    need = require_token and not is_loopback_bind(host)
+    set_access_token((token or new_access_token()) if need else None)
+    return access_token()
+
+def access_banner(host, port):
+    """The start-up lines about network access: the access link, or a
+    warning when serving to the network with no token. Nothing for a
+    loopback bind."""
+    if is_loopback_bind(host):
+        return []
+    tok = access_token()
+    if not tok:
+        return ["WARNING: serving to the network with no access token "
+                "(--no-token). Anyone who can reach port %d can browse this "
+                "machine's files, open evidence and export it." % port]
+    lines = ["Serving to the network. Every request needs this run's "
+             "access token.",
+             "Access link: %s" % access_link(host, port, tok)]
+    if host in ("0.0.0.0", "::", "[::]", ""):
+        local = "[::1]" if host in ("::", "[::]") else "127.0.0.1"
+        lines.append("On this machine: http://%s:%d/?%s=%s"
+                     % (local, port, TOKEN_QUERY, tok))
+    lines.append("Anyone with the link can drive this engine. The connection "
+                 "is plain HTTP, so use a network you trust.")
+    return lines
 
 def _merge_search(into, got):
     if into is None:
