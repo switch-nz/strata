@@ -38,7 +38,7 @@ jobs:
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
-            pytsk3
+            pytsk3 libfvde-python
       - name: List what is installed
         run: python3 tests/crosscheck.py --list
       - name: Compare

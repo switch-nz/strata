@@ -28,6 +28,20 @@
     "reason": "The same folder as the entry above, as libfshfs and The Sleuth Kit spell it."
   },
   {
+    "case": "public:fvde-corestorage",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "filevault@20480/password:/\u0000\u0000\u0000\u0000HFS+ Private Data",
+    "reason": "The HFS+ volume inside the FileVault volume has the same hard-link folder as nps-2009-hfsjtest1: four NUL characters, kept by Strata, shown as U+2400 by libfshfs."
+  },
+  {
+    "case": "public:fvde-corestorage",
+    "facet": "fs",
+    "kind": "only_ref",
+    "key": "filevault@20480/password:/*HFS+ Private Data",
+    "reason": "The same folder as the entry above, as libfshfs spells it."
+  },
+  {
     "case": "public:circl-2023-wiped",
     "facet": "volumes",
     "kind": "error",

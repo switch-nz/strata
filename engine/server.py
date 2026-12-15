@@ -54,6 +54,7 @@ from . import report as report_mod
 from . import filetype as filetype_mod
 from . import regreport as regreport_mod
 from . import luks as luks_mod
+from . import filevault as filevault_mod
 from . import prefetch as prefetch_mod
 from . import sqlitedb as sqlitedb_mod
 from . import lnk as lnk_mod
@@ -663,6 +664,8 @@ class Session:
             if v is None or not getattr(v, "unlocked", False):
                 return None
             vault = v
+        if getattr(vault, "filesystem", None) is not None:
+            return None         # APFS: no decrypted device under the FS
         got = ev.reader_cache.get(offset)
         if got is None:
             # A LUKS payload starts after its header, so it is shorter than
@@ -780,6 +783,15 @@ class Session:
                     part = p
                     break
             size = part["size"] if part else ev.image.size - offset
+            own = getattr(self.vault(offset, ev=ev), "filesystem", None) \
+                if part else None
+            if own is not None:
+                # Encrypted APFS decrypts inside the filesystem. Its listing
+                # is not cached while locked: it would be empty.
+                if not own.locked:
+                    self._attach_tree_cache(own, ev, offset)
+                ev.fs_cache[offset] = own
+                return own
             dec = self.reader(offset, size, part["slot"] if part else "?",
                               ev=ev)
             src = dec if dec is not None else OffsetReader(ev.image, offset,
@@ -883,6 +895,13 @@ class Session:
                 return bitlocker_mod.BitLocker(src, size)
             if luks_mod.looks_like_luks(head):
                 return luks_mod.Luks(src, size)
+            if filevault_mod.looks_like_corestorage(head):
+                cs = filevault_mod.CoreStorage(src, size)
+                if cs.valid and cs.encrypted and cs.context is None:
+                    _find_wipekey(self, ev, offset, cs)
+                return cs
+            if head[32:36] == b"NXSB":
+                return apfs_mod.open_vault(src, size)
             return None
 
         v = (REGISTRY.shared("vault", ev.path, offset, build)
@@ -4133,19 +4152,30 @@ class Handler(BaseHTTPRequestHandler):
 
             is_bde = isinstance(v, bitlocker_mod.BitLocker)
             bek_key = None
+            is_cs = isinstance(v, filevault_mod.CoreStorage)
             if keyfile_path:
-                if not is_bde:
+                if not is_bde and not is_cs:
                     return self._send(400, {
                         "error": _t("server.unlock.startup_key_file_only")})
                 try:
                     with open(keyfile_path, "rb") as fh:
-                        bek_data = fh.read(4096)
+                        bek_data = fh.read(1 << 20 if is_cs else 4096)
                 except OSError as exc:
                     return self._send(400, {"error": str(exc)})
-                bek_key = bitlocker_mod.parse_bek_file(bek_data)
-                if bek_key is None:
-                    return self._send(400, {
-                        "error": _t("server.unlock.not_a_valid_bek_file")})
+                if is_cs:
+                    # A FileVault system volume's EncryptedRoot.plist.wipekey,
+                    # copied off the Recovery HD by the examiner.
+                    if not v.set_wipekey(bek_data):
+                        return self._send(400, {
+                            "error": _t("server.unlock.not_a_valid_wipekey")})
+                    s.case.log("volume.unlock.wipekey", {
+                        "part": part, "file": keyfile_path,
+                        "sha256": hashlib.sha256(bek_data).hexdigest()})
+                else:
+                    bek_key = bitlocker_mod.parse_bek_file(bek_data)
+                    if bek_key is None:
+                        return self._send(400, {
+                            "error": _t("server.unlock.not_a_valid_bek_file")})
 
             has_free = is_bde and any(
                 p.usable and p.kind == "none" for p in v.protectors)
@@ -4991,6 +5021,43 @@ def _root_node(fs):
                 "APFS": 2}.get(fs.name, 0)
     return root
 
+def _find_wipekey(s, ev, offset, cs):
+    """A FileVault system volume keeps its encryption context on the Recovery
+    HD partition beside it, as EncryptedRoot.plist.wipekey. Look there (any
+    HFS+ partition of the same exhibit, in /com.apple.boot.*/) and use the
+    first copy that decrypts with this volume's header key. Logged."""
+    want = filevault_mod.WIPEKEY.split("/")
+    for p in ev.volumes["partitions"]:
+        if p["offset"] == offset or p.get("detected") not in ("HFS+", "HFSX"):
+            continue
+        try:
+            fs = s.fs(p["offset"], ev=ev)
+            for top in fs.listdir():
+                if not (top["is_dir"] and top["name"].startswith(
+                        "com.apple.boot.")):
+                    continue
+                entry = top
+                for name in want:
+                    entry = next((e for e in fs.listdir(entry["cnid"],
+                                                        entry["path"])
+                                  if e["name"] == name), None)
+                    if entry is None:
+                        break
+                if entry is None or entry["is_dir"]:
+                    continue
+                data = fs.read_file(entry, max_bytes=1 << 20)
+                if cs.set_wipekey(data):
+                    if s.case is not None:
+                        s.case.log("volume.unlock.wipekey", {
+                            "part": offset, "found_on": p["offset"],
+                            "file": entry["path"],
+                            "sha256": hashlib.sha256(data).hexdigest()})
+                    return entry["path"]
+        except Exception:
+            continue
+    return None
+
+
 def _detect_timezone(s, fs, part):
     out = []
     for path in ("/Windows/System32/config/SYSTEM",
@@ -5256,7 +5323,8 @@ def _triage(s):
             if p.get("container"):
                 continue            # its logical partitions are listed
             det = p.get("detected")
-            if det in ("BitLocker", "LUKS"):
+            if det in ("BitLocker", "LUKS", "Core Storage") or (
+                    det == "APFS" and s.vault(p["offset"], ev=ev) is not None):
                 enc.append({"exhibit": ev.label, "slot": p["slot"],
                             "type": det, "part": p["offset"],
                             "evidence": ev.evidence_id,
