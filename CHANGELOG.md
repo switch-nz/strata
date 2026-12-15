@@ -11,8 +11,6 @@ records, not how the code changed.
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-15
-
 ### Added
 
 - **FileVault 2 volumes now unlock with a password or recovery key.** Both
@@ -29,6 +27,11 @@ records, not how the code changed.
   Drives (Core Storage across two disks), and Macs whose key is held by
   the T2 or Apple silicon security chip with no password wrapping it
   ([#56](https://github.com/switch-nz/strata/issues/56)).
+
+## [0.10.0] - 2026-12-15
+
+### Added
+
 - **Files split into three or more fragments are now rejoined.** Until now
   only a file in exactly two pieces was rejoined; with more, the hit came
   out with the unrelated data between the pieces spliced into it. A PNG or
