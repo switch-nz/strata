@@ -323,3 +323,110 @@ class ZipLength(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _jpeg(scan=b"\x12\x34" * 400, thumbnail=True):
+    # SOI, APP1 (Exif, holding a whole thumbnail JPEG when asked), DQT, SOS
+    # with entropy-coded data, EOI: the layout cameras write.
+    inner = b""
+    if thumbnail:
+        inner = (b"\xff\xd8\xff\xdb\x00\x04\x00\x00\xff\xda\x00\x02"
+                 + b"\x55" * 300 + b"\xff\xd9")
+    app1 = b"Exif\x00\x00MM\x00*" + b"\x00" * 20 + inner
+    out = b"\xff\xd8\xff\xe1" + (len(app1) + 2).to_bytes(2, "big") + app1
+    out += b"\xff\xdb\x00\x04\x00\x00"
+    out += b"\xff\xda\x00\x02" + scan + b"\xff\xd9"
+    return out
+
+
+def _asf(total, padding=600):
+    fp_body = b"\x00" * 16 + total.to_bytes(8, "little") + b"\x00" * 56
+    fp = carve.ASF_FILE_PROPERTIES + (24 + len(fp_body)).to_bytes(8, "little") + fp_body
+    header_size = 30 + len(fp)
+    head = (carve.ASF_HEADER + header_size.to_bytes(8, "little")
+            + (1).to_bytes(4, "little") + b"\x01\x02" + fp)
+    return head + b"\x00" * (total - len(head))
+
+
+class StructureSizes(unittest.TestCase):
+    """Cases from cross-checking against PhotoRec, Foremost and Scalpel on
+    the DFTT carving images (docs/CROSSCHECK-CARVING-RESULTS.md)."""
+
+    def _carve(self, data, ext):
+        sigs = [s for s in carve.SIGNATURES if s.ext == ext]
+        return carve.carve(FakeSource(data), signatures=sigs, alignment=512)
+
+    def test_jpeg_with_an_exif_thumbnail_is_carved_whole(self):
+        photo = _jpeg()
+        data = b"\x00" * 512 + photo + b"\x00" * 2048
+        hits = self._carve(data, "jpg")
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(512, len(photo))])
+        self.assertEqual(hits[0]["method"], "structure")
+
+    def test_a_jpeg_cut_short_by_another_is_not_run_on_into_it(self):
+        cut = _jpeg(thumbnail=False)[:-200]
+        cut += b"\x00" * (-len(cut) % 512)
+        second = _jpeg(thumbnail=False)
+        data = cut + second + b"\x00" * 1024
+        self.assertIsNone(carve._size_jpeg(data))
+        hits = self._carve(data, "jpg")
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(len(cut), len(second))])
+
+    def test_ole_file_is_sized_from_its_allocation_table(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import imagebuild_office as office
+        doc = office.build_doc()
+        data = b"\x00" * 1024 + doc + b"\x55" * 8192
+        hits = self._carve(data, "doc")
+        self.assertEqual([(h["offset"], h["length"], h["method"]) for h in hits],
+                         [(1024, len(doc), "structure")])
+
+    def test_ole_file_holding_another_ole_file_is_one_hit(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import imagebuild_office as office
+        outer = office.build_cfb([("Embedded", office.build_doc()),
+                                  ("WordDocument", b"W" * 5000)])
+        data = outer + b"\x55" * 4096
+        hits = self._carve(data, "doc")
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(0, len(outer))])
+
+    def test_ole_file_out_of_place_is_not_sized(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import imagebuild_office as office
+        doc = bytearray(office.build_doc())
+        # A 1 KiB block wedged in after the header, as an ext2 indirect
+        # block would be: the allocation table is no longer where it says.
+        moved = bytes(doc[:512]) + b"\x01\x00\x00\x00" * 256 + bytes(doc[512:])
+        self.assertIsNone(carve._size_ole(moved))
+
+    def test_asf_is_sized_from_its_file_properties(self):
+        wmv = _asf(4096)
+        data = b"\x00" * 512 + wmv + b"\x00" * 512
+        hits = self._carve(data, "wmv")
+        self.assertEqual([(h["offset"], h["length"], h["method"]) for h in hits],
+                         [(512, 4096, "structure")])
+
+    def test_quicktime_movie_without_ftyp(self):
+        mvhd = b"\x00\x00\x00\x6cmvhd" + b"\x00" * 100
+        moov = (8 + len(mvhd)).to_bytes(4, "big") + b"moov" + mvhd
+        mdat = (8 + 900).to_bytes(4, "big") + b"mdat" + b"\x33" * 900
+        data = moov + mdat + b"\x00" * 1024
+        hits = self._carve(data, "mov")
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(0, len(moov) + len(mdat))])
+
+    def test_bitmap_holding_its_own_magic_is_sized(self):
+        pixels = (b"\x10" * 1000 + b"BM" + b"\x20" * 1000) * 2
+        size = 54 + len(pixels)
+        bmp = b"BM" + size.to_bytes(4, "little") + b"\x00" * 48 + pixels
+        # Put the inner "BM" on a sector boundary so it reads as a header.
+        at = bmp.find(b"BM", 2)
+        bmp = bmp[:at] + b"\x00" * (-at % 512) + bmp[at:]
+        bmp = b"BM" + len(bmp).to_bytes(4, "little") + bmp[6:]
+        data = bmp + b"\x00" * 1024
+        hits = self._carve(data, "bmp")
+        self.assertEqual(hits[0]["offset"], 0)
+        self.assertEqual(hits[0]["length"], len(bmp))

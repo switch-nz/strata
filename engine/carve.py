@@ -235,7 +235,12 @@ def _size_jpeg(buf):
             i += 1
             continue
         marker = buf[i + 1]
-        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+        if marker == 0xD8:
+            # A second start-of-image outside any segment: this image ended
+            # early and another begins (an EXIF thumbnail sits inside APP1,
+            # which is skipped whole).
+            return None
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
             i += 2
             continue
         if marker == 0xD9:
@@ -299,6 +304,82 @@ def _size_pst(buf):
         return None
     return size if size >= 0x200 else None
 
+OLE_FREE = 0xFFFFFFFF
+
+def _size_ole(buf):
+    # The file ends after the last sector its allocation table uses. The
+    # table's own sectors are listed in the header (and, past 109 of them, in
+    # a chain of DIFAT sectors); every one must lie inside the probe.
+    if len(buf) < 512 or buf[28:30] != b"\xfe\xff":
+        return None
+    shift = struct.unpack("<H", buf[30:32])[0]
+    if shift not in (9, 12):
+        return None
+    ss = 1 << shift
+    n_fat, = struct.unpack("<I", buf[44:48])
+    difat_next, n_difat = struct.unpack("<II", buf[68:76])
+    if not n_fat or n_fat * ss > len(buf):
+        return None
+
+    def sector(n):
+        at = (n + 1) * ss
+        return buf[at:at + ss] if at + ss <= len(buf) else None
+
+    fat = list(struct.unpack("<109I", buf[76:76 + 436]))
+    seen = 0
+    while difat_next not in (OLE_FREE, 0xFFFFFFFE) and seen <= n_difat:
+        block = sector(difat_next)
+        if block is None:
+            return None
+        ids = struct.unpack("<%dI" % (ss // 4), block)
+        fat.extend(ids[:-1])
+        difat_next = ids[-1]
+        seen += 1
+    fat = fat[:n_fat]
+    if len(fat) < n_fat:
+        return None
+    last = -1
+    per = ss // 4
+    table = []
+    for sid in fat:
+        block = sector(sid)
+        if block is None:
+            return None
+        table.extend(struct.unpack("<%dI" % per, block))
+    # The table marks its own sectors as table sectors (FATSECT); a file
+    # whose sectors are not where its header says (a fragment, an ext2
+    # indirect block in the middle) fails this and is not sized.
+    if any(sid >= len(table) or table[sid] != 0xFFFFFFFD for sid in fat):
+        return None
+    for j in range(len(table) - 1, -1, -1):
+        if table[j] != OLE_FREE:
+            last = j
+            break
+    size = (last + 2) * ss
+    return size if 0 <= last and size <= len(buf) else None
+
+ASF_HEADER = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c"
+ASF_FILE_PROPERTIES = (b"\xa1\xdc\xab\x8c\x47\xa9\xcf\x11"
+                       b"\x8e\xe4\x00\xc0\x0c\x20\x53\x65")
+
+def _size_asf(buf):
+    # The File Properties object inside the header states the file size.
+    if len(buf) < 30:
+        return None
+    header_size, count = struct.unpack("<QI", buf[16:28])
+    i = 30
+    for _ in range(min(count, 1024)):
+        if i + 24 > min(len(buf), header_size):
+            return None
+        size, = struct.unpack("<Q", buf[i + 16:i + 24])
+        if size < 24:
+            return None
+        if buf[i:i + 16] == ASF_FILE_PROPERTIES and i + 48 <= len(buf):
+            total, = struct.unpack("<Q", buf[i + 40:i + 48])
+            return total if total >= header_size else None
+        i += size
+    return None
+
 _BOXES = {b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"uuid",
           b"meta", b"pdin", b"moof", b"mfra", b"styp", b"sidx", b"udta",
           b"pnot", b"PICT", b"prfl", b"junk"}
@@ -340,7 +421,8 @@ SIGNATURES = [
     Signature("pdf", "PDF document", b"%PDF-", b"%%EOF", sizer=_size_pdf,
               max_size=64 << 20, strict=True, category="documents"),
     Signature("doc", "OLE compound file (DOC, XLS, PPT, MSG)",
-              b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", max_size=64 << 20,
+              b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", sizer=_size_ole,
+              max_size=64 << 20,
               default_size=4 << 20, category="documents"),
     Signature("rtf", "Rich text", b"{\\rtf", b"}", max_size=16 << 20,
               category="documents"),
@@ -362,6 +444,12 @@ SIGNATURES = [
               max_size=MAX_CARVE, default_size=16 << 20, category="email"),
     Signature("mp4", "MP4 / QuickTime / HEIC", b"ftyp", header_offset=4,
               sizer=_size_isobmff, max_size=MAX_CARVE, default_size=8 << 20,
+              category="media"),
+    Signature("mov", "QuickTime movie (no ftyp)",
+              '?? ?? ?? ?? "moov" ?? ?? ?? ?? "mvhd"', sizer=_size_isobmff,
+              max_size=MAX_CARVE, strict=True, category="media"),
+    Signature("wmv", "Windows Media (ASF, WMV, WMA)", ASF_HEADER,
+              sizer=_size_asf, max_size=MAX_CARVE, strict=True,
               category="media"),
     Signature("wav", "WAV audio", '"RIFF" ?? ?? ?? ?? "WAVE"', sizer=_size_riff,
               max_size=MAX_CARVE, category="media"),
@@ -388,6 +476,10 @@ SIGNATURES = [
     Signature("exe", "PE executable", b"MZ", sizer=_size_pe, max_size=64 << 20,
               strict=True, category="executables"),
 ]
+
+# Sizers that would run on into a later file given more than the probe up to
+# the next header: the PDF sizer takes the last %%EOF it sees.
+CUT_SIZERS = (_size_pdf,)
 
 def catalogue():
     out, by_ext = [], {}
@@ -1054,14 +1146,25 @@ def _determine_length(source, sig, abs_pos, end, merged=None, sector=512):
                 probe_cache.append((buf[:nxt], True))
             else:
                 probe_cache.append((buf, False))
+            probe_cache.append(buf)
         return probe_cache[0]
 
     if sig.sizer:
-        probe, _ = read_probe()
-        try:
-            n = sig.sizer(probe)
-        except Exception:
-            n = None
+        probe, cut = read_probe()
+        tries = [probe]
+        if cut and sig.sizer not in CUT_SIZERS:
+            # The header can recur inside a file (an EXIF thumbnail, "BM" in
+            # pixels), so a structure walk that fails before the next header
+            # is tried again over the whole probe.
+            tries.append(probe_cache[1])
+        n = None
+        for buf in tries:
+            try:
+                n = sig.sizer(buf)
+            except Exception:
+                n = None
+            if n:
+                break
         if n and 0 < n <= cap:
             return n, "structure"
     if sig.foot:
