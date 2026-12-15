@@ -74,6 +74,12 @@ records, not how the code changed.
 
 ### Fixed
 
+- **The browser history scan and the SQLite viewer work again.** Both
+  failed as soon as they reached a SQLite database, so since 0.6.1 the
+  browser history, downloads and cookies view found nothing, and opening
+  a database in the SQLite viewer ended in an error. Nothing in a case
+  was wrong; these views were simply unavailable.
+
 - **Potentially damaged event log records are now marked.** Windows writes
   a record's size at both its ends; where the two differ, the record was cut
   short or partly overwritten, typically in a log recovered from a shadow

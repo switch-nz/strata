@@ -29,6 +29,7 @@ from . import filesearch as filesearch_mod
 from . import hashing as hashing_mod
 from . import textindex as textindex_mod
 from . import appcompat as appcompat_mod
+from . import browser as browser_mod
 from . import browsercache as browsercache_mod
 from . import shellbags as shellbags_mod
 from . import evtx as evtx_mod
