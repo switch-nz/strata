@@ -10,8 +10,11 @@ deleted, never used.
 An entry may also list more segments of the same image (E02, ...), how to
 unlock an encrypted volume in it (the published test password, recovery
 password or startup key file), a chunk budget for an image too big to read
-whole, and `large` for one that is gigabytes: those are left out of a run
-unless a pattern names them."""
+whole, `large` for one that is gigabytes, and `slow` for one that takes many
+minutes to read whatever its size (a LUKS2 volume whose key is derived with
+Argon2id, which Strata computes in pure Python). Large images are left out of
+a run unless a pattern names them; slow ones are left out of a quick run
+(--quick, as on pull requests) unless a pattern names them."""
 
 import fnmatch
 import gzip
@@ -35,14 +38,16 @@ class Image(object):
         self.url = entry["url"]
         self.exercises = entry.get("exercises", "")
         self.large = bool(entry.get("large"))
+        self.slow = bool(entry.get("slow"))
         self.chunks = entry.get("chunks")
 
 
-def images(patterns=None, manifest=MANIFEST):
+def images(patterns=None, manifest=MANIFEST, quick=False):
     with open(manifest, encoding="utf-8") as fh:
         listed = [Image(e) for e in json.load(fh)["images"]]
     if not patterns:
-        return [i for i in listed if not i.large]
+        return [i for i in listed
+                if not i.large and not (quick and i.slow)]
     return [i for i in listed
             if any(fnmatch.fnmatchcase(i.id, w)
                    or fnmatch.fnmatchcase(i.entry["id"], w)
