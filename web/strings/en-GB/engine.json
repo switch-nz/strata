@@ -536,5 +536,6 @@
   "dmg.tables_shorter": "The block tables cover %d of the %d bytes the trailer declares; the rest reads as zeros.",
   "dmg.chunk_failed": "The chunk at byte %d would not decompress (%s); it reads as zeros.",
   "dmg.chunk_short": "The chunk at byte %d decompressed to %d bytes, not the %d it covers; the rest reads as zeros.",
-  "dmg.dmg_stores_acquisition_hash": "A DMG stores no acquisition hash Strata can compare; the hashes are of the disk as read."
+  "dmg.dmg_stores_acquisition_hash": "A DMG stores no acquisition hash Strata can compare; the hashes are of the disk as read.",
+  "server.evidence_write_refused": "Nothing was written: %s is evidence, or inside evidence (%s). Strata never writes to evidence; choose a destination outside it."
 }

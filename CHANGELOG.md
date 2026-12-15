@@ -11,6 +11,35 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Verify no longer reports a clean match over a damaged E01 or Ex01.**
+  Image verification was cross-checked against libewf's ewfverify on good
+  and deliberately damaged images. Strata never matched a hash over the
+  wrong bytes, but it missed damage to the image's structure: a missing,
+  duplicated or misnumbered segment, a failed section or table checksum,
+  a stored hash that was zeroed or cut off (shown as "no stored hash"),
+  and a last segment that does not end properly. Each is now an integrity
+  finding on the image, and a missing middle segment no longer shifts the
+  data after it to the wrong offsets. Segments are ordered by the number
+  inside each file, so renamed segments read correctly. Good SMART (.s01)
+  and EWF-S01 images with incompressible data no longer read part of a
+  chunk as zeros. The verify result now gives one verdict (verified,
+  verified with findings, mismatch, or no stored hash) together with the
+  findings, and the message after verifying says which.
+- **Strata refuses to write onto evidence.** An export, manifest, report
+  or new case aimed at an evidence file, one of its segments or parent
+  disks, or anywhere inside an evidence folder is refused before anything
+  is written, including through a link. A folder opened with a trailing
+  slash no longer puts its default case folder inside itself.
+
+### Added
+
+- A test that opens every supported evidence type, drives the whole
+  application over it and confirms the evidence is byte-identical
+  afterwards, with the same timestamps and permissions, and that nothing
+  opened it for writing.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
