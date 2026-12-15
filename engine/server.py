@@ -92,6 +92,9 @@ _BOUND = {"host": "127.0.0.1", "port": 8722}
 # object (paths, names, notes); the largest the interface sends are notes
 # and templates, far below this.
 MAX_BODY = 16 * 1024 * 1024
+# A refused request's body is read and discarded up to this size, so the
+# refusal reaches the client (see _close_after_refusal).
+_REFUSED_BODY_DRAIN = 64 * 1024
 
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -1006,6 +1009,41 @@ REGISTRY = sessions_mod.Registry(factory=Session, opener=open_image,
                                  logical_opener=logical_mod.open_logical)
 REGISTRY.adopt_local(SESSION)
 
+def _close_after_refusal(handler):
+    """Mark a refused request's connection to close, first reading and
+    discarding a small request body. Closing a socket with unread data in
+    its receive buffer makes it send a reset instead of a normal close, and
+    on Windows the client then loses the refusal it was already sent
+    ("connection aborted") rather than reading it. Only a body of known,
+    small length is read, and only for a short time: anything else is left
+    unread, as before."""
+    handler.close_connection = True
+    headers = handler.headers
+    if (headers.get("Transfer-Encoding") or "").strip():
+        return
+    raw = (headers.get("Content-Length") or "").strip()
+    if not raw.isdigit():
+        return
+    n = int(raw)
+    rfile = getattr(handler, "rfile", None)
+    if not n or n > _REFUSED_BODY_DRAIN or rfile is None:
+        return
+    conn = getattr(handler, "connection", None)
+    old = conn.gettimeout() if conn is not None else None
+    try:
+        if conn is not None:
+            conn.settimeout(2)
+        rfile.read(n)
+    except OSError:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.settimeout(old)
+            except OSError:
+                pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Strata/0.1"
     protocol_version = "HTTP/1.1"
@@ -1179,21 +1217,21 @@ class Handler(BaseHTTPRequestHandler):
         # as the next request.
         host = self.headers.get("Host")
         if not host_allowed(host):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(421, {"error": _t("server.gate.host")})
             return False
         origin = self.headers.get("Origin")
         site = (self.headers.get("Sec-Fetch-Site") or "").lower()
         if site and site not in ("same-origin", "same-site", "none"):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not origin_allowed(origin, host):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not token_allowed(self.headers):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._refuse_token()
             return False
         return True
