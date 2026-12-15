@@ -4149,9 +4149,8 @@ class Handler(BaseHTTPRequestHandler):
                 # A FileVault system volume's EncryptedRoot.plist.wipekey,
                 # copied off the Recovery HD by the examiner.
                 try:
-                    with open(keyfile_path, "rb") as fh:
-                        wipekey = fh.read(1 << 20)
-                except OSError as exc:
+                    wipekey = _read_key_file(keyfile_path, 1 << 20)
+                except (OSError, ValueError) as exc:
                     return self._send(400, {"error": str(exc)})
                 if not v.set_wipekey(wipekey):
                     return self._send(400, {
@@ -4165,9 +4164,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {
                         "error": _t("server.unlock.startup_key_file_only")})
                 try:
-                    with open(keyfile_path, "rb") as fh:
-                        bek_data = fh.read(4096)
-                except OSError as exc:
+                    bek_data = _read_key_file(keyfile_path, 4096)
+                except (OSError, ValueError) as exc:
                     return self._send(400, {"error": str(exc)})
                 bek_key = bitlocker_mod.parse_bek_file(bek_data)
                 if bek_key is None:
@@ -5013,6 +5011,17 @@ def _root_node(fs):
         root = {"NTFS": 5, "ext4": 2, "ext3": 2, "ext2": 2,
                 "APFS": 2}.get(fs.name, 0)
     return root
+
+def _read_key_file(path, limit):
+    """Read a key file the examiner named (a BitLocker .BEK, a FileVault
+    wipekey). Only a regular file is read, so a device or a pipe named by
+    mistake cannot hang the request or stream without end, and at most
+    `limit` bytes of it."""
+    if not os.path.isfile(path):
+        raise ValueError(_t("server.unlock.key_file_not_a_file") % path)
+    with open(path, "rb") as fh:
+        return fh.read(limit)
+
 
 def _find_wipekey(s, ev, offset, cs):
     """A FileVault system volume keeps its encryption context on the Recovery

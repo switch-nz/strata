@@ -331,6 +331,23 @@ class ServerUnlock(unittest.TestCase):
         names = {e["name"] for e in self.s.fs(off).listdir()}
         self.assertIn("hello.txt", names)
 
+    def test_wipekey_given_as_a_key_file(self):
+        off = self.offsets["Macintosh HD"]
+        v = self.s.vault(off)
+        v.context = None                  # as if the Recovery HD were gone
+        fh = _FakeHandler(self.s)
+        server.Handler._api_post(fh, "/api/unlock", {
+            "part": off, "secret": build.PASSWORD, "keyfile": self.tmp})
+        self.assertEqual(fh.sent[0], 400)  # a folder, not a key file
+        path = os.path.join(self.tmp, "EncryptedRoot.plist.wipekey")
+        with open(path, "wb") as out:
+            out.write(build.build_corestorage(wiped=True)[1])
+        fh = _FakeHandler(self.s)
+        server.Handler._api_post(fh, "/api/unlock", {
+            "part": off, "secret": build.PASSWORD, "keyfile": path})
+        self.assertEqual(fh.sent[0], 200, fh.sent)
+        self.assertIsNotNone(v.context)
+
     def test_apfs_volume_unlocks(self):
         off = self.offsets["Data"]
         v = self.s.vault(off)
