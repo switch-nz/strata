@@ -36,7 +36,7 @@ your casework on your own systems.
    readers on images you supply, with file names replaced by tokens in
    everything it prints or saves. A known-content image of your own (made
    on the kind of system you usually examine, with a written list of what
-   you put on it) is the strongest test you can add.
+   you put on it) is the most useful test you can add.
 5. **Keep the record:** the pack, the console output of your run, the
    versions of the reference tools you installed (`pip freeze`, and
    `photorec /version`, `foremost -V`, `scalpel -V`, `dislocker -h` for the
@@ -75,16 +75,17 @@ steps CI uses are in `.github/workflows/crosscheck-public.yml` and
 Then, from the repository folder:
 
     python3 tests/crosscheck.py --strict                 synthetic images, a few minutes
-    python3 tests/crosscheck.py --public --strict        public images, about 600 MB
+    python3 tests/crosscheck.py --public --strict        public images, about 500 MB
     python3 tests/crosscheck.py --carve --strict         carving, 5 images
     python3 tests/crosscheck.py --artefacts --strict     artefact files, about 250 MB
     python3 tests/crosscheck.py --public nps-2008-m57-jean nps-2009-domexusers
-                                                         two real laptops, about 7.4 GB
+                                                         two real laptops, several GB
 
 A run ends with a summary per image and exits 0 only if every difference
-is in a baseline file with its reason. Without the native sidecar, the six
-LUKS2 volumes that use Argon2id take about three hours between them;
-`--public --quick` leaves them out. Strata's own unit tests run with:
+is in a baseline file with its reason. At 0.10.0 Strata derives Argon2id
+keys in pure Python, so the LUKS2 volumes that use it take about three
+hours between them; name images to run only some (`--public 'dftt-*'
+'bde-*'`). Strata's own unit tests run with:
 
     python3 -m unittest discover -s tests -p "test_*.py"
     python3 tests/smoke.py
