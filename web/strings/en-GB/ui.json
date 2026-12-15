@@ -118,7 +118,7 @@
   "carve.method.footer": "ends at its footer",
   "carve.method.limit": "estimated: cut at the signature's size limit",
   "carve.method.next_header": "estimated: ends at the next header of the same type",
-  "carve.method.partial": "partial: kept up to where it was overwritten or ends",
+  "carve.method.partial": "partial: {reason}",
   "carve.method.structure": "length from the format's own structure",
   "carve.n_of": "{on} of {total}",
   "carve.no_custom": "None yet. Add the bytes a file starts with, and ends with if it has a footer, to look for your own file types.",

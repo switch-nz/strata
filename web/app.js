@@ -5402,7 +5402,7 @@ function renderCarve(part) {
         ${h.custom ? `<span class="flag">${txt('ui.carve.custom_flag')}</span>` : ''}
         <span class="off">0x${fmt.hex(h.offset, 8)}</span>
       </div>
-      <div class="sub">${esc(h.type)} · ${esc(carveMethod(h.method))}${
+      <div class="sub">${esc(h.type)} · ${esc(carveMethod(h.method, h))}${
         h.entropy != null ? ` · ${txt('ui.carve.entropy', { e: h.entropy })}` : ''}</div>
     </div>`).join('');
   const carvePart = el => el.dataset.part === '' ? null : +el.dataset.part;
@@ -5430,7 +5430,7 @@ function showCarveHit(h, part) {
       [txt('ui.kv.offset'), `0x${fmt.hex(h.offset, 10)}`, true],
       [txt('ui.kv.length'), fmt.bytes(h.length), true],
       [txt('ui.kv.extension'), h.ext],
-      [txt('ui.kv.length_from'), carveMethod(h.method)],
+      [txt('ui.kv.length_from'), carveMethod(h.method, h)],
       h.entropy != null && [txt('ui.kv.entropy'), h.entropy + ' bits/byte'],
       h.fragments && [txt('ui.kv.fragments'), h.fragments.length],
       gaps.length && [txt('ui.kv.gap'), gapBytes],
@@ -5490,7 +5490,11 @@ const CARVE_PARTIAL_REASON = {
 
 let carveRunning = false;
 
-function carveMethod(m) {
+function carveMethod(m, h) {
+  if (m === 'partial') {
+    return txt(CARVE_METHOD.partial,
+               { reason: carvePartialReason(h && h.partial && h.partial.reason) });
+  }
   return CARVE_METHOD[m] ? txt(CARVE_METHOD[m]) : m;
 }
 
