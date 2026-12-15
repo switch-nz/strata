@@ -107,12 +107,13 @@ def chunk_plan(size, budget=None, seed=1, chunk=CHUNK, edge=8):
     random choice between, so both sides are asked for the same ranges and a
     run can be repeated exactly."""
     total = -(-size // chunk) if size else 0
-    everything = list(range(total))
     if budget is None or total <= budget:
-        return everything
-    pick = set(everything[:edge]) | set(everything[-edge:])
+        return list(range(total))
+    # never a list of every chunk: an image can be exabytes of sparse map
+    pick = set(range(min(edge, total))) | set(range(max(0, total - edge),
+                                                    total))
     rng = random.Random(seed)
-    middle = everything[edge:-edge] if total > 2 * edge else []
+    middle = range(edge, total - edge) if total > 2 * edge else range(0)
     pick.update(rng.sample(middle, min(len(middle),
                                        max(0, budget - len(pick)))))
     return sorted(pick)
@@ -159,21 +160,36 @@ def difference(facet, case, kind, key, detail=""):
 
 def compare_disks(case, ours, ref, facet="container"):
     out = []
+    chunk = ours["chunk"]
     if ours["size"] != ref["size"]:
         out.append(difference(facet, case, DIFFERS, "size",
                               "Strata %d, reference %d"
                               % (ours["size"], ref["size"])))
-    bad = sorted(n for n in set(ours["digests"]) & set(ref["digests"])
-                 if ours["digests"][n] != ref["digests"][n])
+    # Where the sizes differ, a chunk that runs past the end of the shorter
+    # side holds different amounts on each, which the size difference
+    # already says; only whole chunks both have are compared.
+    end = min(ours["size"], ref["size"])
+    both = sorted(n for n in set(ours["digests"]) & set(ref["digests"])
+                  if ours["size"] == ref["size"] or (n + 1) * chunk <= end)
+    unreadable = [n for n in both
+                  if str(ref["digests"][n]).startswith("short:")
+                  and not str(ours["digests"][n]).startswith("short:")]
+    if unreadable:
+        out.append(difference(
+            facet, case, ERROR, "unreadable",
+            "the reference could not read %d of %d chunks; the first at "
+            "byte %d" % (len(unreadable), len(both), unreadable[0] * chunk)))
+    bad = [n for n in both if n not in set(unreadable)
+           and ours["digests"][n] != ref["digests"][n]]
     if bad:
-        chunk = ours["chunk"]
         first = bad[0] * chunk
         out.append(difference(
             facet, case, DIFFERS, "content",
             "%d of %d chunks differ; the first at byte %d"
-            % (len(bad), len(set(ours["digests"]) & set(ref["digests"])),
-               first)))
+            % (len(bad), len(both), first)))
     for n in sorted(set(ours["digests"]) ^ set(ref["digests"])):
+        if min(ours["size"], ref["size"]) <= n * chunk:
+            continue                     # past the end of one side
         out.append(difference(facet, case, ERROR, "chunk %d" % n,
                               "read on one side only"))
     return out

@@ -58,6 +58,17 @@ records, not how the code changed.
   files, mail stores and registry hives agree; the prefetch and event log
   faults it found are fixed below. Results are in
   `docs/CROSSCHECK-ARTEFACTS-RESULTS.md`.
+- The comparison against independent tools now covers encryption, AFF4,
+  carving, more mail and two real Windows XP disks: 14 BitLocker volumes
+  (Windows Vista to 10) against Dissect, libbde and dislocker, 10 LUKS
+  volumes against Dissect and libluksde, the 6 AFF4 reference images
+  against pyaff4, the Enron PST and two Outlook.com OSTs against libpff,
+  and carving against PhotoRec, Foremost and Scalpel on the DFTT carving
+  tests (with their published answer keys) and two camera cards
+  (`tests/crosscheck.py --carve`). The two Windows disks (about 69,000
+  files and folders) agree with libfsntfs and The Sleuth Kit. The
+  BitLocker, LUKS, AFF4 and carving faults it found are fixed below. Results are in
+  `docs/CROSSCHECK-MORE-RESULTS.md`.
 
 ### Fixed
 
@@ -73,6 +84,59 @@ records, not how the code changed.
   array kept no place, so the values after it shifted; arrays of booleans
   and of SIDs were shown as hexadecimal. They now read as the strings,
   true/false values and SIDs they hold, in order.
+- **Carving now recovers camera photos, and sizes Office 97-2003 files.**
+  Checked against PhotoRec, Foremost and Scalpel on published carving
+  test images:
+  - a JPEG holding an EXIF thumbnail or preview, which is nearly every
+    camera photo, was not carved: Strata took the thumbnail's start for the
+    start of the next file and gave up on the photo. What was carved
+    instead was the smaller preview image stored inside it, from part-way
+    into the file. On the two camera cards tested, every photo came out
+    only as its preview; on the DFTT test, 2 of 4 photos were missed. The
+    photos are now carved whole, from their real start;
+  - DOC, XLS, PPT and MSG files are now cut to their real size, read from
+    their own allocation table, instead of a fixed 4 MB or up to the next
+    file's start; all three Office files on the DFTT test now match the
+    published MD5s;
+  - Windows Media (WMV, WMA, ASF) files and QuickTime movies that do not
+    start with an `ftyp` box are now carved.
+  On the DFTT carving test Strata now recovers 7 of the 8 published files
+  exactly (PhotoRec 6, Foremost 4, Scalpel 2); the eighth is a WAV whose
+  published copy has one byte more than its header declares.
+- **LUKS2 volumes made by cryptsetup can now be unlocked.** Strata read
+  the key size in the LUKS2 header as bits when cryptsetup writes bytes,
+  so every real LUKS2 volume failed with an error before the password was
+  even checked; and a passphrase that is not valid text could not be
+  used. Both are fixed, and AES-ECB volumes are now read too. Ten
+  cryptsetup-made LUKS1 and LUKS2 volumes (AES-XTS, AES-CBC with plain
+  and ESSIV IVs, ECB, PBKDF2 and Argon2id, several key slots) now decrypt
+  to the same bytes as Dissect does.
+- **BitLocker volumes now read the way Windows shows them.** Checked
+  against fourteen Windows-made volumes (Dissect's test data), read with
+  Dissect, libbde and dislocker:
+  - a startup key or recovery key file (`.BEK`) now unlocks the volume;
+    Strata derived the key from it the way it does from a password, so it
+    never did;
+  - the BitLocker metadata areas now read as zeroes, as in every other
+    tool, instead of as decrypted noise;
+  - a volume Windows had only partly encrypted, or that uses "used disk
+    space only" encryption (the Windows 10 and 11 default), is no longer
+    decrypted where Windows never encrypted it: those blocks, which can
+    hold old deleted data, used to read as noise and now read as they are
+    on disk. Such volumes were also labelled "BitLocker To Go", which they
+    are not;
+  - a volume BitLocker was turned off on opens with no key;
+  - Windows Vista BitLocker volumes are now recognised and unlocked.
+- **AFF4 images written by Evimetry and the aff4 imagers are now read.**
+  Strata refused all of the published AFF4 reference images: it looked
+  for a stream's data only under the volume's own name, where pyaff4
+  puts it, not under the stream's own name, where those tools do, and it
+  read only zlib-compressed chunks, not Snappy or LZ4. Both are read now,
+  and every reference image agrees with pyaff4 byte for byte and with the
+  per-chunk MD5s the imager recorded. One volume of a striped set is
+  still refused, rather than read with the other volume's data as zeroes;
+  a pre-standard `.af4` image is refused with a reason instead of being
+  opened as a raw disk.
 - **Prefetch run counts and last-run times are now right for Windows XP,
   2003, Vista, 7 and 10.** Only Windows 8's layout was read correctly.
   Elsewhere the run count came from the wrong offset (0 for XP to 7 and for

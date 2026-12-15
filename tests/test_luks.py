@@ -15,6 +15,8 @@ import imagebuild_luks as build                     # noqa: E402
 from engine.crypto import argon2                    # noqa: E402
 from engine.crypto.argon2 import derive             # noqa: E402
 from engine.crypto.argon2 import OutOfMemory          # noqa: E402
+from engine import luks as luks_mod                 # noqa: E402
+from engine.crypto import aes                       # noqa: E402
 from engine.luks import Luks                        # noqa: E402
 
 PW = "correct horse"
@@ -236,3 +238,30 @@ class FuzzRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FromCryptsetup(unittest.TestCase):
+    """Faults that cryptsetup-made volumes (Dissect's test data) showed."""
+
+    def test_luks2_key_size_is_in_bytes(self):
+        # cryptsetup writes "key_size": 64 for AES-XTS-256; Strata used to
+        # take it as bits and asked AES for a 4-byte key.
+        blob, _ = build.build_luks2(PW, kdf="pbkdf2")
+        meta = json.loads(blob[4096:8192].split(b"\x00")[0])
+        self.assertEqual(meta["keyslots"]["0"]["area"]["key_size"], 64)
+        self.assertTrue(Luks(MemSource(blob), len(blob)).unlock(PW)["unlocked"])
+
+    def test_a_passphrase_that_is_not_text(self):
+        secret = b"\x00\x01\x02\x03KUSJESVANSRT\xff\xfe"
+        blob, mk = build.build_luks2(secret, kdf="pbkdf2")
+        vol = Luks(MemSource(blob), len(blob))
+        self.assertTrue(vol.unlock(secret)["unlocked"])
+        self.assertEqual(vol.master_key, mk)
+
+    def test_ecb(self):
+        key = bytes(range(32))
+        plain = bytes(range(256)) * 4
+        a = aes.AES(key)
+        cipher = b"".join(a.encrypt_block(plain[i:i + 16])
+                          for i in range(0, len(plain), 16))
+        self.assertEqual(luks_mod._decrypt_region("aes", "ecb", key, cipher),
+                         plain)

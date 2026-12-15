@@ -482,5 +482,13 @@
     "key": "record 17",
     "reference": "libevtx",
     "reason": "Its two size fields differ (cut short or partly overwritten; some decode with a garbled provider or channel). libevtx does not show it; Strata keeps it and marks it potentially damaged, with a finding."
+  },
+  {
+    "case": "public:artefact/pst-extractor/mtnman1965@outlook.com.ost",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "message /Root - Mailbox/IPM_SUBTREE/*",
+    "reference": "libpff",
+    "reason": "Contact items (IPM.Contact, IPM.AbchPerson) that Outlook.com keeps outside the mail folders. libpff returns them as contacts or plain items and gives no times or attachment count for them; their delivery and submit time properties (0x0E06, 0x0039) are present, and Strata shows those."
   }
 ]

@@ -17,6 +17,7 @@ import importlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import crosscheck_lib as lib
@@ -30,12 +31,16 @@ class Rejected(Exception):
 
 class Reference(object):
 
-    def __init__(self, facet, keys, name, modules, tools, run, hint):
+    def __init__(self, facet, keys, name, modules, tools, run, hint,
+                 check=None):
         self.facet, self.keys, self.name = facet, tuple(keys), name
         self.modules, self.tools, self.run, self.hint = modules, tools, run, hint
+        self.check = check
 
     def available(self):
         """(True, "") or (False, what is missing)."""
+        if self.check is not None:
+            return self.check()
         for m in self.modules:
             try:
                 importlib.import_module(m)
@@ -52,10 +57,10 @@ class Reference(object):
 REFERENCES = []
 
 
-def reference(facet, keys, name, modules=(), tools=(), hint=""):
+def reference(facet, keys, name, modules=(), tools=(), hint="", check=None):
     def register(fn):
         REFERENCES.append(Reference(facet, keys, name, modules, tools, fn,
-                                    hint))
+                                    hint, check))
         return fn
     return register
 
@@ -161,6 +166,222 @@ def _qemu(path, plan, chunk, key=None):
         if done.returncode:
             raise Rejected(done.stderr.decode("utf-8", "replace").strip()[:200])
         return _raw(raw, plan, chunk)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+# pyaff4, the AFF4 reference implementation, pins packages that no longer
+# build on current Python, so it is usually installed in an interpreter of
+# its own (Python 3.8 works) named by STRATA_PYAFF4_PYTHON. Its pinned
+# Snappy binding, aff4-snappy 0.5.1, mis-decodes some chunks of the AFF4
+# reference images; install python-snappy in its place (docs/CROSSCHECK.md).
+PYAFF4_SCRIPT = r"""
+import hashlib, json, sys
+from pyaff4 import data_store, lexicon, rdfvalue, version, zip as aff4zip
+path, chunk = sys.argv[1], int(sys.argv[2])
+plan = json.loads(sys.stdin.read())
+resolver = data_store.MemoryDataStore()
+with aff4zip.ZipFile.NewZipFile(resolver, version.aff4v10,
+                                rdfvalue.URN.FromFileName(path)) as zf:
+    images = list(resolver.QueryPredicateObject(
+        zf.urn, lexicon.AFF4_TYPE, lexicon.standard.Image))
+    if len(images) != 1:
+        sys.exit("%d images in the volume" % len(images))
+    stream = list(resolver.QuerySubjectPredicate(
+        zf.urn, images[0], lexicon.standard.dataStream))[0]
+    with resolver.AFF4FactoryOpen(stream) as s:
+        size = s.Size()
+        out = {}
+        for n in plan:
+            want = min(chunk, size - n * chunk)
+            if want <= 0:
+                continue
+            s.SeekRead(n * chunk)
+            data = s.Read(want)
+            out[n] = hashlib.sha256(data).hexdigest()[:16] \
+                if len(data) == want else "short:%d" % len(data)
+print(json.dumps({"size": size, "digests": out}))
+"""
+
+
+def _pyaff4_python():
+    """The interpreter that has pyaff4, or None."""
+    for exe in (os.environ.get("STRATA_PYAFF4_PYTHON"), sys.executable):
+        if not exe:
+            continue
+        try:
+            done = subprocess.run([exe, "-c", "import pyaff4"],
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return exe
+    return None
+
+
+def _pyaff4_available():
+    if _pyaff4_python():
+        return True, ""
+    return False, ("needs pyaff4, in this Python or in the one "
+                   "STRATA_PYAFF4_PYTHON names (see docs/CROSSCHECK.md)")
+
+
+@reference("container", ("aff4",), "pyaff4", check=_pyaff4_available)
+def _pyaff4(path, plan, chunk, key=None):
+    import json
+    done = subprocess.run(
+        [_pyaff4_python(), "-c", PYAFF4_SCRIPT, path, str(chunk)],
+        input=json.dumps(plan).encode(), stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, timeout=3600)
+    if done.returncode:
+        raise Rejected(done.stderr.decode("utf-8", "replace").strip()
+                       .splitlines()[-1][:200] if done.stderr else
+                       "pyaff4 failed")
+    got = json.loads(done.stdout.decode().strip().splitlines()[-1])
+    return {"size": got["size"], "chunk": chunk,
+            "digests": {int(k): v for k, v in got["digests"].items()}}
+
+
+# -- encrypted volumes ----------------------------------------------------------
+#
+# Each is given Strata's view of the encrypted volume (a file object over the
+# partition) and the secret, and reports the decrypted volume the way a disk
+# is reported: its size and a digest of each chunk. A chunk a reader cannot
+# read (the published test volumes are cut short, and some readers stop at
+# the end of the file rather than at the end of the volume) is reported as
+# short, so it is compared but cannot pass for agreement.
+
+def _guarded(read_at):
+    def read(offset, length):
+        try:
+            return read_at(offset, length)
+        except Exception:                                   # noqa: BLE001
+            return b""
+    return read
+
+
+@reference("decrypt", ("bitlocker", "luks"), "Dissect",
+           modules=("dissect.fve",), hint="pip install dissect.fve")
+def _dissect_fve(fileobj, unlock, plan, chunk):
+    from dissect.fve.bde import bde
+    from dissect.fve.luks import luks
+    kind = unlock.get("kind")
+    if unlock["format"] == "bitlocker":
+        vol = bde.BDE(fileobj)
+        if vol.decrypted:
+            pass
+        elif kind == "password":
+            vol.unlock_with_passphrase(unlock["secret"])
+        elif kind == "recovery":
+            vol.unlock_with_recovery_password(unlock["secret"])
+        elif kind == "bek":
+            with open(unlock["bek_path"], "rb") as fh:
+                vol.unlock_with_bek(fh)
+        elif kind == "clear":
+            vol.unlock_with_clear_key()
+        else:
+            raise Rejected("no way to give it a %s" % kind)
+    else:
+        vol = luks.LUKS(fileobj)
+        vol.unlock_with_passphrase(_secret_bytes(unlock))
+    stream = vol.open()
+
+    def read_at(offset, length):
+        stream.seek(offset)
+        return stream.read(length)
+    return lib.disk_observation(_guarded(read_at), stream.size, plan, chunk)
+
+
+def _secret_bytes(unlock):
+    if unlock.get("secret_hex"):
+        return bytes.fromhex(unlock["secret_hex"])
+    return unlock.get("secret", "").encode("utf-8")
+
+
+def _libyal_volume(handle, plan, chunk):
+    def read_at(offset, length):
+        handle.seek_offset(offset, 0)
+        return handle.read_buffer(length)
+    return lib.disk_observation(_guarded(read_at), handle.get_size(), plan,
+                                chunk)
+
+
+@reference("decrypt", ("bitlocker",), "libbde", modules=("pybde",),
+           hint="pip install libbde-python")
+def _libbde(fileobj, unlock, plan, chunk):
+    import pybde
+    vol = pybde.volume()
+    kind = unlock.get("kind")
+    if kind == "password":
+        vol.set_password(unlock["secret"])
+    elif kind == "recovery":
+        vol.set_recovery_password(unlock["secret"])
+    elif kind == "bek":
+        vol.read_startup_key(unlock["bek_path"])
+    try:
+        vol.open_file_object(fileobj)
+    except OSError as exc:
+        raise Rejected(str(exc).split(". ")[-1][:200] or "refused")
+    try:
+        if vol.is_locked() and not vol.unlock():
+            raise Rejected("did not unlock")
+        return _libyal_volume(vol, plan, chunk)
+    finally:
+        vol.close()
+
+
+@reference("decrypt", ("luks",), "libluksde", modules=("pyluksde",),
+           hint="pip install libluksde-python")
+def _libluksde(fileobj, unlock, plan, chunk):
+    import pyluksde
+    vol = pyluksde.volume()
+    secret = _secret_bytes(unlock)
+    try:
+        vol.set_password(secret.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Rejected("takes the passphrase only as text")
+    try:
+        vol.open_file_object(fileobj)
+    except OSError as exc:
+        raise Rejected(str(exc).split(". ")[0][:200] or "refused")
+    try:
+        if vol.is_locked() and not vol.unlock():
+            raise Rejected("did not unlock")
+        return _libyal_volume(vol, plan, chunk)
+    finally:
+        vol.close()
+
+
+@reference("decrypt", ("bitlocker",), "dislocker", tools=("dislocker-file",),
+           hint="apt-get install dislocker")
+def _dislocker(fileobj, unlock, plan, chunk):
+    out = tempfile.mkdtemp(prefix="crosscheck-dislocker-")
+    try:
+        enc = os.path.join(out, "volume")
+        with open(enc, "wb") as fh:
+            fileobj.seek(0)
+            shutil.copyfileobj(fileobj, fh, 1 << 20)
+        plain = os.path.join(out, "plain")
+        kind = unlock.get("kind")
+        cmd = ["dislocker-file", "-V", enc]
+        if kind == "password":
+            cmd.append("-u" + unlock["secret"])
+        elif kind == "recovery":
+            cmd.append("-p" + unlock["secret"])
+        elif kind == "bek":
+            cmd += ["-f", unlock["bek_path"]]
+        elif kind == "clear":
+            cmd.append("-c")
+        cmd += ["--", plain]
+        done = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=3600)
+        if done.returncode or not os.path.exists(plain):
+            lines = (done.stdout + done.stderr).decode(
+                "utf-8", "replace").strip().splitlines()
+            raise Rejected("exit status %d%s" % (
+                done.returncode, (": " + lines[-1][-160:]) if lines else ""))
+        return _raw(plain, plan, chunk)
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

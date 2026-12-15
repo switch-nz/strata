@@ -106,6 +106,15 @@ def _stretched_protector(guid, ptype, initial, salt, nonce):
     return _vmk_entry(guid, ptype, stretch_entry)
 
 
+def _startup_key_protector(guid, raw_key, nonce):
+    """A startup key (.BEK) protector: the VMK wrapped directly with the
+    key from the file, no stretch key and no salt -- as Windows writes it
+    (libbde's format notes; the Windows-made volumes Dissect tests with)."""
+    ccm_entry = _entry(0, bitlocker_mod.VALUE_AES_CCM,
+                       _wrapped(raw_key, nonce, 0x2000, VMK))
+    return _vmk_entry(guid, 0x0200, ccm_entry)
+
+
 def _password_initial(secret):
     """The exact inverse of bitlocker.py's own password digest -- not a
     hashing scheme chosen for this fixture, but BitLocker's documented
@@ -261,8 +270,7 @@ def build_bitlocker_volume(include_clear=True):
 
     protectors = b"".join(filter(None, [
         _clear_key_protector(guid_clear, b"\x01" * 12) if include_clear else b"",
-        _stretched_protector(guid_keyfile, 0x0200, BEK_KEY, b"\x02" * 16,
-                              b"\x02" * 12),
+        _startup_key_protector(guid_keyfile, BEK_KEY, b"\x02" * 12),
         _stretched_protector(guid_recovery, 0x0800, _recovery_initial(RECOVERY_KEY),
                               b"\x03" * 16, b"\x03" * 12),
         _stretched_protector(guid_password, 0x2000, _password_initial(PASSWORD),

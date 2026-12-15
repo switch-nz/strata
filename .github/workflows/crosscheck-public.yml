@@ -3,8 +3,11 @@ name: Cross-check (public images)
 # Reads the published test images listed in tests/crosscheck_public.json
 # (Digital Corpora, DFTT, The Sleuth Kit's test data) with Strata and with
 # the reference readers, and fails on any difference that
-# tests/crosscheck_public_baseline.json does not explain. About 410 MB is
-# downloaded once and cached; each file is checked against its sha256.
+# tests/crosscheck_public_baseline.json does not explain (BitLocker and LUKS
+# volumes and AFF4 images included), then carves the images of
+# tests/crosscheck_carve.json with Strata, PhotoRec, Foremost and Scalpel.
+# About 600 MB is downloaded once and cached; each file is checked against
+# its sha256. The large images (gigabytes) are left to a run by hand.
 # Runs weekly, on any change to the image list or its baseline, and by
 # hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
@@ -17,6 +20,9 @@ on:
       - 'tests/crosscheck.py'
       - 'tests/crosscheck_public.json'
       - 'tests/crosscheck_public_baseline.json'
+      - 'tests/crosscheck_carve*'
+      - 'tests/crosscheck_scalpel.conf'
+      - 'engine/carve.py'
       - '.github/workflows/crosscheck-public.yml'
   workflow_dispatch:
 
@@ -26,27 +32,45 @@ permissions:
 jobs:
   crosscheck-public:
     name: Public images against reference readers
-    runs-on: ubuntu-latest
+    # ubuntu-latest (26.04) has no Python 3.8 build, which pyaff4 needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # pyaff4 installs only on an old Python; it runs as a separate process.
+      - uses: actions/setup-python@v7
+        id: py38
+        with:
+          python-version: "3.8"
+      - name: Install pyaff4
+        run: |
+          "${{ steps.py38.outputs.python-path }}" -m venv "$RUNNER_TEMP/aff4"
+          "$RUNNER_TEMP/aff4/bin/pip" install "setuptools<70" pyaff4==0.34
+          # pyaff4's own Snappy binding (aff4-snappy 0.5.1) mis-decodes
+          # chunks of the AFF4 reference images; use python-snappy.
+          "$RUNNER_TEMP/aff4/bin/pip" uninstall -y aff4-snappy
+          "$RUNNER_TEMP/aff4/bin/pip" install python-snappy
+          echo "STRATA_PYAFF4_PYTHON=$RUNNER_TEMP/aff4/bin/python" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install the reference readers
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-utils
+          sudo apt-get install -y qemu-utils dislocker testdisk foremost scalpel
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
-            pytsk3
+            pytsk3 libbde-python libluksde-python dissect.fve
       - name: Restore the downloaded images
         uses: actions/cache@v6
         with:
           path: crosscheck-cache
-          key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json') }}
+          key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json', 'tests/crosscheck_carve.json') }}
       - name: Compare
         run: python3 tests/crosscheck.py --public --strict
+      - name: Carve
+        if: always()
+        run: python3 tests/crosscheck.py --carve --strict
       - name: Keep the result
         if: always()
         uses: actions/upload-artifact@v7

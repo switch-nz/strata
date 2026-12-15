@@ -1,0 +1,178 @@
+{
+  "about": "Published images for the carving cross-check (tests/crosscheck_carve.py). The answer keys are the file lists, with MD5s and first sectors, published with the DFTT images (dftt.sourceforge.net, mirrored on digitalcorpora.org).",
+  "images": [
+    {
+      "id": "dftt-11-carve-fat",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/11-carve-fat.zip",
+      "sha256": "0c5e850a29f5811a4861a8d75404f7c45ab1b4526981414c7f86d223d5a71b67",
+      "bytes": 11596213,
+      "member": "11-carve-fat/11-carve-fat.dd",
+      "member_sha256": "83585232e908529286f1ff04c43b4d858604875c733183a9e3b44a07ff818d26",
+      "exercises": "DFTT basic data carving test 1 (Nick Mikus): FAT32 with its boot sector wiped; DOC, XLS, WAV, PDF, JPEG, one JPEG with a corrupt header",
+      "answer_key": [
+        {
+          "name": "2003_document.doc",
+          "md5": "e72f388b36f9370f19696b164c308482",
+          "size": 19968,
+          "offset": 143872,
+          "note": "valid DOC"
+        },
+        {
+          "name": "enterprise.wav",
+          "md5": "7629b89adade055f6783dc1773274215",
+          "size": 318895,
+          "offset": 8202752,
+          "note": "valid WAV"
+        },
+        {
+          "name": "haxor2.jpg",
+          "md5": "84e1dceac2eb127fef5bfdcb0eae324b",
+          "size": 24367,
+          "offset": 8522240,
+          "note": "JPEG with one header byte (offset 19) corrupted"
+        },
+        {
+          "name": "holly.xls",
+          "md5": "7917baf0219645afef8b381570c41211",
+          "size": 23040,
+          "offset": 8546816,
+          "note": "valid XLS"
+        },
+        {
+          "name": "lin_1.2.pdf",
+          "md5": "e026ec863410725ba1f5765a1874800d",
+          "size": 1399508,
+          "offset": 8571392,
+          "note": "linearized PDF"
+        },
+        {
+          "name": "nlin_14.pdf",
+          "md5": "5b3e806e8c9c06a475cd45bf821af709",
+          "size": 122434,
+          "offset": 9972224,
+          "note": "non-linearized PDF"
+        },
+        {
+          "name": "paul.jpg",
+          "md5": "37a49f97ed279832cd4f7bd002c826a2",
+          "size": 29885,
+          "offset": 10095104,
+          "note": "valid JPEG"
+        },
+        {
+          "name": "pumpkin.jpg",
+          "md5": "6c9859e5121ff54d5d6298f65f0bf3b3",
+          "size": 444314,
+          "offset": 10125824,
+          "note": "valid EXIF JPEG"
+        }
+      ]
+    },
+    {
+      "id": "dftt-12-carve-ext2",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/12-carve-ext2.zip",
+      "sha256": "826c24466f2d7f949e2be5cfa6943c9e056faeb60a65fef2356516b06254481e",
+      "bytes": 1101117,
+      "member": "12-carve-ext2/12-carve-ext2.dd",
+      "member_sha256": "ffeb78b6cf8eed64c241212fb5cd1f3d226dcd58e16b67192f465e4a3ec46342",
+      "exercises": "DFTT basic data carving test 2: ext2 with its superblock wiped; files broken by indirect blocks",
+      "answer_key": [
+        {
+          "name": "haxor2.bmp",
+          "md5": "f9633fe6b9ef2a0a5edd6de70d22c0f5",
+          "size": 163878,
+          "offset": 2642944,
+          "note": "deleted BMP, one indirect block"
+        },
+        {
+          "name": "jimmy.doc",
+          "md5": "2f3f914dd74819df42d1d941c7275c16",
+          "size": 12800,
+          "offset": 2808832,
+          "note": "deleted DOC, one indirect block"
+        },
+        {
+          "name": "jn.jpg",
+          "md5": "270a0a913fa9603db8121fdf78d63aca",
+          "size": 28949,
+          "offset": 2823168,
+          "note": "JPEG, one indirect block"
+        },
+        {
+          "name": "lin_test.pdf",
+          "md5": "1c64456776075d1f0a662e1f6c09e340",
+          "size": 26618,
+          "offset": 2853888,
+          "note": "PDF, one indirect block"
+        },
+        {
+          "name": "main_dive.jpg",
+          "md5": "937846adb96773ee25fcb34821230976",
+          "size": 8463,
+          "offset": 2881536,
+          "note": "JPEG, contiguous"
+        },
+        {
+          "name": "n_lin_ss.pdf",
+          "md5": "97be95ed3e710b63bc75e5c0775062d9",
+          "size": 734652,
+          "offset": 2890752,
+          "note": "PDF, indirect and double indirect blocks"
+        },
+        {
+          "name": "blogo.gif",
+          "md5": "5e10b2176016885a85bffc074a142524",
+          "size": 18663,
+          "offset": 2622464,
+          "note": "GIF, one indirect block"
+        },
+        {
+          "name": "sherry.jpg",
+          "md5": "3834e72d2ee266ccfb9733d716b89f2b",
+          "size": 133249,
+          "offset": 3630080,
+          "note": "JPEG, one indirect block"
+        },
+        {
+          "name": "stats.xls",
+          "md5": "6351df9c1543c41c3df8eea63e06a219",
+          "size": 15360,
+          "offset": 3765248,
+          "note": "XLS, one indirect block"
+        },
+        {
+          "name": "test.ppt",
+          "md5": "99941c129cc8cfbadc15c55086982efc",
+          "size": 17408,
+          "offset": 3781632,
+          "note": "PPT, one indirect block"
+        }
+      ]
+    },
+    {
+      "id": "dftt-8-jpeg-search",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/dftt-2004/8-jpeg-search.zip",
+      "sha256": "fdc681ae976291e47fdd3db3b7958493cbcc8879e867a0fc372e7190de153bdb",
+      "bytes": 1944066,
+      "member": "8-jpeg-search/8-jpeg-search.dd",
+      "member_sha256": "9c43d6a2dd5132cf6afc29e5c644cde0cb747c64998a68e73f2efb787887b126",
+      "exercises": "NTFS volume of disguised and embedded JPEGs"
+    },
+    {
+      "id": "nps-2009-canon2-gen6",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-canon2/nps-2009-canon2-gen6.E01",
+      "sha256": "10483722d84e0cefcb693b11dea2d32dbd3ad2f06f8c9656688c8c730fe41579",
+      "bytes": 31144390,
+      "exercises": "EWF of a camera card; MBR; FAT12",
+      "raw": false
+    },
+    {
+      "id": "nps-2013-canon1",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2013-canon1/nps-2013-canon1.E01",
+      "sha256": "71e549a48f8227dbbb321881ffd33ae6089799fd9ffa5cca68fa23db85bc1f3f",
+      "bytes": 5982328,
+      "exercises": "EWF of a camera card; MBR; FAT16",
+      "raw": false
+    }
+  ]
+}

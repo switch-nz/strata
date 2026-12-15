@@ -664,7 +664,11 @@ class Session:
             vault = v
         got = ev.reader_cache.get(offset)
         if got is None:
-            got = DecryptedReader(vault, size, slot)
+            # A LUKS payload starts after its header, so it is shorter than
+            # the partition it is in.
+            got = DecryptedReader(
+                vault, min(size, getattr(vault, "plaintext_size", size)),
+                slot)
             ev.reader_cache[offset] = got
         return got
 
@@ -5078,7 +5082,7 @@ IMAGE_EXTS = (
     ".dd", ".raw", ".img", ".001", ".bin",
     ".vhdx", ".avhdx",
     ".vmdk",
-    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4",
+    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",
 )
 CASE_EXTS = (".strata",)
 

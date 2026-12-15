@@ -1,8 +1,8 @@
 """Unit tests for engine.aff4, fed synthetic AFF4 volumes from
 imagebuild_aff4 (built independently from the published AFF4 Standard and
 from bytes observed in real pyaff4 output -- see that module's docstring).
-No real AFF4 image is used or available; corroborate with another tool
-before relying on this reader for a real exhibit (noted in docs/ROADMAP.md).
+Real AFF4 images (the reference images Evimetry wrote) are compared with
+pyaff4 by tests/crosscheck.py --public 'aff4-*'; see docs/CROSSCHECK.md.
 """
 
 import os
@@ -15,6 +15,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_aff4 as build                                   # noqa: E402
+import test_snappy as vectors                                     # noqa: E402
 from engine import aff4                                           # noqa: E402
 
 
@@ -37,6 +38,10 @@ class LooksLikeAff4(unittest.TestCase):
         self.assertTrue(aff4.looks_like_aff4("IMAGE.AFF4"))
         self.assertFalse(aff4.looks_like_aff4("/a/b/image.e01"))
         self.assertFalse(aff4.looks_like_aff4("/a/b/image.zip"))
+
+    def test_pre_standard_extension_is_tried(self):
+        # so a pre-standard image is refused with a reason, not read raw
+        self.assertTrue(aff4.looks_like_aff4("/a/b/Base-Linear.af4"))
 
 
 class BareImageStream(unittest.TestCase):
@@ -222,7 +227,7 @@ class Refusals(unittest.TestCase):
             ("aff4:chunkSize", ["512"]),
             ("aff4:chunksInSegment", ["1"]),
             ("aff4:size", ["512"]),
-            ("aff4:compressionMethod", ["<http://code.google.com/p/snappy/>"]),
+            ("aff4:compressionMethod", ["<https://example.invalid/brotli>"]),
         ])])
         zb = build.ZipBuilder()
         zb.add("image.dd/00000000", bytes(512))
@@ -230,7 +235,7 @@ class Refusals(unittest.TestCase):
         zb.add("information.turtle", turtle)
         raw = zb.finish(comment=volume_urn.encode("ascii"))
         with self.assertRaises(aff4.Aff4Error):
-            _open(raw, "snappy.aff4")
+            _open(raw, "brotli.aff4")
 
     def test_striped_volume_missing_target_is_refused(self):
         # A Map whose idx names a stream this volume does not have --
@@ -389,3 +394,88 @@ class FuzzRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _standard_layout(compression_uri, chunk_bytes, second_volume=False):
+    """A volume shaped the way Evimetry and the aff4 imagers write one (the
+    AFF4 reference images, github.com/aff4/ReferenceImages): every stream
+    URN is its own aff4://<guid>, not under the volume's, so its Zip
+    members are named by the whole URN, %-escaped. One chunk of
+    vectors.PLAIN, compressed as given. With `second_volume` the stream's
+    chunks are left out, as in one volume of a striped set."""
+    volume_urn = "aff4://77777777-7777-7777-7777-777777777777"
+    image_urn = "aff4://88888888-8888-8888-8888-888888888888"
+    map_urn = "aff4://99999999-9999-9999-9999-999999999999"
+    stream_urn = "aff4://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    plain = vectors.PLAIN
+    esc = lambda urn: urn.replace("aff4://", "aff4%3A%2F%2F")  # noqa: E731
+    zb = build.ZipBuilder()
+    zb.add("container.description", volume_urn.encode("ascii"))
+    if not second_volume:
+        zb.add(esc(stream_urn) + "/00000000", chunk_bytes)
+        zb.add(esc(stream_urn) + "/00000000.index",
+               struct.pack("<QI", 0, len(chunk_bytes)))
+    # the image is the chunk, then 4 KiB of zeroes from aff4:Zero
+    zb.add(esc(map_urn) + "/map",
+           struct.pack("<QQQI", 0, len(plain), 0, 0) +
+           struct.pack("<QQQI", len(plain), 4096, 0, 1))
+    zb.add(esc(map_urn) + "/idx",
+           (stream_urn + "\nhttp://aff4.org/Schema#Zero\n").encode("ascii"))
+    zb.add("information.turtle", build._turtle([
+        (stream_urn, [("a", ["aff4:ImageStream"]),
+                      ("aff4:chunkSize", [str(len(plain))]),
+                      ("aff4:chunksInSegment", ["2048"]),
+                      ("aff4:compressionMethod", ["<%s>" % compression_uri]),
+                      ("aff4:size", [str(len(plain))])]),
+        (map_urn, [("a", ["aff4:Map"]),
+                   ("aff4:dependentStream", ["<%s>" % stream_urn]),
+                   ("aff4:size", [str(len(plain) + 4096)])]),
+        (image_urn, [("a", ["aff4:ContiguousImage", "aff4:DiskImage",
+                            "aff4:Image"]),
+                     ("aff4:dataStream", ["<%s>" % map_urn]),
+                     ("aff4:size", [str(len(plain) + 4096)])]),
+    ]))
+    return zb.finish(comment=volume_urn.encode("ascii"))
+
+
+class StandardLayout(unittest.TestCase):
+    """Strata used to refuse every one of the AFF4 reference images: it
+    looked members up only relative to the volume URN, and read only
+    zlib chunks."""
+
+    def _check(self, uri, chunk, name):
+        img = _open(_standard_layout(uri, chunk), name)
+        try:
+            self.assertEqual(img.size, len(vectors.PLAIN) + 4096)
+            self.assertEqual(img.read_at(0, img.size),
+                             vectors.PLAIN + bytes(4096))
+            self.assertEqual(img.findings, [])
+        finally:
+            img.close()
+
+    def test_snappy_chunks(self):
+        self._check("http://code.google.com/p/snappy/", vectors.SNAPPY,
+                    "std-snappy.aff4")
+
+    def test_lz4_chunks(self):
+        self._check("https://code.google.com/p/lz4/", vectors.LZ4,
+                    "std-lz4.aff4")
+
+    def test_stored_chunks(self):
+        self._check("http://aff4.org/Schema#NullCompressor", vectors.PLAIN,
+                    "std-stored.aff4")
+
+    def test_corrupt_snappy_chunk_is_a_finding(self):
+        img = _open(_standard_layout("http://code.google.com/p/snappy/",
+                                     vectors.SNAPPY[:-5]), "std-bad.aff4")
+        try:
+            self.assertEqual(img.read_at(0, 16), bytes(16))
+            self.assertTrue(img.findings)
+        finally:
+            img.close()
+
+    def test_chunks_in_another_volume_are_refused(self):
+        with self.assertRaises(aff4.Aff4Error):
+            _open(_standard_layout("http://code.google.com/p/snappy/",
+                                   vectors.SNAPPY, second_volume=True),
+                  "std-striped.aff4")

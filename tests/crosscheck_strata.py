@@ -129,3 +129,48 @@ def tree(fs, hash_bytes, budget=500000):
             path, "file", size, _read(fs, e, min(size, hash_bytes))
             if size else lib.sha(b""), streams))
     return out
+
+
+ENCRYPTED = {"BITLOCKER": "bitlocker", "LUKS": "luks"}
+
+
+def encryption_kind(detected):
+    return ENCRYPTED.get((detected or "").upper())
+
+
+class Plaintext(object):
+    """The decrypted volume as Strata's application reads it (the reader
+    behind an unlocked partition), with read_at and a size."""
+
+    def __init__(self, vault, size):
+        from engine.server import DecryptedReader
+        self.vault = vault
+        self.size = min(size, getattr(vault, "plaintext_size", size))
+        self._reader = DecryptedReader(vault, self.size)
+
+    def read_at(self, offset, length):
+        return self._reader.read_at(offset, length)
+
+
+def unlock(img, offset, size, kind, how):
+    """Strata's decrypted view of the encrypted partition at `offset`, given
+    `how` ({"kind": password|recovery|bek|clear, "secret", "secret_hex",
+    "bek_path"}); raises ValueError with Strata's reason if it will not
+    unlock."""
+    from engine import bitlocker, luks
+    src = ewf.OffsetReader(img, offset, size)
+    if kind == "bitlocker":
+        vault = bitlocker.BitLocker(src, size)
+        bek = None
+        if how.get("kind") == "bek":
+            with open(how["bek_path"], "rb") as fh:
+                bek = bitlocker.parse_bek_file(fh.read(4096))
+        r = vault.unlock(how.get("secret", ""), bek_key=bek)
+    else:
+        vault = luks.Luks(src, size)
+        secret = bytes.fromhex(how["secret_hex"]) if how.get("secret_hex") \
+            else how.get("secret", "")
+        r = vault.unlock(secret)
+    if not r.get("unlocked"):
+        raise ValueError(r.get("reason") or "not unlocked")
+    return Plaintext(vault, size)

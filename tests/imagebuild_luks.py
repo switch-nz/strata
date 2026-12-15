@@ -25,7 +25,8 @@ SLOT_AREA_OFFSET = 32 * 1024
 STRIPES = 16
 UUID = "5f3a3cb0-7b6e-4f2a-9e5c-1d2b3a4c5d6e"
 DIGEST_ITER = 1000
-AREA_KEY_BITS = 512          # 512-bit XTS area key (2 x AES-256)
+AREA_KEY_BYTES = 64          # 64-byte XTS area key (2 x AES-256); LUKS2
+                             # gives key_size in bytes, as cryptsetup writes
 KEY_BYTES = 32               # master key (volume key) length
 
 
@@ -85,7 +86,7 @@ def _metadata(kdf_fields, salt, mk_digest_b64, d_salt_b64, area_size):
                 "area": {"type": "raw", "offset": SLOT_AREA_OFFSET,
                          "size": area_size,
                          "encryption": "aes-xts-plain64",
-                         "key_size": AREA_KEY_BITS},
+                         "key_size": AREA_KEY_BYTES},
                 "kdf": dict(kdf_fields, salt=_b64(salt)),
             },
         },
@@ -131,7 +132,7 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
     salt = b"slot-salt-16b".ljust(16, b"0")
     area_size = (KEY_BYTES * STRIPES + SECTOR - 1) // SECTOR * SECTOR
 
-    key_len = AREA_KEY_BITS // 8
+    key_len = AREA_KEY_BYTES
     if kdf == "pbkdf2":
         slot_key = hashlib.pbkdf2_hmac("sha256", password, salt,
                                        1000, key_len)
@@ -147,7 +148,8 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
     material = _af_split(mk, STRIPES)
     material += bytes(area_size - len(material))
     enc_area = b"".join(
-        _xts_encrypt(slot_key, (SLOT_AREA_OFFSET + i) // SECTOR,
+        # IV sector numbers start at 0 at the start of the area
+        _xts_encrypt(slot_key, i // SECTOR,
                      material[i:i + SECTOR])
         for i in range(0, len(material), SECTOR))
 
