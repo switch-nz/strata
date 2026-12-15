@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15
+
 ### Added
 
 - **FileVault 2 volumes now unlock with a password or recovery key.** Both
@@ -85,6 +87,12 @@ records, not how the code changed.
   `docs/CROSSCHECK-MORE-RESULTS.md`.
 
 ### Fixed
+
+- **The browser history scan and the SQLite viewer work again.** Both
+  failed as soon as they reached a SQLite database, so since 0.6.1 the
+  browser history, downloads and cookies view found nothing, and opening
+  a database in the SQLite viewer ended in an error. Nothing in a case
+  was wrong; these views were simply unavailable.
 
 - **Potentially damaged event log records are now marked.** Windows writes
   a record's size at both its ends; where the two differ, the record was cut
@@ -1575,7 +1583,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/switch-nz/strata/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/switch-nz/strata/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/switch-nz/strata/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/switch-nz/strata/compare/v0.7.0...v0.8.0

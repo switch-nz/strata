@@ -8,6 +8,7 @@
   python3 tests/crosscheck.py --images PATH... real images (names withheld)
   python3 tests/crosscheck.py --public         published test images (fetched
                                                once, checked by sha256)
+  python3 tests/crosscheck.py --public --quick the same, less the slow ones
   python3 tests/crosscheck.py --carve          Strata's carver against PhotoRec,
                                                Foremost and Scalpel
 
@@ -517,6 +518,9 @@ def main(argv=None):
     ap.add_argument("--public", nargs="*", metavar="PATTERN",
                     help="the published test images of "
                     "tests/crosscheck_public.json (all, or those matching)")
+    ap.add_argument("--quick", action="store_true",
+                    help="with --public, leave out the images marked slow "
+                    "unless a pattern names them")
     ap.add_argument("--artefacts", nargs="*", metavar="PATTERN",
                     help="the published artefact files of "
                     "tests/crosscheck_artefacts.json (all, or those whose "
@@ -594,7 +598,7 @@ def main(argv=None):
                 print("running %s" % case.id)
                 check_carve(run, case, path)
         elif opts.public is not None:
-            chosen = public.images(opts.public)
+            chosen = public.images(opts.public, quick=opts.quick)
             if not chosen:
                 print("no public image matches", file=sys.stderr)
                 return 2

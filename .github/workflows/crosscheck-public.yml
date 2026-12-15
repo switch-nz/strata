@@ -8,13 +8,26 @@ name: Cross-check (public images)
 # tests/crosscheck_carve.json with Strata, PhotoRec, Foremost and Scalpel.
 # About 600 MB is downloaded once and cached; each file is checked against
 # its sha256. The large images (gigabytes) are left to a run by hand.
-# Runs weekly, on any change to the image list or its baseline, and by
-# hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
+# Runs weekly, on main, and by hand with every image (about three hours:
+# Strata derives the Argon2id keys of six LUKS2 volumes in pure Python), and
+# on pull requests that change the harness with --quick, which leaves those
+# six out. A new commit on a pull request cancels its run still going.
+# See docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
 on:
   schedule:
     # Mondays 15:00 UTC (early Tuesday morning in New Zealand).
     - cron: "0 15 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - 'tests/crosscheck.py'
+      - 'tests/crosscheck_public.json'
+      - 'tests/crosscheck_public_baseline.json'
+      - 'tests/crosscheck_carve*'
+      - 'tests/crosscheck_scalpel.conf'
+      - 'engine/carve.py'
+      - '.github/workflows/crosscheck-public.yml'
   pull_request:
     paths:
       - 'tests/crosscheck.py'
@@ -28,6 +41,12 @@ on:
 
 permissions:
   contents: read
+
+# One run per pull request (or branch): a new commit cancels the run of the
+# one it replaces on a pull request; on main and the weekly run it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   crosscheck-public:
@@ -67,7 +86,11 @@ jobs:
           path: crosscheck-cache
           key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json', 'tests/crosscheck_carve.json') }}
       - name: Compare
-        run: python3 tests/crosscheck.py --public --strict
+        # Pull requests leave out the images marked slow in
+        # tests/crosscheck_public.json; main and the weekly run read them.
+        run: >-
+          python3 tests/crosscheck.py --public --strict
+          ${{ github.event_name == 'pull_request' && '--quick' || '' }}
       - name: Carve
         if: always()
         run: python3 tests/crosscheck.py --carve --strict
