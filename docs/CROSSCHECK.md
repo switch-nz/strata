@@ -12,7 +12,8 @@ Layer by layer, each side given the same input:
 
 | Layer | Strata | Reference |
 |---|---|---|
-| Disk container (EWF, VHD, QCOW2, VMDK, VDI, DMG) | the engine's reader | libewf, libvhdi, libqcow, libvmdk, qemu-img |
+| Disk container (EWF, VHD, QCOW2, VMDK, VDI, DMG, AFF4) | the engine's reader | libewf, libvhdi, libqcow, libvmdk, qemu-img, pyaff4 |
+| Encrypted volume (BitLocker, LUKS), unlocked | `bitlocker`, `luks`, as the server reads them | Dissect (`dissect.fve`), libbde, libluksde, dislocker; then every filesystem layer above on the plaintext |
 | Partition table (GPT, MBR) | `volume.scan` | libvsgpt, libvsmbr, The Sleuth Kit |
 | Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, APFS) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs, The Sleuth Kit (all but APFS) |
 | Registry hive | `registry.open_hive`, as the registry viewer walks it | libregf, python-registry, regipy (keys and value names), Dissect (`dissect.regf`) |
@@ -21,6 +22,7 @@ Layer by layer, each side given the same input:
 | Shell link (LNK) | `lnk.parse` | liblnk |
 | Mail store (PST, OST) | `pst.open_pst(...).mail()` | libpff |
 | OLE2 compound file (Office 97-2003, jump lists) | `ole2.Ole2` | olefile, libolecf |
+| Carving | `carve.carve` | PhotoRec, Foremost, Scalpel, and the published answer key |
 
 The Sleuth Kit (through `pytsk3`) shares no code with the libyal libraries, so
 for most filesystems there are two independent references: where Strata and
@@ -51,6 +53,9 @@ standard library.
     python3 tests/crosscheck.py --images A.E01 ... real images
     python3 tests/crosscheck.py --public           published test images
     python3 tests/crosscheck.py --public 'dftt-*'  some of them
+    python3 tests/crosscheck.py --carve            carving against PhotoRec, Foremost, Scalpel
+    python3 tests/crosscheck.py --images A.E01 --secret password:...
+                                                   unlock encrypted volumes in a real image
     python3 tests/crosscheck.py --strict           also fail on stale baseline entries
 
 The exit status is 1 when a difference is not in the baseline. CI runs the
@@ -87,6 +92,27 @@ an iPod, FTK Imager and dc3dd rather than by Strata's own builders. About
 moves it) and every file is checked against the listed sha256 before it is
 used; a zip member is extracted and checked the same way. This is a test
 tool: Strata itself still never touches the network.
+
+Encrypted volumes are unlocked with the published test secrets listed with
+each image (a password, a recovery password, a startup key file fetched
+like the images), compared as decrypted volumes with every decryption
+reference that handles them, and the plaintext is then read through the
+partition and filesystem layers as any other disk. The BitLocker and LUKS
+volumes are the test data of Dissect (`dissect.fve`), made by Windows Vista
+to 10 and cryptsetup; the AFF4 images are the AFF4 working group's
+reference images, made by Evimetry.
+
+Images of several gigabytes are marked `large` and are left out unless a
+pattern names them (`--public nps-2008-m57-jean`); they also carry a chunk
+budget, so the container is sampled rather than read whole.
+
+pyaff4 pins packages that no longer install on current Python. Install it
+in a Python 3.8 environment of its own (`pip install "setuptools<70"
+pyaff4`, then replace `aff4-snappy` with `python-snappy`: aff4-snappy 0.5.1
+mis-decodes some chunks of the reference images) and name that interpreter
+in `STRATA_PYAFF4_PYTHON`. The results of the encryption, AFF4, carving,
+mail and large-disk runs are in
+[`CROSSCHECK-MORE-RESULTS.md`](CROSSCHECK-MORE-RESULTS.md).
 
 These images are public, so their names are shown, and the differences
 understood on them are kept, with reasons, in
@@ -146,6 +172,25 @@ that are understood are kept, with reasons, in
 `tests/crosscheck_artefacts_baseline.json`. Results of the first run are in
 [`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md).
 
+## Carving
+
+`--carve` carves the images of `tests/crosscheck_carve.json` with Strata
+and with PhotoRec, Foremost and Scalpel, each scanning sector starts as by
+default: PhotoRec with every file type on, Foremost with its packaged
+rules, Scalpel with `tests/crosscheck_scalpel.conf` (its packaged example
+rules, switched on). An EWF image is expanded to raw once, through
+Strata's reader, which the container check compares with libewf.
+
+Carvers differ by design, so two things are checked rather than every
+byte. Where the image's author published an answer key (the DFTT carving
+tests list each file's first sector and MD5), every file Strata does not
+recover exactly is a difference, and the coverage line says how many each
+carver recovered exactly. And a file another carver recovers from a start
+offset where Strata has no hit, and that no Strata hit covers, is a
+difference against that carver: either Strata lacks a signature or it
+refused a file whose structure it could not follow. Understood differences
+are in `tests/crosscheck_carve_baseline.json`.
+
 ## Real images
 
 `--images` runs the same comparison over images you supply. File and folder
@@ -157,11 +202,12 @@ ignores. Review what you share from a real image before sharing it.
 
 ## Not yet covered
 
-Encryption (BitLocker, LUKS, FileVault) and AFF4 have no reference wired
-in. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
+FileVault 2 (APFS encryption) is not compared: Strata detects it but does
+not decrypt it. BitLocker To Go on FAT and LUKS with ciphers other than AES
+have no public test images here. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
 browser history, jump list DestList streams, the recycle bin, shellbags and
-the registry transaction logs have none yet; the mail stores compared are
-three small ones.
+the registry transaction logs have none yet. Six mail stores are compared,
+the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their
 baseline entries); the public images cover those filesystems instead.

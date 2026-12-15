@@ -132,9 +132,11 @@ comparison is made on non-empty values as a set:
 - ESE databases (SRUM, Windows Search), SQLite browser history, jump list
   DestList streams, the recycle bin, shellbags and registry transaction
   logs: no reference is wired in yet.
-- Mail: only three small stores, none with many attachments or Unicode
-  subjects.
+- Mail: six stores (three added later: the Enron PST and two Outlook.com
+  OSTs from pst-extractor, see
+  [`CROSSCHECK-MORE-RESULTS.md`](CROSSCHECK-MORE-RESULTS.md)), the largest
+  16 MB.
 - regipy is not run on hives over 8 MB (10 files), which the other three
   registry readers cover.
-- Carving is not compared: carvers differ by design, and an examiner in
-  doubt re-carves with a second tool.
+- Carving is compared separately (`--carve`, see
+  [`CROSSCHECK-MORE-RESULTS.md`](CROSSCHECK-MORE-RESULTS.md)).

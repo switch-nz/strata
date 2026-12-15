@@ -44,6 +44,17 @@ records, not how the code changed.
   files, mail stores and registry hives agree; the prefetch and event log
   faults it found are fixed below. Results are in
   `docs/CROSSCHECK-ARTEFACTS-RESULTS.md`.
+- The comparison against independent tools now covers encryption, AFF4,
+  carving, more mail and two real Windows XP disks: 14 BitLocker volumes
+  (Windows Vista to 10) against Dissect, libbde and dislocker, 10 LUKS
+  volumes against Dissect and libluksde, the 6 AFF4 reference images
+  against pyaff4, the Enron PST and two Outlook.com OSTs against libpff,
+  and carving against PhotoRec, Foremost and Scalpel on the DFTT carving
+  tests (with their published answer keys) and two camera cards
+  (`tests/crosscheck.py --carve`). The two Windows disks (about 69,000
+  files and folders) agree with libfsntfs and The Sleuth Kit. The
+  BitLocker, LUKS, AFF4 and carving faults it found are fixed below. Results are in
+  `docs/CROSSCHECK-MORE-RESULTS.md`.
 
 ### Fixed
 
@@ -59,6 +70,25 @@ records, not how the code changed.
   array kept no place, so the values after it shifted; arrays of booleans
   and of SIDs were shown as hexadecimal. They now read as the strings,
   true/false values and SIDs they hold, in order.
+- **Carving now recovers camera photos, and sizes Office 97-2003 files.**
+  Checked against PhotoRec, Foremost and Scalpel on published carving
+  test images:
+  - a JPEG holding an EXIF thumbnail or preview, which is nearly every
+    camera photo, was not carved: Strata took the thumbnail's start for the
+    start of the next file and gave up on the photo. What was carved
+    instead was the smaller preview image stored inside it, from part-way
+    into the file. On the two camera cards tested, every photo came out
+    only as its preview; on the DFTT test, 2 of 4 photos were missed. The
+    photos are now carved whole, from their real start;
+  - DOC, XLS, PPT and MSG files are now cut to their real size, read from
+    their own allocation table, instead of a fixed 4 MB or up to the next
+    file's start; all three Office files on the DFTT test now match the
+    published MD5s;
+  - Windows Media (WMV, WMA, ASF) files and QuickTime movies that do not
+    start with an `ftyp` box are now carved.
+  On the DFTT carving test Strata now recovers 7 of the 8 published files
+  exactly (PhotoRec 6, Foremost 4, Scalpel 2); the eighth is a WAV whose
+  published copy has one byte more than its header declares.
 - **LUKS2 volumes made by cryptsetup can now be unlocked.** Strata read
   the key size in the LUKS2 header as bits when cryptsetup writes bytes,
   so every real LUKS2 volume failed with an error before the password was

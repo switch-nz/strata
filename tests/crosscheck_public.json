@@ -637,6 +637,15 @@
       "large": true,
       "chunks": 512,
       "exercises": "M57-Patents 'Jean' laptop: 10 GB Windows XP disk in two EWF segments; MBR; NTFS with a used system's tree"
+    },
+    {
+      "id": "nps-2009-domexusers",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2009-domexusers/nps-2009-domexusers.E01",
+      "sha256": "5c52f16eddd6d1afef216d968b19e7267fbd5e3c8bb1626bfb2d8c4f36cfaa1c",
+      "bytes": 4370913825,
+      "large": true,
+      "chunks": 512,
+      "exercises": "Windows XP Professional with several user profiles (domain and local), 4 GB in one EWF segment; MBR; NTFS"
     }
   ]
 }

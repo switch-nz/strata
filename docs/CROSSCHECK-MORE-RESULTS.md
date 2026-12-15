@@ -1,0 +1,191 @@
+# Cross-check results: encryption, AFF4, carving, mail, a real laptop
+
+The areas the first runs ([`CROSSCHECK-RESULTS.md`](CROSSCHECK-RESULTS.md),
+[`CROSSCHECK-ARTEFACTS-RESULTS.md`](CROSSCHECK-ARTEFACTS-RESULTS.md)) had no
+reference for, December 2026. How to run each is in
+[`CROSSCHECK.md`](CROSSCHECK.md). As before, agreeing with another tool is
+agreement, not proof; where all of them agree, they may all be wrong the
+same way.
+
+## What was run
+
+- **Strata** 0.9.1 plus this branch, with its native sidecar loaded (the
+  pure-Python AES gives the same bytes, only slower).
+- **Decryption**: Dissect `dissect.fve` 4.6, libbde 20260916, libluksde
+  20260902, dislocker 0.7.2.
+- **AFF4**: pyaff4 0.34 on Python 3.8, with python-snappy 0.7.3 in place of
+  its pinned aff4-snappy (see below).
+- **Carving**: PhotoRec 7.1, Foremost 1.5.7, Scalpel 1.60.
+- **Mail**: libpff 20261030.
+- **Filesystems on the decrypted and AFF4 volumes**: The Sleuth Kit 4.15
+  and libfsntfs, as in the first run.
+
+The images:
+
+- **14 BitLocker volumes** and **10 LUKS volumes**, Dissect's test data
+  (`fox-it/dissect.fve` at a fixed commit), made by Windows Vista, 7 and 10
+  and by cryptsetup: AES-CBC with and without the Elephant diffuser,
+  AES-XTS 128 and 256, password, recovery password, recovery key and
+  startup key files, a suspended volume, a decrypted one, a Vista volume,
+  a Windows 7 volume left part-encrypted, and a Windows 10 "used disk space
+  only" volume left part-encrypted; LUKS1 and LUKS2 with AES-XTS, CBC
+  (plain and ESSIV IVs), ECB, PBKDF2 and Argon2id, two key slots, and a
+  passphrase that is not text.
+- **6 AFF4 images**, the AFF4 working group's reference images made by
+  Evimetry: linear, linear with every hash, linear with a read error,
+  allocated-only, a 9 EB sparse image, and one volume of a striped pair.
+- **5 carving images**: the DFTT basic carving tests 1 (FAT32, boot sector
+  wiped) and 2 (ext2, superblock wiped), whose author published each
+  file's first sector and MD5; DFTT 8 (JPEGs hidden in other files); and
+  two camera cards from Digital Corpora (`nps-2009-canon2-gen6`,
+  `nps-2013-canon1`).
+- **3 more mail stores**: the Enron PST (14 MB) and two Outlook.com OSTs
+  (16 MB each, Outlook 2013 and later) from the pst-extractor project.
+- **Two real Windows disks** from Digital Corpora: the M57-Patents "Jean"
+  laptop (Windows XP, 10 GB in two EWF segments) and `nps-2009-domexusers`
+  (Windows XP Professional with several user profiles, one 4 GB segment).
+  The container is sampled (512 chunks of 1 MiB: the first and last few and
+  a seeded random sample); the filesystem tree is compared whole.
+
+## Summary
+
+| Area | Compared | Result |
+|---|---|---|
+| BitLocker | 14 volumes, 3 references | Strata wrong in 5 ways, fixed; now agrees with Dissect on 13 and with libbde on the 14th |
+| LUKS | 10 volumes, 2 references | Strata could not unlock any cryptsetup LUKS2 volume; fixed; all 10 agree with Dissect |
+| AFF4 | 6 images | Strata refused all 6; fixed; 5 agree with pyaff4 and the imager's chunk hashes; the striped one is refused with a reason |
+| Carving | 5 images, 3 carvers | Strata missed nearly every camera photo and mis-sized Office files; fixed; now recovers more of the published files exactly than any of the three |
+| Mail | 3 more stores | Agree with libpff, apart from contacts libpff does not give times for |
+| Real Windows disks | 2 disks, 69,494 files and folders | Agree with libewf, libvsmbr, libfsntfs and The Sleuth Kit |
+
+Every difference that remains is in a baseline with its reason:
+`--public 'bde-*' 'luks*' 'aff4-*'`, `--carve` and `--artefacts pst` all
+pass with `--strict`, and the two large disks pass with nothing new in the
+baseline.
+
+## Where Strata was wrong, now fixed
+
+**BitLocker** (against Dissect, libbde and dislocker):
+
+- A startup key or recovery key file (`.BEK`) never unlocked a volume:
+  Strata stretched its key like a password. The key in the file wraps the
+  volume master key directly.
+- The BitLocker metadata blocks read as decrypted noise; every other tool
+  reads them as zeroes, as Windows shows them.
+- On a volume Windows had only partly encrypted, Strata decrypted the part
+  Windows had not reached yet, and on a "used disk space only" volume it
+  decrypted blocks Windows never encrypted. Those blocks can hold old
+  deleted data in the clear, and read as noise. They now read as they are
+  on disk. Such volumes were also called "BitLocker To Go" because Strata
+  took the used-space-only marker for the To Go one.
+- A volume that BitLocker had been turned off on asked for a key.
+- Windows Vista volumes were not recognised.
+
+**LUKS** (against Dissect and libluksde):
+
+- The key size in a LUKS2 header was read as bits; cryptsetup writes bytes,
+  so every real LUKS2 volume failed before the password was even tried.
+  Strata's own test builder had made the same mistake, which is why its
+  tests passed.
+- A passphrase that is not valid text could not be used; ECB volumes were
+  not read; the IV of a LUKS2 segment's first sector was off by the
+  segment's `iv_tweak`.
+
+**AFF4** (against pyaff4):
+
+- Evimetry and the aff4 imagers store a stream's data under the stream's
+  own name, escaped; Strata looked only under the volume's name, where
+  pyaff4's own writer puts it. And it read only zlib chunks, not Snappy or
+  LZ4. Strata now carries its own bounded Snappy and LZ4 block decoders
+  (standard library only).
+- pyaff4's pinned Snappy binding (aff4-snappy 0.5.1) itself mis-decodes
+  some chunks: with it pyaff4 and Strata disagreed, and the imager's
+  recorded chunk MD5s sided with Strata. With python-snappy they agree on
+  every byte.
+
+**Carving** (against PhotoRec, Foremost, Scalpel and the answer keys):
+
+- A JPEG holding an EXIF thumbnail or preview was not carved: Strata cut
+  its look at the file at the thumbnail's start-of-image, the structure
+  walk then failed, and the photo was dropped. What came out instead was
+  the preview stored inside the photo, from part-way in. On both camera
+  cards every photo came out only as its preview; on DFTT test 1, 2 of the
+  4 photos were missed.
+- DOC, XLS, PPT and MSG files were cut at a fixed 4 MB or at the next
+  file's start. They are now sized from their own allocation table (which
+  must mark its own sectors, so a moved or broken file is not sized).
+- Windows Media (ASF) files and QuickTime movies that start with `moov`
+  had no signature; Foremost and PhotoRec found them.
+
+DFTT carving test 1, the 8 published files recovered exactly:
+
+| Strata (before) | Strata (now) | PhotoRec | Foremost | Scalpel |
+|---|---|---|---|---|
+| 4 | 7 | 6 | 4 | 2 |
+
+The eighth is `enterprise.wav`, whose published copy is one byte longer
+than its RIFF header says; Strata and PhotoRec carve what the header
+declares.
+
+## Where the tools differ, and why that is accepted
+
+- **Cut-short test volumes.** Dissect's BitLocker test files stop before
+  the end of the volume they describe. Strata and Dissect report the
+  volume's size from its metadata; libbde and dislocker report what is in
+  the file. The NTFS inside cannot be opened whole by libfsntfs or The
+  Sleuth Kit for the same reason.
+- **libbde** refuses the Vista volume and the part-encrypted Windows 7
+  volume, and reads 54 zero sectors at the end of the used-space-only
+  volume as zeroes where the encrypt-on-write bitmap (which Strata and
+  Dissect follow) marks them encrypted.
+- **dislocker** refuses the Vista, decrypted and used-space-only volumes.
+- **Dissect** misplaces one run in the used-space-only volume (one 1 MiB
+  chunk); libbde agrees with Strata there.
+- **libluksde** reads LUKS1 only; it agrees with Strata on both LUKS1
+  volumes.
+- **pyaff4** reads the striped volume as if it were whole, with the other
+  volume's half as zeroes; Strata refuses it rather than show data that is
+  not in the file. pyaff4 also returns nothing, rather than zeroes, for the
+  holes of the 9 EB sparse image.
+- **Carvers** on DFTT test 2: ext2 put a 1 KiB indirect block inside each
+  file, and the published MD5s are of the files without it. No carver
+  removes it; all four keep it, so only the one unfragmented file is exact
+  from any of them. Foremost and Scalpel also return a JPEG (`sherry.jpg`)
+  whose scan data the indirect block breaks; Strata and PhotoRec refuse it.
+- **Carvers** on the camera card `canon2-gen6`: seven photos were
+  overwritten part-way. Foremost joins what is left of each to the next
+  file up to its thumbnail's end marker, and Scalpel runs on to its 5 MB
+  limit; PhotoRec and Strata refuse them.
+- **libpff** returns Outlook.com contact items (IPM.Contact,
+  IPM.AbchPerson) without delivery or submit times, though the properties
+  are there; Strata shows them.
+
+## Real Windows disks
+
+Both are used Windows XP systems rather than test fixtures: Jean's laptop
+from the M57-Patents scenario (32,772 files and folders) and
+`nps-2009-domexusers` (36,722). For both, the EWF container agrees with
+libewf on every sampled chunk, the MBR with libvsmbr and The Sleuth Kit, and
+the NTFS tree with libfsntfs and The Sleuth Kit on every path, kind, size,
+alternate data stream and first-MiB digest. The only differences are the
+two already in the public baseline for every NTFS volume: the four reserved
+MFT records Strata lists as `<12>` to `<15>`, and `$BadClus:$Bad`, which
+Strata reads as zeroes over its whole length as Windows does. They are left
+out of a default `--public` run (about 7.4 GB to download); name them to run
+them: `--public nps-2008-m57-jean nps-2009-domexusers`.
+
+## What this does not cover
+
+- **FileVault 2** (APFS encryption): Strata detects it but does not
+  decrypt it, so there is nothing to compare.
+- **LUKS volumes of any size**: Dissect's LUKS volumes hold 2 KiB of
+  plaintext each. A cryptsetup-made LUKS2 volume holding a FAT filesystem
+  (Argon2id, AES-XTS) was unlocked and read correctly by hand, but no such
+  volume is in the run.
+- **BitLocker To Go** (FAT volumes) and LUKS with ciphers other than AES
+  (Serpent, Twofish): no public test images here; Strata refuses the
+  latter.
+- **Carving of fragmented files** other than PNG and ZIP (which Strata
+  rejoins by CRC): no carver here does better than header to footer, and
+  none removes ext2 indirect blocks.
+- **Mail**: the largest store compared is 16 MB.
