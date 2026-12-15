@@ -11,6 +11,16 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **An examiner validation pack for each release**
+  ([docs/validation](docs/validation/README.md)). One page per release
+  says what Strata was cross-checked against, on which public test images
+  (each listed with its sha256), what came out, what is not covered, and
+  how to repeat every check on your own system, as an input to your own
+  tool validation. It records cross-checking against other open-source
+  tools, not an independent validation.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
