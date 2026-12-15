@@ -490,5 +490,437 @@
     "key": "message /Root - Mailbox/IPM_SUBTREE/*",
     "reference": "libpff",
     "reason": "Contact items (IPM.Contact, IPM.AbchPerson) that Outlook.com keeps outside the mail folders. libpff returns them as contacts or plain items and gives no times or attachment count for them; their delivery and submit time properties (0x0E06, 0x0039) are present, and Strata shows those."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Archive-ForwardedEvents-test.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Archive-ForwardedEvents-test.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/MSExchange_Management_wec.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/MSExchange_Management_wec.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-HelloForBusiness%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-HelloForBusiness%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_short_selected.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_short_selected.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/issue_201.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/issue_201.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/*",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/new-user-security.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/new-user-security.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/post-Security.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/post-Security.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/python-evtx/dns_log_malformed.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/python-evtx/dns_log_malformed.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_38.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_38.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd names a record by the EventRecordID written in its XML, Strata by the record header's number. In this log the two differ (exported, forwarded or merged records keep their original EventRecordID), so the same records pair up under different names.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-WorkFolders%4WHC.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "EvtxECmd reads only as many chunks as the file header counts (one here); both records are in the next chunk. Strata and Dissect read them and agree.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample_with_a_bad_chunk_magic.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Record 46741's two size fields differ (472 and 0). EvtxECmd leaves it out; Strata keeps it and marks it potentially damaged, with a finding.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Records after a damaged record in the same chunk. Strata steps over the damaged bytes to the next record signature (and says so in its findings); this reader stops at the damaged record and drops the rest of the chunk.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "EvtxECmd names three records in the damaged chunk by the EventRecordID inside their XML, which does not match the record header Strata uses.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample-with-zero-data-size-event.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Record 3 declares a data size of zero. Strata reports it and carries on at the next record signature; this reader stops reading the chunk there.",
+    "reference": "dissect.eventlog"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample-with-zero-data-size-event.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Record 3 declares a data size of zero. Strata reports it and carries on at the next record signature; this reader stops reading the chunk there.",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample-with-zero-data-size-event.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "Record 3 declares a data size of zero. Strata reports it and carries on at the next record signature; this reader stops reading the chunk there.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample_with_a_bad_chunk_magic.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "python-evtx reads only the chunks the file header counts; the later chunks hold these records.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_with_size_t.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "libevtx renders SizeT values zero-padded to the pointer width (0x00000000); Strata writes them as Windows does (0x0).",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/Security_with_size_t.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx renders SizeT values in decimal; Windows and Strata write them in hex.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/windows/types.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "libevtx renders some signed integers as unsigned and floats in exponent form; Strata's values match Windows' own rendering of this test log.",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/windows/types.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx drops the 0x7F character from strings and formats floats differently.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/windows/types.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": ".NET formats floats in its own way (1E+10) in EvtxECmd's XML; the values are the same.",
+    "reference": "EvtxECmd"
+  },
+  {
+    "case": "public:artefact/python-evtx/issue_39.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "libevtx writes escaped characters in these values back unescaped; the decoded text is the same.",
+    "reference": "libevtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/security.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/security_bad_string_cache.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/system.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/security-sample.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/mta/system-sample.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/sample-with-zero-data-size-event.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/python-evtx/security.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/python-evtx/system.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx converts SYSTEMTIME values through floating point and can land one millisecond off; Strata, libevtx and EvtxECmd agree.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_7-System.evtx",
+    "facet": "artefact",
+    "kind": "differs",
+    "key": "*",
+    "reason": "python-evtx reads these string arrays differently; libevtx and EvtxECmd agree with Strata.",
+    "reference": "python-evtx"
+  },
+  {
+    "case": "public:artefact/ez-amcache/Win10/APTSimulatorVM/Amcache.hve.gz",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "The hive is dirty and its transaction logs skip from sequence 23 to 27. Strata will not replay across the gap (the missing logs could have changed these keys); AmcacheParser replays anyway, and gkape.exe comes only from that replay.",
+    "reference": "AmcacheParser"
+  },
+  {
+    "case": "public:artefact/ez-mft/xw/$MFT",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "MFTECmd names stale copies of records by the record number in their header; Strata by their position in $MFT.",
+    "reference": "MFTECmd"
+  },
+  {
+    "case": "public:artefact/ez-mft/xw/$MFT",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "*",
+    "reason": "MFTECmd names stale copies of records by the record number in their header; Strata by their position in $MFT. Entry 485's name is in an extension record reached through a non-resident attribute list, which a lone $MFT cannot follow.",
+    "reference": "MFTECmd"
+  },
+  {
+    "case": "public:artefact/ez-prefetch/Win7/WUAUCLT.EXE-830BCC14.pf",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "volume *",
+    "reason": "The file lists four volumes; PECmd shows only the first two. libscca agrees with Strata.",
+    "reference": "PECmd"
+  },
+  {
+    "case": "public:artefact/ez-usn/Usn/record.usn",
+    "facet": "artefact",
+    "kind": "only_ref",
+    "key": "*",
+    "reason": "A lone record cut out of a journal: its USN is not its offset in the file, so Strata (which checks the two match) does not take it as a record.",
+    "reference": "MFTECmd"
   }
 ]
