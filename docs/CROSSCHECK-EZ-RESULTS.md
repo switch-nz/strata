@@ -100,8 +100,9 @@ compared now, and what that surfaced is in the baseline. See the note in
 - **Amcache hive with a gap in its transaction logs** (sequence 23 to 27):
   Strata will not replay logs across the gap, because the missing logs could
   have changed the same keys; AmcacheParser replays anyway, and one file
-  entry (`gkape.exe`) comes only from that replay. Whether Strata should
-  offer such a replay, clearly marked, is a decision still to make.
+  entry (`gkape.exe`) comes only from that replay. Strata keeps refusing:
+  a replay across missing logs could show keys in a state the hive never
+  had.
 - The ShimCache and Amcache views do not replay a dirty hive's transaction
   logs (the registry viewer does).
 - Shellbags have no reference (SBECmd is not open source).
