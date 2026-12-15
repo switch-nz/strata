@@ -161,6 +161,12 @@ records, not how the code changed.
   in an `X-Strata-Token` header, and `STRATA_TOKEN` sets a fixed token that
   survives restarts. `--no-token` restores the old open behaviour, with a
   warning at start-up. Running on loopback, the default, is unchanged.
+- **Requests the engine cannot safely read are refused.** A request body
+  over 16 MB is refused before it is read, so a client can no longer make
+  the engine hold an arbitrary amount in memory. A body that is not a JSON
+  object, an unreadable length or a chunked body is refused with a clear
+  error, where before it was quietly treated as an empty request and acted
+  on with defaults, or failed with an internal error.
 
 ## [0.9.1] - 2026-11-14
 
