@@ -557,6 +557,5 @@
   "filevault.no_logical_volume": "No logical volume was found in the Core Storage metadata.",
   "filevault.no_metadata": "None of the Core Storage metadata copies could be read.",
   "filevault.wipekey_short": "The EncryptedRoot.plist.wipekey file is too short.",
-  "server.unlock.not_a_valid_wipekey": "That file doesn't decrypt as this volume's EncryptedRoot.plist.wipekey.",
-  "server.unlock.key_file_not_a_file": "Not a file: %s"
+  "server.unlock.not_a_valid_wipekey": "That file doesn't decrypt as this volume's EncryptedRoot.plist.wipekey."
 }

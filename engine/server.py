@@ -4145,32 +4145,30 @@ class Handler(BaseHTTPRequestHandler):
 
             is_bde = isinstance(v, bitlocker_mod.BitLocker)
             bek_key = None
-            if keyfile_path and isinstance(v, filevault_mod.CoreStorage):
-                # A FileVault system volume's EncryptedRoot.plist.wipekey,
-                # copied off the Recovery HD by the examiner.
-                try:
-                    wipekey = _read_key_file(keyfile_path, 1 << 20)
-                except (OSError, ValueError) as exc:
-                    return self._send(400, {"error": str(exc)})
-                if not v.set_wipekey(wipekey):
-                    return self._send(400, {
-                        "error": _t("server.unlock.not_a_valid_wipekey")})
-                s.case.log("volume.unlock.wipekey", {
-                    "part": part, "file": keyfile_path,
-                    "sha256": hashlib.sha256(wipekey).hexdigest()})
-                keyfile_path = ""
+            is_cs = isinstance(v, filevault_mod.CoreStorage)
             if keyfile_path:
-                if not is_bde:
+                if not is_bde and not is_cs:
                     return self._send(400, {
                         "error": _t("server.unlock.startup_key_file_only")})
                 try:
-                    bek_data = _read_key_file(keyfile_path, 4096)
-                except (OSError, ValueError) as exc:
+                    with open(keyfile_path, "rb") as fh:
+                        bek_data = fh.read(1 << 20 if is_cs else 4096)
+                except OSError as exc:
                     return self._send(400, {"error": str(exc)})
-                bek_key = bitlocker_mod.parse_bek_file(bek_data)
-                if bek_key is None:
-                    return self._send(400, {
-                        "error": _t("server.unlock.not_a_valid_bek_file")})
+                if is_cs:
+                    # A FileVault system volume's EncryptedRoot.plist.wipekey,
+                    # copied off the Recovery HD by the examiner.
+                    if not v.set_wipekey(bek_data):
+                        return self._send(400, {
+                            "error": _t("server.unlock.not_a_valid_wipekey")})
+                    s.case.log("volume.unlock.wipekey", {
+                        "part": part, "file": keyfile_path,
+                        "sha256": hashlib.sha256(bek_data).hexdigest()})
+                else:
+                    bek_key = bitlocker_mod.parse_bek_file(bek_data)
+                    if bek_key is None:
+                        return self._send(400, {
+                            "error": _t("server.unlock.not_a_valid_bek_file")})
 
             has_free = is_bde and any(
                 p.usable and p.kind == "none" for p in v.protectors)
@@ -5011,17 +5009,6 @@ def _root_node(fs):
         root = {"NTFS": 5, "ext4": 2, "ext3": 2, "ext2": 2,
                 "APFS": 2}.get(fs.name, 0)
     return root
-
-def _read_key_file(path, limit):
-    """Read a key file the examiner named (a BitLocker .BEK, a FileVault
-    wipekey). Only a regular file is read, so a device or a pipe named by
-    mistake cannot hang the request or stream without end, and at most
-    `limit` bytes of it."""
-    if not os.path.isfile(path):
-        raise ValueError(_t("server.unlock.key_file_not_a_file") % path)
-    with open(path, "rb") as fh:
-        return fh.read(limit)
-
 
 def _find_wipekey(s, ev, offset, cs):
     """A FileVault system volume keeps its encryption context on the Recovery
