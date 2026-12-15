@@ -49,6 +49,8 @@ Codes in the last column (full definitions in `judge()`):
 
 ## Results
 
+The table below is generated, not edited: `python tests/crosscheck_hashverify.py --markdown FILE` (with `STRATA_EWFTOOLS_DIR` pointing at a libewf >= 2022 build for the 2026 and Ex01 columns) writes it.
+
 In the `Strata verify()` column the arrow shows the `verdict` field `verify()` now returns (`verified`, `verified_with_findings`, `mismatch`, `no_stored_hash`). The `findings` column is the number of findings after `verify()`'s full read.
 
 Columns: ewfverify new / old verdict (`verified`, `no-stored`, `mismatch`, `failed` = hashes equal but errors reported,
@@ -66,6 +68,13 @@ read it all); Strata's verify() flags; number of findings after verify; codes.
 | good_fmt_ftk | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f ftk, uncompressed |
 | good_fmt_smart | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f smart (.s01), compressed |
 | good_fmt_encase2 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f encase2 |
+| good_random_smart_64 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f smart -b 64, incompressible random data, 4 MiB in 1M segments |
+| good_random_smart_128 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f smart -b 128, incompressible random data, 4 MiB in 1M segments |
+| good_random_smart_1024 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f smart -b 1024, incompressible random data, 4 MiB in 1M segments |
+| good_random_ewf_64 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f ewf -b 64, incompressible random data, 4 MiB in 1M segments |
+| good_random_ewf_128 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f ewf -b 128, incompressible random data, 4 MiB in 1M segments |
+| good_random_ewf_1024 | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | ewfacquire -f ewf -b 1024, incompressible random data, 4 MiB in 1M segments |
+| good_odd_size_source | mismatch | mismatch | differs | md5_match=True sha1_match=True -> verified_with_findings | 2 | - | ewfacquire of a 1 MiB - 412 byte source (not a whole sector); stored hash covers every byte |
 | short_tail_good | verified | verified | = | md5_match=True sha1_match=False -> verified | 0 | - | builder, 243 sectors: last chunk is 3 of 4 sectors |
 | short_tail_flip_last_chunk | mismatch | mismatch | = | md5_match=False sha1_match=False -> mismatch | 1 | - | damage the (compressed) short last chunk |
 | flip_compressed_chunk | mismatch | mismatch | = | md5_match=False sha1_match=False -> mismatch | 1 | - | flip a byte inside a compressed chunk |
@@ -85,9 +94,9 @@ read it all); Strata's verify() flags; number of findings after verify; codes.
 | bad_desc_hash | failed | failed | = | md5_match=True sha1_match=True -> verified_with_findings | 1 | - | section descriptor CRC wrong on 'hash' |
 | bad_next_pointer | unreadable | mismatch | err | md5_match=False sha1_match=False -> mismatch | 4 | - | next-section pointer of 'sectors' points past EOF |
 | bad_volume_crc | unreadable | unreadable | err | md5_match=True sha1_match=True -> verified_with_findings | 1 | - | volume section body CRC wrong |
-| volume_sectors_minus | unreadable | unreadable | err | md5_match=True sha1_match=True -> mismatch | 3 | - | volume declares 64 sectors fewer |
+| volume_sectors_minus | unreadable | unreadable | err | md5_match=True sha1_match=True -> verified_with_findings | 4 | - | volume declares 64 sectors fewer |
 | volume_sectors_plus | unreadable | unreadable | err | md5_match=True sha1_match=True -> verified_with_findings | 4 | - | volume declares 64 sectors more |
-| table_entry_flip | failed | mismatch | = | md5_match=False sha1_match=False -> verified_with_findings | 3 | - | table entry flipped, table2 intact, CRC stale |
+| table_entry_flip | failed | mismatch | = | md5_match=True sha1_match=True -> verified_with_findings | 3 | - | table entry flipped, table2 intact, CRC stale |
 | table_entry_flip_fixed_crc | unreadable | mismatch | err | md5_match=False sha1_match=False -> mismatch | 4 | - | table entry flipped, table CRC fixed, table2 intact |
 | table2_entry_flip | failed | verified | = | md5_match=True sha1_match=True -> verified_with_findings | 2 | - | table2 backup damaged, table intact |
 | table_both_zero | unreadable | mismatch | err | md5_match=False sha1_match=False -> mismatch | 126 | - | table and table2 entries zeroed |
@@ -101,10 +110,10 @@ read it all); Strata's verify() flags; number of findings after verify; codes.
 | delete_last | unreadable | failed | err | md5_match=False sha1_match=False -> no_stored_hash | 3 | - | E03 (with hashes) deleted |
 | delete_first | unreadable | unreadable | err | md5_match=False sha1_match=False -> mismatch | 3 | - | E01 deleted; open E02 |
 | delete_middle_nocomp | unreadable | failed | err | md5_match=False sha1_match=False -> mismatch | 3 | - | E02 deleted from uncompressed set |
-| swap_segments | verified | verified | = | md5_match=False sha1_match=False -> verified_with_findings | 2 | - | E02 and E03 contents swapped |
+| swap_segments | verified | verified | = | md5_match=True sha1_match=True -> verified_with_findings | 2 | - | E02 and E03 contents swapped |
 | rename_gap | unreadable | failed | err | md5_match=True sha1_match=True -> verified_with_findings | 2 | - | E02->E03, E03->E04: gap at E02 |
 | duplicate_segment | unreadable | failed | err | md5_match=False sha1_match=False -> no_stored_hash | 4 | - | E03 replaced with a copy of E02 |
-| segnum_wrong | unreadable | unreadable | err | md5_match=True sha1_match=True -> mismatch | 5 | - | E02's header says segment 7 |
+| segnum_wrong | unreadable | unreadable | err | md5_match=False sha1_match=False -> mismatch | 5 | - | E02's header says segment 7 |
 | bad_signature_seg2 | unreadable | unreadable | err | refused | - | - | E02 file signature destroyed |
 | append_junk_last | verified | verified | = | md5_match=True sha1_match=True -> verified | 0 | - | junk after 'done' of last segment |
 | append_junk_first | verified | verified | = | md5_match=True sha1_match=True -> verified | 0 | - | junk after 'next' of first segment |
@@ -186,6 +195,16 @@ read it all); Strata's verify() flags; number of findings after verify; codes.
 
 The first eight items were found by the first run of this audit (every one fixed since; what the engine does now is
 stated per item). Items 9-11 are unchanged.
+
+Found later by independent review, each fixed with a regression test and a crosscheck scenario where the images can be
+made: SMART (`.s01`) and EWF-S01 (`-f ewf`) tables keep chunk data inline with no `sectors` section, so the last chunk of
+a table was cut at the nominal chunk size and an incompressible chunk read as zeros (`good_random_*`: random data, three
+sectors-per-chunk values, both formats, several segments); segment names past `.EZZ` (`.FAA` is segment 776) and a lone
+renamed file no longer raise name findings; a damaged segment number no longer builds a list of every missing number;
+`ewfacquire` of a source that is not a whole number of sectors stores a hash over every byte, which libewf calls a mismatch
+and Strata reports as `verified_with_findings` with a finding saying the hash covers bytes beyond the declared size
+(`good_odd_size_source`, and `volume_sectors_minus`, where the volume declares fewer sectors than the chunks hold); findings
+for table and descriptor checksums now name their segment so they no longer merge across segments.
 
 1. **Segment sets were not validated (EWF1 and Ex01). Fixed.** EWF1 segments are now ordered by the u16 segment number in
    each file header (offset 9), not by file name. Findings: a missing number (gap), a number claimed by two files (only one is

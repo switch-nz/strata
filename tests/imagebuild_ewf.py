@@ -113,8 +113,10 @@ def digest_body(md5, sha1):
 
 
 def segment(number, chunks, last, total_chunks, sector_count, md5,
-            chunk_mutator=None, digest=None):
-    """One segment file.  `chunks` is a list of (data, compress)."""
+            chunk_mutator=None, digest=None, smart=False):
+    """One segment file.  `chunks` is a list of (data, compress).  smart:
+    SMART / EWF-S01 layout, chunk data inline in the table section (no
+    'sectors' section, no table2)."""
     out = bytearray(EVF_SIG + struct.pack("<BHH", 1, number, 0))
 
     def section(type_, body, next_offset=None):
@@ -135,6 +137,28 @@ def segment(number, chunks, last, total_chunks, sector_count, md5,
         if chunk_mutator:
             raw = chunk_mutator(i, raw)
         stored.append(raw)
+    if smart:
+        pos = sectors_start + DESC + 24 + 4 * len(stored)
+        offsets = []
+        for raw in stored:
+            offsets.append(pos)
+            pos += len(raw)
+        head = struct.pack("<IIQI", len(offsets), 0, 0, 0)
+        head += struct.pack("<I", adler(head))
+        entries = b"".join(
+            struct.pack("<I", o | (0x80000000 if c else 0))
+            for o, (_d, c) in zip(offsets, chunks))
+        section("table", head + entries + b"".join(stored))
+        if last:
+            if digest is not None:
+                section("digest", digest_body(*digest))
+            section("hash", hash_body(md5))
+            start = len(out)
+            out.extend(descriptor("done", start, DESC, next_offset=start))
+        else:
+            start = len(out)
+            out.extend(descriptor("next", start, DESC, next_offset=start))
+        return bytes(out)
     offsets, pos = [], sectors_start + DESC
     for raw in stored:
         offsets.append(pos)
@@ -158,7 +182,7 @@ def segment(number, chunks, last, total_chunks, sector_count, md5,
 
 
 def build_e01(data=None, per_segment=None, compress=None, chunk_mutator=None,
-              digest=None):
+              digest=None, smart=False):
     """Return a list of segment file bytes (E01, E02, ...) holding `data`.
 
     per_segment: chunks per segment file (default: all in one).
@@ -186,7 +210,7 @@ def build_e01(data=None, per_segment=None, compress=None, chunk_mutator=None,
             mut = (lambda b: lambda i, raw: chunk_mutator(b + i, raw))(base)
         segments.append(segment(n + 1, group, n == len(groups) - 1,
                                 len(chunks), len(data) // SECTOR, md5, mut,
-                                digest))
+                                digest, smart))
         base += len(group)
     return segments
 

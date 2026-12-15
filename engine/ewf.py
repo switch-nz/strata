@@ -143,33 +143,66 @@ def _discover_segments_v2(path, ext, directory, prefix):
 
     return sorted(found, key=order) if found else [path]
 
-def _name_number(path):
-    """Segment number a file name claims (.E01 = 1, .E99 = 99, .EAA = 100),
-    or None when the extension is not a segment extension."""
-    ext = os.path.splitext(path)[1]
-    if len(ext) != 4:
-        return None
-    tail = ext[2:]
-    if tail.isdigit():
-        return int(tail)
-    tail = tail.upper()
-    if tail.isalpha():
-        return 100 + (ord(tail[0]) - 65) * 26 + (ord(tail[1]) - 65)
+MAX_SEGMENTS = 20000
+
+
+def _ranges(numbers, name, limit=6):
+    """Compact "a, b-c, d" text for a sorted list of ints, `name` formatting
+    each end; at most `limit` runs are shown."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    text = ", ".join(name(a) if a == b else "%s-%s" % (name(a), name(b))
+                     for a, b in runs[:limit])
+    if len(runs) > limit:
+        text += " and %d more run(s)" % (len(runs) - limit)
+    return text
+
+
+def _set_letter(paths):
+    """First letter of a v1 set's extensions (E, L or S), upper case, taken
+    from a numbered member (.E01); None when no member is numbered."""
+    for p in paths:
+        ext = os.path.splitext(p)[1]
+        if len(ext) == 4 and ext[2:].isdigit() and ext[1].isalpha():
+            return ext[1].upper()
     return None
 
 
-def _segment_name(like, number):
+def _name_number(path, base=None):
+    """Segment number a file name claims (.E01 = 1, .E99 = 99, .EAA = 100,
+    .EZZ = 775, .FAA = 776), or None when the extension does not fit the
+    set's naming (`base` is the set's first letter: E, L or S)."""
+    ext = os.path.splitext(path)[1]
+    if len(ext) != 4 or base is None:
+        return None
+    first, tail = ext[1].upper(), ext[2:]
+    if tail.isdigit():
+        return int(tail) if first == base else None
+    letters = ext[1:].upper()
+    if letters.isalpha() and letters.isascii() and first >= base:
+        return (100 + (ord(first) - ord(base)) * 676
+                + (ord(letters[1]) - 65) * 26 + (ord(letters[2]) - 65))
+    return None
+
+
+def _segment_name(like, number, base=None):
     """File name of segment `number` in the set `like` belongs to."""
-    base, ext = os.path.splitext(os.path.basename(like))
+    stem, ext = os.path.splitext(os.path.basename(like))
+    letter = ext[1:2] or "E"
+    base = (base or letter).upper()
     if number < 100:
-        tail = "%02d" % number
+        name_ext = base + "%02d" % number
     else:
         n = number - 100
-        tail = chr(65 + (n // 26) % 26) + chr(65 + n % 26)
-    letter = ext[1:2] or "E"
-    if ext[2:3].islower():
-        tail = tail.lower()
-    return "%s.%s%s" % (base, letter, tail)
+        name_ext = (chr(min(90, ord(base) + n // 676))
+                    + chr(65 + (n // 26) % 26) + chr(65 + n % 26))
+    if letter.islower():
+        name_ext = name_ext.lower()
+    return "%s.%s" % (stem, name_ext)
 
 
 class EwfImage:
@@ -256,18 +289,28 @@ class EwfImage:
             self._finding_seen.add(message)
             self.findings.append(message)
 
+    def _seg_name(self, seg_index):
+        try:
+            return os.path.basename(self.segment_paths[seg_index])
+        except (IndexError, TypeError):
+            return "segment %s" % seg_index
+
     def _order_segments(self):
         """Order the segment files by the number in their own file header
         (u16 at offset 9), not by name, and report what the set is missing,
         repeats or mislabels.  Nothing here refuses to open the image."""
         infos = []
+        # A lone file (renamed disk.ewf, x.bin) has no set naming to check
+        # its name against.
+        base = (_set_letter(self.segment_paths)
+                if len(self.segment_paths) > 1 else None)
         for idx, p in enumerate(self.segment_paths):
             with open(p, "rb") as fh:
                 head = fh.read(FILE_HEADER)
             if head[:8] not in (EVF_SIG, LVF_SIG):
                 raise EwfError(_t("ewf.ewf_segment_file") % p)
             number = struct.unpack("<H", head[9:11])[0] if len(head) >= 11 else 0
-            infos.append((number, idx, p, _name_number(p)))
+            infos.append((number, idx, p, _name_number(p, base)))
         by_number = {}
         for info in infos:
             by_number.setdefault(info[0], []).append(info)
@@ -295,14 +338,22 @@ class EwfImage:
         self._seg_nums = [i[0] for i in kept]
         if kept:
             first = self.segment_paths[0]
-            top = max(self._seg_nums)
             have = set(self._seg_nums)
-            missing = [n for n in range(1, top + 1) if n not in have]
+            # Plausible numbers only: a damaged header can claim 2**31.
+            present = sorted(n for n in have if n <= MAX_SEGMENTS)
+            wild = sorted(n for n in have if n > MAX_SEGMENTS)
+            top = present[-1] if present else 0
+            missing = [n for n in range(1, top + 1) if n not in have] \
+                if top else []
             self._missing_segments = missing
+            if wild:
+                self._note(
+                    "Segment header number(s) %s are not plausible segment "
+                    "numbers; the header(s) are damaged."
+                    % ", ".join(str(n) for n in wild[:4]))
             if missing:
-                shown = ", ".join(_segment_name(first, n) for n in missing[:8])
-                if len(missing) > 8:
-                    shown += " and %d more" % (len(missing) - 8)
+                shown = _ranges(missing, lambda n: _segment_name(
+                    first, n, base))
                 self._note(
                     "%s %s missing from the segment set (the file headers "
                     "number %s); the data %s held is not present."
@@ -504,8 +555,8 @@ class EwfImage:
         stored = struct.unpack("<I", raw[72:76])[0]
         if zlib.adler32(raw[:72]) & 0xFFFFFFFF != stored:
             self._note(
-                "Section descriptor checksum mismatch at offset %d (type '%s')."
-                % (offset, type_))
+                "Section descriptor checksum mismatch at offset %d in %s "
+                "(type '%s')." % (offset, self._seg_name(seg), type_))
         if not type_:
             return None
         return Section(type_, offset, next_offset, size)
@@ -631,7 +682,8 @@ class EwfImage:
         stored = struct.unpack("<I", head[20:24])[0]
         ok = True
         if zlib.adler32(head[:20]) & 0xFFFFFFFF != stored:
-            self._note("Table header checksum mismatch at %d." % sec.start)
+            self._note("Table header checksum mismatch at %d in %s."
+                       % (sec.start, self._seg_name(seg_index)))
             ok = False
         if entry_count == 0 or entry_count > MAX_TABLE_ENTRIES:
             self._note("Table entry count %d is implausible." % entry_count)
@@ -640,7 +692,8 @@ class EwfImage:
         raw, _ = self._read_bounded(seg_index, sec.data_start + 24,
                                     entry_count * 4, entry_count * 4)
         if len(raw) < entry_count * 4:
-            self._note("Table entries truncated at %d." % sec.start)
+            self._note("Table entries truncated at %d in %s."
+                       % (sec.start, self._seg_name(seg_index)))
             entry_count = len(raw) // 4
             ok = False
         elif sec.data_size == 24 + entry_count * 4 + 4:
@@ -649,8 +702,8 @@ class EwfImage:
                 seg_index, sec.data_start + 24 + entry_count * 4, 4, 4)
             if len(foot) == 4 and (zlib.adler32(raw) & 0xFFFFFFFF
                                    != struct.unpack("<I", foot)[0]):
-                self._note("Table entries checksum mismatch at %d."
-                           % sec.start)
+                self._note("Table entries checksum mismatch at %d in %s."
+                           % (sec.start, self._seg_name(seg_index)))
                 ok = False
         entries = struct.unpack("<%dI" % entry_count, raw[: entry_count * 4])
         return {"sec": sec, "base": base_offset, "entries": entries,
@@ -683,7 +736,7 @@ class EwfImage:
             return
         entries, base_offset = use["entries"], use["base"]
         extent = use["extent"]
-        limit = extent[1] if extent else None
+        limit = extent[1] if extent else use["sec"].start + use["sec"].size
         count = len(entries)
         bad = []
         for i, e in enumerate(entries):
@@ -911,7 +964,55 @@ class EwfImage:
                                and self.stored_md5 == result["computed_md5"])
         result["sha1_match"] = (self.stored_sha1 is not None
                                 and self.stored_sha1 == result["computed_sha1"])
+        stored_bad = ((self.stored_md5 and not result["md5_match"])
+                      or (self.stored_sha1 and not result["sha1_match"]))
+        if stored_bad and pos >= self.size:
+            tail = self._tail_beyond_size()
+            if tail:
+                md5.update(tail)
+                sha1.update(tail)
+                full_md5, full_sha1 = md5.hexdigest(), sha1.hexdigest()
+                if ((not self.stored_md5 or self.stored_md5 == full_md5)
+                        and (not self.stored_sha1
+                             or self.stored_sha1 == full_sha1)):
+                    result["declared_size_md5"] = result["computed_md5"]
+                    result["declared_size_sha1"] = result["computed_sha1"]
+                    result["computed_md5"] = full_md5
+                    result["computed_sha1"] = full_sha1
+                    result["md5_match"] = bool(self.stored_md5)
+                    result["sha1_match"] = bool(self.stored_sha1)
+                    self._note(
+                        "The stored hash covers all %d bytes of chunk data, "
+                        "%d beyond the %d bytes the volume section declares "
+                        "(the source size was not a multiple of its sector "
+                        "size); it matches only when those extra bytes are "
+                        "included."
+                        % (self.size + len(tail), len(tail), self.size))
         return verdict_mod.attach(result, self.findings)
+
+    def _tail_beyond_size(self):
+        """Chunk data stored past the declared size (the final chunk's bytes
+        beyond it, and any chunks after it), unclamped; b"" when none."""
+        out = bytearray()
+        first = self.size // self.chunk_size if self.chunk_size else 0
+        for index in range(first, len(self.chunks)):
+            c = self.chunks[index]
+            if c is None:
+                break
+            with self._io_lock:
+                raw, _ = self._read_bounded(
+                    c.seg, c.offset, c.length,
+                    self.chunk_size + self.chunk_size // 64 + 64)
+            if c.compressed:
+                data, _over, status = inflate_ended(raw, self.chunk_size)
+                if status == DAMAGED:
+                    break
+            else:
+                data = raw[:-4] if len(raw) >= 4 else raw
+            if index == first:
+                data = data[self.size - index * self.chunk_size:]
+            out += data
+        return bytes(out)
 
     def info(self):
         return {

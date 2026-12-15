@@ -826,6 +826,10 @@ EX2_SCENARIOS = [
 ]
 
 
+# (format, sectors per chunk) of the incompressible-data bases
+RANDOM_FORMATS = [(fmt, spc) for fmt in ("smart", "ewf") for spc in (64, 128, 1024)]
+
+
 # -- scenario table --------------------------------------------------------------------
 
 # id, base set, mutation, one-line description
@@ -839,6 +843,14 @@ SCENARIOS = [
     ("good_fmt_ftk", "fmt_ftk", m_none, "ewfacquire -f ftk, uncompressed"),
     ("good_fmt_smart", "fmt_smart", m_none, "ewfacquire -f smart (.s01), compressed"),
     ("good_fmt_encase2", "fmt_encase2", m_none, "ewfacquire -f encase2"),
+] + [
+    ("good_random_%s_%d" % (fmt, spc), "rnd_%s_%d" % (fmt, spc), m_none,
+     "ewfacquire -f %s -b %d, incompressible random data, 4 MiB in 1M segments" % (fmt, spc))
+    for fmt, spc in RANDOM_FORMATS
+] + [
+    ("good_odd_size_source", "odd_size", m_none,
+     "ewfacquire of a 1 MiB - 412 byte source (not a whole sector); stored hash covers every byte"),
+] + [
     ("short_tail_good", "builder_odd", m_none, "builder, 243 sectors: last chunk is 3 of 4 sectors"),
     ("short_tail_flip_last_chunk", "builder_odd", m_flip_last_chunk, "damage the (compressed) short last chunk"),
     ("flip_compressed_chunk", "comp", m_flip_compressed, "flip a byte inside a compressed chunk"),
@@ -1231,10 +1243,23 @@ def make_raw(path, size_chunks=256):
     write_file(path, out)
 
 
-def acquire(tools, raw, outdir, stem, compression, segsize, fmt="encase6"):
+def make_random_raw(path, size=4 << 20):
+    """Incompressible bytes (SHA-256 counter stream, same every run)."""
+    out = bytearray()
+    i = 0
+    while len(out) < size:
+        out += hashlib.sha256(b"strata-random %d" % i).digest()
+        i += 1
+    write_file(path, bytes(out[:size]))
+
+
+def acquire(tools, raw, outdir, stem, compression, segsize, fmt="encase6", spc=None):
     cmd = [tools, "-u", "-q", "-t", os.path.join(outdir, stem),
            "-c", compression, "-d", "sha1", "-S", segsize, "-C", "case",
-           "-e", "examiner", "-f", fmt, raw]
+           "-e", "examiner", "-f", fmt]
+    if spc:
+        cmd += ["-b", str(spc)]
+    cmd.append(raw)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("ewfacquire failed: " + r.stdout[-300:] + r.stderr[-300:])
@@ -1314,6 +1339,28 @@ def build_bases(root, tools):
         os.makedirs(d)
         acquire(old, raw, d, stem, comp, "100M", fmt)
         bases[stem] = d
+    rnd = os.path.join(root, "random.dd")
+    make_random_raw(rnd)
+    rnd_md5 = hashlib.md5(open(rnd, "rb").read()).hexdigest()
+    for fmt, spc in RANDOM_FORMATS:
+        stem = "rnd_%s_%d" % (fmt, spc)
+        d = os.path.join(root, "base_" + stem)
+        os.makedirs(d)
+        try:
+            acquire(old, rnd, d, stem, "best", "1M", fmt, spc)
+        except RuntimeError as exc:
+            print("note: %s not built (%s); skipped" % (stem, str(exc)[:80]))
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        bases[stem] = d
+        truth[stem] = rnd_md5
+    odd = os.path.join(root, "odd.dd")
+    write_file(odd, open(rnd, "rb").read()[:1 << 20][:-412])      # not a whole sector
+    d = os.path.join(root, "base_odd_size")
+    os.makedirs(d)
+    acquire(old, odd, d, "odd_size", "best", "100M")
+    bases["odd_size"] = d
+    truth["odd_size"] = hashlib.md5(open(odd, "rb").read()).hexdigest()
     d = os.path.join(root, "base_builder")
     os.makedirs(d)
     truth["builder"] = make_builder(d, "builder")
@@ -1541,7 +1588,11 @@ def judge(ref, s, truth_md5):
     clean = verdict in ("verified", "no-stored")
     if claim == "match" and not data_ok:
         codes.append("FALSE_MATCH")
-    if v and s.get("read_md5") and s["read_md5"] != v.get("computed_md5"):
+    # verify() may hash all chunk data when the stored hash covers more than
+    # the declared size; it then says so in a finding and keeps the hash of
+    # the declared bytes (declared_size_md5), which is what read_at() serves.
+    if (v and s.get("read_md5") and s["read_md5"] != v.get("computed_md5")
+            and s["read_md5"] != v.get("declared_size_md5")):
         codes.append("VERIFY_NE_READ")
     if s["opened"] and v and not data_ok and not findings:
         codes.append("SILENT" if claim in ("nohash", "match") else "MISMATCH_UNFLAGGED")
@@ -1573,6 +1624,51 @@ def label_strata(s):
     return "%s%s" % (base, "+F%d" % len(s["findings"]) if s.get("findings") else "")
 
 
+# -- markdown table ---------------------------------------------------------------------------
+
+def _md_cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _strata_cell(st):
+    if not st.get("opened"):
+        return "refused"
+    v = st.get("verify") or {}
+    big = (st.get("per_object") or {}).get("Documents/big.bin")
+    if big and big.get("verify"):
+        flags = "big.bin md5_ok=%s sha1_ok=%s" % (big["verify"].get("md5_ok"), big["verify"].get("sha1_ok"))
+    else:
+        flags = "md5_match=%s sha1_match=%s" % (v.get("md5_match"), v.get("sha1_match"))
+    return "%s -> %s" % (flags, v.get("verdict", "verify-error"))
+
+
+def markdown_table(results, refs):
+    """The results table of docs/CROSSCHECK-HASHVERIFY-RESULTS.md, generated
+    from the run itself so no row is ever edited by hand."""
+    versions = [r["version"].split()[-1] for r in refs]
+    head = (["scenario"] + ["ewfverify %s" % v[:4] for v in versions]
+            + ["pyewf md5", "Strata verify()", "findings", "codes", "what was done"])
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for rec in results:
+        st = rec["strata"]
+        if "refs" in rec:
+            ref_cells = [rec["refs"].get(v, {}).get("verdict", "-") for v in versions]
+        else:
+            ref_cells = [rec["ref"]["verdict"]] + ["-"] * (len(versions) - 1)
+        pye = rec.get("pyewf")
+        if not pye:
+            pm = "-"
+        elif not pye.get("opened") or "read_error" in pye:
+            pm = "err"
+        else:
+            pm = "=" if pye.get("md5") == (st.get("verify") or {}).get("computed_md5") else "differs"
+        findings = len(st.get("findings") or []) if st.get("opened") else "-"
+        row = [rec["id"]] + ref_cells + [pm, _strata_cell(st), findings,
+                                         ",".join(rec["codes"]) or "-", rec["desc"]]
+        lines.append("| " + " | ".join(_md_cell(c) for c in row) + " |")
+    return "\n".join(lines) + "\n"
+
+
 # -- main ------------------------------------------------------------------------------------
 
 def main(argv=None):
@@ -1581,6 +1677,9 @@ def main(argv=None):
     ap.add_argument("--keep", help="build everything under this directory and keep it")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--json", help="write full results here")
+    ap.add_argument("--markdown", metavar="FILE",
+                    help="write the results table as markdown ('-' for stdout); "
+                         "docs/CROSSCHECK-HASHVERIFY-RESULTS.md's table is generated this way")
     args = ap.parse_args(argv)
 
     refs = find_tools()
@@ -1690,6 +1789,13 @@ def main(argv=None):
         if args.json:
             with open(args.json, "w") as fh:
                 json.dump({"raw_md5": raw_md5, "refs": refs, "pyewf": pyver, "results": results}, fh, indent=1, default=str)
+        if args.markdown:
+            table = markdown_table(results, refs)
+            if args.markdown == "-":
+                print("\n" + table)
+            else:
+                with open(args.markdown, "w") as fh:
+                    fh.write(table)
         if stale:
             print("\nSTALE known entries (no longer fire): %s" % stale)
         if new_total:

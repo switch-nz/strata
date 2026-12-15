@@ -614,3 +614,30 @@ class ChunkClamp(TempDir):
         self.assertEqual(img.findings, first)
         self.assertEqual(img.verify()["findings"], first)
 
+
+class ReviewRegressions2(SegmentSet):
+
+    def test_damaged_segment_number_is_bounded(self):
+        segs = [bytearray(b) for b in build_set()]
+        struct.pack_into("<I", segs[1], 12, 0x7FFFFFFF)
+        img = self.open_set([bytes(b) for b in segs])
+        self.assertTrue(any("not plausible" in f for f in img.findings),
+                        img.findings)
+        self.assertTrue(all(len(f) < 2000 for f in img.findings))
+
+    def test_gaps_are_listed_as_ranges(self):
+        text = ewf2._range_text([2, 3, 4, 5, 9, 12, 13])
+        self.assertEqual(text, "2-5, 9, 12-13")
+
+    def test_name_numbers_past_exzz(self):
+        self.assertEqual(ewf2._name_number2("a.Ex01", "E"), 1)
+        self.assertEqual(ewf2._name_number2("a.ExAA", "E"), 100)
+        self.assertEqual(ewf2._name_number2("a.ExZZ", "E"), 775)
+        self.assertEqual(ewf2._name_number2("a.EyAA", "E"), 776)
+        self.assertIsNone(ewf2._name_number2("a.LxAA", "E"))
+
+    def test_good_set_with_one_renamed_file_has_no_name_finding(self):
+        img = ewf2.Ewf2Image(self.write("disk.Ex01", build_set(per_segment=6)[0]))
+        self.addCleanup(img.close)
+        self.assertFalse(any("named as" in f for f in img.findings))
+

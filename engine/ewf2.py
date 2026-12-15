@@ -131,19 +131,41 @@ class Chunk2:
         self.flags = flags
 
 
-def _name_number2(path):
-    """Segment number an Ex01 file name claims (.Ex01 = 1, .Ex99 = 99,
-    .ExAA = 100), or None when it cannot be told."""
+def _name_number2(path, base=None):
+    """Segment number an Ex01/Lx01 file name claims (.Ex01 = 1, .Ex99 = 99,
+    .ExAA = 100, .ExZZ = 775, .EyAA = 776 ...), or None when it cannot be
+    told.  `base` is the set's type letter (E or L)."""
     ext = os.path.splitext(path)[1]
-    if len(ext) != 5 or ext[2].lower() != "x":
+    if len(ext) != 5 or ext[2].lower() not in ("x", "y", "z"):
+        return None
+    if base is not None and ext[1].upper() != base:
         return None
     tail = ext[3:]
     if tail.isdigit():
-        return int(tail)
+        return int(tail) if ext[2].lower() == "x" else None
     tail = tail.upper()
-    if tail.isalpha():
-        return 100 + (ord(tail[0]) - 65) * 26 + (ord(tail[1]) - 65)
+    if tail.isalpha() and tail.isascii():
+        return (100 + (ord(ext[2].lower()) - ord("x")) * 676
+                + (ord(tail[0]) - 65) * 26 + (ord(tail[1]) - 65))
     return None
+
+
+def _range_text(numbers, limit=12):
+    """"3, 5-9, 12" for a sorted list of ints, at most `limit` runs."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    text = ", ".join(str(a) if a == b else "%d-%d" % (a, b)
+                     for a, b in runs[:limit])
+    if len(runs) > limit:
+        text += " and %d more run(s)" % (len(runs) - limit)
+    return text
+
+
+MAX_SEGMENTS = 20000
 
 
 class Ewf2Image:
@@ -355,21 +377,35 @@ class Ewf2Image:
                 self._note(
                     "Segment number %d is claimed by more than one file (%s)."
                     % (number, ", ".join(by_number[number])))
+        base = None
+        for p in self.segment_paths:
+            e = os.path.splitext(p)[1]
+            if len(e) == 5 and e[3:].isdigit() and e[2].lower() == "x":
+                base = e[1].upper()
+                break
         for (i, number, _guid, _end), name in zip(heads, names):
-            named = _name_number2(self.segment_paths[i])
+            named = (_name_number2(self.segment_paths[i], base)
+                     if len(heads) > 1 else None)
             if named is not None and named != number:
                 self._note(
                     "%s is named as segment %d but its file header says it is "
                     "segment %d." % (name, named, number))
         have = sorted(by_number)
-        missing = [n for n in range(1, have[-1] + 1) if n not in by_number]
+        plausible = [n for n in have if n <= MAX_SEGMENTS]
+        wild = [n for n in have if n > MAX_SEGMENTS]
+        if wild:
+            self._note(
+                "Segment header number(s) %s are not plausible segment "
+                "numbers; the header(s) are damaged."
+                % ", ".join(str(n) for n in wild[:4]))
+        missing = ([n for n in range(1, plausible[-1] + 1)
+                    if n not in by_number] if plausible else [])
         if missing:
             self._note(
                 "Segment number%s %s %s missing from the set (the file "
                 "headers number %s); the data %s held is not present."
                 % ("" if len(missing) == 1 else "s",
-                   ", ".join(str(n) for n in missing[:12])
-                   + (" ..." if len(missing) > 12 else ""),
+                   _range_text(missing),
                    "is" if len(missing) == 1 else "are",
                    ", ".join(str(n) for n in have[:12])
                    + (" ..." if len(have) > 12 else ""),
@@ -515,8 +551,9 @@ class Ewf2Image:
         first_chunk, entry_count = struct.unpack_from("<QI", head, 0)
         stored = struct.unpack_from("<I", head, 16)[0]
         if zlib.adler32(head[:16]) & 0xFFFFFFFF != stored:
-            self.findings.append(
-                _t("ewf2.table_header_checksum_mismatch") % sec["data_start"])
+            self._note(
+                "Sector table header checksum mismatch at %d in %s."
+                % (sec["data_start"], os.path.basename(self.segment_paths[seg])))
         if entry_count == 0 or entry_count > MAX_TABLE_ENTRIES:
             self.findings.append(
                 _t("ewf2.table_entry_count_implausible") % entry_count)
