@@ -56,6 +56,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        # GitHub runs at most 5 macOS jobs at a time per account and cancels
+        # jobs that queue too long, so a busy day of PRs fails at random on
+        # capacity alone. PRs therefore run macOS on the oldest and newest
+        # Python only; pushes to main (and so every release) keep the full set.
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","python":"3.9"},{"os":"macos-latest","python":"3.10"},{"os":"macos-latest","python":"3.11"},{"os":"macos-latest","python":"3.12"},{"os":"macos-latest","python":"3.13"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
