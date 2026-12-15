@@ -106,8 +106,14 @@ def hash_body(md5):
     return body + struct.pack("<I", adler(body))
 
 
+def digest_body(md5, sha1):
+    """MD5 (16), SHA1 (20), padding (40), Adler-32 (4): libewf's 'digest'."""
+    body = md5 + sha1 + bytes(40)
+    return body + struct.pack("<I", adler(body))
+
+
 def segment(number, chunks, last, total_chunks, sector_count, md5,
-            chunk_mutator=None):
+            chunk_mutator=None, digest=None):
     """One segment file.  `chunks` is a list of (data, compress)."""
     out = bytearray(EVF_SIG + struct.pack("<BHH", 1, number, 0))
 
@@ -140,6 +146,8 @@ def segment(number, chunks, last, total_chunks, sector_count, md5,
     section("table", body)
     section("table2", body)
     if last:
+        if digest is not None:
+            section("digest", digest_body(*digest))
         section("hash", hash_body(md5))
         start = len(out)
         out.extend(descriptor("done", start, DESC, next_offset=start))
@@ -149,13 +157,16 @@ def segment(number, chunks, last, total_chunks, sector_count, md5,
     return bytes(out)
 
 
-def build_e01(data=None, per_segment=None, compress=None, chunk_mutator=None):
+def build_e01(data=None, per_segment=None, compress=None, chunk_mutator=None,
+              digest=None):
     """Return a list of segment file bytes (E01, E02, ...) holding `data`.
 
     per_segment: chunks per segment file (default: all in one).
     compress:    function(chunk index) -> bool (default: even chunks).
     chunk_mutator: function(global chunk index, stored bytes) -> bytes, to
                    corrupt a chunk after its checksum was computed.
+    digest:      (md5, sha1) bytes to write as a 'digest' section before the
+                 'hash' section of the last segment (default: none).
     """
     data = media() if data is None else data
     if len(data) % SECTOR:
@@ -174,7 +185,8 @@ def build_e01(data=None, per_segment=None, compress=None, chunk_mutator=None):
         if chunk_mutator:
             mut = (lambda b: lambda i, raw: chunk_mutator(b + i, raw))(base)
         segments.append(segment(n + 1, group, n == len(groups) - 1,
-                                len(chunks), len(data) // SECTOR, md5, mut))
+                                len(chunks), len(data) // SECTOR, md5, mut,
+                                digest))
         base += len(group)
     return segments
 

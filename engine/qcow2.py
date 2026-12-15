@@ -7,6 +7,7 @@ import threading
 import zlib
 
 from .inflate import inflate_ended
+from . import verdict as verdict_mod
 from .text import t as _t
 
 # QEMU's copy-on-write format, version 2 and 3. Everything is big-endian.
@@ -305,11 +306,11 @@ class Qcow2Image:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
+        return verdict_mod.attach({"computed_md5": md5.hexdigest(),
                 "computed_sha1": sha1.hexdigest(),
                 "stored_md5": None, "stored_sha1": None,
                 "md5_match": None, "sha1_match": None,
-                "note": _t("qcow2.qcow2_stores_acquisition_hash")}
+                "note": _t("qcow2.qcow2_stores_acquisition_hash")}, getattr(self, "findings", None))
 
     def info(self):
         h = self.header

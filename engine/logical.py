@@ -4,6 +4,7 @@ import os
 import threading
 
 from .fs import logicalfs
+from . import verdict as verdict_mod
 from .text import t as _t
 
 COUNT_CAP = 50000
@@ -117,10 +118,12 @@ class LogicalImage:
 
     def verify(self, progress=None):
         if self._fh is None:
-            return {"computed_md5": None, "computed_sha1": None,
-                    "stored_md5": None, "stored_sha1": None,
-                    "md5_match": None, "sha1_match": None,
-                    "note": _t("logical.no_container_to_hash")}
+            return verdict_mod.attach(
+                {"computed_md5": None, "computed_sha1": None,
+                 "stored_md5": None, "stored_sha1": None,
+                 "md5_match": None, "sha1_match": None,
+                 "note": _t("logical.no_container_to_hash")},
+                getattr(self, "findings", None))
         md5, sha1 = hashlib.md5(), hashlib.sha1()
         pos = 0
         while pos < self.size:
@@ -132,10 +135,12 @@ class LogicalImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
-                "computed_sha1": sha1.hexdigest(),
-                "stored_md5": None, "stored_sha1": None,
-                "md5_match": None, "sha1_match": None}
+        return verdict_mod.attach(
+            {"computed_md5": md5.hexdigest(),
+             "computed_sha1": sha1.hexdigest(),
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None},
+            getattr(self, "findings", None))
 
     def info(self):
         s = self.summary
