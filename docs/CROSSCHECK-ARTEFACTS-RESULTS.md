@@ -8,6 +8,14 @@ they may all be wrong in the same way. What the run shows is where Strata
 reads published artefacts differently from independent, widely used parsers,
 and why.
 
+> **Correction (December 2026).** In the run described here, the event data
+> (the EventData and UserData values) of libevtx and python-evtx was never
+> compared: a helper the harness called did not exist, and the error was
+> caught and treated as "no data". The System fields were compared as
+> described. The data comparison now runs; the Strata bugs and reference
+> differences it surfaced are in
+> [`CROSSCHECK-EZ-RESULTS.md`](CROSSCHECK-EZ-RESULTS.md).
+
 ## What was run
 
 - **Strata** 0.9.1, through the same entry points the application uses.
