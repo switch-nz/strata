@@ -35,13 +35,6 @@
     "reason": "The primary GPT of this disk was wiped and only the backup at the end remains. libvsgpt does not fall back to the backup; Strata and The Sleuth Kit both do, and agree on both partitions."
   },
   {
-    "case": "public:circl-2023-wiped",
-    "facet": "fs",
-    "kind": "error",
-    "key": "strata:EncryptedVolume@*",
-    "reason": "The second partition is LUKS. Strata names the encryption and asks for a key, as intended; the image comes with no key and no reference reads LUKS, so there is nothing to compare."
-  },
-  {
     "case": "public:nps-2008-nano0",
     "facet": "fs",
     "kind": "error",
