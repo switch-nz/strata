@@ -436,9 +436,9 @@ _ARRAY = re.compile(r"<string>(.*?)</string>", re.S)
 
 def _event_value(v):
     """One event data value in a form the renderers agree on. What differs
-    between them is how a typed value is written, not what it is: Strata
-    writes hexadecimal numbers in upper case (0x3E7) and python-evtx in lower
-    (0x3e7), some padded to 16 digits; times with a T and a Z, or with a space; GUIDs with or without
+    between them is how a typed value is written, not what it is:
+    hexadecimal numbers in upper or lower case (0x3E7, 0x3e7), some padded
+    to 16 digits; times with a T and a Z, or with a space; GUIDs with or without
     braces; XML turns CR LF into LF, and cannot carry control characters at
     all."""
     if isinstance(v, bool):
@@ -449,9 +449,8 @@ def _event_value(v):
     if v in ("True", "False"):
         return v.lower()
     if _HEX.match(v):
-        # and with or without leading zeros (Strata and python-evtx pad a
-        # 64-bit hex value to 16 digits; Windows, libevtx and EvtxECmd
-        # do not)
+        # and with or without leading zeros (python-evtx pads a 64-bit hex
+        # value to 16 digits; Windows, Strata, libevtx and EvtxECmd do not)
         return "0x%x" % int(v, 16)
     m = _GUID.match(v)
     if m:

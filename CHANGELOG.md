@@ -70,6 +70,10 @@ their published test files; see `docs/CROSSCHECK-EZ-RESULTS.md`.
   differ (Security 4648 has two LogonGuid values); the second was lost.
 - **Event data of type SizeT is shown in hex** (`0x24c`), as Windows shows
   it, rather than in decimal.
+- **Hexadecimal event data is shown as Windows shows it**, in lower case
+  and without leading zeros: a logon ID reads `0x3e7`, not
+  `0x00000000000003E7`, so it matches Event Viewer and other tools when
+  searched for or compared side by side.
 - **NTFS: a file name longer than its attribute's declared content** (seen
   in deleted records) is read whole rather than cut short.
 

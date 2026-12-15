@@ -233,6 +233,10 @@ class SizeT(unittest.TestCase):
     def test_size_t_is_written_in_hex_as_windows_writes_it(self):
         self.assertEqual(evtx._value(0x10, struct.pack("<Q", 588)), "0x24c")
 
+    def test_hex_integers_carry_no_leading_zeros_as_windows_writes_them(self):
+        self.assertEqual(evtx._value(0x15, struct.pack("<Q", 0x3E7)), "0x3e7")
+        self.assertEqual(evtx._value(0x14, struct.pack("<I", 0)), "0x0")
+
 
 class DamagedRecords(unittest.TestCase):
     """A record whose two size fields differ (cut short, or partly

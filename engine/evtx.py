@@ -122,9 +122,9 @@ def _value(vtype, raw, chunk=None, offset=None, depth=0):
         if vtype == 0x13:
             return _sid(raw)
         if vtype == 0x14:
-            return "0x%08X" % struct.unpack_from("<I", raw, 0)[0]
+            return "0x%x" % struct.unpack_from("<I", raw, 0)[0]
         if vtype == 0x15:
-            return "0x%016X" % struct.unpack_from("<Q", raw, 0)[0]
+            return "0x%x" % struct.unpack_from("<Q", raw, 0)[0]
         if vtype == 0x21 and chunk is not None:
             return _parse_fragment(chunk, raw, 0, [], depth=depth + 1,
                                    data_offset=offset)[0]

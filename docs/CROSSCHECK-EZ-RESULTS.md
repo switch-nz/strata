@@ -64,7 +64,8 @@ passes with `--strict`.
   - after a record with an impossible size, reading resumed only at the next
     chunk; it now resumes at the next record and says so in the findings;
   - when two data items had the same name, the second value was lost;
-  - SizeT values are now shown in hex, as Windows shows them.
+  - SizeT values are now shown in hex, and hex numbers without leading
+    zeros (`0x3e7`, not `0x00000000000003E7`), as Windows shows them.
 - **NTFS**: a file name longer than its attribute's declared content length
   was cut short.
 
@@ -101,8 +102,6 @@ compared now, and what that surfaced is in the baseline. See the note in
   have changed the same keys; AmcacheParser replays anyway, and one file
   entry (`gkape.exe`) comes only from that replay. Whether Strata should
   offer such a replay, clearly marked, is a decision still to make.
-- Strata pads HexInt64 values to 16 digits; Windows does not. The harness
-  allows for it.
 - The ShimCache and Amcache views do not replay a dirty hive's transaction
   logs (the registry viewer does).
 - Shellbags have no reference (SBECmd is not open source).
