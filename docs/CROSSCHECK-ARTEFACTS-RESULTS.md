@@ -31,7 +31,7 @@ and why.
 | Kind | Files | Items | Agree with every reference | Differ | Of those, Strata wrong |
 |---|---|---|---|---|---|
 | Registry hives | 44 | 2,029,702 keys and values | 32 | 12 | 0 |
-| Event logs | 43 | 108,990 records | 13 | 30 | 4 records in 3 logs (open) |
+| Event logs | 43 | 108,990 records | 13 | 30 | 0; 4 damaged records now marked |
 | Prefetch | 55 | 116 | 54 | 1 (not a prefetch file) | 0, after the fix below |
 | Shortcuts | 238 | 236 | 236 | 2 (not shortcuts) | 0 |
 | OLE2 and jump lists | 9 | 44 streams | 9 | 0 | 0 |
@@ -40,7 +40,7 @@ and why.
 Every other difference means a reference reads something differently for a
 reason established below, or a test file is not what its name says and
 everything refuses it. Each is an entry with its reason in
-`tests/crosscheck_artefacts_baseline.json` (57 entries, covering 6,057
+`tests/crosscheck_artefacts_baseline.json` (61 entries, covering 6,061
 item differences).
 
 ## Where Strata was wrong, now fixed
@@ -100,30 +100,32 @@ Event logs:
 Mail: libpff returns a free/busy record as a plain item with no attachment
 count, in 2 stores.
 
-## Open: found, not yet fixed
+## Damaged records: kept and marked
 
-These are left failing (not in the baseline), so a run of
-`--artefacts --strict` fails until they are decided:
+In logs recovered from a shadow copy (RdpCoreTS records 6335011 and
+6914519, TerminalServices RemoteConnectionManager record 463011) and in
+LanguagePackSetup record 17, Strata shows a record that no reference reads,
+some with a garbled provider or channel. Each has a size at its end that
+does not match the size at its start: it was cut short or partly
+overwritten. libevtx, python-evtx and Dissect leave such records out.
+Strata keeps them, so nothing that may be evidence is hidden, and marks
+each one "potentially damaged" in the log viewer and the events timeline,
+with a finding for the log (decided December 2026). They are in the
+baseline for that reason.
 
-- **Damaged records shown without a warning.** In logs recovered from a
-  shadow copy (RdpCoreTS records 6335011 and 6914519, TerminalServices
-  RemoteConnectionManager record 463011) and in LanguagePackSetup record
-  17, Strata shows a record that no reference reads, some with a garbled
-  provider or channel. They are probably records partly overwritten before
-  the copy was taken. Strata should either flag such a record as damaged or
-  leave it out with a finding; an examiner currently cannot tell it apart
-  from a sound one.
+## Event data details
 
-Seen while comparing event data, not counted as differences because the
+Seen while comparing event data, and not counted as differences because the
 comparison is made on non-empty values as a set:
 
-- Empty strings are dropped from string arrays, so positions shift.
-- Boolean and SID arrays are shown as hex rather than as values.
+- Empty strings in string arrays were dropped, so positions shifted, and
+  boolean and SID arrays were shown as hex. Both fixed (December 2026):
+  arrays now read as the values they hold, in order.
 - Where a record has two Data elements with the same name and value, Strata
-  keeps one.
+  keeps one. Open.
 - Strata does not report a record whose EventRecordID in the XML differs
   from the record number in its header, which is common in forwarded and
-  recovered logs and can matter for ordering.
+  recovered logs and can matter for ordering. Open.
 
 ## What this does not cover
 

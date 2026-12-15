@@ -579,12 +579,12 @@ select:focus, input:focus, textarea:focus { border-color: var(--dim); }
 .result .sub { color: var(--dim); font-size: 11px; margin-top: 2px;
                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .result .sub mark { background: transparent; color: var(--amber); }
-.result .flag {
+.result .flag, .dv-list .flag {
   font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase;
   color: var(--dimmer); border: 1px solid var(--line); border-radius: 2px;
   padding: 0 4px;
 }
-.result .flag.warn { color: var(--amber); border-color: var(--amber-dim); }
+.result .flag.warn, .dv-list .flag.warn { color: var(--amber); border-color: var(--amber-dim); }
 
 .result .dim { color: var(--dimmer); }
 .events-controls { display: flex; flex-direction: row; flex-wrap: wrap;

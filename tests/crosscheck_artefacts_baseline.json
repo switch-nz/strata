@@ -450,5 +450,37 @@
     "key": "*",
     "reference": "libevtx",
     "reason": "Records libevtx cannot read (get_record fails: an unpaired UTF-16 surrogate, an array type it does not take). python-evtx reads them and agrees with Strata, where it reads that chunk."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "record 6335011",
+    "reference": "libevtx",
+    "reason": "Its two size fields differ (cut short or partly overwritten; some decode with a garbled provider or channel). libevtx does not show it; Strata keeps it and marks it potentially damaged, with a finding."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "record 6914519",
+    "reference": "libevtx",
+    "reason": "Its two size fields differ (cut short or partly overwritten; some decode with a garbled provider or channel). libevtx does not show it; Strata keeps it and marks it potentially damaged, with a finding."
+  },
+  {
+    "case": "public:artefact/evtx-rs/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "record 463011",
+    "reference": "libevtx",
+    "reason": "Its two size fields differ (cut short or partly overwritten; some decode with a garbled provider or channel). libevtx does not show it; Strata keeps it and marks it potentially damaged, with a finding."
+  },
+  {
+    "case": "public:artefact/evtx-rs/Microsoft-Windows-LanguagePackSetup%4Operational.evtx",
+    "facet": "artefact",
+    "kind": "only_strata",
+    "key": "record 17",
+    "reference": "libevtx",
+    "reason": "Its two size fields differ (cut short or partly overwritten; some decode with a garbled provider or channel). libevtx does not show it; Strata keeps it and marks it potentially damaged, with a finding."
   }
 ]
