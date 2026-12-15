@@ -333,13 +333,17 @@ def check_artefact(run, sample, path):
         tolerance = getattr(ref.run, "time_tolerance_us", None)
         if tolerance:
             theirs = artefacts.align_times(mine, theirs, tolerance)
+        # a reference that writes values its own way may say how Strata's
+        # are to be put for it
+        adapt = getattr(ref.run, "adapt_strata", None)
+        ours_here = adapt(mine) if adapt else mine
         # compared on what the reference reports about each item; an item
         # it does not have at all is compared on what it reports about any
         fields = set().union(*[set(t) for t in theirs]) if theirs else set()
         by_path = {t["path"]: set(t) for t in theirs}
         projected = [{k: v for k, v in m.items()
                       if k in by_path.get(m["path"], fields) or k == "path"}
-                     for m in mine]
+                     for m in ours_here]
         found = lib.compare_lists(case, "artefact", projected, theirs,
                                   lambda e: e["path"])
         run.add(found, ref.name)

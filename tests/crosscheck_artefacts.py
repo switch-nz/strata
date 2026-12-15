@@ -18,8 +18,8 @@ checked before every use."""
 
 import datetime
 import fnmatch
+import gzip
 import hashlib
-import io
 import json
 import lzma
 import os
@@ -28,6 +28,7 @@ import shutil
 import sys
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -96,7 +97,16 @@ def _sha256(path):
 def fetch(sample, cache, log=print):
     """The local path of `sample`, downloaded into `cache` if it is not
     there, and decompressed if the source publishes it compressed (the
-    listed digest is of the file as published). Checked either way."""
+    listed digest is of the file as published). Checked either way. The
+    source's "support" files (a hive's transaction logs, say) are fetched
+    beside it the same way."""
+    s = sample.source
+    for extra, digest_ in sorted(s.get("support", {}).items()):
+        _fetch(Sample(s, extra, digest_), cache, log)
+    return _fetch(sample, cache, log)
+
+
+def _fetch(sample, cache, log):
     s = sample.source
     path = os.path.join(cache, "artefacts", s["repo"].replace("/", "_"),
                         s["commit"][:12], *sample.path.split("/"))
@@ -113,11 +123,13 @@ def fetch(sample, cache, log=print):
             raise ValueError("%s: sha256 %s, expected %s"
                              % (sample.url, got, sample.sha256))
         os.replace(part, path)
-    if s.get("compression") == "xz" and path.endswith(".xz"):
-        out = path[:-3]
+    opener = {"xz": lzma.open, "gz": gzip.open}.get(s.get("compression"))
+    ext = "." + s.get("compression", "")
+    if opener is not None and path.endswith(ext):
+        out = path[:-len(ext)]
         if not os.path.exists(out) or \
                 os.path.getmtime(out) < os.path.getmtime(path):
-            with lzma.open(path) as src, open(out + ".part", "wb") as dst:
+            with opener(path) as src, open(out + ".part", "wb") as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
             os.replace(out + ".part", out)
         return out
@@ -417,6 +429,7 @@ _GUID = re.compile(r"^\{?([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\}?$")
 _WHEN = re.compile(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?"
                    r"(Z|\+00:00)?$")
+_HEXBLOB = re.compile(r"^(?:[0-9A-Fa-f]{2})+$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _ARRAY = re.compile(r"<string>(.*?)</string>", re.S)
 
@@ -425,18 +438,33 @@ def _event_value(v):
     """One event data value in a form the renderers agree on. What differs
     between them is how a typed value is written, not what it is: Strata
     writes hexadecimal numbers in upper case (0x3E7) and python-evtx in lower
-    (0x3e7); times with a T and a Z, or with a space; GUIDs with or without
+    (0x3e7), some padded to 16 digits; times with a T and a Z, or with a space; GUIDs with or without
     braces; XML turns CR LF into LF, and cannot carry control characters at
     all."""
+    if isinstance(v, bool):
+        # Strata keeps a boolean as one; Windows writes it as true / false,
+        # python-evtx as True / False
+        return "true" if v else "false"
     v = "" if v is None else str(v)
-    if _HEX.match(v):
+    if v in ("True", "False"):
         return v.lower()
+    if _HEX.match(v):
+        # and with or without leading zeros (Strata and python-evtx pad a
+        # 64-bit hex value to 16 digits; Windows, libevtx and EvtxECmd
+        # do not)
+        return "0x%x" % int(v, 16)
     m = _GUID.match(v)
     if m:
         return m.group(1).lower()
+    if _HEXBLOB.match(v):
+        # binary data: libevtx writes it in upper case, the others in lower
+        return v.lower()
     if _WHEN.match(v):
-        return iso_us(v)
-    return _CONTROL.sub("", v.replace("\r\n", "\n")).strip()
+        v = iso_us(v)
+        # a FILETIME of 0: Strata shows no time, the others the year 1601
+        return "" if v.startswith("1601-01-01T00:00:00") else v
+    # XML turns a lone CR into LF too
+    return _CONTROL.sub("", v.replace("\r\n", "\n").replace("\r", "\n")).strip()
 
 
 def _data_set(vals):
@@ -464,6 +492,58 @@ def _event_values(flat):
     return vals
 
 
+_XML_BAD = re.compile(u"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_XML_BAD_REF = re.compile(
+    r"&#(?:x0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));")
+
+
+def _local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _xml_fields(text, rewrite=None, values=None):
+    """The fields compared for one event, from its XML as a reader renders
+    it: event id, provider, channel, computer, level, creation time, and a
+    digest of its EventData or UserData values (each leaf element's text,
+    `rewrite` first if given, then as _data_set writes them)."""
+    text = _XML_BAD.sub("", _XML_BAD_REF.sub("", text))
+    root = ET.fromstring(text)
+    out = {}
+    system = next((c for c in root if _local(c.tag) == "System"), None)
+    if system is not None:
+        for c in system:
+            name = _local(c.tag)
+            if name == "EventID":
+                out["event_id"] = _int((c.text or "").strip())
+            elif name == "Provider":
+                out["provider"] = c.get("Name")
+            elif name == "Channel":
+                out["channel"] = (c.text or "").strip() or None
+            elif name == "Computer":
+                out["computer"] = (c.text or "").strip() or None
+            elif name == "Level":
+                out["level"] = _int((c.text or "").strip())
+            elif name == "TimeCreated":
+                out["created"] = iso_us(c.get("SystemTime"))
+    vals = []
+    for part in root:
+        if _local(part.tag) not in ("EventData", "UserData"):
+            continue
+        for el in part.iter():
+            if el is part or len(el):
+                continue
+            v = el.text or ""
+            if rewrite is not None:
+                v = rewrite(v)
+            vals.append(v)
+    out["data"] = (values or _data_digest)(vals)
+    return out
+
+
+def _data_digest(vals):
+    return digest("\x1f".join(_data_set(vals)).encode("utf-8"))
+
+
 def strata_evtx(path):
     parsed = evtx.parse(_readall(path))
     if parsed is None:
@@ -486,7 +566,10 @@ def strata_evtx(path):
                 created=iso_us(r.get("created")),
                 data=digest("\x1f".join(
                     _data_set(_event_values(f))).encode("utf-8")),
-                decoded="unsupported" not in r)
+                decoded="unsupported" not in r,
+                # the values themselves, for a reference that has to
+                # compare them its own way (never compared as they are)
+                _values=_event_values(f))
     return out.items
 
 
@@ -581,7 +664,7 @@ def _python_evtx(path):
                         if text.startswith("<string>"):
                             return _ARRAY.findall(text)
                         return text
-                    fields = _xml_fields(r.xml(), rewrite)
+                    fields = _xml_fields(r.xml(), rewrite, ms_digest)
                 except Exception:                              # noqa: BLE001
                     fields = {}
                 for k in ("provider", "channel", "computer", "created"):
@@ -593,6 +676,31 @@ def _python_evtx(path):
 
 
 _python_evtx.time_tolerance_us = 10
+
+
+def ms_digest(vals):
+    """The event data digest with every time in it cut to the millisecond:
+    python-evtx renders times through floating point, a microsecond or two
+    out, inside event data as well as in the record's own fields."""
+    out = set()
+    for v in _data_set(vals):
+        if _TIME.match(v):
+            v = v[:23] + "Z" if "." in v else v
+        out.add(v)
+    return digest("\x1f".join(sorted(out)).encode("utf-8"))
+
+
+def _ms_strata(mine):
+    out = []
+    for m in mine:
+        m = dict(m)
+        if "_values" in m:
+            m["data"] = ms_digest(m["_values"])
+        out.append(m)
+    return out
+
+
+_python_evtx.adapt_strata = _ms_strata
 
 
 @reference("artefact", ("evtx",), "dissect.eventlog",
@@ -985,3 +1093,7 @@ def align_times(mine, theirs, tolerance_us):
 
 def references_for(kind):
     return refs.references_for("artefact", kind)
+
+
+# Eric Zimmerman's tools, and the artefact kinds only they check here
+import crosscheck_ez                                          # noqa: E402,F401

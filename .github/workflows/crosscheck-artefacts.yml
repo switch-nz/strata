@@ -1,10 +1,12 @@
 name: Cross-check (public artefact files)
 
 # Reads the published artefact files listed in tests/crosscheck_artefacts.json
-# (registry hives, event logs, prefetch files, shortcuts, mail stores and OLE2
-# files from the test suites of the reference parsers and of Eric Zimmerman's
-# tools) with Strata and with independent parsers, and fails on any
-# difference that tests/crosscheck_artefacts_baseline.json does not explain.
+# (registry hives, event logs, prefetch files, shortcuts, jump lists, Recycle
+# Bin records, ShimCache and Amcache, $MFT and $J, mail stores and OLE2 files
+# from the test suites of the reference parsers and of Eric Zimmerman's
+# tools) with Strata and with independent parsers, Eric Zimmerman's own tools
+# among them, and fails on any difference that
+# tests/crosscheck_artefacts_baseline.json does not explain.
 # About 250 MB is downloaded once and cached; each file is checked against its
 # sha256. Run by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
@@ -30,6 +32,16 @@ jobs:
             dissect.regf libevtx-python python-evtx dissect.eventlog \
             libscca-python liblnk-python libpff-python olefile \
             libolecf-python
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore Eric Zimmerman's tools
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache/eztools
+          key: eztools-${{ hashFiles('tests/eztools_build.sh') }}
+      - name: Build Eric Zimmerman's tools (pinned commits)
+        run: sh tests/eztools_build.sh
       - name: Restore the downloaded files
         uses: actions/cache@v6
         with:
