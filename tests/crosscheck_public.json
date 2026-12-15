@@ -477,6 +477,7 @@
       "gzip": true,
       "member_sha256": "ed9d0481e3d984ac63e0b1329335578bb1e60e5432b736ea3f6af28b84e0a801",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-CBC with plain IVs",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",
@@ -492,6 +493,7 @@
       "gzip": true,
       "member_sha256": "d87ad072a9b3e666b939c9d2d944a933ab61e6ab61d2fd1148d3526ddc95c4a4",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-CBC with ESSIV",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",
@@ -522,6 +524,7 @@
       "gzip": true,
       "member_sha256": "32b088fe823cafe987e1e65be78c83e1dad3a244d67341148352db0b62eb7e05",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-XTS, Argon2id",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",
@@ -537,6 +540,7 @@
       "gzip": true,
       "member_sha256": "704eedb18290095f0f99f061c1f663cce2393a8e205c08b4d63c57231245b12f",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-ECB, Argon2id",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",
@@ -552,6 +556,7 @@
       "gzip": true,
       "member_sha256": "3647794575c83e27b434b60d45f9b7f30cb232895ad68e055fbde369356febf4",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, two key slots, each password tried",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",
@@ -573,6 +578,7 @@
       "gzip": true,
       "member_sha256": "21dce6550416080564b2926b921e0984dc738cb35df626b2d8cd6faa2910824f",
       "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2 with a passphrase that is not text",
+      "slow": true,
       "unlock": [
         {
           "kind": "password",

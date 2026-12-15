@@ -185,6 +185,24 @@ class PublicCorpus(unittest.TestCase):
         self.assertEqual(len(default),
                          len([i for i in everything if not i.large]))
 
+    def test_slow_images_left_out_of_a_quick_run_unless_named(self):
+        default = public.images()
+        quick = public.images(quick=True)
+        slow = [i for i in default if i.slow]
+        self.assertTrue(slow)
+        self.assertTrue(all(not i.slow for i in quick))
+        self.assertEqual(len(quick), len(default) - len(slow))
+        named = public.images([slow[0].entry["id"]], quick=True)
+        self.assertEqual([i.id for i in named], [slow[0].id])
+
+    def test_slow_marks_only_argon2_luks_volumes(self):
+        # Argon2id is what makes them slow; a PBKDF2 volume runs quickly
+        # and stays in every run.
+        for i in public.images(["*"]):
+            if i.slow:
+                self.assertTrue(i.entry["id"].startswith("luks2-"), i.id)
+        self.assertFalse(public.images(["luks2-aes-ecb-pbkdf2"])[0].slow)
+
     def test_patterns_select_images(self):
         chosen = public.images(["dftt-*"])
         self.assertTrue(chosen)

@@ -60,8 +60,11 @@ standard library.
 
 The exit status is 1 when a difference is not in the baseline. CI runs the
 synthetic corpus on every change to the engine
-(`.github/workflows/crosscheck.yml`); the public images are run by hand
-(`.github/workflows/crosscheck-public.yml`).
+(`.github/workflows/crosscheck.yml`). The public images
+(`.github/workflows/crosscheck-public.yml`) are run weekly, on main and by
+hand with every image, and on a pull request that changes the harness with
+`--quick`, which leaves out the images marked `slow`; a new commit on a pull
+request cancels the run of the one before it.
 
 ## The baseline
 
@@ -105,6 +108,13 @@ reference images, made by Evimetry.
 Images of several gigabytes are marked `large` and are left out unless a
 pattern names them (`--public nps-2008-m57-jean`); they also carry a chunk
 budget, so the container is sampled rather than read whole.
+
+Images that take many minutes whatever their size are marked `slow`: the
+six LUKS2 volumes whose keys cryptsetup derived with Argon2id (1 GiB, four
+to thirteen passes), which Strata computes in pure Python, so they take
+about three hours between them. `--quick` leaves them out unless a pattern
+names them; the LUKS2 volume made with
+PBKDF2 and the LUKS1 volumes stay in every run.
 
 pyaff4 pins packages that no longer install on current Python. Install it
 in a Python 3.8 environment of its own (`pip install "setuptools<70"
