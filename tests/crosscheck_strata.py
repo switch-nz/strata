@@ -131,7 +131,8 @@ def tree(fs, hash_bytes, budget=500000):
     return out
 
 
-ENCRYPTED = {"BITLOCKER": "bitlocker", "LUKS": "luks"}
+ENCRYPTED = {"BITLOCKER": "bitlocker", "LUKS": "luks",
+             "CORE STORAGE": "filevault"}
 
 
 def encryption_kind(detected):
@@ -157,9 +158,16 @@ def unlock(img, offset, size, kind, how):
     `how` ({"kind": password|recovery|bek|clear, "secret", "secret_hex",
     "bek_path"}); raises ValueError with Strata's reason if it will not
     unlock."""
-    from engine import bitlocker, luks
+    from engine import bitlocker, filevault, luks
     src = ewf.OffsetReader(img, offset, size)
-    if kind == "bitlocker":
+    if kind == "filevault":
+        vault = filevault.CoreStorage(src, size)
+        if how.get("wipekey_path"):
+            with open(how["wipekey_path"], "rb") as fh:
+                if not vault.set_wipekey(fh.read(1 << 20)):
+                    raise ValueError("the wipekey file does not decrypt")
+        r = vault.unlock(how.get("secret", ""))
+    elif kind == "bitlocker":
         vault = bitlocker.BitLocker(src, size)
         bek = None
         if how.get("kind") == "bek":
@@ -174,3 +182,13 @@ def unlock(img, offset, size, kind, how):
     if not r.get("unlocked"):
         raise ValueError(r.get("reason") or "not unlocked")
     return Plaintext(vault, size)
+
+
+def unlock_fs(fs, how):
+    """Unlock a filesystem that encrypts itself (APFS) in place; raises
+    ValueError with Strata's reason if it will not unlock."""
+    if not getattr(fs, "encrypted", False):
+        return
+    r = fs.unlock(how.get("secret", ""))
+    if not r.get("unlocked"):
+        raise ValueError(r.get("reason") or "not unlocked")

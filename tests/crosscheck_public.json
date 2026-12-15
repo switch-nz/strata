@@ -1,5 +1,5 @@
 {
-  "about": "Public disk images for tests/crosscheck.py --public. All are published for testing forensic tools: the Digital Corpora drive collection (Garfinkel et al., NPS), Brian Carrier's Digital Forensics Tool Testing images (GPL) and The Sleuth Kit's test data, both mirrored in the same bucket. Each download is checked against its sha256 before use. Also: BitLocker volumes made by Windows and LUKS volumes made by cryptsetup, with their published test passwords (the test data of Fox-IT's Dissect, fetched from GitHub at a fixed commit), and the AFF4 reference images Evimetry wrote (github.com/aff4/ReferenceImages, at a fixed commit).",
+  "about": "Public disk images for tests/crosscheck.py --public. All are published for testing forensic tools: the Digital Corpora drive collection (Garfinkel et al., NPS), Brian Carrier's Digital Forensics Tool Testing images (GPL) and The Sleuth Kit's test data, both mirrored in the same bucket. Each download is checked against its sha256 before use. Also: BitLocker volumes made by Windows and LUKS volumes made by cryptsetup, with their published test passwords (the test data of Fox-IT's Dissect, fetched from GitHub at a fixed commit), FileVault volumes made by macOS with their published test passwords (the test data of log2timeline's dfVFS, fetched from GitHub at a fixed commit), and the AFF4 reference images Evimetry wrote (github.com/aff4/ReferenceImages, at a fixed commit).",
   "images": [
     {
       "id": "dftt-1-extend-part",
@@ -577,6 +577,32 @@
         {
           "kind": "password",
           "secret_hex": "000102034b55534a455356414e53525403020100"
+        }
+      ]
+    },
+    {
+      "id": "fvde-corestorage",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/fvdetest.qcow2",
+      "sha256": "d69ca8fccf930a0b5a5b32219184b1692d5f6331a72fd88442386dbbb20078af",
+      "bytes": 16252928,
+      "exercises": "FileVault 2 made by Mac OS X (dfVFS's test data): QCOW2 disk, GPT, a Core Storage volume group with one encrypted HFS+ logical volume, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "fvde-TEST"
+        }
+      ]
+    },
+    {
+      "id": "apfs-encrypted",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/apfs_encrypted.dmg",
+      "sha256": "33fe6f183aeb1a95fec68efdab17d59aedbad3d8ef1a117d411117376d9d8485",
+      "bytes": 4194304,
+      "exercises": "Encrypted APFS made by macOS (dfVFS's test data): raw GPT disk, one container, one password-protected volume",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "apfs-TEST"
         }
       ]
     },
