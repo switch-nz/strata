@@ -192,6 +192,12 @@ class Luks:
         segs = meta.get("segments") or {}
         seg = next(iter(segs.values()), {})
         self.payload_offset = int(seg.get("offset") or 0)
+        seg_size = seg.get("size")
+        if seg_size and seg_size != "dynamic":
+            try:
+                self.segment_size = int(seg_size)
+            except ValueError:
+                pass
         enc = seg.get("encryption") or "aes-xts-plain64"
         bits = enc.split("-")
         self.cipher_name = bits[0]
@@ -428,6 +434,15 @@ class Luks:
             return None
         self._slot_cache[(slot.index, password)] = mk
         return mk
+
+    @property
+    def plaintext_size(self):
+        """Bytes of decrypted data: the payload, from its offset to the end
+        of the volume (or as long as a LUKS2 segment of fixed size says)."""
+        rest = max(0, (self.size or 0) - (getattr(self, "payload_offset", 0)
+                                          or 0))
+        fixed = getattr(self, "segment_size", None)
+        return min(rest, fixed) if fixed else rest
 
     def read(self, offset, length):
         if not self.master_key:

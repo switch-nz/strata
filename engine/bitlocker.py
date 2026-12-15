@@ -711,6 +711,10 @@ class BitLocker:
         self._reserved_cache = sorted(ranges)
         return self._reserved_cache
 
+    @property
+    def plaintext_size(self):
+        return self.size
+
     def read(self, offset, length):
         plain_volume = getattr(self, "plain", False)
         if not self.fvek and not plain_volume:
