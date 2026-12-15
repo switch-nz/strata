@@ -11,6 +11,28 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Photos whose end was overwritten are now carved as partial files
+  instead of being left out.** A JPEG or PNG with no end, because another
+  file was written over the rest of it or it was cut off, used to be
+  refused, so the surviving picture was not listed at all. Strata now keeps
+  the part that is checked to still be the photo and stops at the sector
+  where it is not: for JPEG, the headers must parse and the compressed data
+  is followed to the first sector that is empty, text, mostly zeros or the
+  start of another file, the first marker that cannot be in it, or the point
+  where a restart marker was due and never came; for PNG, every chunk up to
+  the first that fails its CRC. Nothing is added to the bytes, so a viewer
+  shows the lost part as missing. The hit is flagged "partial" and records
+  why it stops (`partial.reason`), exports as `…-partial.jpg`, and is
+  labelled so in marks; the carve's audit entry counts partial hits. A JPEG
+  whose data turns into something else before a later end marker is now
+  carved as partial too, where before it ran on to that marker with the
+  other data inside it. On the camera card `nps-2009-canon2-gen6` this
+  recovers the eight photos PhotoRec and Strata dropped; Foremost returns
+  seven of them with part of the next file appended. To carve only whole
+  files, send `"partial": false` with the carve request.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added

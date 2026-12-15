@@ -1151,9 +1151,243 @@ def _first_empty_sector(buf, size):
             return k
         i = max(j + 1, k + 1)
 
+# -- partial files ---------------------------------------------------------------
+#
+# A photo whose end was overwritten, or that ends at the edge of the image,
+# has no end marker and no complete structure, so the sizers above refuse it.
+# What is left of it is still evidence: the start of the picture decodes. A
+# partial hit keeps only the part that is checked to still be the file --
+# headers that parse, then image data up to the first sector that is not
+# image data -- and is marked as partial with the reason it stops there.
+# Nothing is added to it: a viewer shows the rest of the picture as missing.
+
+# Reasons a partial file stops, as hit["partial"]["reason"].
+PARTIAL_REASONS = ("next_header", "other_file", "empty_sector",
+                   "not_image_data", "checksum", "allocated", "end_of_data",
+                   "limit")
+
+_PRINTABLE = bytes(range(0x20, 0x7F)) + b"\t\n\r"
+
+def _partial_headers():
+    # Headers of at least 4 known bytes at offset 0: a shorter one (MZ, BM)
+    # turns up at the start of a sector of compressed data too often.
+    out = []
+    for s in SIGNATURES:
+        items = s.head.items
+        known = items[:items.index(None)] if None in items else items
+        if s.header_offset == 0 and len(known) >= 4:
+            out.append(bytes(known))
+    out.append(b"\xff\xd8\xff")     # a JPEG, the likeliest file to follow
+    return tuple(sorted(set(out)))
+
+_PARTIAL_HEADERS = _partial_headers()
+
+def _sector_not_image(sec, own):
+    """Why a whole sector inside a photo's compressed data cannot be part of
+    it, or None. Every test is one compressed image data would fail only by
+    an extreme fluke: one byte value throughout, another file's header at
+    its start, plain text, or a quarter of it zero bytes."""
+    if sec.count(sec[:1]) == len(sec):
+        return "empty_sector"
+    if sec.startswith(own):
+        return "next_header"
+    if sec.startswith(_PARTIAL_HEADERS):
+        return "other_file"
+    if len(sec.translate(None, _PRINTABLE)) <= len(sec) // 20:
+        return "not_image_data"
+    if sec.count(0) * 4 > len(sec):
+        return "not_image_data"
+    return None
+
+def _first_bad_sector(buf, start, sector, own):
+    """First sector boundary at or after start whose sector is not image
+    data, with the reason; (len(buf), None) when every whole sector is."""
+    k = -(-start // sector) * sector
+    while k + sector <= len(buf):
+        why = _sector_not_image(buf[k:k + sector], own)
+        if why:
+            return k, why
+        k += sector
+    return len(buf), None
+
+_JPEG_SEGMENTS = {0xC4, 0xCC, 0xDB, 0xDD, 0xFE} | set(range(0xE0, 0xF0))
+_JPEG_SOF = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+def _jpeg_walk(buf, i, end, frame, restart):
+    """Walk a JPEG's marker segments from i to the end of the next
+    start-of-scan header. Returns (that offset, restart interval), or None
+    unless every segment parses and the frame and scan headers have sane
+    layouts. frame says whether a frame header was already seen."""
+    while i + 4 <= end:
+        if buf[i] != 0xFF:
+            return None
+        marker = buf[i + 1]
+        if marker == 0xFF:
+            i += 1
+            continue
+        seg = struct.unpack(">H", buf[i + 2:i + 4])[0]
+        if seg < 2 or i + 2 + seg > end:
+            return None
+        body = buf[i + 4:i + 2 + seg]
+        if marker in _JPEG_SOF:
+            if frame or seg < 8:
+                return None
+            comps = body[5]
+            width = struct.unpack(">H", body[3:5])[0]
+            if not 1 <= comps <= 4 or seg != 8 + 3 * comps or not width:
+                return None
+            frame = True
+        elif marker == 0xDA:
+            if not frame or seg < 6:
+                return None
+            comps = body[0]
+            if not 1 <= comps <= 4 or seg != 6 + 2 * comps:
+                return None
+            return i + 2 + seg, restart
+        elif marker == 0xDD:
+            if seg != 4:
+                return None
+            restart = struct.unpack(">H", body)[0]
+        elif marker not in _JPEG_SEGMENTS:
+            return None
+        i += 2 + seg
+    return None
+
+def _partial_jpeg(buf, sector):
+    """(length, reason) of what survives of a JPEG with no end marker;
+    reason None when it runs clean to the end of buf.
+
+    The headers must parse; then the compressed data is followed to the
+    first sector that cannot be part of it, the first byte pair that cannot
+    be in it (a marker out of place, restart markers out of sequence) or the
+    point where its next restart marker was due and never came."""
+    got = _jpeg_walk(buf, 2, len(buf), False, 0)
+    if got is None:
+        return None
+    scan, restart = got
+    limit, why = _first_bad_sector(buf, scan, sector, b"\xff\xd8\xff")
+    i, rst, last_rst, max_gap = scan, 0, scan, 0
+    bad = None
+    while True:
+        j = buf.find(b"\xff", i, limit)
+        if j < 0 or j + 1 >= limit:
+            break
+        m = buf[j + 1]
+        if m == 0x00:
+            i = j + 2
+        elif m == 0xFF:
+            i = j + 1
+        elif 0xD0 <= m <= 0xD7:
+            if restart and m - 0xD0 != rst:
+                bad = j
+                break
+            rst = (rst + 1) % 8
+            max_gap = max(max_gap, j - last_rst)
+            last_rst = i = j + 2
+        elif m in _JPEG_SEGMENTS or m == 0xDA:
+            # Tables and the next scan of a progressive image: a chain of
+            # whole segments ending in a scan header.
+            got = _jpeg_walk(buf, j, limit, True, restart)
+            if got is None:
+                bad = j
+                break
+            i, restart = got
+            rst, last_rst, max_gap = 0, i, 0
+        elif m == 0xD9:
+            return None          # it ends here: not a partial file
+        else:
+            bad = j
+            break
+    if bad is not None:
+        # The data stopped being this photo's at a sector boundary at or
+        # before the bad pair.
+        limit, why = bad // sector * sector, "not_image_data"
+    if restart and max_gap and limit - last_rst > 2 * max_gap + sector:
+        # Intervals vary with the detail in the picture; twice the longest
+        # one so far is allowed before the data is taken to be another's.
+        due = -(-(last_rst + 2 * max_gap) // sector) * sector
+        if due < limit:
+            limit, why = due, "not_image_data"
+    if limit <= scan:
+        return None
+    return limit, why
+
+def _partial_png(buf, sector):
+    """(length, reason) of what survives of a PNG with no IEND: every chunk
+    from IHDR on whose CRC checks, with at least one IDAT among them; reason
+    None when the next chunk runs past the end of buf."""
+    if len(buf) < 33 or buf[12:16] != b"IHDR":
+        return None
+    i, idat, short = 8, False, False
+    while i + 12 <= len(buf):
+        length = struct.unpack(">I", buf[i:i + 4])[0]
+        end = i + 12 + length
+        ctype = buf[i + 4:i + 8]
+        if not ctype.isalpha() or (i == 8) != (ctype == b"IHDR"):
+            break
+        if end > len(buf):
+            short = True
+            break
+        stored = struct.unpack(">I", buf[end - 4:end])[0]
+        if zlib.crc32(buf[i + 4:end - 4]) & 0xFFFFFFFF != stored:
+            break
+        if ctype == b"IEND":
+            return None
+        idat = idat or ctype == b"IDAT"
+        i = end
+    else:
+        short = True
+    if not idat:
+        return None
+    if short:
+        return i, None
+    k = -(-i // sector) * sector
+    why = _sector_not_image(buf[k:k + sector], b"\x89PNG") \
+        if k + sector <= len(buf) else None
+    if why not in ("next_header", "other_file", "empty_sector"):
+        why = "checksum"
+    return i, why
+
+_PARTIAL = {"jpg": _partial_jpeg, "png": _partial_png}
+# Headers are checked in the first 256 KiB: a JPEG's segments before its
+# image data are at most a few 64 KiB blocks.
+_PARTIAL_HEAD = 256 << 10
+_PARTIAL_HEAD_OK = {
+    "jpg": lambda b: _jpeg_walk(b, 2, len(b), False, 0) is not None,
+    "png": lambda b: len(b) >= 33 and b[12:16] == b"IHDR",
+}
+
+def _partial_length(source, sig, abs_pos, end, merged, sector):
+    """For a photo the sizers refused: (length, reason) of the part of it
+    that survives, or None."""
+    fn = _PARTIAL.get(sig.ext)
+    if fn is None or sig.custom:
+        return None
+    cap = min(sig.max_size, end - abs_pos, MAX_CARVE, PROBE)
+    stop = "end_of_data" if abs_pos + cap >= end else "limit"
+    if merged:
+        nxt = _next_excluded(abs_pos, merged)
+        if nxt is not None and nxt - abs_pos <= cap:
+            cap, stop = nxt - abs_pos, "allocated"
+    if cap <= 0:
+        return None
+    # Most headers that reach here are noise: check the photo's own headers
+    # before reading up to 8 MB of what follows them.
+    head = source.read_at(abs_pos, min(cap, _PARTIAL_HEAD))
+    if not _PARTIAL_HEAD_OK[sig.ext](head):
+        return None
+    buf = head if len(head) >= cap else source.read_at(abs_pos, cap)
+    if len(buf) < cap:
+        stop = "end_of_data"
+    got = fn(buf, sector)
+    if got is None or got[0] <= 0:
+        return None
+    return got[0], got[1] or stop
+
 def carve(source, start=0, end=None, extensions=None, exclude=None,
           alignment=512, align_base=0, window=8 << 20, progress=None,
-          max_hits=20000, verify_entropy=True, signatures=None):
+          max_hits=20000, verify_entropy=True, signatures=None,
+          partial=True):
     end = end if end is not None else source.size
     sigs = signatures if signatures is not None else [
         s for s in SIGNATURES if extensions is None or s.ext in extensions]
@@ -1186,8 +1420,6 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     continue
                 length, method = _determine_length(
                     source, sig, abs_pos, end, merged=merged, sector=sector)
-                if not length:
-                    continue
                 fragments, split_by, verified_by = None, None, None
                 if method == "footer" and merged:
                     fragments = _split_around_allocated(sig, abs_pos, length,
@@ -1203,6 +1435,18 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                             fragments, split_by = segments, verified_by
                         elif not fragments:
                             verified_by = None
+                stopped = None
+                if partial and sig.ext in _PARTIAL and fragments is None \
+                        and method in ("none", "footer"):
+                    # No structure to size it, or a footer reached only
+                    # through data that cannot be this file's: keep the
+                    # part that is checked to be the file.
+                    got = _partial_length(source, sig, abs_pos, end, merged,
+                                          sector)
+                    if got and (not length or got[0] < length):
+                        (length, stopped), method = got, "partial"
+                if not length:
+                    continue
                 head_len = fragments[0][1] if fragments else length
                 head = source.read_at(abs_pos, min(512, head_len))
                 hit = {
@@ -1224,6 +1468,8 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                         hit["gap"] = gaps[0]
                     if verified_by:
                         hit["verified_by"] = verified_by
+                if stopped:
+                    hit["partial"] = {"reason": stopped}
                 if sig.custom:
                     hit["custom"] = True
                     hit["id"] = "carve:%d:%s:custom" % (abs_pos, sig.ext)
@@ -1326,7 +1572,12 @@ def _dedupe(results):
     for r in results:
         contained = False
         for prev in reversed(out[-64:]):
-            if not prev.get("bounded"):
+            # A partial file holds only data checked to be its own, so a
+            # partial hit inside it is part of it. A whole file inside it
+            # (its thumbnail) stays listed: it may be the only complete
+            # picture left.
+            if not (prev.get("bounded") or
+                    (prev.get("partial") and r.get("partial"))):
                 continue
             if prev["length"] > r["length"] and _within(r, prev):
                 contained = True
