@@ -47,6 +47,18 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Potentially damaged event log records are now marked.** Windows writes
+  a record's size at both its ends; where the two differ, the record was cut
+  short or partly overwritten, typically in a log recovered from a shadow
+  copy, and its fields may mix in another record's bytes (a garbled
+  provider or channel). Such a record is still shown, marked "potentially
+  damaged" in the log viewer and the events timeline, with a finding for
+  the log. Before, it looked like any other record; libevtx, python-evtx
+  and Dissect do not show it at all.
+- **Event data arrays read as their values.** An empty string in a string
+  array kept no place, so the values after it shifted; arrays of booleans
+  and of SIDs were shown as hexadecimal. They now read as the strings,
+  true/false values and SIDs they hold, in order.
 - **Prefetch run counts and last-run times are now right for Windows XP,
   2003, Vista, 7 and 10.** Only Windows 8's layout was read correctly.
   Elsewhere the run count came from the wrong offset (0 for XP to 7 and for

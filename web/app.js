@@ -4086,6 +4086,7 @@ async function openEventLog(entry, part, offset = 0) {
 
   const recs = r.records || [];
   const undecoded = recs.filter(x => x.unsupported).length;
+  const damaged = recs.filter(x => x.damaged).length;
   const head = r.header || {};
   const notes = [
     head.dirty ? txt('messages.log_closed_cleanly_dirty_flag_set') : null,
@@ -4098,7 +4099,9 @@ async function openEventLog(entry, part, offset = 0) {
       <td class="sz">${esc(x.event_id ?? '—')}</td>
       <td class="nm">${esc(x.level || '')}</td>
       <td class="nm">${esc(x.provider || '')}</td>
-      <td class="nm">${esc(x.description || '')}</td>
+      <td class="nm">${x.damaged ? `<span class="flag warn" title="${esc(
+        txt('ui.events.damaged_title'))}">${txt('ui.events.damaged_flag')}</span> `
+        : ''}${esc(x.description || '')}</td>
     </tr>`).join('');
 
   const total = r.total ?? recs.length;
@@ -4114,7 +4117,8 @@ async function openEventLog(entry, part, offset = 0) {
 
   pvSet(entry.name,
     `${total.toLocaleString()} records · ${r.chunks} chunks · v${
-      head.version || '?'}${undecoded ? ` · ${undecoded} undecoded` : ''}`, `
+      head.version || '?'}${undecoded ? ` · ${undecoded} undecoded` : ''}${damaged
+        ? ' · ' + esc(txt('ui.open_event_log.damaged', { n: damaged })) : ''}`, `
     <div class="pv-dir">
       ${notes}
       ${pager}
@@ -4148,6 +4152,7 @@ async function openEventLog(entry, part, offset = 0) {
           esc(fmt.time(x.written_at))}${x.computer
             ? ' · ' + esc(x.computer) : ''}</div>
         ${x.description ? `<div class="reg-meta">${esc(x.description)}</div>` : ''}
+        ${x.damaged ? `<div class="notice">${esc(x.damaged)}</div>` : ''}
         ${x.unsupported ? `<div class="notice">${esc(x.unsupported)}</div>` : ''}
         <table class="reg-vals"><tbody>${Object.entries(f).map(([k, v]) => `
           <tr><td class="nm">${esc(k.replace(/^Event\//, ''))}</td>
@@ -7310,7 +7315,10 @@ function renderEvents(r, part) {
             e.level ? ' · ' + esc(e.level) : ''}</span>${
             e.deleted ? ` <span class="flag warn" title="${esc(
               txt('ui.events.deleted_title'))}">${
-              txt('ui.events.deleted_flag')}</span>` : ''}
+              txt('ui.events.deleted_flag')}</span>` : ''}${
+            e.damaged ? ` <span class="flag warn" title="${esc(
+              txt('ui.events.damaged_title'))}">${
+              txt('ui.events.damaged_flag')}</span>` : ''}
             <span class="off">${esc(fmt.time(e.time))}</span></div>
           <div class="name">${e.description ? esc(e.description)
             : `<span class="dim">${txt('ui.events.no_description')}</span>`}</div>

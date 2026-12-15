@@ -132,15 +132,32 @@ def _value(vtype, raw, chunk=None, offset=None, depth=0):
     return raw.hex() if raw else None
 
 def _array(base, raw, chunk):
+    """An array value. Strings are each terminated by a NUL, so an empty
+    string in the array is kept, in its place; SIDs are of varying length,
+    each saying how long it is."""
     out = []
-    if base == 0x01:
-        for part in raw.decode("utf-16-le", "replace").split("\x00"):
-            if part:
-                out.append(part)
+    if base in (0x01, 0x02):
+        if base == 0x01:
+            text = raw[:len(raw) & ~1].decode("utf-16-le", "replace")
+        else:
+            text = raw.decode("latin-1")
+        if text.endswith("\x00"):
+            text = text[:-1]
+        return text.split("\x00") if text else []
+    if base == 0x13:
+        pos = 0
+        while pos + 8 <= len(raw):
+            size = 8 + raw[pos + 1] * 4
+            if pos + size > len(raw):
+                break
+            out.append(_sid(raw[pos:pos + size]))
+            pos += size
+        if pos < len(raw):
+            out.append(raw[pos:].hex())
         return out
     widths = {0x03: 1, 0x04: 1, 0x05: 2, 0x06: 2, 0x07: 4, 0x08: 4,
-              0x09: 8, 0x0A: 8, 0x0B: 4, 0x0C: 8, 0x0F: 16, 0x11: 8,
-              0x14: 4, 0x15: 8}
+              0x09: 8, 0x0A: 8, 0x0B: 4, 0x0C: 8, 0x0D: 4, 0x0F: 16,
+              0x11: 8, 0x12: 16, 0x14: 4, 0x15: 8}
     w = widths.get(base)
     if not w:
         return raw.hex()
@@ -504,6 +521,19 @@ def _decode_record(chunk, cdata, rp, size, findings, keep_fields=True):
         el = None
         findings.append("Record %d: %s" % (rec_id, exc))
     rec = {"record_id": rec_id, "written_at": filetime(written)}
+    copy, = struct.unpack_from("<I", cdata, rp + size - 4)
+    if copy != size:
+        # Windows writes a record's size at both ends. When they differ the
+        # record was cut short or partly overwritten (often in a log
+        # recovered from a shadow copy or unallocated space), and what it
+        # decodes to may mix in another record's bytes. It is kept, marked.
+        rec["damaged"] = (
+            "Potentially damaged: the size at the end of the record (%d) "
+            "does not match the size at its start (%d), so it may have "
+            "been partly overwritten and its fields may be wrong."
+            % (copy, size))
+        findings.append("Record %d is potentially damaged: its two size "
+                        "fields differ (%d and %d)." % (rec_id, size, copy))
     if el is None:
         rec["unsupported"] = "binary XML could not be decoded"
     else:
@@ -701,6 +731,7 @@ def sweep(logs, progress=None, max_events=SWEEP_MAX_EVENTS):
                 "computer": x.get("computer"),
                 "description": x.get("description"),
                 "undecoded": bool(x.get("unsupported")),
+                "damaged": bool(x.get("damaged")),
                 "deleted": deleted,
             }
             found += 1

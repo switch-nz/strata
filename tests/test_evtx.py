@@ -133,6 +133,73 @@ class ChunksAfterAGap(unittest.TestCase):
         self.assertFalse(any("chunk signature" in f for f in r["findings"]))
 
 
+class ArrayValues(unittest.TestCase):
+    """Array values read as the values they hold, in order: an empty string
+    keeps its place, and booleans and SIDs are not left as hex."""
+
+    def level(self, vtype, raw):
+        data = build.template_log([build.template_record([
+            (0x06, struct.pack("<H", 4624)), (vtype, raw),
+            (0x11, struct.pack("<Q", build.filetime(2024, 3, 1, 10, 0)))])])
+        return evtx.parse(data)["records"][0]["level"]
+
+    def test_empty_strings_keep_their_place(self):
+        raw = "a\x00\x00b\x00".encode("utf-16-le")
+        self.assertEqual(self.level(0x81, raw), ["a", "", "b"])
+
+    def test_a_last_string_without_its_terminator_is_kept(self):
+        self.assertEqual(self.level(0x81, "a\x00b".encode("utf-16-le")),
+                         ["a", "b"])
+
+    def test_booleans(self):
+        raw = struct.pack("<III", 1, 0, 1)
+        self.assertEqual(self.level(0x8D, raw), [True, False, True])
+
+    def test_sids_of_different_lengths(self):
+        admins = bytes([1, 2, 0, 0, 0, 0, 0, 5]) + struct.pack("<II", 32, 544)
+        system = bytes([1, 1, 0, 0, 0, 0, 0, 5]) + struct.pack("<I", 18)
+        self.assertEqual(self.level(0x93, admins + system),
+                         ["S-1-5-32-544", "S-1-5-18"])
+
+    def test_a_cut_short_sid_is_kept_as_hex(self):
+        system = bytes([1, 1, 0, 0, 0, 0, 0, 5]) + struct.pack("<I", 18)
+        self.assertEqual(self.level(0x93, system + b"\x01\x05\x00"),
+                         ["S-1-5-18", "010500"])
+
+
+class DamagedRecords(unittest.TestCase):
+    """A record whose two size fields differ (cut short, or partly
+    overwritten, as in logs recovered from a shadow copy) is kept but
+    marked potentially damaged."""
+
+    def log(self):
+        data = bytearray(security_log())
+        rp = build.HEADER_SIZE + build.CHUNK_HEADER
+        size, = struct.unpack_from("<I", data, rp + 4)
+        struct.pack_into("<I", data, rp + size - 4, 0)
+        return bytes(data)
+
+    def test_the_record_is_kept_and_marked(self):
+        r = evtx.parse(self.log())
+        first, rest = r["records"][0], r["records"][1:]
+        self.assertEqual(first["event_id"], "4624")
+        self.assertIn("Potentially damaged", first["damaged"])
+        self.assertTrue(all("damaged" not in x for x in rest))
+        self.assertIn("Record 1 is potentially damaged",
+                      " ".join(r["findings"]))
+
+    def test_sound_records_are_not_marked(self):
+        r = evtx.parse(security_log())
+        self.assertFalse(any("damaged" in x for x in r["records"]))
+        self.assertFalse(any("damaged" in f for f in r["findings"]))
+
+    def test_the_timeline_marks_it_too(self):
+        data = self.log()
+        r = evtx.sweep([("Security.evtx", "/Security.evtx", lambda: data)])
+        marked = [e["event_id"] for e in r["events"] if e["damaged"]]
+        self.assertEqual(marked, ["4624"])
+
+
 class Sweep(unittest.TestCase):
 
     def logs(self, extra=()):
