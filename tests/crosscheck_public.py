@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import shutil
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -70,12 +71,16 @@ def _download(url, dest, want, log):
 
 
 def _cache_path(url, cache):
-    if "/corpora/drives/" in url:
-        rel = url.split("/corpora/drives/", 1)[-1]
-    elif "://raw.githubusercontent.com/" in url:
-        rel = "github/" + url.split("://raw.githubusercontent.com/", 1)[1]
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path
+    if "/corpora/drives/" in path:
+        rel = path.split("/corpora/drives/", 1)[-1]
+    elif parts.hostname == "raw.githubusercontent.com":
+        rel = "github/" + path.lstrip("/")
     else:
-        rel = "other/" + url.rsplit("/", 1)[-1]
+        rel = "other/" + path.rsplit("/", 1)[-1]
+    # a name from the manifest never leaves the cache folder
+    rel = "/".join(p for p in rel.split("/") if p not in ("", ".", ".."))
     return os.path.join(cache, rel.replace("/", os.sep))
 
 
