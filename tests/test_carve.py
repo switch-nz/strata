@@ -1,4 +1,5 @@
 import os
+import struct
 import sys
 import unittest
 
@@ -541,9 +542,6 @@ class ZipLength(unittest.TestCase):
                          [(0, len(a)), (len(a) + len(pad), len(b))])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 def _jpeg(scan=b"\x12\x34" * 400, thumbnail=True):
     # SOI, APP1 (Exif, holding a whole thumbnail JPEG when asked), DQT, SOS
@@ -650,3 +648,204 @@ class StructureSizes(unittest.TestCase):
         hits = self._carve(data, "bmp")
         self.assertEqual(hits[0]["offset"], 0)
         self.assertEqual(hits[0]["length"], len(bmp))
+
+
+def _scan_bytes(n, seed, restart_every=0):
+    """n bytes shaped like JPEG entropy-coded data: noise with every 0xFF
+    stuffed with 0x00, and restart markers in sequence every restart_every
+    bytes when asked."""
+    out = bytearray()
+    raw = _noise(n, seed)
+    rst, since = 0, 0
+    for b in raw:
+        out.append(b)
+        if b == 0xFF:
+            out.append(0x00)
+        since += 1
+        if restart_every and since >= restart_every:
+            out += bytes([0xFF, 0xD0 + rst])
+            rst, since = (rst + 1) % 8, 0
+        if len(out) >= n:
+            break
+    return bytes(out[:n]).rstrip(b"\xff")
+
+
+def _photo(scan_len=20000, seed=4, restart_every=0, progressive=False,
+           end=True):
+    """A JPEG laid out as cameras write one: SOI, APP0, DQT, SOF, DHT, DRI
+    when restart markers are asked for, SOS, compressed data, EOI. With
+    progressive, a second table and scan follow the first."""
+    def seg(marker, body):
+        return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+    out = b"\xff\xd8"
+    out += seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    out += seg(0xDB, b"\x00" + bytes(range(1, 65)))
+    out += seg(0xC2 if progressive else 0xC0,
+               struct.pack(">BHHB", 8, 480, 640, 3)
+               + b"\x01\x22\x00\x02\x11\x00\x03\x11\x00")
+    out += seg(0xC4, b"\x00" + b"\x00\x01\x05\x01\x01\x01\x01\x01\x01"
+               + b"\x00" * 7 + bytes(range(12)))
+    if restart_every:
+        out += seg(0xDD, struct.pack(">H", 40))
+    sos = seg(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+    out += sos + _scan_bytes(scan_len, seed, restart_every)
+    if progressive:
+        out += seg(0xC4, b"\x10" + b"\x00\x01\x05\x01\x01\x01\x01\x01\x01"
+                   + b"\x00" * 7 + bytes(range(12)))
+        out += sos + _scan_bytes(scan_len, seed + 1, restart_every)
+    return out + (b"\xff\xd9" if end else b"")
+
+
+class PartialPhotos(unittest.TestCase):
+    """A photo whose end was overwritten keeps the part checked to still be
+    it, marked as partial with the reason it stops there."""
+
+    S = 512
+
+    def _cut(self, photo, sectors):
+        return photo[:sectors * self.S]
+
+    def _at(self, data, offset, **kw):
+        hits = carve.carve(FakeSource(data), extensions=["jpg", "png"],
+                           alignment=self.S, **kw)
+        return [h for h in hits if h["offset"] == offset]
+
+    def _partial(self, data, offset, length, reason, **kw):
+        hits = self._at(data, offset, **kw)
+        self.assertEqual(len(hits), 1, hits)
+        h = hits[0]
+        self.assertEqual((h["length"], h["method"], h["partial"]),
+                         (length, "partial", {"reason": reason}))
+        self.assertFalse(h["bounded"])
+        return h
+
+    def test_photo_overwritten_by_another_photo(self):
+        lead = b"\x00" * (2 * self.S)
+        cut = self._cut(_photo(seed=4), 20)
+        second = _photo(seed=5)
+        data = lead + cut + second + b"\x00" * 4096
+        self._partial(data, len(lead), len(cut), "next_header")
+        whole = self._at(data, len(lead) + len(cut))
+        self.assertEqual([(h["length"], h["method"]) for h in whole],
+                         [(len(second), "structure")])
+
+    def test_photo_followed_by_an_empty_sector(self):
+        cut = self._cut(_photo(), 12)
+        self._partial(cut + b"\x00" * 4096, 0, len(cut), "empty_sector")
+        self._partial(cut + b"\xff" * 4096, 0, len(cut), "empty_sector")
+
+    def test_photo_overwritten_by_text(self):
+        cut = self._cut(_photo(), 12)
+        text = b"Dear Sir, please find the invoice attached.\r\n" * 200
+        self._partial(cut + text, 0, len(cut), "not_image_data")
+
+    def test_photo_overwritten_by_another_file_type(self):
+        cut = self._cut(_photo(), 12)
+        self._partial(cut + _zip(), 0, len(cut), "other_file")
+
+    def test_noise_is_cut_at_the_sector_before_its_first_bad_marker(self):
+        # Before this, the hit ran on to the end marker inside the noise.
+        cut = self._cut(_photo(), 12)
+        tail = b"\x12" * 100 + b"\xff\x37" + _noise(3000) + b"\xff\xd9" + \
+            b"\x00" * 1024
+        self._partial(cut + tail, 0, len(cut), "not_image_data")
+
+    def test_photo_cut_off_at_the_end_of_the_data(self):
+        cut = self._cut(_photo(), 12)
+        self._partial(cut, 0, len(cut), "end_of_data")
+
+    def test_allocated_data_stops_it(self):
+        cut = self._cut(_photo(), 12)
+        data = cut + _photo(seed=9)[2 * self.S:]
+        self._partial(data, 0, len(cut), "allocated",
+                      exclude=[[len(cut), len(data)]])
+
+    def test_restart_markers_out_of_sequence(self):
+        photo = _photo(restart_every=300)
+        cut = self._cut(photo, 12)
+        # Another restart-marked stream that does not continue the count.
+        other = _scan_bytes(4096, 11, restart_every=300)
+        at = other.find(b"\xff\xd0")
+        tail = other[:at] + b"\xff\xd5" + other[at + 2:]
+        got = self._at(cut + tail, 0)[0]
+        self.assertEqual(got["partial"], {"reason": "not_image_data"})
+        self.assertLessEqual(got["length"], len(cut) + at)
+        self.assertGreaterEqual(got["length"], len(cut))
+
+    def test_restart_marker_that_never_comes(self):
+        photo = _photo(restart_every=300)
+        cut = self._cut(photo, 12)
+        # Data with no 0xFF at all (so no marker of any kind), not text.
+        tail = bytes(b % 0xFE + 1 for b in _noise(8192, 12))
+        got = self._at(cut + tail, 0)[0]
+        self.assertEqual(got["partial"], {"reason": "not_image_data"})
+        self.assertLess(got["length"], len(cut) + 3 * self.S)
+        self.assertGreaterEqual(got["length"], len(cut))
+
+    def test_progressive_photo_keeps_its_later_scans(self):
+        photo = _photo(scan_len=4000, progressive=True)
+        cut = self._cut(photo, 14)
+        self.assertGreater(len(cut), photo.rfind(b"\xff\xda"))
+        self._partial(cut + b"\x00" * 1024, 0, len(cut), "empty_sector")
+
+    def test_headers_that_do_not_parse_are_not_carved(self):
+        junk = b"\xff\xd8\xff\xe0\x00\x10" + _noise(6000)
+        self.assertEqual(self._at(junk + b"\x00" * 1024, 0), [])
+        # A frame header with the wrong length for its components.
+        photo = bytearray(self._cut(_photo(), 12))
+        at = photo.find(b"\xff\xc0")
+        photo[at + 2:at + 4] = struct.pack(">H", 14)
+        self.assertEqual(self._at(bytes(photo) + b"\x00" * 1024, 0), [])
+
+    def test_whole_files_only_when_asked(self):
+        cut = self._cut(_photo(), 12)
+        self.assertEqual(self._at(cut + b"\x00" * 1024, 0, partial=False),
+                         [])
+
+    def test_a_whole_photo_is_not_partial(self):
+        photo = _photo()
+        hits = self._at(photo + b"\x00" * 1024, 0)
+        self.assertEqual([(h["length"], h["method"]) for h in hits],
+                         [(len(photo), "structure")])
+        self.assertNotIn("partial", hits[0])
+
+    def test_a_partial_hit_inside_another_is_dropped_a_whole_one_kept(self):
+        # Cameras end the EXIF block with the next image's start-of-image,
+        # so the main image reads as a second photo inside the first; and
+        # the thumbnail inside it is a whole photo.
+        thumb = _photo(scan_len=1500, seed=7)
+        thumb += b"\x00" * (-len(thumb) % self.S)
+        app1 = b"Exif\x00\x00" + b"\x00" * (self.S - 12) + thumb + b"\xff\xd8"
+        head = b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1
+        inner = len(head) - 2
+        self.assertEqual(inner % self.S, 0)
+        photo = head + _photo(seed=8)[2:]
+        cut = photo[:inner + 20 * self.S]
+        hits = carve.carve(FakeSource(cut + b"\x00" * 2048),
+                           extensions=["jpg"], alignment=self.S)
+        got = [(h["offset"], h["method"]) for h in hits]
+        self.assertIn((0, "partial"), got)
+        self.assertIn((self.S, "structure"), got)
+        self.assertNotIn(inner, [h["offset"] for h in hits])
+
+    def test_png_keeps_every_chunk_whose_crc_checks(self):
+        png = _png(idat_chunks=6)
+        cut = png[:len(png) * 2 // 3]
+        last = 8
+        while True:
+            n = struct.unpack(">I", png[last:last + 4])[0]
+            if last + 12 + n > len(cut):
+                break
+            last += 12 + n
+        data = cut + b"\x00" * (-len(cut) % self.S) + _noise(4096, 13)
+        self._partial(data, 0, last, "checksum")
+        self._partial(cut, 0, last, "end_of_data")
+
+    def test_png_with_no_image_data_left_is_not_carved(self):
+        png = _png()
+        cut = png[:33 + 20]
+        self.assertEqual(self._at(cut + _noise(2048), 0), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

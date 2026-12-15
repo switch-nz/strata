@@ -383,9 +383,12 @@ def check_carve(run, case, path):
         run.add([lib.difference(
             label, case.id, lib.ONLY_REF, "@%d %s" % (h["offset"], h["ext"]),
             "%d bytes" % h["length"]) for h in missed], carver.name)
+        partial = sum(1 for h in mine if h.get("partial"))
         run.cover(case.id, label, carver.name, DIFFER if missed else AGREE,
-                  "%d files / Strata %d; %d from where Strata has none"
-                  % (len(theirs), len(mine), len(missed)))
+                  "%d files / Strata %d%s; %d from where Strata has none"
+                  % (len(theirs), len(mine),
+                     " (%d partial)" % partial if partial else "",
+                     len(missed)))
     if not case.key or mine is None:
         return
     rows = carving.answer_key(case, results)
@@ -399,8 +402,9 @@ def check_carve(run, case, path):
             h = row["strata_at"][0]
             found.append(lib.difference(
                 label, case.id, lib.DIFFERS, "file " + f["name"],
-                "Strata carved %d bytes (published %d); exact from %s"
-                % (h["length"], f["size"], others)))
+                "Strata carved %d bytes%s (published %d); exact from %s"
+                % (h["length"], ", partial: %s" % h["partial"]
+                   if h.get("partial") else "", f["size"], others)))
         else:
             found.append(lib.difference(
                 label, case.id, lib.ONLY_REF, "file " + f["name"],

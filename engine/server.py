@@ -3053,6 +3053,7 @@ class Handler(BaseHTTPRequestHandler):
             if not sigs:
                 return self._send(400, {"error": _t("server.carve.nothing_selected")})
             unalloc = body.get("unallocated_only", True)
+            partial = body.get("partial", True) is not False
             alignment = int(body.get("alignment", 512))
             exclude = []
             align_base = 0
@@ -3070,8 +3071,13 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 hits = carve_mod.carve(src, exclude=exclude,
                                        alignment=alignment, align_base=align_base,
-                                       progress=progress, signatures=sigs)
+                                       progress=progress, signatures=sigs,
+                                       partial=partial)
                 s.case.log("carve.run", {"part": part, "hits": len(hits),
+                                         "partial_hits": sum(
+                                             1 for h in hits
+                                             if h.get("partial")),
+                                         "partial_photos": partial,
                                          "unallocated_only": unalloc,
                                          "alignment": alignment,
                                          "types": (sorted(set(exts))
@@ -4554,8 +4560,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 out_dir = body.get("dir") or os.path.join(
                     os.path.dirname(s.path), "strata-export")
-                name = body.get("name") or ("%016x.%s"
-                                            % (off, body.get("ext", "bin")))
+                name = body.get("name") or ("%016x%s.%s" % (
+                    off, "-partial" if body.get("partial") else "",
+                    body.get("ext", "bin")))
                 dest = os.path.join(out_dir, name)
             os.makedirs(out_dir or ".", exist_ok=True)
             src = s.region(part) if part else s.image
@@ -4585,8 +4592,11 @@ class Handler(BaseHTTPRequestHandler):
             with open(dest, "rb") as f:
                 for blk in iter(lambda: f.read(1 << 20), b""):
                     h.update(blk)
-            s.case.log("export.file", {"offset": off, "length": written,
-                                       "dest": dest, "sha256": h.hexdigest()})
+            logged = {"offset": off, "length": written, "dest": dest,
+                      "sha256": h.hexdigest()}
+            if body.get("partial"):
+                logged["partial"] = True
+            s.case.log("export.file", logged)
             return self._send(200, {"path": dest, "bytes": written,
                                     "sha256": h.hexdigest()})
 
