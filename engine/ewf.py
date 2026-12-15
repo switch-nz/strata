@@ -14,10 +14,11 @@ from . import qcow2 as qcow2_mod
 from . import dmg as dmg_mod
 from . import aff4 as aff4_mod
 from . import ewf2 as ewf2_mod
-from .inflate import DAMAGED, STOPPED, inflate_capped, inflate_ended
+from .inflate import DAMAGED, ENDED, STOPPED, inflate_ended
 import zlib
 from collections import OrderedDict
 
+from . import verdict as verdict_mod
 from .text import t as _t
 
 EVF_SIG = b"EVF\x09\x0d\x0a\xff\x00"
@@ -142,6 +143,68 @@ def _discover_segments_v2(path, ext, directory, prefix):
 
     return sorted(found, key=order) if found else [path]
 
+MAX_SEGMENTS = 20000
+
+
+def _ranges(numbers, name, limit=6):
+    """Compact "a, b-c, d" text for a sorted list of ints, `name` formatting
+    each end; at most `limit` runs are shown."""
+    runs = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    text = ", ".join(name(a) if a == b else "%s-%s" % (name(a), name(b))
+                     for a, b in runs[:limit])
+    if len(runs) > limit:
+        text += " and %d more run(s)" % (len(runs) - limit)
+    return text
+
+
+def _set_letter(paths):
+    """First letter of a v1 set's extensions (E, L or S), upper case, taken
+    from a numbered member (.E01); None when no member is numbered."""
+    for p in paths:
+        ext = os.path.splitext(p)[1]
+        if len(ext) == 4 and ext[2:].isdigit() and ext[1].isalpha():
+            return ext[1].upper()
+    return None
+
+
+def _name_number(path, base=None):
+    """Segment number a file name claims (.E01 = 1, .E99 = 99, .EAA = 100,
+    .EZZ = 775, .FAA = 776), or None when the extension does not fit the
+    set's naming (`base` is the set's first letter: E, L or S)."""
+    ext = os.path.splitext(path)[1]
+    if len(ext) != 4 or base is None:
+        return None
+    first, tail = ext[1].upper(), ext[2:]
+    if tail.isdigit():
+        return int(tail) if first == base else None
+    letters = ext[1:].upper()
+    if letters.isalpha() and letters.isascii() and first >= base:
+        return (100 + (ord(first) - ord(base)) * 676
+                + (ord(letters[1]) - 65) * 26 + (ord(letters[2]) - 65))
+    return None
+
+
+def _segment_name(like, number, base=None):
+    """File name of segment `number` in the set `like` belongs to."""
+    stem, ext = os.path.splitext(os.path.basename(like))
+    letter = ext[1:2] or "E"
+    base = (base or letter).upper()
+    if number < 100:
+        name_ext = base + "%02d" % number
+    else:
+        n = number - 100
+        name_ext = (chr(min(90, ord(base) + n // 676))
+                    + chr(65 + (n // 26) % 26) + chr(65 + n % 26))
+    if letter.islower():
+        name_ext = name_ext.lower()
+    return "%s.%s" % (stem, name_ext)
+
+
 class EwfImage:
 
     def __init__(self, path, cache_chunks=64):
@@ -160,6 +223,16 @@ class EwfImage:
         self.stored_sha1 = None
         self.sections = []
         self.findings = []
+        self._finding_seen = set()
+        self._declared_chunks = None
+        self._volume_seen = False
+        self._seg_nums = []
+        self._missing_segments = []
+        self._seg_end = []
+        self._seg_chunks = {}
+        self._hash_md5 = None
+        self._digest_md5 = None
+        self._digest_sha1 = None
         self._cache = OrderedDict()
         self._cache_max = cache_chunks
         self._io_lock = threading.Lock()
@@ -209,41 +282,150 @@ class EwfImage:
     def __exit__(self, *exc):
         self.close()
 
+    def _note(self, message):
+        """Record a finding once: a chunk read twice (cache eviction, a second
+        verify) must not list the same problem twice."""
+        if message not in self._finding_seen:
+            self._finding_seen.add(message)
+            self.findings.append(message)
+
+    def _seg_name(self, seg_index):
+        try:
+            return os.path.basename(self.segment_paths[seg_index])
+        except (IndexError, TypeError):
+            return "segment %s" % seg_index
+
+    def _order_segments(self):
+        """Order the segment files by the number in their own file header
+        (u16 at offset 9), not by name, and report what the set is missing,
+        repeats or mislabels.  Nothing here refuses to open the image."""
+        infos = []
+        # A lone file (renamed disk.ewf, x.bin) has no set naming to check
+        # its name against.
+        base = (_set_letter(self.segment_paths)
+                if len(self.segment_paths) > 1 else None)
+        for idx, p in enumerate(self.segment_paths):
+            # Through the reader's own handle, so the header is read by the
+            # same open as the rest of the segment.
+            fh = self._fh(idx)
+            fh.seek(0)
+            head = fh.read(FILE_HEADER)
+            if head[:8] not in (EVF_SIG, LVF_SIG):
+                raise EwfError(_t("ewf.ewf_segment_file") % p)
+            number = struct.unpack("<H", head[9:11])[0] if len(head) >= 11 else 0
+            infos.append((number, idx, p, _name_number(p, base)))
+        by_number = {}
+        for info in infos:
+            by_number.setdefault(info[0], []).append(info)
+        kept = []
+        for number in sorted(by_number):
+            group = by_number[number]
+            # Of several files claiming one number, the one whose name agrees
+            # with it is the likelier original.
+            group.sort(key=lambda i: (i[3] != number, i[1]))
+            kept.append(group[0])
+            for extra in group[1:]:
+                self._note(
+                    "Segment number %d is claimed by more than one file (%s "
+                    "and %s); only %s was read."
+                    % (number, os.path.basename(group[0][2]),
+                       os.path.basename(extra[2]),
+                       os.path.basename(group[0][2])))
+        for number, _idx, p, named in kept:
+            if named is not None and number != named:
+                self._note(
+                    "%s is named as segment %d but its file header says it is "
+                    "segment %d; segments are read in header-number order."
+                    % (os.path.basename(p), named, number))
+        self.segment_paths = [i[2] for i in kept]
+        # Handles were keyed by position in the name order; drop them now
+        # the order may have changed.
+        while self._handles:
+            self._handles.popitem()[1].close()
+        self._seg_sizes = {}
+        self._seg_nums = [i[0] for i in kept]
+        if kept:
+            first = self.segment_paths[0]
+            have = set(self._seg_nums)
+            # Plausible numbers only: a damaged header can claim 2**31.
+            present = sorted(n for n in have if n <= MAX_SEGMENTS)
+            wild = sorted(n for n in have if n > MAX_SEGMENTS)
+            top = present[-1] if present else 0
+            missing = [n for n in range(1, top + 1) if n not in have] \
+                if top else []
+            self._missing_segments = missing
+            if wild:
+                self._note(
+                    "Segment header number(s) %s are not plausible segment "
+                    "numbers; the header(s) are damaged."
+                    % ", ".join(str(n) for n in wild[:4]))
+            if missing:
+                shown = _ranges(missing, lambda n: _segment_name(
+                    first, n, base))
+                self._note(
+                    "%s %s missing from the segment set (the file headers "
+                    "number %s); the data %s held is not present."
+                    % ("Segment file" if len(missing) == 1 else "Segment files",
+                       shown + (" is" if len(missing) == 1 else " are"),
+                       ", ".join(str(n) for n in sorted(have)[:12])
+                       + (" ..." if len(have) > 12 else ""),
+                       "it" if len(missing) == 1 else "they"))
+        else:
+            self._missing_segments = []
+
     def _parse(self):
+        self._order_segments()
         for seg_index, seg_path in enumerate(self.segment_paths):
             fh = self._fh(seg_index)
+            fh.seek(0)
             sig = fh.read(8)
             if sig not in (EVF_SIG, LVF_SIG):
                 raise EwfError(_t("ewf.ewf_segment_file") % seg_path)
             fh.read(5)
 
             offset = FILE_HEADER
-            pending_table = None
+            pending = None            # (table record, table2 record or None)
             sectors_extent = None
+            last_type = None
+            self._seg_chunks[seg_index] = []
             guard = 0
             while True:
                 guard += 1
                 if guard > 200000:
-                    self.findings.append("Section chain in segment %d exceeded "
-                                         "sane length; stopped." % seg_index)
+                    self._note("Section chain in segment %d exceeded "
+                               "sane length; stopped." % seg_index)
                     break
                 sec = self._read_section(seg_index, offset)
                 if sec is None:
                     break
                 self.sections.append((seg_index, sec))
+                last_type = sec.type
+                if pending is not None and sec.type != "table2":
+                    self._flush_table(seg_index, pending)
+                    pending = None
 
                 if sec.type == "sectors":
                     sectors_extent = (sec.data_start, sec.start + sec.size)
                 elif sec.type in ("volume", "disk"):
                     self._parse_volume(seg_index, sec)
+                elif sec.type == "data":
+                    self._parse_data(seg_index, sec)
                 elif sec.type == "header2":
                     self._parse_header(seg_index, sec, utf16=True)
                 elif sec.type == "header":
-                    if not self.header:
-                        self._parse_header(seg_index, sec, utf16=False)
+                    # Read for its checks even when header2 already gave the
+                    # details.
+                    self._parse_header(seg_index, sec, utf16=False,
+                                       populate=not self.header)
                 elif sec.type == "table":
-                    pending_table = sec
-                    self._parse_table(sec, seg_index, sectors_extent)
+                    pending = [self._read_table(sec, seg_index, sectors_extent),
+                               None]
+                elif sec.type == "table2":
+                    rec = self._read_table(sec, seg_index, sectors_extent)
+                    if pending is None:
+                        pending = [None, rec]
+                    else:
+                        pending[1] = rec
                 elif sec.type == "digest":
                     self._parse_digest(seg_index, sec)
                 elif sec.type == "hash":
@@ -252,12 +434,16 @@ class EwfImage:
                 if sec.type in ("next", "done"):
                     break
                 if sec.next_offset <= sec.start:
-                    self.findings.append(
+                    self._note(
                         "Section '%s' at %d has a non-advancing next pointer "
                         "(possible cyclic chain)." % (sec.type, sec.start))
                     break
                 offset = sec.next_offset
-            del pending_table
+            if pending is not None:
+                self._flush_table(seg_index, pending)
+            self._seg_end.append(last_type)
+
+        self._assemble()
 
         if not self.chunks:
             raise EwfError(_t("ewf.chunk_table_found_evidence"))
@@ -265,12 +451,110 @@ class EwfImage:
         self.size = self.sector_count * self.bytes_per_sector
         if self.size == 0:
             self.size = len(self.chunks) * self.chunk_size
+        self._reconcile_hashes()
+        self._check_segment_ends()
+
+    def _check_segment_ends(self):
+        n = len(self.segment_paths)
+        for i, end in enumerate(self._seg_end):
+            want = "done" if i == n - 1 else "next"
+            if end == want:
+                continue
+            name = os.path.basename(self.segment_paths[i])
+            if i == n - 1:
+                self._note(
+                    "The last segment (%s) does not end with a 'done' "
+                    "section (it ends with %s); the set is incomplete or the "
+                    "file is cut off." % (name, "'%s'" % end if end
+                                          else "no section"))
+            else:
+                self._note(
+                    "Segment %s does not end with a 'next' section (it ends "
+                    "with %s); it may be cut off."
+                    % (name, "'%s'" % end if end else "no section"))
+
+    def _assemble(self):
+        """Join the per-segment chunk lists into self.chunks, compare their
+        count with what the volume declares, and keep chunks at their true
+        offsets when whole segments are missing and the count allows it."""
+        order = range(len(self.segment_paths))
+        present = sum(len(self._seg_chunks.get(i, [])) for i in order)
+        declared = self._declared_chunks or None
+        expected = None
+        if self.sector_count and self.bytes_per_sector and self.chunk_size:
+            expected = -(-self.sector_count * self.bytes_per_sector
+                         // self.chunk_size)
+        if declared and expected and declared != expected:
+            self._note(
+                "The volume section declares %d chunks, but its sector count "
+                "(%d sectors of %d bytes in %d-byte chunks) needs %d."
+                % (declared, self.sector_count, self.bytes_per_sector,
+                   self.chunk_size, expected))
+        if expected and declared and declared != expected \
+                and present != expected:
+            self._note(
+                "The chunk tables hold %d chunks where the declared sector "
+                "count needs %d." % (present, expected))
+        target = declared or expected
+        if target and present != target:
+            self._note(
+                "The chunk tables hold %d chunks where the %s %d."
+                % (present, "volume section declares" if declared
+                   else "declared sector count needs", target))
+
+        # Whole segments missing: where they sat is known from the numbers.
+        nums = self._seg_nums
+        runs = []                      # (index of the file after the gap)
+        prev = 0
+        for i, n in enumerate(nums):
+            if n > prev + 1:
+                runs.append(i)
+            prev = n
+        gap_at = None
+        if len(runs) == 1:
+            tail_done = bool(self._seg_end) and self._seg_end[-1] == "done"
+            missing_chunks = (declared or 0) - present
+            if (declared and declared == expected and tail_done
+                    and 0 < missing_chunks <= MAX_TABLE_ENTRIES * 16):
+                gap_at = (runs[0], missing_chunks)
+        elif runs:
+            self._note(
+                "More than one stretch of segments is missing, so the chunks "
+                "after the first gap cannot be placed at their true "
+                "offsets; data read after it is from the wrong place.")
+
+        self.chunks = []
+        for i in order:
+            if gap_at and gap_at[0] == i:
+                self.chunks.extend([None] * gap_at[1])
+            self.chunks.extend(self._seg_chunks.get(i, []))
+        if gap_at:
+            self._note(
+                "The %d chunks held by the missing segment(s) are read as "
+                "zeros; the chunks after them are kept at their true "
+                "offsets." % gap_at[1])
+        elif runs and len(runs) == 1:
+            self._note(
+                "The chunks after the missing segment(s) cannot be placed at "
+                "their true offsets (the volume's chunk count is absent, "
+                "inconsistent, or the set also lacks its end), so they are "
+                "read from the wrong position.")
+
+    def _reconcile_hashes(self):
+        self.stored_md5 = self._digest_md5 or self._hash_md5
+        self.stored_sha1 = self._digest_sha1
+        if self._digest_md5 and self._hash_md5 \
+                and self._digest_md5 != self._hash_md5:
+            self._note(
+                "The MD5 in the 'hash' section (%s) and the MD5 in the "
+                "'digest' section (%s) disagree; the 'digest' value is used."
+                % (self._hash_md5, self._digest_md5))
 
     def _read_section(self, seg, offset):
         raw, _ = self._read_bounded(seg, offset, SECTION_DESC, SECTION_DESC)
         if len(raw) < SECTION_DESC:
             if offset >= self._seg_size(seg):
-                self.findings.append(
+                self._note(
                     "Section pointer %d is past the end of segment %d; "
                     "stopped." % (offset, seg))
             return None
@@ -278,9 +562,9 @@ class EwfImage:
         next_offset, size = struct.unpack("<QQ", raw[16:32])
         stored = struct.unpack("<I", raw[72:76])[0]
         if zlib.adler32(raw[:72]) & 0xFFFFFFFF != stored:
-            self.findings.append(
-                "Section descriptor checksum mismatch at offset %d (type '%s')."
-                % (offset, type_))
+            self._note(
+                "Section descriptor checksum mismatch at offset %d in %s "
+                "(type '%s')." % (offset, self._seg_name(seg), type_))
         if not type_:
             return None
         return Section(type_, offset, next_offset, size)
@@ -289,16 +573,52 @@ class EwfImage:
         data, clipped = self._read_bounded(seg, sec.data_start, sec.data_size,
                                            cap)
         if clipped:
-            self.findings.append(
+            self._note(
                 "Section '%s' at %d declares %d bytes; only %d were read."
                 % (sec.type, sec.start, sec.data_size, len(data)))
         return data
 
+    def _check_body(self, sec, data, crc_at):
+        """Adler-32 stored in the last four bytes of a section body (volume,
+        hash, digest), as libewf checks it.  False when it does not match."""
+        stored = struct.unpack("<I", data[crc_at:crc_at + 4])[0]
+        computed = zlib.adler32(data[:crc_at]) & 0xFFFFFFFF
+        if stored != computed:
+            self._note(
+                "Section '%s' at %d failed its Adler-32 checksum (stored "
+                "%08x, computed %08x)." % (sec.type, sec.start, stored,
+                                          computed))
+            return False
+        return True
+
     def _parse_volume(self, seg, sec):
         data = self._section_data(seg, sec, MAX_METADATA_SECTION)
         if len(data) < 52:
-            self.findings.append("Volume section too short to parse.")
+            self._note("Volume section too short to parse.")
             return
+        self._volume_seen = True
+        self._volume_fields(data)
+        self._check_volume_body(sec, data)
+
+    def _check_volume_body(self, sec, data):
+        # 1052 bytes for EnCase/ewfx volumes, 94 for the older SMART layout.
+        if len(data) == 1052:
+            self._check_body(sec, data, 1048)
+        elif len(data) == 94:
+            self._check_body(sec, data, 90)
+
+    def _parse_data(self, seg, sec):
+        """The 'data' section of segment 2 onwards repeats the volume. It
+        gives the geometry when segment 1 (which holds the volume) is gone."""
+        data = self._section_data(seg, sec, MAX_METADATA_SECTION)
+        if len(data) < 52:
+            return
+        self._check_volume_body(sec, data)
+        if not self._volume_seen:
+            self._volume_seen = True
+            self._volume_fields(data)
+
+    def _volume_fields(self, data):
         self.media_type = data[0]
         chunk_count = struct.unpack("<I", data[4:8])[0]
         self.sectors_per_chunk = struct.unpack("<I", data[8:12])[0] or 64
@@ -307,26 +627,34 @@ class EwfImage:
         self.media_flags = data[36]
         self.compression_level = data[52] if len(data) > 52 else 0
         if self.bytes_per_sector not in SECTOR_SIZES:
-            self.findings.append(
+            self._note(
                 "Volume section declares %d bytes per sector; using 512."
                 % self.bytes_per_sector)
             self.bytes_per_sector = 512
         if self.sectors_per_chunk * self.bytes_per_sector > MAX_CHUNK_SIZE:
-            self.findings.append(
+            self._note(
                 "Volume section declares %d sectors per chunk; using 64."
                 % self.sectors_per_chunk)
             self.sectors_per_chunk = 64
         self.chunk_size = self.sectors_per_chunk * self.bytes_per_sector
         self._declared_chunks = chunk_count
 
-    def _parse_header(self, seg, sec, utf16):
+    def _parse_header(self, seg, sec, utf16, populate=True):
         blob = self._section_data(seg, sec, MAX_HEADER_SECTION)
-        text, over = inflate_capped(blob, 1 << 20)
+        text, over, status = inflate_ended(blob, 1 << 20)
         if over:
-            self.findings.append("Header section inflates to more than 1 MB; "
-                                 "only that much was read.")
+            self._note("Header section inflates to more than 1 MB; "
+                       "only that much was read.")
+        elif text and status != ENDED:
+            self._note("Header section at %d is damaged (%s); the case "
+                       "details read from it may be wrong."
+                       % (sec.start, "its compressed data fails zlib's "
+                          "checks" if status == DAMAGED
+                          else "its compressed data ends before its checksum"))
         if not text:
-            self.findings.append("Header section failed to decompress.")
+            self._note("Header section failed to decompress.")
+            return
+        if not populate:
             return
         try:
             text = text.decode("utf-16-le" if utf16 else "latin-1")
@@ -349,32 +677,80 @@ class EwfImage:
                         self.header[names.get(k, k)] = v
                 break
 
-    def _parse_table(self, sec, seg_index, sectors_extent):
+    def _read_table(self, sec, seg_index, sectors_extent):
+        """The entries of one table (or table2) section, or None when the
+        section is too damaged to hold any.  `ok` says whether its checksums
+        held."""
         head, _ = self._read_bounded(seg_index, sec.data_start, 24, 24)
         if len(head) < 24:
-            self.findings.append("Table section header truncated.")
-            return
+            self._note("Table section header truncated.")
+            return None
         entry_count = struct.unpack("<I", head[0:4])[0]
         base_offset = struct.unpack("<Q", head[8:16])[0]
         stored = struct.unpack("<I", head[20:24])[0]
+        ok = True
         if zlib.adler32(head[:20]) & 0xFFFFFFFF != stored:
-            self.findings.append("Table header checksum mismatch at %d." % sec.start)
+            self._note("Table header checksum mismatch at %d in %s."
+                       % (sec.start, self._seg_name(seg_index)))
+            ok = False
         if entry_count == 0 or entry_count > MAX_TABLE_ENTRIES:
-            self.findings.append("Table entry count %d is implausible." % entry_count)
-            return
+            self._note("Table entry count %d is implausible." % entry_count)
+            return None
 
         raw, _ = self._read_bounded(seg_index, sec.data_start + 24,
                                     entry_count * 4, entry_count * 4)
         if len(raw) < entry_count * 4:
-            self.findings.append("Table entries truncated at %d." % sec.start)
+            self._note("Table entries truncated at %d in %s."
+                       % (sec.start, self._seg_name(seg_index)))
             entry_count = len(raw) // 4
+            ok = False
+        elif sec.data_size == 24 + entry_count * 4 + 4:
+            # (a SMART table carries its chunks inline, with no footer)
+            foot, _ = self._read_bounded(
+                seg_index, sec.data_start + 24 + entry_count * 4, 4, 4)
+            if len(foot) == 4 and (zlib.adler32(raw) & 0xFFFFFFFF
+                                   != struct.unpack("<I", foot)[0]):
+                self._note("Table entries checksum mismatch at %d in %s."
+                           % (sec.start, self._seg_name(seg_index)))
+                ok = False
         entries = struct.unpack("<%dI" % entry_count, raw[: entry_count * 4])
+        return {"sec": sec, "base": base_offset, "entries": entries,
+                "ok": ok, "extent": sectors_extent}
 
-        limit = sectors_extent[1] if sectors_extent else None
+    def _flush_table(self, seg_index, pending):
+        """Turn a table (and its table2 backup, when both are there) into
+        chunks. A damaged table is replaced by an intact backup."""
+        table, backup = pending
+        use = table
+        if table is not None and backup is not None:
+            differ = sum(1 for a, b in zip(table["entries"],
+                                           backup["entries"]) if a != b)
+            differ += abs(len(table["entries"]) - len(backup["entries"]))
+            if differ or table["base"] != backup["base"]:
+                self._note(
+                    "The table at %d and its backup table2 at %d differ "
+                    "(%d of %d entries)." % (
+                        table["sec"].start, backup["sec"].start, differ,
+                        max(len(table["entries"]), len(backup["entries"]))))
+                if not table["ok"] and backup["ok"]:
+                    self._note(
+                        "The table at %d failed its checksum and table2 "
+                        "passed; table2 was used for the chunk offsets."
+                        % table["sec"].start)
+                    use = backup
+        elif table is None:
+            use = backup
+        if use is None:
+            return
+        entries, base_offset = use["entries"], use["base"]
+        extent = use["extent"]
+        limit = extent[1] if extent else use["sec"].start + use["sec"].size
+        count = len(entries)
+        bad = []
         for i, e in enumerate(entries):
             compressed = bool(e & 0x80000000)
             off = base_offset + (e & 0x7FFFFFFF)
-            if i + 1 < entry_count:
+            if i + 1 < count:
                 nxt = base_offset + (entries[i + 1] & 0x7FFFFFFF)
                 length = nxt - off
             elif limit is not None:
@@ -382,25 +758,79 @@ class EwfImage:
             else:
                 length = self.chunk_size + 4
             if length <= 0:
-                self.findings.append(
-                    "Chunk %d in segment %d has non-positive length; "
-                    "falling back to nominal size." % (i, seg_index))
+                bad.append(i)
                 length = self.chunk_size + 4
-            self.chunks.append(Chunk(seg_index, off, length, compressed))
+            self._seg_chunks[seg_index].append(
+                Chunk(seg_index, off, length, compressed))
+        if bad:
+            self._note(
+                "%d chunk(s) in segment %d have non-positive length (first: "
+                "chunk %d); falling back to nominal size."
+                % (len(bad), seg_index, bad[0]))
 
     def _parse_digest(self, seg, sec):
         d = self._section_data(seg, sec, MAX_METADATA_SECTION)
-        if len(d) >= 36:
-            md5, sha1 = d[0:16], d[16:36]
-            if any(md5):
-                self.stored_md5 = md5.hex()
-            if any(sha1):
-                self.stored_sha1 = sha1.hex()
+        if len(d) < 36:
+            self._note(
+                "The 'digest' section at %d is cut off (%d of 80 bytes), so "
+                "the stored MD5 and SHA1 cannot be read." % (sec.start, len(d)))
+            return
+        crc_ok = True
+        if len(d) >= 80:
+            crc_ok = self._check_body(sec, d, 76)
+        else:
+            self._note("The 'digest' section at %d is cut off (%d of 80 "
+                       "bytes); its checksum could not be checked."
+                       % (sec.start, len(d)))
+        md5, sha1 = d[0:16], d[16:36]
+        if any(md5):
+            self._digest_md5 = md5.hex()
+        else:
+            self._note("The stored MD5 in the 'digest' section at %d is all "
+                       "zeros: it was wiped or never written, and cannot "
+                       "confirm the image." % sec.start)
+        if any(sha1):
+            self._digest_sha1 = sha1.hex()
+        elif not any(md5) or not crc_ok:
+            self._note("The stored SHA1 in the 'digest' section at %d is all "
+                       "zeros: it was wiped or never written, and cannot "
+                       "confirm the image." % sec.start)
 
     def _parse_hash(self, seg, sec):
         d = self._section_data(seg, sec, MAX_METADATA_SECTION)
-        if len(d) >= 16 and any(d[0:16]) and not self.stored_md5:
-            self.stored_md5 = d[0:16].hex()
+        if len(d) < 36:
+            self._note(
+                "The 'hash' section at %d is cut off (%d of 36 bytes)%s."
+                % (sec.start, len(d), "" if len(d) >= 16 else
+                   ", so the stored MD5 cannot be read"))
+        else:
+            self._check_body(sec, d, 32)
+        if len(d) < 16:
+            return
+        if any(d[0:16]):
+            self._hash_md5 = d[0:16].hex()
+        else:
+            self._note("The stored MD5 in the 'hash' section at %d is all "
+                       "zeros: it was wiped or never written, and cannot "
+                       "confirm the image." % sec.start)
+
+    def _want(self, index):
+        """Bytes chunk `index` must yield: a full chunk, or what is left of
+        the image for the last one."""
+        return max(0, min(self.chunk_size, self.size - index * self.chunk_size))
+
+    def _fit(self, index, data, want):
+        """Clamp a chunk to its expected length, so a damaged length can
+        neither shift later data nor serve bytes past the image."""
+        if len(data) > want:
+            self._note("Chunk %d holds %d bytes where this image expects %d; "
+                       "the extra bytes are ignored." % (index, len(data), want))
+            return data[:want]
+        if len(data) < want:
+            self._note("Chunk %d holds %d bytes where this image expects %d; "
+                       "the rest reads as zeros." % (index, len(data), want))
+            return data + b"\x00" * (want - len(data))
+        return data
 
     def _chunk(self, index):
         hit = self._cache.get(index)
@@ -410,6 +840,12 @@ class EwfImage:
         if index < 0 or index >= len(self.chunks):
             return b""
         c = self.chunks[index]
+        want = self._want(index)
+        if c is None:
+            # Held by a segment that is missing from the set (see _assemble).
+            data = b"\x00" * want
+            self._remember(index, data)
+            return data
         # A stored chunk is at most the chunk plus its checksum; a compressed
         # one can exceed that only by zlib's small worst-case expansion.
         cap = self.chunk_size + self.chunk_size // 64 + 64
@@ -419,51 +855,53 @@ class EwfImage:
         # final chunk sized from the nominal chunk size does); a length past
         # what any chunk can be, or an offset outside the file, is.
         if c.length > cap or c.offset >= self._seg_size(c.seg):
-            self.findings.append(
+            self._note(
                 "Chunk %d declares %d bytes at offset %d in segment %d; "
                 "only %d could be read." % (index, c.length, c.offset, c.seg,
                                             len(raw)))
         if c.compressed:
             data, over, status = inflate_ended(raw, self.chunk_size)
-            want = max(0, min(self.chunk_size,
-                              self.size - index * self.chunk_size))
             if over:
-                self.findings.append(
+                self._note(
                     "Chunk %d inflates past the %d-byte chunk size this "
                     "image declares; it was cut off there."
                     % (index, self.chunk_size))
             elif not data or status == DAMAGED:
                 # Output before zlib rejected the stream is not trustworthy:
                 # the checksum that would vouch for it comes at the end.
-                self.findings.append("Chunk %d failed to decompress; "
-                                     "zero-filled." % index)
-                data = b"\x00" * self.chunk_size
+                self._note("Chunk %d failed to decompress; zero-filled."
+                           % index)
+                data = b"\x00" * want
             elif len(data) < want:
                 # A stream that stops early still yields a plausible prefix.
                 # Returned short, it would also end every read at this chunk.
-                self.findings.append(
+                self._note(
                     "Chunk %d is incomplete: its compressed data %s and gave "
                     "%d of %d bytes; the rest reads as zeros."
                     % (index, "ends early" if status == STOPPED
                        else "decompressed short", len(data), want))
                 data = data + b"\x00" * (want - len(data))
             elif status == STOPPED:
-                self.findings.append(
+                self._note(
                     "Chunk %d's compressed data ends before its checksum, so "
                     "the chunk could not be verified." % index)
         else:
             if len(raw) >= 4:
                 payload, crc = raw[:-4], struct.unpack("<I", raw[-4:])[0]
                 if zlib.adler32(payload) & 0xFFFFFFFF != crc:
-                    self.findings.append("Chunk %d failed its Adler-32 "
-                                         "integrity check." % index)
+                    self._note("Chunk %d failed its Adler-32 "
+                               "integrity check." % index)
                 data = payload
             else:
                 data = raw
+        data = self._fit(index, data, want)
+        self._remember(index, data)
+        return data
+
+    def _remember(self, index, data):
         self._cache[index] = data
         if len(self._cache) > self._cache_max:
             self._cache.popitem(last=False)
-        return data
 
     def read_at(self, offset, length):
         if offset < 0:
@@ -507,13 +945,23 @@ class EwfImage:
     def verify(self, progress=None):
         import hashlib
         md5, sha1 = hashlib.md5(), hashlib.sha1()
-        step = max(1, len(self.chunks) // 100)
-        for i in range(len(self.chunks)):
-            d = self._chunk(i)
+        # Hash exactly what read_at() serves, so the computed hash is the hash
+        # of the image as an examiner reads it (and as libewf reads it).
+        block = self.chunk_size * max(1, (1 << 20) // max(1, self.chunk_size))
+        pos = 0
+        while pos < self.size:
+            d = self.read_at(pos, block)
+            if not d:
+                break
             md5.update(d)
             sha1.update(d)
-            if progress and i % step == 0:
-                progress(i / max(1, len(self.chunks)))
+            pos += len(d)
+            if progress:
+                progress(pos / float(self.size))
+        if pos < self.size:
+            self._note("Only %d of the %d bytes this image declares could be "
+                       "read; the hashes cover those bytes only."
+                       % (pos, self.size))
         result = {
             "computed_md5": md5.hexdigest(),
             "computed_sha1": sha1.hexdigest(),
@@ -524,7 +972,55 @@ class EwfImage:
                                and self.stored_md5 == result["computed_md5"])
         result["sha1_match"] = (self.stored_sha1 is not None
                                 and self.stored_sha1 == result["computed_sha1"])
-        return result
+        stored_bad = ((self.stored_md5 and not result["md5_match"])
+                      or (self.stored_sha1 and not result["sha1_match"]))
+        if stored_bad and pos >= self.size:
+            tail = self._tail_beyond_size()
+            if tail:
+                md5.update(tail)
+                sha1.update(tail)
+                full_md5, full_sha1 = md5.hexdigest(), sha1.hexdigest()
+                if ((not self.stored_md5 or self.stored_md5 == full_md5)
+                        and (not self.stored_sha1
+                             or self.stored_sha1 == full_sha1)):
+                    result["declared_size_md5"] = result["computed_md5"]
+                    result["declared_size_sha1"] = result["computed_sha1"]
+                    result["computed_md5"] = full_md5
+                    result["computed_sha1"] = full_sha1
+                    result["md5_match"] = bool(self.stored_md5)
+                    result["sha1_match"] = bool(self.stored_sha1)
+                    self._note(
+                        "The stored hash covers all %d bytes of chunk data, "
+                        "%d beyond the %d bytes the volume section declares "
+                        "(the source size was not a multiple of its sector "
+                        "size); it matches only when those extra bytes are "
+                        "included."
+                        % (self.size + len(tail), len(tail), self.size))
+        return verdict_mod.attach(result, self.findings)
+
+    def _tail_beyond_size(self):
+        """Chunk data stored past the declared size (the final chunk's bytes
+        beyond it, and any chunks after it), unclamped; b"" when none."""
+        out = bytearray()
+        first = self.size // self.chunk_size if self.chunk_size else 0
+        for index in range(first, len(self.chunks)):
+            c = self.chunks[index]
+            if c is None:
+                break
+            with self._io_lock:
+                raw, _ = self._read_bounded(
+                    c.seg, c.offset, c.length,
+                    self.chunk_size + self.chunk_size // 64 + 64)
+            if c.compressed:
+                data, _over, status = inflate_ended(raw, self.chunk_size)
+                if status == DAMAGED:
+                    break
+            else:
+                data = raw[:-4] if len(raw) >= 4 else raw
+            if index == first:
+                data = data[self.size - index * self.chunk_size:]
+            out += data
+        return bytes(out)
 
     def info(self):
         return {
@@ -537,7 +1033,8 @@ class EwfImage:
             "chunk_size": self.chunk_size,
             "chunk_count": len(self.chunks),
             "compression_level": self.compression_level,
-            "compressed_chunks": sum(1 for c in self.chunks if c.compressed),
+            "compressed_chunks": sum(1 for c in self.chunks
+                                     if c is not None and c.compressed),
             "media_type": self.media_type,
             "media_flags": getattr(self, "media_flags", 0),
             "stored_md5": self.stored_md5,
@@ -747,9 +1244,10 @@ class RawImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(), "computed_sha1": sha1.hexdigest(),
-                "stored_md5": None, "stored_sha1": None,
-                "md5_match": None, "sha1_match": None}
+        return verdict_mod.attach(
+            {"computed_md5": md5.hexdigest(), "computed_sha1": sha1.hexdigest(),
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None}, self.findings)
 
     def info(self):
         return {"format": "Raw / dd",

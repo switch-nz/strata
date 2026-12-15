@@ -378,3 +378,266 @@ class FuzzRegressions(TempDir):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _descs(seg):
+    """[(type, desc_pos, data_start, data_size)] of one in-memory segment,
+    in file order (descriptors chain backwards from the end)."""
+    out, pos = [], len(seg) - build.SECTION_DESC_SIZE
+    while pos >= build.FILE_HEADER_SIZE:
+        type_, _fl, prev, dsize = struct.unpack_from("<IIQQ", seg, pos)
+        out.append((type_, pos, pos - dsize, dsize))
+        if prev == 0 or prev >= pos:
+            break
+        pos = prev
+    return list(reversed(out))
+
+
+def _desc(seg, type_):
+    return next(d for d in _descs(seg) if d[0] == type_)
+
+
+def _refix(seg, desc_pos):
+    struct.pack_into("<I", seg, desc_pos + 60,
+                     zlib.adler32(bytes(seg[desc_pos:desc_pos + 60])) & 0xFFFFFFFF)
+
+
+# 22 sectors in 4-sector chunks: five full chunks and one of 2 sectors.
+SET_DATA = bytes((i * 7 + i // 512) & 0xFF for i in range(22 * 512))
+CS = build.CHUNK_SIZE
+
+
+def build_set(per_segment=2, md5=True, sha1=True, set_id=None):
+    """Ex01 segments (bytes) holding SET_DATA, `per_segment` chunks each, with
+    absolute chunk numbers in every table."""
+    chunks = [SET_DATA[i:i + CS] for i in range(0, len(SET_DATA), CS)]
+    groups = [chunks[i:i + per_segment] for i in range(0, len(chunks), per_segment)]
+    set_id = set_id or bytes(range(100, 116))
+    out, first = [], 0
+    for n, group in enumerate(groups, 1):
+        seg = build.SegmentBuilder(segment_number=n, segment_set_id=set_id)
+        if n == 1:
+            seg.add_object_section(build.SECTION_DEVICE,
+                                   {"bp": 512, "ts": len(SET_DATA) // 512})
+            seg.add_object_section(build.SECTION_CASE,
+                                   {"sb": CS // 512, "tb": len(chunks)})
+        blob, entries = bytearray(), []
+        for chunk in group:
+            stored, flags = build.chunk_entry(chunk, n % 2 == 0)
+            entries.append((len(blob), len(stored), flags))
+            blob += stored
+        seg.add_section(build.SECTION_SECTORS, bytes(blob))
+        base = seg.length - len(blob) - build.SECTION_DESC_SIZE
+        seg.add_table(first, [(base + o, sz, fl) for o, sz, fl in entries])
+        last = n == len(groups)
+        if last:
+            seg.add_hash(md5=hashlib.md5(SET_DATA).digest() if md5 else None,
+                         sha1=hashlib.sha1(SET_DATA).digest() if sha1 else None)
+        out.append(seg.finish(last=last))
+        first += len(group)
+    return out
+
+
+class SegmentSet(TempDir):
+
+    def open_set(self, segs, skip=()):
+        for n, data in enumerate(segs, 1):
+            if n not in skip:
+                self.write("s.Ex%02d" % n, bytes(data))
+        first = [n for n in range(1, len(segs) + 1) if n not in skip][0]
+        img = ewf2.Ewf2Image(os.path.join(self.dir, "s.Ex%02d" % first))
+        self.addCleanup(img.close)
+        return img
+
+    def test_intact_set_is_clean(self):
+        img = self.open_set(build_set())
+        v = img.verify()
+        self.assertEqual(img.findings, [])
+        self.assertEqual(v["verdict"], "verified")
+        self.assertEqual(img.read_at(0, img.size), SET_DATA)
+
+    def test_missing_tail_segment_is_reported(self):
+        img = self.open_set(build_set(), skip=(3,))
+        self.assertTrue(any("chunk tables end at chunk 4 of the 6" in f
+                            for f in img.findings), img.findings)
+        self.assertTrue(any("ends with a 'next'" in f for f in img.findings))
+        v = img.verify()
+        self.assertEqual(v["verdict"], "no_stored_hash")
+        self.assertTrue(any("Only" in f for f in v["findings"]))
+        self.assertEqual(v["computed_md5"],
+                         hashlib.md5(img.read_at(0, img.size)).hexdigest())
+
+    def test_missing_middle_segment_is_reported(self):
+        img = self.open_set(build_set(), skip=(2,))
+        self.assertTrue(any("Segment number 2 is missing" in f
+                            for f in img.findings), img.findings)
+        got = img.read_at(0, img.size)
+        self.assertEqual(got[2 * CS:3 * CS], bytes(CS))
+        self.assertEqual(got[4 * CS:], SET_DATA[4 * CS:])
+        self.assertEqual(img.verify()["verdict"], "mismatch")
+
+    def test_wrong_segment_number_is_reported(self):
+        segs = [bytearray(x) for x in build_set()]
+        struct.pack_into("<I", segs[1], 12, 7)
+        img = self.open_set(segs)
+        self.assertTrue(any("named as segment 2 but its file header says it "
+                            "is segment 7" in f for f in img.findings),
+                        img.findings)
+        self.assertTrue(any("missing" in f for f in img.findings))
+        # chunk numbers are absolute, so the data itself still reads
+        self.assertEqual(img.read_at(0, img.size), SET_DATA)
+        self.assertEqual(img.verify()["verdict"], "verified_with_findings")
+
+    def test_duplicate_segment_number_is_reported(self):
+        segs = build_set()
+        segs[2] = segs[1]
+        img = self.open_set(segs)
+        self.assertTrue(any("claimed by more than one file" in f
+                            for f in img.findings), img.findings)
+
+    def test_segment_of_another_set_is_reported(self):
+        segs = [bytearray(x) for x in build_set()]
+        segs[1][16:32] = bytes(range(16))
+        img = self.open_set(segs)
+        self.assertTrue(any("s.Ex02" in f and "different segment set" in f
+                            for f in img.findings), img.findings)
+        self.assertEqual(img.verify()["verdict"], "verified_with_findings")
+
+    def test_swapped_file_names_are_reported(self):
+        a, b, c = build_set()
+        img = self.open_set([a, c, b])
+        self.assertTrue(any("named as segment 2 but its file header says it "
+                            "is segment 3" in f for f in img.findings))
+        self.assertEqual(img.read_at(0, img.size), SET_DATA)
+
+
+class StoredHashChecks(TempDir):
+
+    def open_last_modified(self, mutate, **kw):
+        segs = [bytearray(x) for x in build_set(**kw)]
+        mutate(segs[-1])
+        for n, data in enumerate(segs, 1):
+            self.write("h.Ex%02d" % n, bytes(data))
+        img = ewf2.Ewf2Image(os.path.join(self.dir, "h.Ex01"))
+        self.addCleanup(img.close)
+        return img
+
+    def test_zeroed_md5_is_not_read_as_never_stored(self):
+        def zero(seg):
+            d = _desc(seg, 8)
+            seg[d[2]:d[2] + d[3]] = bytes(d[3])
+        img = self.open_last_modified(zero)
+        self.assertTrue(any("stored MD5 is all zeros" in f
+                            for f in img.findings), img.findings)
+        v = img.verify()
+        self.assertIsNone(v["stored_md5"])
+        self.assertTrue(v["sha1_match"])
+        self.assertEqual(v["verdict"], "verified_with_findings")
+
+    def test_zeroed_sha1_and_md5_give_no_stored_hash(self):
+        def zero(seg):
+            for t in (8, 9):
+                d = _desc(seg, t)
+                seg[d[2]:d[2] + d[3]] = bytes(d[3])
+        v = self.open_last_modified(zero).verify()
+        self.assertEqual(v["verdict"], "no_stored_hash")
+        self.assertEqual(sum("all zeros" in f for f in v["findings"]), 2)
+
+    def test_hash_section_cut_off(self):
+        def cut(seg):
+            d = _desc(seg, 8)
+            struct.pack_into("<Q", seg, d[1] + 16, 8)   # declares 8 bytes
+            _refix(seg, d[1])
+        img = self.open_last_modified(cut)
+        self.assertTrue(any("MD5 section" in f and "cut off" in f
+                            for f in img.findings), img.findings)
+        self.assertIsNone(img.verify()["stored_md5"])
+
+    def test_hash_checksum_failure_is_reported(self):
+        def flip(seg):
+            seg[_desc(seg, 9)[2]] ^= 0x01
+        img = self.open_last_modified(flip)
+        self.assertTrue(any("SHA1 section" in f and "Adler-32" in f
+                            for f in img.findings), img.findings)
+        self.assertEqual(img.verify()["verdict"], "mismatch")
+
+    def test_table_entries_checksum(self):
+        segs = [bytearray(x) for x in build_set()]
+        d = _desc(segs[0], build.SECTION_TABLE)
+        segs[0][d[2] + 32 + 16 * 1 + 9] ^= 0x01     # a byte of entry 1
+        img = self.open_set_files(segs)
+        self.assertTrue(any("entries checksum" in f for f in img.findings),
+                        img.findings)
+
+    def open_set_files(self, segs):
+        for n, data in enumerate(segs, 1):
+            self.write("t.Ex%02d" % n, bytes(data))
+        img = ewf2.Ewf2Image(os.path.join(self.dir, "t.Ex01"))
+        self.addCleanup(img.close)
+        return img
+
+
+class ChunkClamp(TempDir):
+
+    def test_overlong_stored_last_chunk_is_clamped(self):
+        # 22 sectors, last chunk 2 sectors: a stored chunk entry longer than
+        # that must not add bytes after the image
+        data = bytes(range(256)) * 20              # 10 sectors: 2 chunks + 2
+        path = self.write("c.Ex01", build.build_ex01(data, compress=False))
+        img = ewf2.Ewf2Image(path)
+        self.addCleanup(img.close)
+        c = img.chunks[-1]
+        c.size += 4                                # reads 4 bytes of the table
+        got = img.read_at(0, 10 ** 6)
+        self.assertEqual(len(got), len(data))
+        self.assertTrue(any("Chunk 2 holds" in f for f in img.findings))
+        self.assertEqual(img.verify()["computed_md5"],
+                         hashlib.md5(got).hexdigest())
+
+    def test_findings_are_not_repeated(self):
+        segs = build_set()
+        seg = bytearray(segs[0])
+        d = _desc(seg, build.SECTION_SECTORS)
+        seg[d[2] + 3] ^= 0xFF                      # first stored chunk's data
+        segs[0] = bytes(seg)
+        for n, data in enumerate(segs, 1):
+            self.write("d.Ex%02d" % n, bytes(data))
+        img = ewf2.Ewf2Image(os.path.join(self.dir, "d.Ex01"))
+        self.addCleanup(img.close)
+        img._cache_max = 1
+        img.read_at(0, img.size)
+        first = list(img.findings)
+        self.assertTrue(first)
+        img.read_at(0, img.size)
+        img.verify()
+        img.verify()
+        self.assertEqual(img.findings, first)
+        self.assertEqual(img.verify()["findings"], first)
+
+
+class ReviewRegressions2(SegmentSet):
+
+    def test_damaged_segment_number_is_bounded(self):
+        segs = [bytearray(b) for b in build_set()]
+        struct.pack_into("<I", segs[1], 12, 0x7FFFFFFF)
+        img = self.open_set([bytes(b) for b in segs])
+        self.assertTrue(any("not plausible" in f for f in img.findings),
+                        img.findings)
+        self.assertTrue(all(len(f) < 2000 for f in img.findings))
+
+    def test_gaps_are_listed_as_ranges(self):
+        text = ewf2._range_text([2, 3, 4, 5, 9, 12, 13])
+        self.assertEqual(text, "2-5, 9, 12-13")
+
+    def test_name_numbers_past_exzz(self):
+        self.assertEqual(ewf2._name_number2("a.Ex01", "E"), 1)
+        self.assertEqual(ewf2._name_number2("a.ExAA", "E"), 100)
+        self.assertEqual(ewf2._name_number2("a.ExZZ", "E"), 775)
+        self.assertEqual(ewf2._name_number2("a.EyAA", "E"), 776)
+        self.assertIsNone(ewf2._name_number2("a.LxAA", "E"))
+
+    def test_good_set_with_one_renamed_file_has_no_name_finding(self):
+        img = ewf2.Ewf2Image(self.write("disk.Ex01", build_set(per_segment=6)[0]))
+        self.addCleanup(img.close)
+        self.assertFalse(any("named as" in f for f in img.findings))
+
