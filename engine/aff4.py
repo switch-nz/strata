@@ -5,6 +5,7 @@ import threading
 import zlib
 
 from . import snappy
+from . import verdict as verdict_mod
 from .text import t as _t
 
 # Advanced Forensic Format 4 (AFF4): a ZIP64 container whose image content is
@@ -861,7 +862,7 @@ class Aff4Image:
                                and self.stored_md5 == result["computed_md5"])
         result["sha1_match"] = (self.stored_sha1 is not None
                                 and self.stored_sha1 == result["computed_sha1"])
-        return result
+        return verdict_mod.attach(result, self.findings)
 
     def info(self):
         kind = "Map over %d stream(s)" % len(self.streams) \

@@ -5,6 +5,7 @@ import struct
 import threading
 
 from .inflate import DAMAGED, STOPPED, inflate_ended
+from . import verdict as verdict_mod
 from .text import t as _t
 
 SECTOR = 512
@@ -444,11 +445,11 @@ class VmdkImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
+        return verdict_mod.attach({"computed_md5": md5.hexdigest(),
                 "computed_sha1": sha1.hexdigest(),
                 "stored_md5": None, "stored_sha1": None,
                 "md5_match": None, "sha1_match": None,
-                "note": _t("vmdk.vmdk_virtual_disk_format")}
+                "note": _t("vmdk.vmdk_virtual_disk_format")}, getattr(self, "findings", None))
 
     def info(self):
         desc = getattr(self, "descriptor", {}) or {}

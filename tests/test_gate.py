@@ -7,6 +7,7 @@ HTTP interface: a browser page on another origin must not be able to
 drive the API just because it can reach 127.0.0.1.
 """
 
+import io
 import os
 import sys
 import unittest
@@ -308,6 +309,42 @@ class HostAllowedLooseIpLiteralCheck(_BoundStateMixin):
 
     def test_real_hostname_not_ip_shaped(self):
         self.assertFalse(server._is_ip_literal("attacker.example"))
+
+
+
+class RefusalReadsSmallBody(_BoundStateMixin):
+    """A refused request's small body is read before the connection closes.
+    Left unread, the close becomes a reset, and on Windows the client loses
+    the refusal it was already sent ("connection aborted")."""
+
+    def setUp(self):
+        super().setUp()
+        server.set_bound_address("127.0.0.1", 8722)
+
+    def refuse(self, headers, body):
+        fh = _FakeHandler(dict(headers, Host="evil.com:8722"))
+        fh.rfile = io.BytesIO(body)
+        self.assertFalse(server.Handler._gate(fh))
+        self.assertEqual(fh.sent[0], 421)
+        self.assertTrue(fh.close_connection)
+        return fh.rfile.tell()
+
+    def test_small_body_is_read(self):
+        body = b'{"path": "x"}'
+        self.assertEqual(
+            self.refuse({"Content-Length": str(len(body))}, body), len(body))
+
+    def test_large_body_is_left_unread(self):
+        n = server._REFUSED_BODY_DRAIN + 1
+        self.assertEqual(
+            self.refuse({"Content-Length": str(n)}, b"a" * n), 0)
+
+    def test_chunked_or_unknown_length_is_left_unread(self):
+        self.assertEqual(self.refuse(
+            {"Transfer-Encoding": "chunked", "Content-Length": "5"},
+            b"abcde"), 0)
+        self.assertEqual(self.refuse({"Content-Length": "5x"}, b"abcde"), 0)
+        self.assertEqual(self.refuse({}, b"abcde"), 0)
 
 
 if __name__ == "__main__":

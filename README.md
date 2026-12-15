@@ -225,6 +225,12 @@ Results are not guaranteed. Testing is ongoing rather than finished, and none
 of it has been independently validated. Corroborate anything that matters
 against another tool before you rely on it.
 
+Each release is cross-checked against other widely used open-source tools
+on public test images. The [examiner validation pack](docs/validation/README.md)
+for each release lists what was checked, the test data with hashes, the
+results, the known limits and how to repeat the checks yourself, as an
+input to your own tool validation.
+
 ## Contributing
 
 PRs are welcome — read [`CONTRIBUTING.md`](CONTRIBUTING.md) first for the

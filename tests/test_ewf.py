@@ -256,6 +256,320 @@ class Integrity(TempDir):
             off = struct.unpack_from("<Q", seg, off + 16)[0]
 
 
+def _sections(seg):
+    """[(type, start, size)] of one in-memory segment, following the chain."""
+    out, off = [], 13
+    while True:
+        name = bytes(seg[off:off + 16]).split(b"\x00")[0].decode()
+        nxt, size = struct.unpack_from("<QQ", seg, off + 16)
+        out.append((name, off, size))
+        if name in ("done", "next") or nxt <= off:
+            return out
+        off = nxt
+
+
+def _section(seg, type_):
+    return next(s for s in _sections(seg) if s[0] == type_)
+
+
+def _fix_adler(seg, start, length, at):
+    """Recompute the Adler-32 of seg[start:start+length] into seg[at:at+4]."""
+    struct.pack_into("<I", seg, at, zlib.adler32(bytes(seg[start:start + length]))
+                     & 0xFFFFFFFF)
+
+
+class SegmentSets(TempDir):
+    """A set of segment files is checked against itself: the number in each
+    file header, the sections each ends with, the chunk counts."""
+
+    def four(self, **kw):
+        # 14 sectors in 4-sector chunks: four chunks, one per segment.
+        return build.build_e01(per_segment=1, **kw)
+
+    def open_named(self, files):
+        """files: {extension: bytes}."""
+        for ext, data in files.items():
+            self.write("x." + ext, data)
+        img = self.open(os.path.join(self.dir, "x.E01"))
+        return img
+
+    def names(self, segs, order=None):
+        order = order or range(1, len(segs) + 1)
+        return {"E%02d" % n: bytes(s) for n, s in zip(order, segs)}
+
+    def test_intact_set_is_clean_and_verified(self):
+        img = self.open_named(self.names(self.four()))
+        v = img.verify()
+        self.assertEqual(img.findings, [])
+        self.assertEqual(v["verdict"], "verified")
+        self.assertEqual(v["findings"], [])
+        self.assertTrue(v["md5_match"])
+
+    def test_missing_middle_segment_keeps_later_chunks_in_place(self):
+        segs = self.four()
+        files = self.names(segs)
+        del files["E02"]
+        img = self.open_named(files)
+        cs = build.CHUNK_SIZE
+        self.assertTrue(any("x.E02 is missing" in f for f in img.findings),
+                        img.findings)
+        data = img.read_at(0, img.size)
+        self.assertEqual(len(data), len(MEDIA))
+        self.assertEqual(data[:cs], MEDIA[:cs])
+        self.assertEqual(data[cs:2 * cs], bytes(cs))      # what E02 held
+        self.assertEqual(data[2 * cs:], MEDIA[2 * cs:])   # not shifted
+        v = img.verify()
+        self.assertEqual(v["verdict"], "mismatch")
+        self.assertEqual(v["computed_md5"], hashlib.md5(data).hexdigest())
+
+    def test_missing_first_segment_is_placed_from_the_data_section(self):
+        files = self.names(self.four())
+        del files["E01"]
+        img = self.open(self.write_files(files, "x.E02"))
+        cs = build.CHUNK_SIZE
+        self.assertEqual(img.size, len(MEDIA))
+        self.assertTrue(any("x.E01 is missing" in f for f in img.findings))
+        self.assertEqual(img.read_at(cs, img.size - cs), MEDIA[cs:])
+
+    def write_files(self, files, open_name):
+        for ext, data in files.items():
+            self.write("x." + ext, data)
+        return os.path.join(self.dir, open_name)
+
+    def test_missing_last_segment_is_reported(self):
+        files = self.names(self.four())
+        del files["E04"]
+        img = self.open_named(files)
+        self.assertTrue(any("does not end with a 'done'" in f
+                            for f in img.findings), img.findings)
+        self.assertTrue(any("tables hold 3 chunks" in f for f in img.findings))
+        v = img.verify()
+        self.assertEqual(v["verdict"], "no_stored_hash")
+        self.assertTrue(any("Only" in f and "could be read" in f
+                            for f in v["findings"]))
+
+    def test_swapped_segment_names_still_verify(self):
+        a, b, c, d = self.four()
+        img = self.open_named({"E01": a, "E02": c, "E03": b, "E04": d})
+        v = img.verify()
+        self.assertTrue(v["md5_match"])
+        self.assertEqual(v["computed_md5"], hashlib.md5(MEDIA).hexdigest())
+        self.assertEqual(v["verdict"], "verified_with_findings")
+        self.assertTrue(any("named as segment 2 but its file header says it "
+                            "is segment 3" in f for f in img.findings))
+
+    def test_duplicate_segment_is_read_once(self):
+        a, b, c, d = self.four()
+        img = self.open_named({"E01": a, "E02": b, "E03": b, "E04": d})
+        self.assertTrue(any("Segment number 2 is claimed by more than one "
+                            "file" in f for f in img.findings), img.findings)
+        # the copy adds no chunks: segment 3 is what is missing
+        self.assertTrue(any("x.E03 is missing" in f for f in img.findings))
+        cs = build.CHUNK_SIZE
+        data = img.read_at(0, img.size)
+        self.assertEqual(data[:2 * cs], MEDIA[:2 * cs])
+        self.assertEqual(data[2 * cs:3 * cs], bytes(cs))
+        self.assertEqual(data[3 * cs:], MEDIA[3 * cs:])
+
+    def test_wrong_segment_number_is_reported(self):
+        a, b, c, d = self.four()
+        b = bytearray(b)
+        struct.pack_into("<H", b, 9, 7)
+        img = self.open_named({"E01": a, "E02": bytes(b), "E03": c, "E04": d})
+        self.assertTrue(any("named as segment 2 but its file header says it "
+                            "is segment 7" in f for f in img.findings))
+        self.assertTrue(any("missing" in f for f in img.findings))
+
+    def test_chunk_count_disagreeing_with_volume_is_reported(self):
+        seg = bytearray(build.build_e01()[0])
+        vol = _section(seg, "volume")
+        body = vol[1] + build.DESC
+        struct.pack_into("<I", seg, body + 4, 9)
+        _fix_adler(seg, body, 1048, body + 1048)
+        img = self.open(self.write_segments([bytes(seg)]))
+        self.assertTrue(any("tables hold 4 chunks where the volume section "
+                            "declares 9" in f for f in img.findings),
+                        img.findings)
+        self.assertTrue(any("needs 4" in f for f in img.findings))
+
+    def test_sector_count_disagreeing_with_tables_is_reported(self):
+        seg = bytearray(build.build_e01()[0])
+        body = _section(seg, "volume")[1] + build.DESC
+        struct.pack_into("<Q", seg, body + 16, 30)
+        _fix_adler(seg, body, 1048, body + 1048)
+        img = self.open(self.write_segments([bytes(seg)]))
+        self.assertTrue(any("declared sector count needs 8" in f
+                            for f in img.findings), img.findings)
+
+
+class StoredHashes(TempDir):
+    def one(self, mutate=None, **kw):
+        seg = bytearray(build.build_e01(**kw)[0])
+        if mutate:
+            mutate(seg)
+        return self.open(self.write_segments([bytes(seg)]))
+
+    def test_zeroed_hash_is_not_read_as_never_stored(self):
+        def zero(seg):
+            sec = _section(seg, "hash")
+            seg[sec[1] + build.DESC:sec[1] + sec[2]] = bytes(sec[2] - build.DESC)
+        img = self.one(zero)
+        v = img.verify()
+        self.assertIsNone(v["stored_md5"])
+        self.assertEqual(v["verdict"], "no_stored_hash")
+        self.assertTrue(any("stored MD5" in f and "all zeros" in f
+                            for f in v["findings"]), v["findings"])
+
+    def test_cut_off_hash_section_is_a_finding(self):
+        seg = build.build_e01()[0]
+        sec = _section(bytearray(seg), "hash")
+        img = self.open(self.write_segments(
+            [seg[:sec[1] + build.DESC + 8]]))
+        self.assertTrue(any("'hash' section" in f and "cut off" in f
+                            for f in img.findings), img.findings)
+        self.assertIsNone(img.verify()["stored_md5"])
+
+    def test_hash_and_digest_that_disagree_are_reported(self):
+        md5 = hashlib.md5(MEDIA).digest()
+        img = self.one(digest=(bytes(16 * [1]), hashlib.sha1(MEDIA).digest()))
+        self.assertEqual(img.stored_md5, bytes(16 * [1]).hex())
+        self.assertNotEqual(img.stored_md5, md5.hex())
+        self.assertTrue(any("'hash' section" in f and "disagree" in f
+                            for f in img.findings), img.findings)
+        self.assertEqual(img.verify()["verdict"], "mismatch")
+
+    def test_agreeing_hash_and_digest_are_clean(self):
+        img = self.one(digest=(hashlib.md5(MEDIA).digest(),
+                               hashlib.sha1(MEDIA).digest()))
+        v = img.verify()
+        self.assertEqual(v["findings"], [])
+        self.assertTrue(v["md5_match"] and v["sha1_match"])
+        self.assertEqual(v["verdict"], "verified")
+
+    def test_hash_body_checksum_is_checked(self):
+        def flip(seg):
+            sec = _section(seg, "hash")
+            seg[sec[1] + build.DESC + 3] ^= 0x01
+        img = self.one(flip)
+        self.assertTrue(any("'hash'" in f and "Adler-32" in f
+                            for f in img.findings), img.findings)
+
+    def test_verdict_values(self):
+        img = self.one()
+        self.assertEqual(img.verify()["verdict"], "verified")
+        img.findings.append("something odd")
+        self.assertEqual(img.verify()["verdict"], "verified_with_findings")
+        img.stored_md5 = "00" * 16
+        self.assertEqual(img.verify()["verdict"], "mismatch")
+        img.stored_md5 = None
+        self.assertEqual(img.verify()["verdict"], "no_stored_hash")
+
+    def test_verify_keeps_its_old_keys(self):
+        v = self.one().verify()
+        for key in ("computed_md5", "computed_sha1", "stored_md5",
+                    "stored_sha1", "md5_match", "sha1_match"):
+            self.assertIn(key, v)
+
+
+class SectionChecksums(TempDir):
+    def one(self, mutate):
+        seg = bytearray(build.build_e01()[0])
+        mutate(seg)
+        return self.open(self.write_segments([bytes(seg)]))
+
+    def test_volume_body_checksum(self):
+        def flip(seg):
+            seg[_section(seg, "volume")[1] + build.DESC + 1000] ^= 0xFF
+        img = self.one(flip)
+        self.assertTrue(any("'volume'" in f and "Adler-32" in f
+                            for f in img.findings), img.findings)
+        self.assertEqual(img.read_at(0, len(MEDIA)), MEDIA)
+
+    def test_table_entries_checksum(self):
+        def flip(seg):
+            seg[_section(seg, "table")[1] + build.DESC + 24 + 4] ^= 0x01
+        img = self.one(flip)
+        self.assertTrue(any("Table entries checksum" in f
+                            for f in img.findings), img.findings)
+
+    def test_table_and_table2_that_differ_are_reported(self):
+        def flip(seg):
+            seg[_section(seg, "table2")[1] + build.DESC + 24 + 8] ^= 0x01
+        img = self.one(flip)
+        self.assertTrue(any("backup table2" in f and "differ" in f
+                            for f in img.findings), img.findings)
+        # table is intact, so its offsets are the ones used
+        self.assertEqual(img.read_at(0, len(MEDIA)), MEDIA)
+
+    def test_damaged_table_is_replaced_by_an_intact_table2(self):
+        def flip(seg):
+            seg[_section(seg, "table")[1] + build.DESC + 24 + 8] ^= 0x01
+        img = self.one(flip)
+        self.assertTrue(any("table2 was used" in f for f in img.findings),
+                        img.findings)
+        v = img.verify()
+        self.assertEqual(v["computed_md5"], hashlib.md5(MEDIA).hexdigest())
+        self.assertEqual(v["verdict"], "verified_with_findings")
+
+    def test_damaged_header_section_is_reported(self):
+        def flip(seg):
+            seg[_section(seg, "header")[1] + build.DESC + 10] ^= 0x20
+        img = self.one(flip)
+        self.assertTrue(any("Header section" in f for f in img.findings),
+                        img.findings)
+
+
+class ChunkLengths(TempDir):
+    """Every chunk is clamped to the length the image expects of it, and
+    verify() hashes what read_at() serves."""
+
+    def test_long_payload_in_the_short_last_chunk_is_cut(self):
+        # chunk 3 (stored) is the short one: 1024 bytes
+        img = self.open(self.write_segments(build.build_e01(
+            chunk_mutator=lambda i, raw: raw + b"JUNKJUNK" if i == 3 else raw)))
+        data = img.read_at(0, 10 ** 6)
+        self.assertEqual(len(data), len(MEDIA))
+        self.assertTrue(any("Chunk 3 holds" in f and "extra bytes" in f
+                            for f in img.findings), img.findings)
+        v = img.verify()
+        self.assertEqual(v["computed_md5"], hashlib.md5(data).hexdigest())
+
+    def test_failed_short_last_chunk_is_zero_filled_to_its_own_length(self):
+        img = self.open(self.write_segments(build.build_e01(
+            compress=lambda i: True,
+            chunk_mutator=lambda i, raw: b"\xff" * len(raw) if i == 3 else raw)))
+        data = img.read_at(0, 10 ** 6)
+        self.assertEqual(len(data), len(MEDIA))
+        v = img.verify()
+        self.assertEqual(v["computed_md5"], hashlib.md5(data).hexdigest())
+        self.assertEqual(data[3 * build.CHUNK_SIZE:], bytes(1024))
+
+    def test_findings_are_not_repeated(self):
+        segs = build.build_e01(
+            chunk_mutator=lambda i, raw: raw[:-1] + b"\x00"
+            if i == 1 else raw)
+        path = self.write_segments(segs)
+        img = ewf.EwfImage(path, cache_chunks=1)
+        self.addCleanup(img.close)
+        img.read_at(0, len(MEDIA))
+        first = list(img.findings)
+        img.read_at(0, len(MEDIA))
+        img.verify()
+        img.verify()
+        self.assertEqual(img.findings, first)
+        self.assertEqual(len(set(img.findings)), len(img.findings))
+        self.assertEqual(img.verify()["findings"], first)
+
+
+class RawVerdict(TempDir):
+    def test_raw_verify_has_a_verdict(self):
+        img = self.open(self.write("a.dd", MEDIA))
+        v = img.verify()
+        self.assertEqual(v["verdict"], "no_stored_hash")
+        self.assertEqual(v["findings"], [])
+        self.assertEqual(v["computed_md5"], hashlib.md5(MEDIA).hexdigest())
+
+
 class Robustness(TempDir):
     def test_garbage_after_signature(self):
         path = self.write("g.E01", build.EVF_SIG + bytes(500))
@@ -617,6 +931,111 @@ class Raw(TempDir):
             got += img.read_at(off, 777)
         self.assertEqual(bytes(got), MEDIA)
         self.assertLessEqual(len(img._handles), ewf.RawImage.MAX_OPEN)
+
+
+def _seg_ext(n, base="E"):
+    """Independent re-derivation of libewf's segment extensions."""
+    if n < 100:
+        return "%s%02d" % (base, n)
+    m = n - 100
+    return "%s%s%s" % (chr(ord(base) + m // 676), chr(65 + (m // 26) % 26),
+                       chr(65 + m % 26))
+
+
+class ReviewRegressions(TempDir):
+
+    def test_smart_incompressible_last_chunk_of_table(self):
+        for smart in (True, False):
+            data = os.urandom(build.CHUNK_SIZE * 5 + 1024)
+            data = data[:len(data) // 512 * 512]
+            segs = build.build_e01(data, per_segment=3, smart=smart,
+                                   compress=lambda i: True)
+            path = self.write_segments(segs, stem="r%d" % smart)
+            img = self.open(path)
+            self.assertEqual(img.read_at(0, img.size), data)
+            v = img.verify()
+            self.assertEqual(v["verdict"], "verified", v["findings"])
+
+    def test_segment_names_past_ezz(self):
+        self.assertEqual(ewf._name_number("a.EZZ", "E"), 775)
+        self.assertEqual(ewf._name_number("a.FAA", "E"), 776)
+        self.assertEqual(ewf._name_number("a.eaa", "E"), 100)
+        self.assertEqual(ewf._name_number("a.LAA", "L"), 100)
+        self.assertEqual(ewf._name_number("a.SBA", "S"), 126)
+        self.assertIsNone(ewf._name_number("a.ewf", None))
+        self.assertIsNone(ewf._name_number("a.bin", "E"))
+        self.assertEqual(ewf._segment_name("a.E01", 776), "a.FAA")
+        self.assertEqual(ewf._segment_name("a.E01", 100), "a.EAA")
+        self.assertEqual(ewf._segment_name("a.e01", 776), "a.faa")
+        self.assertEqual(ewf._segment_name("a.L01", 5), "a.L05")
+
+    def test_818_segment_set_has_no_name_findings(self):
+        n = 818
+        data = build.media(4 * n)
+        segs = build.build_e01(data, per_segment=1)
+        paths = []
+        for i, seg in enumerate(segs, 1):
+            paths.append(self.write("big." + _seg_ext(i), seg))
+        self.assertEqual(os.path.basename(paths[774]), "big.EZZ")
+        self.assertEqual(os.path.basename(paths[775]), "big.FAA")
+        img = self.open(paths[0])
+        self.assertEqual(len(img.segment_paths), n)
+        self.assertEqual(img.findings, [])
+        self.assertEqual(img.read_at(0, 8), data[:8])
+
+    def test_renamed_single_file_has_no_name_finding(self):
+        for name in ("disk.ewf", "x.bin"):
+            img = self.open(self.write(name, build.build_e01()[0]))
+            self.assertEqual(img.findings, [], name)
+
+    def test_findings_name_the_segment(self):
+        segs = [bytearray(b) for b in build.build_e01(per_segment=2)]
+        for seg in segs:
+            table = Integrity.find_section(seg, "table")
+            seg[table + build.DESC + 4] ^= 0xFF
+            seg[13 + 60] ^= 0xFF
+        img = self.open(self.write_segments([bytes(b) for b in segs]))
+        th = [f for f in img.findings if "Table header checksum" in f]
+        sd = [f for f in img.findings if "descriptor checksum" in f]
+        self.assertEqual(len(th), 2, img.findings)
+        self.assertEqual(len(sd), 2, img.findings)
+        self.assertTrue("x.E01" in th[0] and "x.E02" in th[1])
+
+    def test_damaged_segment_number_does_not_exhaust_memory(self):
+        segs = [bytearray(b) for b in build.build_e01(per_segment=2)]
+        struct.pack_into("<H", segs[1], 9, 0xFFFF)
+        img = self.open(self.write_segments([bytes(b) for b in segs]))
+        self.assertTrue(any("missing" in f for f in img.findings))
+        self.assertTrue(any(len(f) < 2000 for f in img.findings))
+        self.assertTrue(all(len(f) < 2000 for f in img.findings))
+
+    def _bytes_beyond_size_image(self):
+        data = build.media() + b"tail" * 25               # 100 extra bytes
+        chunks = [(data[i:i + build.CHUNK_SIZE], i // build.CHUNK_SIZE % 2 == 0)
+                  for i in range(0, len(data), build.CHUNK_SIZE)]
+        md5 = hashlib.md5(data).digest()
+        seg = build.segment(1, chunks, True, len(chunks),
+                            len(build.media()) // 512, md5)
+        return data, seg
+
+    def test_hash_over_bytes_beyond_declared_size(self):
+        data, seg = self._bytes_beyond_size_image()
+        img = self.open(self.write_segments([seg]))
+        v = img.verify()
+        self.assertEqual(v["verdict"], "verified_with_findings")
+        self.assertTrue(v["md5_match"])
+        self.assertEqual(v["computed_md5"], hashlib.md5(data).hexdigest())
+        self.assertTrue(any("beyond" in f and "stored hash" in f
+                            for f in v["findings"]), v["findings"])
+
+    def test_real_mismatch_beyond_declared_size_stays_mismatch(self):
+        data, seg = self._bytes_beyond_size_image()
+        seg = bytearray(seg)
+        i = seg.index(hashlib.md5(data).digest())
+        seg[i] ^= 0xFF
+        # the hash section checksum is wrong now too, but the hash is read
+        img = self.open(self.write_segments([bytes(seg)]))
+        self.assertEqual(img.verify()["verdict"], "mismatch")
 
 
 class OffsetReaderTests(unittest.TestCase):

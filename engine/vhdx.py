@@ -4,6 +4,7 @@ import struct
 import threading
 import uuid
 
+from . import verdict as verdict_mod
 from .text import t as _t
 
 SIGNATURE = b"vhdxfile"
@@ -347,11 +348,11 @@ class VhdxImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
+        return verdict_mod.attach({"computed_md5": md5.hexdigest(),
                 "computed_sha1": sha1.hexdigest(),
                 "stored_md5": None, "stored_sha1": None,
                 "md5_match": None, "sha1_match": None,
-                "note": _t("vhdx.vhdx_stores_acquisition_hash")}
+                "note": _t("vhdx.vhdx_stores_acquisition_hash")}, getattr(self, "findings", None))
 
     def info(self):
         present = self.block_states.get(FULLY_PRESENT, 0)
