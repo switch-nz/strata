@@ -59,6 +59,16 @@ records, not how the code changed.
   array kept no place, so the values after it shifted; arrays of booleans
   and of SIDs were shown as hexadecimal. They now read as the strings,
   true/false values and SIDs they hold, in order.
+- **AFF4 images written by Evimetry and the aff4 imagers are now read.**
+  Strata refused all of the published AFF4 reference images: it looked
+  for a stream's data only under the volume's own name, where pyaff4
+  puts it, not under the stream's own name, where those tools do, and it
+  read only zlib-compressed chunks, not Snappy or LZ4. Both are read now,
+  and every reference image agrees with pyaff4 byte for byte and with the
+  per-chunk MD5s the imager recorded. One volume of a striped set is
+  still refused, rather than read with the other volume's data as zeroes;
+  a pre-standard `.af4` image is refused with a reason instead of being
+  opened as a raw disk.
 - **Prefetch run counts and last-run times are now right for Windows XP,
   2003, Vista, 7 and 10.** Only Windows 8's layout was read correctly.
   Elsewhere the run count came from the wrong offset (0 for XP to 7 and for

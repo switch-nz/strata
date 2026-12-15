@@ -4917,7 +4917,7 @@ IMAGE_EXTS = (
     ".dd", ".raw", ".img", ".001", ".bin",
     ".vhdx", ".avhdx",
     ".vmdk",
-    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4",
+    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",
 )
 CASE_EXTS = (".strata",)
 

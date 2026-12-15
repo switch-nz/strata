@@ -4,6 +4,7 @@ import struct
 import threading
 import zlib
 
+from . import snappy
 from .text import t as _t
 
 # Advanced Forensic Format 4 (AFF4): a ZIP64 container whose image content is
@@ -19,7 +20,9 @@ from .text import t as _t
 #
 # Only the common case is read: a single ZIP64 volume (not a striped or
 # segmented multi-volume set), with a DiskImage/Image whose dataStream is a
-# Map or a bare ImageStream, zlib/deflate-compressed or stored chunks.
+# Map or a bare ImageStream; chunks stored, or compressed with zlib/deflate,
+# Snappy or LZ4. Checked against the AFF4 reference images Evimetry wrote
+# (github.com/aff4/ReferenceImages) and their per-chunk MD5s.
 # Encrypted streams, multi-volume containers, and metadata this reader's
 # small Turtle parser cannot make sense of are refused with the reason, not
 # guessed at.
@@ -60,6 +63,20 @@ DEFLATE_URIS = (
     "https://tools.ietf.org/html/rfc1950",
 )
 
+SNAPPY_URIS = (
+    "http://code.google.com/p/snappy/",
+    "https://code.google.com/p/snappy/",
+    "https://github.com/google/snappy",
+)
+LZ4_URIS = (
+    "https://code.google.com/p/lz4/",
+    "http://code.google.com/p/lz4/",
+)
+STORED_URIS = (
+    AFF4 + "compression/stored",
+    AFF4 + "NullCompressor",
+)
+
 DEFAULT_CHUNK_SIZE = 32 * 1024
 DEFAULT_CHUNKS_IN_SEGMENT = 1024
 BEVY_CACHE = 4
@@ -82,7 +99,7 @@ def looks_like_aff4(path):
     (the volume URI in the Zip comment, and information.turtle) before
     accepting the file, so a plain .aff4-named ZIP is refused with a clear
     reason rather than misread as a disk image."""
-    return path.lower().endswith(".aff4")
+    return path.lower().endswith((".aff4", ".af4"))
 
 
 # --- a minimal Turtle parser -------------------------------------------
@@ -338,6 +355,24 @@ class _Zip:
         self.comment = b""
         self.entries = {}
         self._parse()
+        # Members are named by URN, %-escaped ("aff4%3A%2F%2F<guid>/..."),
+        # or relative to the volume's own URN; both are looked up by the
+        # name with the escapes undone (AFF4 Standard v1.0a section 5.1).
+        self._unescaped = {}
+        for name in self.entries:
+            plain = _unescape(name)
+            if plain != name:
+                self._unescaped.setdefault(plain, name)
+
+    def _entry(self, name):
+        e = self.entries.get(name)
+        if e is None:
+            real = self._unescaped.get(name)
+            e = self.entries.get(real) if real else None
+        return e
+
+    def has_member(self, name):
+        return self._entry(name) is not None
 
     def _read(self, offset, length):
         # Offsets and lengths come from the central directory and local
@@ -434,7 +469,7 @@ class _Zip:
         return e.data_offset
 
     def read_member(self, name, max_bytes=None):
-        e = self.entries.get(name)
+        e = self._entry(name)
         if e is None:
             raise Aff4Error(_t("aff4.member_not_found") % name)
         data_offset = self._resolve_data_offset(e)
@@ -456,16 +491,21 @@ class _Zip:
         raise Aff4Error(_t("aff4.member_compression_unsupported") % e.method)
 
 
+def _unescape(name):
+    return re.sub(r"%([0-9A-Fa-f]{2})",
+                  lambda m: chr(int(m.group(1), 16)), name)
+
+
 def _volume_relative(volume_urn, urn):
-    """The Zip-member path for `urn`, relative to the volume root (AFF4
-    Standard v1.0a section 5.1): only the portion of a URI after the
-    volume's own GUID is used as a path inside the volume. A URI outside
-    the volume (another AFF4 object entirely, as in a striped or segmented
-    multi-volume set) is out of scope for this reader."""
+    """The Zip-member path for `urn` (AFF4 Standard v1.0a section 5.1): a
+    URI under the volume's own URN is stored relative to it; any other is
+    stored whole, %-escaped, which is how Evimetry and the aff4 imagers
+    name every stream (their stream URNs are not under the volume's).
+    _Zip looks a member up either way."""
     prefix = volume_urn + "/"
-    if not urn.startswith(prefix):
-        raise Aff4Error(_t("aff4.map_target_not_in_volume") % urn)
-    return urn[len(prefix):]
+    if urn.startswith(prefix):
+        return urn[len(prefix):]
+    return urn
 
 
 # --- the ImageStream (bevy/chunk) layer ----------------------------------
@@ -489,8 +529,21 @@ class _ImageStream:
             raise Aff4Error(_t("aff4.stream_geometry_invalid")
                             % (urn, self.chunk_size, self.chunks_per_segment))
         compression = _uri(_first(graph, urn, P_COMPRESSION))
-        if compression is not None and compression not in DEFLATE_URIS:
+        if compression is None or compression in DEFLATE_URIS:
+            self.codec = "zlib"
+        elif compression in SNAPPY_URIS:
+            self.codec = "snappy"
+        elif compression in LZ4_URIS:
+            self.codec = "lz4"
+        elif compression in STORED_URIS:
+            self.codec = "stored"
+        else:
             raise Aff4Error(_t("aff4.compression_method_unsupported") % compression)
+        # A stream named in the metadata whose chunks are not in this file
+        # belongs to another volume of a striped or segmented set, which is
+        # refused rather than read as zeroes.
+        if not zf.has_member(self._bevy_name(0) + ".index"):
+            raise Aff4Error(_t("aff4.map_target_not_in_volume") % urn)
         self._bevy_cache = []  # [(bevy_id, [(off, length), ...] or None, bevy_bytes)]
         self._lock = threading.Lock()
 
@@ -535,8 +588,17 @@ class _ImageStream:
             return bytes(self.chunk_size)
         off, length = index[local]
         raw = bevy_bytes[off:off + length]
-        if length == self.chunk_size:
+        if length == self.chunk_size or self.codec == "stored":
             return raw
+        try:
+            if self.codec == "snappy":
+                return snappy.snappy_decompress(raw, self.chunk_size)
+            if self.codec == "lz4":
+                return snappy.lz4_block_decompress(raw, self.chunk_size)
+        except snappy.CorruptStream:
+            self.findings.append(
+                _t("aff4.chunk_decompress_failed") % (chunk_id, self.urn))
+            return bytes(self.chunk_size)
         try:
             d = zlib.decompressobj()
             out = d.decompress(raw, self.chunk_size + 1)
