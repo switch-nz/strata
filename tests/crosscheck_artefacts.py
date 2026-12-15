@@ -491,7 +491,9 @@ def _event_values(flat):
     return vals
 
 
-_XML_BAD = re.compile(u"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+# characters XML 1.0 cannot carry: the C0 controls other than tab, LF and
+# CR, lone surrogates, and U+FFFE / U+FFFF
+_XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _XML_BAD_REF = re.compile(
     r"&#(?:x0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));")
 
