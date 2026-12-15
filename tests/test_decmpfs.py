@@ -382,6 +382,15 @@ class Raw(unittest.TestCase):
         self.assertEqual(c.read_at(0, 10), b"abc" + bytes(7))
         self.assertTrue(any("3 of 10" in f for f in c.findings))
 
+    def test_a_marker_with_no_data_is_said(self):
+        c = compressed(build.header(9, 5) + b"\xcc")
+        self.assertEqual(c.read_at(0, 5), bytes(5))
+        self.assertTrue(any("0 of 5" in f for f in c.findings))
+        fork = build.lzvn_fork([b"\xcc"])
+        c = compressed(build.header(10, 1000), fork)
+        self.assertEqual(c.read_at(0, 1000), bytes(1000))
+        self.assertTrue(c.findings)
+
     def test_an_empty_payload_is_said(self):
         c = compressed(build.header(9, 4))
         self.assertEqual(c.read_at(0, 4), bytes(4))

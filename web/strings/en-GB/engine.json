@@ -499,6 +499,7 @@
   "hfs.spared_blocks": "The volume says it has bad blocks that were spared (mapped out) when it was formatted.",
   "hfs.extents_short": "The file's extents cover %d bytes less than its size; that part could not be located and is not shown.",
   "hfs.resource_fork": "This file has a resource fork of %d bytes, which is separate from its data and is not shown in the size column.",
+  "hfs.overflow_gap": "The extents overflow file does not continue file %d where its extents end (block %d of the fork; the next record starts at block %d), so the fork is read only that far.",
   "hfs.wrapper": "This HFS+ volume is stored inside an HFS wrapper volume (at byte %d of it), as Mac OS 8.1 to 10.4 could format a disk; the HFS+ volume is what is shown.",
   "hfsplus.links_unresolved": "%d hard link(s) name an indirect node that is not in the private data folder; they are listed with the contents they cannot be given.",
   "hfsplus.compression_unsupported": "%d file(s) are compressed with a method Strata does not decompress (LZBITMAP, or one it does not know); they are listed but their contents are not shown.",

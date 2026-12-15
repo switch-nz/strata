@@ -126,6 +126,17 @@ class ClassicHfs(unittest.TestCase):
         self.assertEqual(info["slack"]["offset"], run["offset"] + 18)
         self.assertEqual(info["slack"]["length"], 1024 - 18)
 
+    def test_slack_follows_a_run_of_several_blocks(self):
+        e = find(self.fs, "/Docs/Inner/deep")             # 400 bytes
+        big = find(self.fs, "/frag.bin")                  # 7 runs, 40000
+        info = self.fs.stat(big)
+        last = info["runs"][-1]
+        self.assertGreater(last["length"], 1024)
+        self.assertEqual(info["slack"]["offset"], last["offset"] + last["used"])
+        self.assertEqual(self.image[info["slack"]["offset"] - 8:
+                                   info["slack"]["offset"]], BIG[-8:])
+        self.assertTrue(e)
+
     def test_times_are_local_with_no_zone(self):
         e = find(self.fs, "/Docs/readme.txt")
         self.assertEqual(e["created"], "1999-01-24T05:20:00")
@@ -146,6 +157,8 @@ class ClassicHfs(unittest.TestCase):
 
     def test_allocated_extents_cover_every_fork(self):
         spans = self.fs.allocated_extents()
+        self.assertIn((0, self.fs.data_offset), spans)
+        self.assertEqual(self.fs.cluster_size, 1024)
         e = find(self.fs, "/frag.bin")
         for r in self.fs.stat(e)["runs"]:
             self.assertIn((r["offset"], r["offset"] + r["length"]), spans)
@@ -192,6 +205,24 @@ class Damage(unittest.TestCase):
         for e in got:
             self.assertEqual(fs.read_file(e), b"x")
 
+    def test_an_overflow_record_that_does_not_follow_on_is_not_joined(self):
+        img = bytearray(hb.build([hb.File("frag", BIG, fragments=5)]))
+        mdb = img[1024:1536]
+        alloc = struct.unpack_from(">H", mdb, 28)[0] * 512
+        bs = struct.unpack_from(">I", mdb, 20)[0]
+        start = struct.unpack_from(">H", mdb, 134)[0]
+        leaf = alloc + start * bs + 512                 # node 1
+        off = struct.unpack_from(">H", img, leaf + 510)[0]
+        at = leaf + off + 6                             # the key's startABN
+        good = struct.unpack_from(">H", img, at)[0]
+        struct.pack_into(">H", img, at, good + 2)
+        fs = mount(bytes(img))
+        e = find(fs, "/frag")
+        self.assertEqual(len(fs._all_extents(e)), 3)
+        self.assertIn("could not be located", fs.stat(e)["note"])
+        self.assertTrue(any("does not continue" in f
+                            for f in fs.info()["findings"]))
+
     def test_extents_that_fall_short_of_the_size_are_noted(self):
         fs = mount(hb.build([hb.File("a", b"x" * 3000)]))
         e = find(fs, "/a")
@@ -219,7 +250,7 @@ class Wrapper(unittest.TestCase):
         run = info["runs"][0]
         self.assertEqual(self.image[run["offset"]:run["offset"] + 5000],
                          b"x" * 5000)
-        self.assertEqual(info["slack"]["offset"], run["offset"] + 5000 % 4096)
+        self.assertEqual(info["slack"]["offset"], run["offset"] + 5000)
 
     def test_the_volume_map_counts_from_the_wrapper(self):
         from engine import volmap

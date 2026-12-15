@@ -343,7 +343,7 @@ class Compressed:
             self._note(("bad", index), _t("decmpfs.block_failed") % (
                 index, exc))
         if len(data) < expected:
-            if data:
+            if ("bad", index) not in self._noted:
                 self._note(("short", index), _t("decmpfs.block_short") % (
                     index, len(data), expected))
             data = data + bytes(expected - len(data))

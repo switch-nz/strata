@@ -289,6 +289,27 @@ class Symlinks(unittest.TestCase):
         self.assertEqual(fs.read_file(e), b"target.txt")
         self.assertNotIn("type", find(fs, "target.txt"))
 
+    def test_slack_is_after_the_last_byte_of_a_long_run(self):
+        data = b"q" * 9000                       # three 4 KiB blocks, one run
+        img = hb.build([hb.File("long", data)])
+        fs = mount(img)
+        info = fs.stat(find(fs, "long"))
+        run = info["runs"][0]
+        self.assertEqual(info["slack"]["offset"], run["offset"] + 9000)
+        self.assertEqual(img[info["slack"]["offset"] - 4:
+                             info["slack"]["offset"]], b"qqqq")
+
+    def test_allocated_extents_cover_files_and_system_files(self):
+        img = hb.build([hb.File("long", b"q" * 9000)])
+        fs = mount(img)
+        spans = fs.allocated_extents()
+        run = fs.stat(find(fs, "long"))["runs"][0]
+        self.assertIn((run["offset"], run["offset"] + run["length"]), spans)
+        cat = fs.catalog_fork.extents[0]
+        self.assertIn((cat[0] * fs.block_size,
+                       (cat[0] + cat[1]) * fs.block_size), spans)
+        self.assertEqual(fs.cluster_size, fs.block_size)
+
 
 if __name__ == "__main__":
     unittest.main()

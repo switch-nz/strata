@@ -3060,13 +3060,20 @@ class Handler(BaseHTTPRequestHandler):
             if part is not None:
                 try:
                     fs = s.fs(part)
-                    align_base = getattr(fs, "data_offset", 0)
-                    if alignment == 0:
-                        alignment = fs.cluster_size
-                    if unalloc:
-                        exclude = fs.allocated_extents()
                 except Exception:
-                    pass
+                    fs = None
+                if fs is not None:
+                    # Each separately: a reader without a cluster size must
+                    # not also lose the list of space in use.
+                    align_base = getattr(fs, "data_offset", 0) or 0
+                    if alignment == 0:
+                        alignment = (getattr(fs, "cluster_size", 0)
+                                     or getattr(fs, "block_size", 0) or 512)
+                    if unalloc:
+                        try:
+                            exclude = fs.allocated_extents()
+                        except Exception:
+                            exclude = []
 
             def run(progress):
                 hits = carve_mod.carve(src, exclude=exclude,
@@ -3079,6 +3086,8 @@ class Handler(BaseHTTPRequestHandler):
                                              if h.get("partial")),
                                          "partial_photos": partial,
                                          "unallocated_only": unalloc,
+                                         "allocated_ranges_excluded":
+                                             len(exclude),
                                          "alignment": alignment,
                                          "types": (sorted(set(exts))
                                                    if exts is not None

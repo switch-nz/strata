@@ -157,6 +157,8 @@ class Hfs(object):
         ct_extents = _extents(d, 150)
         if not self.block_size or self.block_size % 512:
             raise ValueError(_t("hfs.block_size") % self.block_size)
+        self.cluster_size = self.block_size          # as carving asks for it
+        self.data_offset = self.alloc_start * 512   # where block 0 starts
         self.created = localtime(self.created_raw)
         self.modified = localtime(self.modified_raw)
 
@@ -171,7 +173,7 @@ class Hfs(object):
         self._overflow = None
         if sum(c for _s, c in ct_extents) * self.block_size < ct_size:
             ct_extents = ct_extents + self._overflow_extents(
-                CNID_CATALOG_FILE, FORK_DATA)
+                CNID_CATALOG_FILE, FORK_DATA, sum(c for _s, c in ct_extents))
         self.catalog = _BTree(_Fork(self, ct_extents, ct_size), "catalog")
         self._by_parent = None
         self._by_cnid = None
@@ -202,18 +204,33 @@ class Hfs(object):
         self._overflow = out
         return out
 
-    def _overflow_extents(self, cnid, fork_type):
-        got = sorted(self._overflow_index().get((cnid, fork_type), ()))
-        return [e for _start, extents in got for e in extents]
+    def _overflow_extents(self, cnid, fork_type, have):
+        """The extents that follow the first `have` blocks of a fork. Each
+        overflow record says which block of the fork it starts at; one that
+        does not start where the extents so far end (a gap, an overlap, a
+        duplicate) is not joined on, nor is anything after it, and the
+        volume's findings say so."""
+        out = []
+        for start, extents in sorted(self._overflow_index().get(
+                (cnid, fork_type), ())):
+            if start != have:
+                note = _t("hfs.overflow_gap") % (cnid, have, start)
+                if note not in self.findings:
+                    self.findings.append(note)
+                break
+            out += extents
+            have += sum(c for _s, c in extents)
+        return out
 
     def _all_extents(self, entry, fork="data"):
         rsrc = fork != "data"
         extents = list(entry.get("_rsrc_extents" if rsrc else "_data_extents")
                        or [])
         want = entry.get("_rsrc_physical" if rsrc else "_data_physical") or 0
-        if sum(c for _s, c in extents) * self.block_size < want:
+        have = sum(c for _s, c in extents)
+        if have * self.block_size < want:
             extents += self._overflow_extents(
-                entry["cnid"], FORK_RSRC if rsrc else FORK_DATA)
+                entry["cnid"], FORK_RSRC if rsrc else FORK_DATA, have)
         return extents
 
     # -- the catalog ---------------------------------------------------------------
@@ -353,7 +370,9 @@ class Hfs(object):
                 info["runs"] = runs
                 tail = (entry.get("size") or 0) % self.block_size
                 if tail:
-                    info["slack"] = {"offset": runs[-1]["offset"] + tail,
+                    # Slack follows the last byte of the file, at the end of
+                    # its last run (which may be several blocks long).
+                    info["slack"] = {"offset": runs[-1]["offset"] + runs[-1]["used"],
                                      "length": self.block_size - tail}
             if remaining > 0:
                 notes.append(_t("hfs.extents_short") % remaining)
@@ -389,9 +408,17 @@ class Hfs(object):
         }
 
     def allocated_extents(self):
-        """(start, end) byte ranges of every file's data and resource fork,
-        for a caller (carving) that wants to leave them out."""
-        out = []
+        """(start, end) byte ranges in use: the volume's own structures and
+        every file's data and resource fork, for a caller (carving) that
+        wants to leave them out."""
+        out = [(0, self.alloc_start * 512)]        # boot blocks, MDB, bitmap
+        for tree in (self.extents, self.catalog):
+            for s, c in tree.fork.extents:
+                at = self.block_offset(s)
+                out.append((at, at + c * self.block_size))
+        size = getattr(self.source, "size", 0) or 0
+        if size >= 1024:
+            out.append((size - 1024, size))         # the alternate MDB
         for recs in self._index().values():
             for rec in recs:
                 if rec["is_dir"]:

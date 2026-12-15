@@ -74,6 +74,13 @@ records, not how the code changed.
   than its size implies". The table's last entry is where the data ends,
   as Apple and afsctool write it, not another block. The contents were
   read correctly.
+- **The slack of an HFS+ file was reported in the wrong place** whenever
+  the file's last run was longer than one block: the offset pointed into
+  the file's own data. It now follows the file's last byte.
+- **Carving "unallocated space only" on an HFS+ volume carved the whole
+  volume**, files in use included, because Strata had no list of the HFS+
+  space in use and went on without one. HFS+ (and HFS) now give that list,
+  and the carve's audit entry records how many ranges in use were left out.
 
 ## [0.10.0] - 2026-12-15
 
