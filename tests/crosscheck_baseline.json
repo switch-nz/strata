@@ -38,8 +38,24 @@
     "case": "synthetic:hfsplus.compressed",
     "facet": "fs",
     "kind": "differs",
-    "key": "/*",
-    "reason": "libfshfs does not apply HFS+ transparent compression (decmpfs) and reports the files as empty; Strata decompresses them. Strata's output is the one covered by its own decmpfs tests against known-good vectors."
+    "key": "/?-fork",
+    "reference": "libfshfs",
+    "reason": "Contents agree. Strata also lists the resource fork of a file compressed into its resource fork as a stream (the compressed bytes as stored, so they can be examined); libfshfs hides the fork once it uses it for decompression."
+  },
+  {
+    "case": "synthetic:hfsplus.compressed",
+    "facet": "fs",
+    "kind": "differs",
+    "key": "/[rz]-*",
+    "reference": "sleuthkit",
+    "reason": "The Sleuth Kit has no support for decmpfs types 9 and 10 (stored uncompressed), and a pytsk3 built without zlib (as the PyPI wheel used here was) cannot read the zlib types either, so it fails on or reports empty those files; it agrees on the LZVN ones. libfshfs reads all six and agrees with Strata on their contents."
+  },
+  {
+    "case": "synthetic:hfsplus.wrapper",
+    "facet": "fs",
+    "kind": "error",
+    "key": "libfshfs:refused",
+    "reason": "libfshfs does not open an HFS+ volume inside an HFS wrapper (it refuses the embedded signature H+). The Sleuth Kit does, and agrees with Strata on every entry."
   },
   {
     "case": "synthetic:vmdk.*",

@@ -24,7 +24,8 @@ FORMATS = {
 
 # fs.name -> the key references are registered under
 FS_KINDS = (("NTFS", "ntfs"), ("EXFAT", "exfat"), ("EXT", "ext"),
-            ("HFS", "hfsplus"), ("APFS", "apfs"), ("FAT", "fat"))
+            ("HFS+", "hfsplus"), ("HFSX", "hfsplus"), ("HFS", "hfs"),
+            ("APFS", "apfs"), ("FAT", "fat"))
 
 
 def image_format(img):

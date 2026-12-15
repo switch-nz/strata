@@ -142,10 +142,13 @@ def _fat_label(source, offset):
 
 def _hfsplus_label(source, offset):
     from .ewf import OffsetReader
-    from .fs import hfsplus
+    from .fs import hfs, hfsplus
     size = max(0, getattr(source, "size", 0) - offset)
-    return _clean_label(hfsplus.HfsPlus(
-        OffsetReader(source, offset, size)).volume_name())
+    region = OffsetReader(source, offset, size)
+    if region.read_at(1024, 2) == hfs.SIG_HFS:
+        fs = hfs.open_volume(region)        # HFS, or HFS+ in a wrapper
+        return _clean_label(fs.label())
+    return _clean_label(hfsplus.HfsPlus(region).volume_name())
 
 def volume_label(source, offset, detected):
     if not detected:
@@ -197,6 +200,13 @@ def probe_vbr(source, offset):
         return "HFS+"
     if hfs == b"HX":
         return "HFSX"
+    if hfs == b"BD":
+        from .ewf import OffsetReader
+        from .fs import hfs as hfs_mod
+        size = max(0, getattr(source, "size", 0) - offset)
+        got = hfs_mod.detect(OffsetReader(source, offset, size))
+        if got:
+            return got
     if d[510:512] == b"\x55\xAA":
         return BOOTABLE_UNKNOWN
     return None

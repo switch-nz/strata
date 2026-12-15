@@ -889,7 +889,7 @@ ENCRYPTED_SIGS = (
 )
 
 def open_fs(source):
-    from . import fat, exfat, ext4, apfs, hfsplus, ad1fs
+    from . import fat, exfat, ext4, apfs, hfs, hfsplus, ad1fs
     from .. import ad1 as ad1_mod
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
@@ -906,6 +906,8 @@ def open_fs(source):
         return ext4.Ext4FS(source)
     if hfsplus.detect(source):
         return hfsplus.open_volume(source)
+    if hfs.detect(source):
+        return hfs.open_volume(source)
     if apfs.looks_like_apfs(source):
         return apfs.ApfsContainer(source).default_volume()
     try:

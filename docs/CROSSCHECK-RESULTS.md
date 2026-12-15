@@ -114,9 +114,18 @@ nothing for an HFS+ volume whose root folder records no permissions.
 
 ## What this does not cover
 
-- **HFS+ (#50).** One real, journaled HFS+ volume agrees entry for entry,
-  but it has no decmpfs-compressed files and no hard links in use, and no
-  original HFS. Those still have synthetic tests only.
+- **HFS+ and HFS (#50).** Since this was written, dfVFS's
+  `hfsplus_zlib.dmg` (made by macOS: decmpfs zlib files, a symbolic link, a
+  hard link) and `hfs.raw` (original HFS) were added to the public set.
+  The first found that Strata listed HFS+ symbolic links as files (fixed);
+  both now agree entry for entry with libfshfs and The Sleuth Kit, or with
+  hfsutils and machfs for HFS. Making the synthetic decmpfs files readable
+  by libfshfs (the builder left out the flag that says a file has extended
+  attributes) found that Strata noted a block too many on every LZVN or
+  LZFSE file compressed into its resource fork (fixed). Still synthetic
+  only: decmpfs types 9 and 10 and LZFSE (no public image has them),
+  directory hard links, and HFS+ inside an HFS wrapper (TSK agrees; libfshfs
+  does not open wrappers).
 - **FileVault and APFS (#56).** The only real APFS sample here is TSK's small
   unencrypted test container. No public FileVault image was found in this
   corpus; libfsapfs can unlock FileVault with a password or recovery key, so

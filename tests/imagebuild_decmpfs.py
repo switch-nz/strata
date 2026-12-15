@@ -4,8 +4,8 @@ The zlib resource fork is a 0x100-byte header (big-endian: the offset of the
 block table, then the offset of a footer), a block table at that offset (four
 bytes, then a little-endian block count, then a little-endian offset and size
 for each block, offsets counted from the count), the blocks, and a footer. The
-LZVN resource fork is a table of little-endian block offsets followed by the
-blocks. Each block covers 64 KiB of the file."""
+LZVN resource fork is a table of little-endian block offsets, and the offset
+of the end, followed by the blocks. Each block covers 64 KiB of the file."""
 
 import struct
 import zlib
@@ -42,6 +42,11 @@ def lzvn_stored(data):
     return b"\x06" + data
 
 
+def raw_block(data):
+    """A block of the raw types (9 and 10): the marker 0xCC, then the data."""
+    return b"\xcc" + data
+
+
 def inline_value(kind, size, payload):
     """The com.apple.decmpfs value for a type that keeps its data there."""
     return header(kind, size) + payload
@@ -67,14 +72,19 @@ def zlib_fork(blocks):
     return bytes(fork)
 
 
-def lzvn_fork(blocks):
-    """The resource fork holding LZVN `blocks` (already encoded)."""
-    n = len(blocks)
+def lzvn_fork(blocks, end_entry=True):
+    """The resource fork holding LZVN (or LZFSE, or raw) `blocks`, already
+    encoded: a table of the offset of each block and then of the end, as
+    Apple and afsctool write it. Without `end_entry` the table stops at the
+    last block's offset, a shorter form libfshfs also reads."""
+    n = len(blocks) + (1 if end_entry else 0)
     pos = 4 * n
     offs = []
     for b in blocks:
         offs.append(pos)
         pos += len(b)
+    if end_entry:
+        offs.append(pos)
     return struct.pack("<%dI" % n, *offs) + b"".join(blocks)
 
 

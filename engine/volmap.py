@@ -238,6 +238,36 @@ def _hfs(fs):
                            "points at the journal itself"))
     return spans
 
+def _classic_hfs(fs):
+    bs = getattr(fs, "block_size", 0) or 0
+    if not bs:
+        return []
+    spans = [_span("Boot blocks", 0, 1024, BOOT,
+                   "the startup code a classic Mac OS volume could carry"),
+             _span("Master directory block", 1024, 512, BOOT,
+                   "the volume's own parameters, at a fixed 1024 bytes in")]
+    bitmap_at = (getattr(fs, "bitmap_start", 0) or 0) * 512
+    total = getattr(fs, "total_blocks", 0) or 0
+    if bitmap_at and total:
+        spans.append(_span("Volume bitmap", bitmap_at, -(-total // 8),
+                           BITMAP, "one bit per allocation block: used or free"))
+    for tree, name, note in (
+            (getattr(fs, "extents", None), "Extents overflow",
+             "the extents of files too fragmented to fit in their catalog "
+             "record"),
+            (getattr(fs, "catalog", None), "Catalog",
+             "every file and folder on the volume, as a B-tree")):
+        fork = getattr(tree, "fork", None)
+        for start, count in (getattr(fork, "extents", None) or []):
+            spans.append(_span(name, fs.block_offset(start), count * bs,
+                               METADATA, note))
+    size = getattr(getattr(fs, "source", None), "size", 0) or 0
+    if size >= 2048:
+        spans.append(_span("Alternate master directory block", size - 1024,
+                           512, BOOT, "a copy kept in the second-last sector"))
+    return spans
+
+
 def _apfs(fs):
     c = getattr(fs, "c", None)
     if c is None:
@@ -300,7 +330,7 @@ def _apfs(fs):
 MAPPERS = {
     "NTFS": _ntfs,
     "ext2": _ext, "ext3": _ext, "ext4": _ext,
-    "HFS+": _hfs, "HFSX": _hfs,
+    "HFS+": _hfs, "HFSX": _hfs, "HFS": _classic_hfs,
     "APFS": _apfs,
     "exFAT": _exfat,
     "FAT12": _fat, "FAT16": _fat, "FAT32": _fat, "FAT": _fat,
@@ -324,6 +354,14 @@ def volume_map(fs, size=None):
 
     try:
         spans = fn(fs)
+        wrapper = getattr(fs, "wrapper_offset", 0) or 0
+        if wrapper:
+            # HFS+ inside an HFS wrapper: its own offsets count from where
+            # it starts inside the wrapper, the volume being mapped.
+            for sp in spans:
+                sp["offset"] += wrapper
+            spans.append(_span("HFS wrapper", 0, wrapper, BOOT,
+                               "the HFS volume this HFS+ volume is stored in"))
     except Exception as exc:
         return {"covered": False,
                 "filesystem": getattr(fs, "name", "") or "",

@@ -413,12 +413,15 @@ class HfsPlus:
         cnid = struct.unpack_from(">I", node, off + 8)[0]
         (created, modified, attr_mod, accessed,
          backup) = struct.unpack_from(">IIIII", node, off + 12)
+        # HFSPlusBSDInfo: owner, group, admin flags, owner flags, mode.
+        uid, gid = struct.unpack_from(">II", node, off + 32)
         owner_flags = node[off + 41]
+        mode = struct.unpack_from(">H", node, off + 42)[0]
         special = struct.unpack_from(">I", node, off + 44)[0]
         ftype, creator = bytes(node[off + 48:off + 52]), bytes(node[off + 52:off + 56])
         data_fork = Fork(node, off + 88)
         rsrc_fork = Fork(node, off + 168)
-        return {
+        rec = {
             "_owner_flags": owner_flags, "_special": special,
             "_ftype": ftype, "_creator": creator,
             "_rsrc_blocks": rsrc_fork.total_blocks,
@@ -433,6 +436,12 @@ class HfsPlus:
             "_data_blocks": data_fork.total_blocks,
             "_rsrc_extents": rsrc_fork.extents,
         }
+        if mode:
+            rec.update({"mode": mode, "uid": uid, "gid": gid})
+        if mode & 0xF000 == 0xA000:
+            # A symbolic link: its data fork holds the target path.
+            rec["type"] = "symlink"
+        return rec
 
     def listdir(self, cnid=CNID_ROOT_FOLDER, path="/"):
         by_parent, _threads = self._index()

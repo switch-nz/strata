@@ -59,19 +59,48 @@ def _hfs_compressed():
         if kind in (3, 7):
             codec = dc.zlib_block if kind == 3 else dc.lzvn_literals
             return dc.inline_value(kind, len(data), codec(data)), b""
+        if kind == 9:
+            return dc.inline_value(kind, len(data), dc.raw_block(data)), b""
         blocks = dc.split(data)
-        fork = (dc.zlib_fork([dc.zlib_block(b) for b in blocks])
-                if kind == 4 else
-                dc.lzvn_fork([dc.lzvn_literals(b) for b in blocks]))
+        if kind == 4:
+            fork = dc.zlib_fork([dc.zlib_block(b) for b in blocks])
+        elif kind == 10:
+            fork = dc.lzvn_fork([dc.raw_block(b) for b in blocks])
+        else:
+            # A block that LZVN cannot shrink is stored (0x06, then the
+            # data), as Apple's encoder does: a block of literals only would
+            # be longer than 64 KiB + 1, which no real file has.
+            fork = dc.lzvn_fork([dc.lzvn_literals(b) if len(b) < 0xF000
+                                 else dc.lzvn_stored(b) for b in blocks])
         return dc.header(kind, len(data)), fork
 
     entries = []
     for name, kind, data in (("z-inline", 3, small), ("z-fork", 4, big),
-                             ("l-inline", 7, small), ("l-fork", 8, big)):
+                             ("l-inline", 7, small), ("l-fork", 8, big),
+                             ("r-inline", 9, small), ("r-fork", 10, big)):
         value, fork = packed(kind, data)
         entries.append(hb.File(name, rsrc=fork, xattrs={xa: value},
                                owner_flags=0x20))
     return hb.build(entries)
+
+
+def _classic_hfs():
+    import imagebuild_hfs as hb
+    big = bytes((i * 31 + i // 7) & 0xFF for i in range(40000))
+    return hb.build(
+        [hb.Dir("Docs", [hb.File("readme.txt", b"hello classic mac\r"),
+                         hb.Dir("Inner", [hb.File("deep", b"deep" * 100)])]),
+         hb.File("frag.bin", big, fragments=7),
+         hb.File("app", b"data fork", rsrc=b"\x00\x00\x01\x00" + b"R" * 3000,
+                 ftype=b"APPL", creator=b"MPS "),
+         hb.File("empty", b""),
+         hb.Dir("Caf\u00e9 \u00e8t\u00e9", [hb.File("a/b", b"slash")])]
+        + [hb.File("f%02d" % i, b"n%d" % i) for i in range(40)])
+
+
+def _hfs_wrapper():
+    import imagebuild_hfs as hb
+    return hb.wrap(_hfs())
 
 
 def _hfs_fragmented():
@@ -159,6 +188,8 @@ def synthetic():
         Case("hfsplus.compressed", ".img", _hfs_compressed),
         Case("hfsplus.fragmented", ".img", _hfs_fragmented),
         Case("hfsplus.gpt", ".img", _gpt_hfs),
+        Case("hfsplus.wrapper", ".img", _hfs_wrapper),
+        Case("hfs", ".img", _classic_hfs),
         Case("ewf", ".E01", lambda: _first(imagebuild_ewf.build_e01())),
         Case("ewf2", ".Ex01", _ewf2),
         Case("vhd.dynamic", ".vhd", _vhd_dynamic),
