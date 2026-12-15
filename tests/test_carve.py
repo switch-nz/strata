@@ -75,20 +75,54 @@ class BifragmentGapCarving(unittest.TestCase):
                          b"HEAD" + b"first fragment content" +
                          b"second fragment content" + b"FOOT")
 
-    def test_two_separate_gaps_are_left_unsplit(self):
-        # More than one gap means more than two fragments, out of scope.
+    def test_two_separate_gaps_split_the_hit_into_three_fragments(self):
         data = (b"HEAD" + b"a" * 20 +
                 b"GAP-ONE-------------" +
                 b"b" * 20 +
                 b"GAP-TWO-------------" +
                 b"c" * 20 + b"FOOT")
-        gap1 = (4 + 20, 4 + 20 + 21)
-        gap2 = (gap1[1] + 20, gap1[1] + 20 + 21)
+        gap1 = (4 + 20, 4 + 20 + 20)
+        gap2 = (gap1[1] + 20, gap1[1] + 20 + 20)
         src = FakeSource(data)
         hits = carve.carve(src, signatures=[TEST_SIG], alignment=1,
                            exclude=[list(gap1), list(gap2)])
         self.assertEqual(len(hits), 1)
+        h = hits[0]
+        self.assertEqual(h["fragments"], [[0, 24], [44, 20], [84, 24]])
+        self.assertEqual(h["split_by"], "allocated_extent")
+        self.assertEqual(h["gaps"], [{"offset": 24, "length": 20},
+                                     {"offset": 64, "length": 20}])
+        self.assertNotIn("gap", h)
+        self.assertNotIn("verified_by", h)
+        self.assertEqual(b"".join(data[o:o + n] for o, n in h["fragments"]),
+                         b"HEAD" + b"a" * 20 + b"b" * 20 + b"c" * 20 + b"FOOT")
+
+    def test_more_extents_than_the_fragment_limit_are_left_unsplit(self):
+        n = carve.GAP_MAX_FRAGMENTS
+        body, gaps, at = b"HEAD", [], 4
+        for i in range(n):
+            body += b"d" * 10 + b"G" * 10
+            gaps.append([at + 10, at + 20])
+            at += 20
+        data = body + b"e" * 10 + b"FOOT"
+        hits = carve.carve(FakeSource(data), signatures=[TEST_SIG],
+                           alignment=1, exclude=gaps)
+        self.assertEqual(len(hits), 1)
         self.assertNotIn("fragments", hits[0])
+
+    def test_a_hit_in_a_gap_is_not_folded_into_the_rejoined_file(self):
+        # Another file can sit in the gap between two fragments; it lies
+        # inside the outer span but not inside any byte of the rejoined
+        # file, so it stays a hit of its own.
+        outer = {"offset": 0, "length": 100, "bounded": True,
+                 "fragments": [[0, 24], [64, 36]]}
+        in_gap = {"offset": 30, "length": 20, "bounded": True}
+        in_fragment = {"offset": 70, "length": 20, "bounded": True}
+        self.assertEqual(carve._dedupe([outer, in_gap, in_fragment]),
+                         [outer, in_gap])
+        whole = dict(outer)
+        del whole["fragments"]
+        self.assertEqual(carve._dedupe([whole, in_gap]), [whole])
 
     def test_a_gap_overlapping_the_header_is_rejected(self):
         # frag1 would be shorter than the header itself -- refuse to split.
@@ -298,6 +332,192 @@ class UnallocatedGapCarving(unittest.TestCase):
         h = self._only(carve.carve(FakeSource(data), extensions=["zip"],
                                    alignment=self.S), "zip")
         self.assertEqual(self._rebuild(data, h), z)
+
+
+class ManyFragmentCarving(unittest.TestCase):
+    """Three or more fragments: every gap must be confirmed by the file's
+    own CRCs, or the hit is left as it was."""
+
+    S = 512
+
+    def _image(self, blob, cuts, lead=2):
+        """blob split at each of cuts (byte offsets into blob) with
+        (offset, sectors) of noise inserted; returns data, where blob
+        starts, and the expected gaps."""
+        data = _noise(lead * self.S, seed=9)
+        at = len(data)
+        prev, gaps = 0, []
+        for i, (cut, sectors) in enumerate(cuts):
+            data += blob[prev:cut]
+            gaps.append({"offset": len(data), "length": sectors * self.S})
+            data += _noise(sectors * self.S, seed=20 + i)
+            prev = cut
+        data += blob[prev:] + b"\x00" * (4 * self.S)
+        return data, at, gaps
+
+    def _hit(self, data, ext, **kw):
+        hits = [h for h in carve.carve(FakeSource(data), extensions=[ext],
+                                       alignment=self.S, **kw)
+                if h["ext"] == ext]
+        self.assertEqual(len(hits), 1, hits)
+        return hits[0]
+
+    def _rebuild(self, data, h):
+        return b"".join(data[o:o + n] for o, n in h["fragments"])
+
+    def test_png_in_three_fragments_is_rejoined(self):
+        png = _png()
+        data, at, gaps = self._image(png, [(3 * self.S, 2),
+                                           (11 * self.S, 5)])
+        h = self._hit(data, "png")
+        self.assertEqual(h["offset"], at)
+        self.assertEqual(h["split_by"], "png_crc")
+        self.assertEqual(h["verified_by"], "png_crc")
+        self.assertEqual(h["gaps"], gaps)
+        self.assertEqual(len(h["fragments"]), 3)
+        self.assertNotIn("gap", h)
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_png_in_five_fragments_is_rejoined(self):
+        png = _png(idat_chunks=10)
+        data, at, gaps = self._image(png, [(2 * self.S, 1), (6 * self.S, 3),
+                                           (13 * self.S, 1),
+                                           (25 * self.S, 7)])
+        h = self._hit(data, "png")
+        self.assertEqual(h["gaps"], gaps)
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_png_with_two_breaks_in_one_chunk_is_left_unsplit(self):
+        # One 8000-byte chunk broken twice: a single gap cannot make its
+        # CRC agree, so nothing is claimed.
+        png = _png(idat_chunks=2, chunk_len=8000)
+        data, at, gaps = self._image(png, [(4 * self.S, 1), (8 * self.S, 1)])
+        h = self._hit(data, "png")
+        self.assertNotIn("fragments", h)
+
+    def test_png_damaged_past_its_gaps_is_left_unsplit(self):
+        png = bytearray(_png())
+        png[len(png) - 200] ^= 0xFF
+        data, at, gaps = self._image(bytes(png), [(3 * self.S, 2),
+                                                  (11 * self.S, 5)])
+        h = self._hit(data, "png")
+        self.assertNotIn("fragments", h)
+
+    def test_allocated_and_unallocated_gaps_together(self):
+        png = _png()
+        data, at, gaps = self._image(png, [(3 * self.S, 2),
+                                           (11 * self.S, 5)])
+        g = gaps[0]
+        h = self._hit(data, "png",
+                      exclude=[[g["offset"], g["offset"] + g["length"]]])
+        self.assertEqual(h["gaps"], gaps)
+        self.assertEqual(h["verified_by"], "png_crc")
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_allocated_split_is_confirmed_by_the_crcs(self):
+        png = _png()
+        data, at, gaps = self._image(png, [(3 * self.S, 2),
+                                           (11 * self.S, 5)])
+        h = self._hit(data, "png", exclude=[
+            [g["offset"], g["offset"] + g["length"]] for g in gaps])
+        self.assertEqual(h["split_by"], "allocated_extent")
+        self.assertEqual(h["verified_by"], "png_crc")
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_an_extent_short_of_the_gap_is_completed_by_the_crcs(self):
+        png = _png()
+        data, at, gaps = self._image(png, [(3 * self.S, 2)])
+        g = gaps[0]
+        h = self._hit(data, "png", exclude=[
+            [g["offset"], g["offset"] + g["length"] - self.S]])
+        self.assertEqual(h["gaps"], gaps)
+        self.assertEqual(h["verified_by"], "png_crc")
+        self.assertEqual(self._rebuild(data, h), png)
+
+    def test_allocated_split_the_crcs_refute_is_not_marked_confirmed(self):
+        # Allocated data cannot be part of this file, so the split is still
+        # made, but no CRC vouches for what is left.
+        png = bytearray(_png())
+        png[len(png) - 200] ^= 0xFF
+        data, at, gaps = self._image(bytes(png), [(3 * self.S, 2),
+                                                  (11 * self.S, 5)])
+        h = self._hit(data, "png", exclude=[
+            [g["offset"], g["offset"] + g["length"]] for g in gaps])
+        self.assertEqual(h["split_by"], "allocated_extent")
+        self.assertEqual(h["gaps"], gaps)
+        self.assertNotIn("verified_by", h)
+
+    def test_zip_in_three_fragments_is_rejoined_and_opens(self):
+        import io
+        import zipfile
+        z = _zip(members=6)
+        data, at, gaps = self._image(z, [(4 * self.S, 3),
+                                         (13 * self.S, 2)])
+        h = self._hit(data, "zip")
+        self.assertEqual(h["split_by"], "zip_crc")
+        self.assertEqual(h["gaps"], gaps)
+        out = self._rebuild(data, h)
+        self.assertEqual(out, z)
+        self.assertIsNone(zipfile.ZipFile(io.BytesIO(out)).testzip())
+
+    def test_zip_in_four_fragments_with_a_break_before_the_directory(self):
+        z = _zip(members=6)
+        cd = z.find(b"PK\x01\x02")
+        last = -(-cd // self.S) * self.S - self.S
+        data, at, gaps = self._image(z, [(2 * self.S, 1), (9 * self.S, 4),
+                                         (last, 2)])
+        h = self._hit(data, "zip")
+        self.assertEqual(h["gaps"], gaps)
+        self.assertEqual(self._rebuild(data, h), z)
+
+    def test_stored_zip_in_three_fragments_is_rejoined(self):
+        import zipfile
+        z = _zip(members=6, method=zipfile.ZIP_STORED)
+        data, at, gaps = self._image(z, [(3 * self.S, 1), (12 * self.S, 6)])
+        h = self._hit(data, "zip")
+        self.assertEqual(self._rebuild(data, h), z)
+
+
+class RejoinNeverWrong(unittest.TestCase):
+    """PNGs and ZIPs cut at random sectors with random data between the
+    pieces. Some cannot be rejoined (two breaks in one chunk or member, a
+    break in the central directory); none may be rejoined wrongly."""
+
+    def test_random_splits(self):
+        import random
+        import zipfile
+        S = 512
+        rng = random.Random(66)
+        rejoined = 0
+        for trial in range(40):
+            if trial % 2:
+                blob = _png(idat_chunks=rng.randint(2, 10),
+                            chunk_len=rng.choice([700, 1500, 4000]),
+                            seed=trial)
+                ext = "png"
+            else:
+                blob = _zip(members=rng.randint(2, 7),
+                            size=rng.choice([1000, 3000, 20000]), seed=trial,
+                            method=rng.choice([zipfile.ZIP_DEFLATED,
+                                               zipfile.ZIP_STORED]))
+                ext = "zip"
+            sectors = (len(blob) - 30) // S
+            cuts = sorted(rng.sample(range(1, sectors + 1),
+                                     min(sectors, rng.randint(1, 4))))
+            data, prev = _noise(2 * S, seed=trial), 0
+            for c in cuts:
+                data += blob[prev:c * S] + _noise(rng.randint(1, 6) * S,
+                                                  seed=rng.getrandbits(30))
+                prev = c * S
+            data += blob[prev:] + b"\x00" * (4 * S)
+            hits = [h for h in carve.carve(FakeSource(data), extensions=[ext],
+                                           alignment=S) if h["ext"] == ext]
+            for h in hits:
+                if "fragments" in h:
+                    out = b"".join(data[o:o + n] for o, n in h["fragments"])
+                    self.assertEqual(out, blob, (trial, cuts))
+                    rejoined += 1
+        self.assertGreater(rejoined, 15)
 
 
 class ZipLength(unittest.TestCase):

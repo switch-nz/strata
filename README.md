@@ -126,9 +126,9 @@ walk was truncated.
 **Carving** — 29 built-in signatures across images, documents, archives,
 databases, email, media, system artefacts and executables. Where a format
 carries its own length, that length is used instead of scanning for a footer;
-every hit records how its length was decided. A file split into two
-fragments is rejoined when the gap between them is a still-allocated extent,
-or, for PNG and ZIP, when removing one gap makes the file's own CRCs agree.
+every hit records how its length was decided. A file split into up to eight
+fragments is rejoined when the gaps between them are still-allocated extents,
+or, for PNG and ZIP, when removing the gaps makes the file's own CRCs agree.
 Custom header/footer signatures can be added.
 
 **Hashing** — MD5, SHA-1 and SHA-256, with hash-set import and matching
@@ -166,8 +166,8 @@ separate from the tool's suggestions, and never promotes one to the other.
 ## Not implemented
 
 EWF v2 logical evidence (Lx01), FileVault, reconstructing events from
-`$LogFile`, and carving across three or more fragments (or across an
-unallocated gap for types without checksums to confirm the split).
+`$LogFile`, and carving across an unallocated gap for types without
+checksums to confirm the split.
 
 ---
 

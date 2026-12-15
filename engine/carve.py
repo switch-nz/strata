@@ -545,54 +545,71 @@ def _next_excluded(pos, merged):
     i = _next_excluded_index(pos, merged)
     return merged[i][0] if i is not None else None
 
-def _single_gap_within(lo, hi, merged):
-    """The one excluded (allocated) extent strictly inside (lo, hi), or
-    None if there isn't exactly one. A second fragmented file recovered
-    from unallocated space is often separated from its header by exactly
-    one still-allocated extent -- other data that landed in the space
-    between the two once-contiguous fragments. More than one such extent
-    means more than two fragments, which this carving pass does not
-    attempt."""
+def _gaps_within(lo, hi, merged):
+    """The excluded (allocated) extents strictly inside (lo, hi), in order,
+    or None if there are none or one of them runs into either end."""
     if not merged:
         return None
     i = _next_excluded_index(lo, merged)
-    if i is None:
-        return None
-    gap = merged[i]
-    if gap[0] <= lo or gap[1] >= hi:
-        return None
-    if i + 1 < len(merged) and merged[i + 1][0] < hi:
-        return None
-    return gap
+    out = []
+    while i is not None and i < len(merged) and merged[i][0] < hi:
+        gap = merged[i]
+        if gap[0] <= lo or gap[1] >= hi:
+            return None
+        out.append(gap)
+        i += 1
+    return out or None
 
-def _bifragment(sig, abs_pos, length, merged):
-    """Splits a footer-confirmed hit around a single allocated extent that
-    falls between its header and footer, so the reconstructed file can skip
-    that extent's bytes instead of splicing unrelated data into the middle
-    of it. Returns [[frag1_offset, frag1_length], [frag2_offset,
-    frag2_length]], or None if there is no such gap, or the resulting pieces
-    are too small to plausibly hold the header or footer they must carry."""
-    gap = _single_gap_within(abs_pos, abs_pos + length, merged)
-    if gap is None:
+def _split_around_allocated(sig, abs_pos, length, merged):
+    """Splits a footer-confirmed hit around the allocated extents that fall
+    between its header and footer. Bytes in an allocated extent belong to a
+    live file, so they cannot be part of this deleted one: the reconstructed
+    file skips them instead of having them spliced into its middle. Returns
+    [[offset, length], ...] for each fragment, or None if there is no such
+    extent, there would be more than GAP_MAX_FRAGMENTS fragments, or the
+    first or last piece is too small to hold the header or footer it must
+    carry."""
+    gaps = _gaps_within(abs_pos, abs_pos + length, merged)
+    if gaps is None or len(gaps) + 1 > GAP_MAX_FRAGMENTS:
         return None
-    frag1_len = gap[0] - abs_pos
-    frag2_off = gap[1]
-    frag2_len = (abs_pos + length) - gap[1]
-    if frag1_len < sig.header_offset + len(sig.head) or \
-            frag2_len < len(sig.foot):
+    frags, at = [], abs_pos
+    for g0, g1 in gaps:
+        frags.append([at, g0 - at])
+        at = g1
+    frags.append([at, abs_pos + length - at])
+    if frags[0][1] < sig.header_offset + len(sig.head) or \
+            frags[-1][1] < len(sig.foot):
         return None
-    return [[abs_pos, frag1_len], [frag2_off, frag2_len]]
+    return frags
 
-# Gap carving in unallocated space: when a header and its end marker are
-# not separated by a tracked allocated extent, but the bytes between them do
-# not form a valid file, search for the one gap whose removal makes them
-# valid. Only types whose structure carries checksums are attempted, so a
-# split is accepted on a CRC match rather than on a guess.
+def _cut(segments, a, b):
+    """Removes bytes [a, b) of the file that segments ([[offset, length],
+    ...] in the source, read in order) reassemble, and returns the new
+    segments."""
+    out, pos = [], 0
+    for off, n in segments:
+        s0, s1 = pos, pos + n
+        if s0 < a:
+            out.append([off, min(s1, a) - s0])
+        if s1 > b:
+            keep = max(s0, b)
+            out.append([off + keep - s0, s1 - keep])
+        pos = s1
+    return [seg for seg in out if seg[1] > 0]
+
+# Gap carving in unallocated space: when the bytes between a header and its
+# end marker (less any allocated extents already skipped) do not form a
+# valid file, search for the gaps whose removal makes them valid, one at a
+# time from the front: each gap is placed where it makes the chunk or member
+# it breaks check out, and the search goes on from the next one that does
+# not. Only types whose structure carries checksums are attempted, so a
+# split is accepted on CRC matches rather than on a guess.
 GAP_SEARCH_LIMIT = PROBE          # only hits up to this size are searched
 GAP_STEP_BUDGET = 50000           # break points tried per PNG hit
 GAP_ZIP_MAX_ENTRY = 64 << 20      # largest ZIP member inflated to check it
 GAP_INFLATE_BUDGET = 256 << 20    # compressed bytes inflated per ZIP hit
 GAP_INFLATE_WINDOW = 512          # break points kept to retry, per member
+GAP_MAX_FRAGMENTS = 8             # most fragments a hit is rejoined from
 
 def _view(data, e1, gap, a, b):
     """Bytes [a, b) of data with data[e1:e1 + gap] removed."""
@@ -619,24 +636,35 @@ def _png_walk(buf, pos, end):
         pos = nxt
     return False, pos
 
-def _png_split(data, phase, sector):
+def _png_chunk_ok(data, e1, gap, s, n):
+    """Whether the chunk at s checks out once data[e1:e1 + gap] is removed
+    (n is the length after removal)."""
+    head = _view(data, e1, gap, s, s + 8)
+    if len(head) < 8 or not head[4:8].isalpha():
+        return False
+    cend = s + 12 + struct.unpack(">I", head[:4])[0]
+    if cend > n:
+        return False
+    chunk = _view(data, e1, gap, s + 4, cend)
+    return zlib.crc32(chunk[:-4]) & 0xFFFFFFFF == \
+        struct.unpack(">I", chunk[-4:])[0]
+
+def _png_breaks(data, s, phase, sector, steps):
+    """Yields (e1, gap): a sector-aligned break e1 and gap size for which
+    removing data[e1:e1 + gap] makes the chunk at s, the first one that does
+    not check out, agree with its CRC. Every chunk before s checked out, so
+    the break is at or after s and before the end of the chunk at s. Only
+    one break inside that chunk is considered."""
     n = len(data)
-    ok, s = _png_walk(data, 8, n)
-    if ok:
-        return None
-    # Every chunk before s checked out, so the break is at or after s and
-    # before the end of the chunk at s. If the break is past that chunk's
-    # 8-byte header, the header (and so where the chunk ends) is genuine.
     first = s + (-(phase + s) % sector)
-
-    def whole_ok(e1, gap):
-        return _png_walk(data[:e1] + data[e1 + gap:], s, n - gap)[0]
-
     # Break inside the chunk's header: at most one sector boundary there,
     # so try every gap with the header read through the gap.
     if first < s + 8:
         e1 = first
         for gap in range(sector, n - e1 - 12 + 1, sector):
+            steps[0] -= 1
+            if steps[0] < 0:
+                return
             head = _view(data, e1, gap, s, s + 8)
             if not head[4:8].isalpha():
                 continue
@@ -645,14 +673,14 @@ def _png_split(data, phase, sector):
             if cend > vn or (cend != vn and not _view(
                     data, e1, gap, cend + 4, cend + 8).isalpha()):
                 continue
-            if whole_ok(e1, gap):
-                return e1, gap
+            if _png_chunk_ok(data, e1, gap, s, vn):
+                yield e1, gap
         first += sector
     if s + 8 > n or not data[s + 4:s + 8].isalpha():
-        return None
+        return
     cend = s + 12 + struct.unpack(">I", data[s:s + 4])[0]
     if cend > n:
-        return None
+        return
     # Break inside the chunk body: where the chunk ends after the gap, the
     # next chunk header (or the end of the file) must follow. That depends
     # only on the gap size, which leaves few gaps to try the break points
@@ -661,24 +689,48 @@ def _png_split(data, phase, sector):
     points = list(range(first, cend, sector))
     body_points = [e for e in points if e <= stored_at]
     late_points = [e for e in points if e > stored_at]
-    steps = [GAP_STEP_BUDGET]
     for gap in range(sector, n - cend + 1, sector):
         vn = n - gap
         if cend != vn and not data[cend + gap + 4:cend + gap + 8].isalpha():
             continue
         # A break inside the 4-byte CRC itself: at most one point.
         for e1 in late_points:
-            chunk = _view(data, e1, gap, s + 4, cend)
-            if zlib.crc32(chunk[:-4]) & 0xFFFFFFFF == \
-                    struct.unpack(">I", chunk[-4:])[0] and whole_ok(e1, gap):
-                return e1, gap
+            if _png_chunk_ok(data, e1, gap, s, vn):
+                yield e1, gap
         want = struct.unpack(">I", data[stored_at + gap:cend + gap])[0]
         for e1 in _crc_breaks(data, s + 4, body_points, gap, stored_at,
                               want, steps):
-            if whole_ok(e1, gap):
-                return e1, gap
+            yield e1, gap
         if steps[0] < 0:
-            return None
+            return
+
+def _png_split(data, phase, sector, confirm=False):
+    """The gaps whose removal makes every chunk CRC agree and the chunks run
+    to IEND at the end: [] if data is already a valid PNG, a list of
+    (e1, gap) to remove in turn (each in the coordinates left by the ones
+    before it), or None if no such set of gaps is found."""
+    ok, s = _png_walk(data, 8, len(data))
+    if ok:
+        return []
+    return _png_search(data, s, phase, sector, GAP_MAX_FRAGMENTS - 1)
+
+def _png_search(data, s, phase, sector, depth):
+    # Each gap is placed only once the chunk it breaks agrees with its CRC,
+    # so a wrong guess fails at that chunk; the search goes on from the
+    # next chunk that does not check out. Removing whole sectors keeps the
+    # later break points on the same sector phase.
+    if depth <= 0:
+        return None
+    steps = [GAP_STEP_BUDGET]
+    for e1, gap in _png_breaks(data, s, phase, sector, steps):
+        rest = data[:e1] + data[e1 + gap:]
+        ok, s2 = _png_walk(rest, s, len(rest))
+        if ok:
+            return [(e1, gap)]
+        if s2 > s:
+            more = _png_search(rest, s2, phase, sector, depth - 1)
+            if more is not None:
+                return [(e1, gap)] + more
     return None
 
 def _crc_breaks(data, lo, points, gap, hi, want, steps):
@@ -853,7 +905,11 @@ def _zip_member_breaks(data, entry, lo, hi, phase, sector, gap, steps,
     for e1 in [e for e in points if e > start + csize]:
         yield e1
 
-def _zip_split(data, phase, sector):
+def _zip_split(data, phase, sector, confirm=False):
+    """The gaps whose removal puts every local header where the central
+    directory says and makes every member's CRC agree: [] if data needs no
+    gap removed (and, with confirm, every member's CRC agrees as it is), a
+    list of (e1, gap) to remove in turn, or None."""
     n = len(data)
     eocd = data.rfind(b"PK\x05\x06", max(0, n - 22 - 0xFFFF))
     if eocd < 0 or eocd + 22 > n:
@@ -862,10 +918,12 @@ def _zip_split(data, phase, sector):
     if 0xFFFFFFFF in (cd_size, cd_off) or count == 0xFFFF:
         return None                       # ZIP64: not attempted
     cd_at = eocd - cd_size
-    gap = cd_at - cd_off
+    total = cd_at - cd_off
     # The central directory records where it should start; if it actually
-    # starts later, that difference is the size of the gap.
-    if gap <= 0 or gap % sector:
+    # starts later, that difference is the size of all the gaps together.
+    if total == 0 and not confirm:
+        return []
+    if total < 0 or total % sector:
         return None
     entries, p = [], cd_at
     for _ in range(count):
@@ -882,30 +940,62 @@ def _zip_split(data, phase, sector):
     if not entries:
         return None
     entries.sort()
-    m = len(entries)
+    if total == 0:
+        return [] if _zip_all_ok(data, entries, GAP_INFLATE_BUDGET) else None
+    return _zip_search(data, entries, cd_off, total, 0, phase, sector,
+                       GAP_MAX_FRAGMENTS - 1, [GAP_INFLATE_BUDGET])
+
+def _zip_next_break(data, entries, rem, i, budget):
+    """Index k such that the first break falls in member k - 1 (or after
+    it, before member k's local header or the central directory), checking
+    members from i on; None if every member and the central directory are
+    already where they belong."""
     lfh = b"PK\x03\x04"
-    front = [True] * (m + 1)
-    for i in range(m):
-        front[i + 1] = front[i] and data[entries[i][0]:
-                                         entries[i][0] + 4] == lfh
-    back = [True] * (m + 1)
-    for i in range(m - 1, -1, -1):
-        at = entries[i][0] + gap
-        back[i] = back[i + 1] and data[at:at + 4] == lfh
-    # k members sit before the break, the rest after it; the break falls
-    # inside member k-1 (or between it and member k).
-    for k in range(m, 0, -1):
-        if not (front[k] and back[k]):
-            continue
-        lo = entries[k - 1][0] + 4
-        hi = entries[k][0] if k < m else cd_off
-        for e1 in _zip_member_breaks(data, entries[k - 1], lo, hi, phase,
-                                     sector, gap, [GAP_STEP_BUDGET],
-                                     [GAP_INFLATE_BUDGET]):
-            whole = data[:e1] + data[e1 + gap:]
-            if _zip_member_ok(whole, entries[k - 1][0], entries[k - 1]) and \
-                    _zip_all_ok(whole, entries, budget=GAP_INFLATE_BUDGET):
-                return e1, gap
+    for k in range(i, len(entries)):
+        at, method = entries[k][0], entries[k][2]
+        if data[at:at + 4] != lfh:
+            return k
+        if method in (0, 8):
+            budget[0] -= entries[k][4]
+            if budget[0] < 0 or not _zip_member_ok(data, at, entries[k]):
+                return k + 1
+    return len(entries) if rem else None
+
+def _zip_search(data, entries, cd_off, rem, i, phase, sector, depth, budget):
+    # rem is the total size of the gaps still in data. Members are checked
+    # in order; at the first that is out of place or fails its CRC, the gap
+    # before the next member's local header is sized by where that header
+    # turns up, and placed where the broken member checks out.
+    k = _zip_next_break(data, entries, rem, i, budget)
+    if k is None:
+        return []
+    if k == 0 or depth <= 0 or budget[0] < 0:
+        return None
+    m = len(entries)
+    if k < m:
+        at = entries[k][0]
+        sizes = [g for g in range(sector, rem + 1, sector)
+                 if data[at + g:at + g + 4] == b"PK\x03\x04"]
+        hi = at
+    else:
+        sizes, hi = [rem], cd_off
+    entry = entries[k - 1]
+    for gap in sizes:
+        for e1 in _zip_member_breaks(data, entry, entry[0] + 4, hi, phase,
+                                     sector, gap, [GAP_STEP_BUDGET], budget):
+            rest = data[:e1] + data[e1 + gap:]
+            if not _zip_member_ok(rest, entry[0], entry):
+                continue
+            if gap == rem:
+                if _zip_all_ok(rest, entries, budget=GAP_INFLATE_BUDGET):
+                    return [(e1, gap)]
+                continue
+            more = _zip_search(rest, entries, cd_off, rem - gap, k, phase,
+                               sector, depth - 1, budget)
+            if more is not None:
+                return [(e1, gap)] + more
+            if budget[0] < 0:
+                return None
     return None
 
 def _zip_all_ok(buf, entries, budget):
@@ -924,25 +1014,38 @@ def _zip_all_ok(buf, entries, budget):
 _GAP_RESOLVERS = {"png": ("png_crc", _png_split),
                   "zip": ("zip_crc", _zip_split)}
 
-def _gap_carve(source, sig, abs_pos, length, sector, align_base):
-    """Looks for a single unallocated gap inside a header-to-end-marker
-    span of a checksummed type. Returns (fragments, check) or None."""
+def _gap_carve(source, sig, segments, sector, align_base):
+    """Checks a header-to-end-marker span of a checksummed type, read from
+    segments ([[offset, length], ...]: the whole span, or the pieces left
+    once allocated extents are skipped), and looks for the unallocated gaps
+    whose removal makes the file's own CRCs agree. Returns (segments,
+    check, gaps_removed): the segments the file is rejoined from and how
+    many gaps the search removed, or None if no CRC confirms a reassembly.
+    With nothing removed, segments are returned unchanged, so that a split
+    around allocated extents is reported as confirmed."""
     found = _GAP_RESOLVERS.get(sig.ext)
-    if found is None or length > GAP_SEARCH_LIMIT:
+    total = sum(n for _, n in segments)
+    if found is None or total > GAP_SEARCH_LIMIT:
         return None
+    # Skipping an extent that is not a whole number of sectors would move
+    # the sector boundaries the search places breaks on.
+    for (o1, n1), (o2, _) in zip(segments, segments[1:]):
+        if (o2 - o1 - n1) % sector:
+            return None
     check, resolver = found
-    data = source.read_at(abs_pos, length)
-    if len(data) != length:
+    data = b"".join(source.read_at(o, n) for o, n in segments)
+    if len(data) != total:
         return None
     try:
-        split = resolver(data, (abs_pos - align_base) % sector, sector)
+        cuts = resolver(data, (segments[0][0] - align_base) % sector, sector,
+                        confirm=len(segments) > 1)
     except (struct.error, ValueError, IndexError):
         return None
-    if split is None:
+    if cuts is None or len(segments) + len(cuts) > GAP_MAX_FRAGMENTS:
         return None
-    e1, gap = split
-    return ([[abs_pos, e1], [abs_pos + e1 + gap, length - e1 - gap]],
-            check)
+    for e1, gap in cuts:
+        segments = _cut(segments, e1, e1 + gap)
+    return segments, check, len(cuts)
 
 def _first_empty_sector(buf, size):
     zero = bytes(size)
@@ -993,15 +1096,21 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     source, sig, abs_pos, end, merged=merged, sector=sector)
                 if not length:
                     continue
-                fragments, split_by = None, None
+                fragments, split_by, verified_by = None, None, None
                 if method == "footer" and merged:
-                    fragments = _bifragment(sig, abs_pos, length, merged)
+                    fragments = _split_around_allocated(sig, abs_pos, length,
+                                                        merged)
                     split_by = "allocated_extent" if fragments else None
-                if fragments is None and method in BOUNDED:
-                    found = _gap_carve(source, sig, abs_pos, length,
+                if method in BOUNDED:
+                    found = _gap_carve(source, sig,
+                                       fragments or [[abs_pos, length]],
                                        sector, align_base)
                     if found:
-                        fragments, split_by = found
+                        segments, verified_by, removed = found
+                        if removed:
+                            fragments, split_by = segments, verified_by
+                        elif not fragments:
+                            verified_by = None
                 head_len = fragments[0][1] if fragments else length
                 head = source.read_at(abs_pos, min(512, head_len))
                 hit = {
@@ -1014,11 +1123,15 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     "id": "carve:%d:%s" % (abs_pos, sig.ext),
                 }
                 if fragments:
-                    gap_off = fragments[0][0] + fragments[0][1]
+                    gaps = [{"offset": a[0] + a[1], "length": b[0] - a[0] - a[1]}
+                            for a, b in zip(fragments, fragments[1:])]
                     hit["fragments"] = fragments
                     hit["split_by"] = split_by
-                    hit["gap"] = {"offset": gap_off,
-                                 "length": fragments[1][0] - gap_off}
+                    hit["gaps"] = gaps
+                    if len(gaps) == 1:
+                        hit["gap"] = gaps[0]
+                    if verified_by:
+                        hit["verified_by"] = verified_by
                 if sig.custom:
                     hit["custom"] = True
                     hit["id"] = "carve:%d:%s:custom" % (abs_pos, sig.ext)
@@ -1095,6 +1208,16 @@ def _estimate(source, sig, abs_pos, cap, read_probe, merged, sector):
     n, method = min(bounds, key=lambda b: (b[0], rank.index(b[1])))
     return (n, method) if n > 0 else (0, "none")
 
+def _within(r, prev):
+    """Whether hit r lies inside the bytes prev is made of: inside its span
+    and, if prev is rejoined from fragments, inside one fragment rather
+    than in the unrelated data of a gap between them."""
+    lo, hi = r["offset"], r["offset"] + r["length"]
+    if not (prev["offset"] <= lo and hi <= prev["offset"] + prev["length"]):
+        return False
+    frags = prev.get("fragments")
+    return not frags or any(o <= lo and hi <= o + n for o, n in frags)
+
 def _dedupe(results):
     out = []
     for r in results:
@@ -1102,9 +1225,7 @@ def _dedupe(results):
         for prev in reversed(out[-64:]):
             if not prev.get("bounded"):
                 continue
-            if prev["offset"] <= r["offset"] and \
-                    r["offset"] + r["length"] <= prev["offset"] + prev["length"] and \
-                    prev["length"] > r["length"]:
+            if prev["length"] > r["length"] and _within(r, prev):
                 contained = True
                 break
         if not contained:
