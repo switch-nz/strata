@@ -157,16 +157,33 @@ class PublicCorpus(unittest.TestCase):
 
     def test_manifest_is_well_formed(self):
         seen = set()
-        for i in public.images():
+        for i in public.images(["*"]):
             e = i.entry
             self.assertNotIn(e["id"], seen)
             seen.add(e["id"])
             self.assertTrue(e["url"].startswith("https://"), e["url"])
-            self.assertIn("/corpora/drives/", e["url"])
+            # the Digital Corpora bucket, or a repository at a fixed commit
+            self.assertRegex(e["url"], r"/corpora/drives/|"
+                             r"^https://raw\.githubusercontent\.com/[^/]+/"
+                             r"[^/]+/[0-9a-f]{40}/")
             self.assertRegex(e["sha256"], "^[0-9a-f]{64}$")
-            if "member" in e:
+            if "member" in e or e.get("gzip"):
                 self.assertRegex(e["member_sha256"], "^[0-9a-f]{64}$")
+            for seg in e.get("segments", ()):
+                self.assertRegex(seg["sha256"], "^[0-9a-f]{64}$")
+            for u in e.get("unlock", ()):
+                self.assertIn(u["kind"], ("password", "recovery", "bek",
+                                          "clear"))
+                if u["kind"] == "bek":
+                    self.assertRegex(u["bek"]["sha256"], "^[0-9a-f]{64}$")
             self.assertTrue(e["exercises"])
+
+    def test_large_images_only_when_named(self):
+        everything = public.images(["*"])
+        default = public.images()
+        self.assertTrue(all(not i.large for i in default))
+        self.assertEqual(len(default),
+                         len([i for i in everything if not i.large]))
 
     def test_patterns_select_images(self):
         chosen = public.images(["dftt-*"])
@@ -323,3 +340,63 @@ class Runner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import crosscheck_carve as carving                            # noqa: E402
+
+
+class Carving(unittest.TestCase):
+
+    def test_manifest_is_well_formed(self):
+        seen = set()
+        for c in carving.cases():
+            e = c.entry
+            self.assertNotIn(e["id"], seen)
+            seen.add(e["id"])
+            self.assertIn("/corpora/drives/", e["url"])
+            self.assertRegex(e["sha256"], "^[0-9a-f]{64}$")
+            if "member" in e:
+                self.assertRegex(e["member_sha256"], "^[0-9a-f]{64}$")
+            for f in c.key:
+                self.assertRegex(f["md5"], "^[0-9a-f]{32}$")
+                self.assertEqual(f["offset"] % carving.SECTOR, 0)
+            self.assertTrue(e["exercises"])
+
+    def test_shipped_baseline_is_valid(self):
+        ids = {c.id for c in carving.cases()}
+        for e in lib.load_baseline(cc.CARVE_BASELINE):
+            self.assertEqual(e["facet"], "carve")
+            self.assertTrue(any(fnmatch.fnmatchcase(i, e["case"])
+                                for i in ids), e["case"])
+
+    def test_a_hit_strata_starts_at_or_covers_is_not_missed(self):
+        ours = [{"offset": 1024, "length": 4096}]
+        theirs = [{"offset": 1024, "length": 99},       # same start
+                  {"offset": 2048, "length": 512},      # a thumbnail inside
+                  {"offset": 8192, "length": 512}]      # nothing of Strata's
+        self.assertEqual([h["offset"] for h in carving.missed_by(ours, theirs)],
+                         [8192])
+
+    def test_answer_key_names_who_recovered_each_file(self):
+        case = carving.Case({"id": "x", "url": "u", "answer_key": [
+            {"name": "a.jpg", "md5": "1" * 32, "size": 9, "offset": 0},
+            {"name": "b.doc", "md5": "2" * 32, "size": 9, "offset": 512}]})
+        rows = carving.answer_key(case, {
+            "Strata": [{"offset": 0, "length": 9, "md5": "1" * 32},
+                       {"offset": 512, "length": 7, "md5": "3" * 32}],
+            "Foremost": [{"offset": 512, "length": 9, "md5": "2" * 32}],
+            "Scalpel": None})
+        self.assertEqual([r["exact"] for r in rows], [["Strata"], ["Foremost"]])
+        self.assertEqual(rows[1]["strata_at"][0]["length"], 7)
+
+    def test_strata_carver_reads_fragments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "img")
+            gif = (b"GIF89a\x01\x00\x01\x00\x00\x00\x00"
+                   b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b")
+            with open(path, "wb") as fh:
+                fh.write(b"\x00" * 512 + gif + b"\x00" * 1024)
+            hits = carving.run_carver(carving.strata, path)
+        self.assertEqual(hits, [{"offset": 512, "length": len(gif),
+                                 "md5": hashlib.md5(gif).hexdigest(),
+                                 "ext": "gif"}])

@@ -1,5 +1,5 @@
 {
-  "about": "Public disk images for tests/crosscheck.py --public. All are published for testing forensic tools: the Digital Corpora drive collection (Garfinkel et al., NPS), Brian Carrier's Digital Forensics Tool Testing images (GPL) and The Sleuth Kit's test data, both mirrored in the same bucket. Each download is checked against its sha256 before use.",
+  "about": "Public disk images for tests/crosscheck.py --public. All are published for testing forensic tools: the Digital Corpora drive collection (Garfinkel et al., NPS), Brian Carrier's Digital Forensics Tool Testing images (GPL) and The Sleuth Kit's test data, both mirrored in the same bucket. Each download is checked against its sha256 before use. Also: BitLocker volumes made by Windows and LUKS volumes made by cryptsetup, with their published test passwords (the test data of Fox-IT's Dissect, fetched from GitHub at a fixed commit), and the AFF4 reference images Evimetry wrote (github.com/aff4/ReferenceImages, at a fixed commit).",
   "images": [
     {
       "id": "dftt-1-extend-part",
@@ -224,6 +224,419 @@
       "member": "sleuthkit_test_data/ufs/image.E01",
       "member_sha256": "e94dfb49e8a6dc72b952127ebd32eba01396b4dfb62f359a38b89f360cbbbf30",
       "exercises": "EWF; ext2 volume with a symbolic link"
+    },
+    {
+      "id": "bde-aes-128",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes_128.bin.gz",
+      "sha256": "da584b3633e23b0b2890d35cf93a6485882d8ec750e130fec24db581a81f654d",
+      "bytes": 93566,
+      "gzip": true,
+      "member_sha256": "431b64f49955e88c1aefc11eed09377865465a5bfc0a9bcb92589244b11b4467",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-CBC 128, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-aes-256",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes_256.bin.gz",
+      "sha256": "607698640373697bb15aa6ca2069d66fe001adcb1ae1637a6edbbfadbf167d36",
+      "bytes": 93613,
+      "gzip": true,
+      "member_sha256": "bc88b2bd3a907834272575fc513bfc8b68f448702ab533add9b69bda5665757a",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-CBC 256, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-aes-128-diffuser",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes_128_diffuser.bin.gz",
+      "sha256": "ccd95bb25086022a45e699800dc74fdb156a727cc6aa85a5be430172d677f137",
+      "bytes": 98051,
+      "gzip": true,
+      "member_sha256": "9e010dd3bcccb40d435b150c232c344e83f7b21c72c0dea7e3554c2a9e8bf1a4",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-CBC 128 with the Elephant diffuser, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-aes-256-diffuser",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes_256_diffuser.bin.gz",
+      "sha256": "544a0817579a4a3c03f375df62319fc26da0c82d179f8bf69a25a3bce5b4fa07",
+      "bytes": 98053,
+      "gzip": true,
+      "member_sha256": "9b60bc7724f85468d315a9a5fbe2e3374008994d7678fa0c7bd5b95de6ccb991",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-CBC 256 with the Elephant diffuser, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-aes-xts-128",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes-xts_128.bin.gz",
+      "sha256": "a7bcfcd31d4ac5db97578f8b4bdf1a601f8f2921676928c81239c2cd650e696c",
+      "bytes": 93617,
+      "gzip": true,
+      "member_sha256": "1eac5bcf8912d8677e1e0c7cdd80656845a89dedb1b8506013e04e00ec536ac8",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-XTS 128, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-aes-xts-256",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/aes-xts_256.bin.gz",
+      "sha256": "908e7ca610ac9c777cf35d069ef9d457b1734f2bedb4f6a797b9e28a83517b42",
+      "bytes": 93707,
+      "gzip": true,
+      "member_sha256": "79173a6dcb1513db2c7419e80168475363944b3873d35ca5bdb0c8d776909971",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): AES-XTS 256, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-recovery-password",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/recovery_password.bin.gz",
+      "sha256": "9999adc2a6d1c8b0248974236f4d0a0d4fe9be45d77ebab041865289c6eef00e",
+      "bytes": 94515,
+      "gzip": true,
+      "member_sha256": "8e42a7575c43a7ef313f6eb7bc4ca46ef66da854bd21f3c6c9c81717920134a3",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): recovery password",
+      "unlock": [
+        {
+          "kind": "recovery",
+          "secret": "284867-596541-514998-422114-660297-261613-215424-199408"
+        }
+      ]
+    },
+    {
+      "id": "bde-recovery-key",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/recovery_key.bin.gz",
+      "sha256": "7a15a258753947c55859b0a6c0a837c8bd7f49d242b328f978ec66faffdd9038",
+      "bytes": 94233,
+      "gzip": true,
+      "member_sha256": "b208581b87460d53ad4f54c19498010251ad1d12f8808bcbb75c0cb41df01747",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): recovery key file (.BEK)",
+      "unlock": [
+        {
+          "kind": "bek",
+          "bek": {
+            "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/recovery_key.bek",
+            "sha256": "0f71456fbaeb42a7e178968e6df809dc3c809d49c585727b69603175f0f8831d"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bde-startup-key",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/startup_key.bin.gz",
+      "sha256": "877e572bf9b816381c7375bcba55fddeca063a6372cd827faf8fcf84949adb20",
+      "bytes": 94240,
+      "gzip": true,
+      "member_sha256": "0f7c518e82deffdd5d1de923847103b3a759878109884257de73b66c894c4543",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): startup key file (.BEK)",
+      "unlock": [
+        {
+          "kind": "bek",
+          "bek": {
+            "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/startup_key.bek",
+            "sha256": "d4c3776a1b7d71d5ccc325dc1513523230f9c7f8bc50fbb7d2ff043103c807bf"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bde-suspended",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/suspended.bin.gz",
+      "sha256": "12defb96fb3f0f2d43382fbac86e25d8788e80044758c8b214f64e176d1840f0",
+      "bytes": 93436,
+      "gzip": true,
+      "member_sha256": "b129ddb78d0c96c98d6bfd647383a0acb63861f0e10412df1c2214322958e8cf",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): protection suspended (clear key)",
+      "unlock": [
+        {
+          "kind": "clear"
+        }
+      ]
+    },
+    {
+      "id": "bde-decrypted",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/decrypted.bin.gz",
+      "sha256": "28e0e64902adffb917061bdee3ee929bf92e62809fd022b224d2e5359ba869b8",
+      "bytes": 86284,
+      "gzip": true,
+      "member_sha256": "b01ec83d2282386e3d1b56e7066ce8246afe37583cd58481b70eb2ff3cb01567",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): BitLocker turned off, metadata left behind",
+      "unlock": [
+        {
+          "kind": "clear"
+        }
+      ]
+    },
+    {
+      "id": "bde-vista",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/vista.bin.gz",
+      "sha256": "e30c3812d8eec87820e4b0046917955741b4deff9b99c09802313c0b3edc25e9",
+      "bytes": 51898,
+      "gzip": true,
+      "member_sha256": "3bfb5e6b74f7b85cdecb16e5d44f9e3f334314dca67cb8ab8d65552ffa9352c7",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): Windows Vista, recovery password",
+      "unlock": [
+        {
+          "kind": "recovery",
+          "secret": "517506-503998-044583-576191-587004-635965-501270-087802"
+        }
+      ]
+    },
+    {
+      "id": "bde-eow-partial",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/eow_partial.bin.gz",
+      "sha256": "a6324af56d6f1a269c1cf08dce0edce33e234cd1c10ff51aad77f9bfb9034a3e",
+      "bytes": 713498,
+      "gzip": true,
+      "member_sha256": "09c9ae5e9ae6e5c2a42f6eeb98bb2f126b6552789cd91ee28d87597f642475c7",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): used disk space only (Encrypt-on-Write), part way through",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password12!@"
+        }
+      ]
+    },
+    {
+      "id": "bde-win7-partial",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/bde/win7_partial.bin.gz",
+      "sha256": "86c249f3a543c31a89efd388c276155ea8abc4726c9ce6888f3539474821f057",
+      "bytes": 2838272,
+      "gzip": true,
+      "member_sha256": "6ef0cbe49ce92ed76c3aacd145bfe51ed8ab3cd9f12b57b3bb9df4c9615d755d",
+      "exercises": "BitLocker volume made by Windows (Dissect's test data): Windows 7, part way through encrypting (2.7 GB)",
+      "unlock": [
+        {
+          "kind": "recovery",
+          "secret": "131450-120197-153989-250338-511368-495572-680944-381546"
+        }
+      ]
+    },
+    {
+      "id": "luks1-aes-ecb",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks1/aes-ecb.bin.gz",
+      "sha256": "f675d16bb1c69fa4bee8391d897985ee185a0996605073bf52559cbe6a8691c0",
+      "bytes": 513667,
+      "gzip": true,
+      "member_sha256": "c88212ffc1168f851ea37645f69c17af0ed90637d3c908af1666af6276ab8a9a",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS1, AES-ECB",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks1-sha1",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks1/sha1.bin.gz",
+      "sha256": "2e8121ed7f1ffd94663360c69b557958d8d17e0e9a7abc7824608119a7dd590e",
+      "bytes": 513650,
+      "gzip": true,
+      "member_sha256": "52f1fb6a787c7ecc077409f746b4489cc4c524d9c9d44406cf41bb293c74468d",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS1, AES-ECB, SHA-1",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-aes-cbc-plain",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-cbc-plain.bin.gz",
+      "sha256": "59a436c8339a18fe5bc7f526570af96989a2628ccb8bd9cf6a6c4ddac7c98f41",
+      "bytes": 135255,
+      "gzip": true,
+      "member_sha256": "ed9d0481e3d984ac63e0b1329335578bb1e60e5432b736ea3f6af28b84e0a801",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-CBC with plain IVs",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-aes-cbc-essiv",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-cbc-essiv.bin.gz",
+      "sha256": "d47b2932961bb3288d7e253bf34fa5773a0e91f3b95127400229b8dbe9d89ce2",
+      "bytes": 135262,
+      "gzip": true,
+      "member_sha256": "d87ad072a9b3e666b939c9d2d944a933ab61e6ab61d2fd1148d3526ddc95c4a4",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-CBC with ESSIV",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-aes-ecb-pbkdf2",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-ecb-pbkdf2.bin.gz",
+      "sha256": "410e7dbd00b78ae85c462bf8c4ad8630b06484537b6fc9b853130c76659e69be",
+      "bytes": 133256,
+      "gzip": true,
+      "member_sha256": "dcc17f31b02fd6fff25425b1fa2d9c982d929d6eed6b1418cfeb80155d9bbef2",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-ECB, PBKDF2",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-aes-xts-plain64",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-xts-plain64.bin.gz",
+      "sha256": "2aab1e539dfc4616fb4657320a2ce65336eb7dbcb7d4c3d9981a0f2033495f66",
+      "bytes": 266225,
+      "gzip": true,
+      "member_sha256": "32b088fe823cafe987e1e65be78c83e1dad3a244d67341148352db0b62eb7e05",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-XTS, Argon2id",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-aes-ecb",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-ecb.bin.gz",
+      "sha256": "c44f9a297c69e9c806fd2debf1608edc292999128aa58ff65ea08b2cdc2fb6ce",
+      "bytes": 133271,
+      "gzip": true,
+      "member_sha256": "704eedb18290095f0f99f061c1f663cce2393a8e205c08b4d63c57231245b12f",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, AES-ECB, Argon2id",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password"
+        }
+      ]
+    },
+    {
+      "id": "luks2-multiple-slots",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/multiple-slots.bin.gz",
+      "sha256": "3e5c3b4124052e178c13cd1a1d3739238677f301f0efaae0b9a8a75b9e026ca2",
+      "bytes": 266277,
+      "gzip": true,
+      "member_sha256": "3647794575c83e27b434b60d45f9b7f30cb232895ad68e055fbde369356febf4",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2, two key slots, each password tried",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "password",
+          "name": "slot-0"
+        },
+        {
+          "kind": "password",
+          "secret": "another",
+          "name": "slot-1"
+        }
+      ]
+    },
+    {
+      "id": "luks2-binary-passphrase",
+      "url": "https://raw.githubusercontent.com/fox-it/dissect.fve/b13cacaa3d66a7e9b82e230be63e17f6ea7a8baf/tests/_data/luks2/aes-ecb-binary-passphrase.bin.gz",
+      "sha256": "19d0f0f5a64fdddffadc89abad89f42023bb3879cd787d0543746abb2aa56293",
+      "bytes": 136842,
+      "gzip": true,
+      "member_sha256": "21dce6550416080564b2926b921e0984dc738cb35df626b2d8cd6faa2910824f",
+      "exercises": "Volume made by cryptsetup (Dissect's test data): LUKS2 with a passphrase that is not text",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret_hex": "000102034b55534a455356414e53525403020100"
+        }
+      ]
+    },
+    {
+      "id": "aff4-base-linear",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/AFF4Std/Base-Linear.aff4",
+      "sha256": "bcde3297ae95cd9df214bfb79821334628dad08f21ef38374a2c091481e391c0",
+      "bytes": 3177529,
+      "exercises": "AFF4 Standard image written by Evimetry 2.2: a disk image (Snappy chunks, Map over one ImageStream)"
+    },
+    {
+      "id": "aff4-base-linear-allhashes",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/AFF4Std/Base-Linear-AllHashes.aff4",
+      "sha256": "d8f098b1bb51eceb1e913c2389d3fb0a8543323d1db01bf8957e21bdccb1846d",
+      "bytes": 3198879,
+      "exercises": "The same, with MD5, SHA-1, SHA-256, SHA-512 and BLAKE2b block hashes"
+    },
+    {
+      "id": "aff4-base-linear-readerror",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/AFF4Std/Base-Linear-ReadError.aff4",
+      "sha256": "0b1c2edd6bdf37f2efe9c6fa274dd3c100de3fc5152d8a1fd82fb61f41c68e12",
+      "bytes": 2143595,
+      "exercises": "The same disk where a read error occurred (unreadable ranges mapped to a symbolic stream)"
+    },
+    {
+      "id": "aff4-base-allocated",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/AFF4Std/Base-Allocated.aff4",
+      "sha256": "df6c705c15339a53cf86b221858f2cd6b85c56f7078287ae99273145efe567c1",
+      "bytes": 3076183,
+      "exercises": "Only the volume metadata and allocated blocks imaged; the rest mapped as unknown"
+    },
+    {
+      "id": "aff4-striped-1",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/AFF4Std/Striped/Base-Linear_1.aff4",
+      "sha256": "56fea0e0b4c94fb7ce780a39129054fe869ee2fcfa77ee7c6ede4830b035c8c8",
+      "bytes": 1976635,
+      "exercises": "One volume of a two-volume striped set (Strata refuses it)"
+    },
+    {
+      "id": "aff4-exabyte-sparse",
+      "url": "https://raw.githubusercontent.com/aff4/ReferenceImages/84773b088bf6cce551a515d8ebb486bad69b58b8/Errata/Base-ExabyteSparse.aff4",
+      "sha256": "a61419e6bf4bbe54f15680ad4041851d638e02b670bb47f77b947d468596163b",
+      "bytes": 3197581,
+      "exercises": "A 9 EB sparse image with a small filesystem in the middle (sampled, not read whole)",
+      "chunks": 24
+    },
+    {
+      "id": "nps-2008-m57-jean",
+      "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2008-m57-jean/nps-2008-jean.E01",
+      "sha256": "df3a995c7a594e0ba6d95b9aae735a444313fae435a87e7536f9dad3db2769ce",
+      "bytes": 1572860321,
+      "segments": [
+        {
+          "url": "https://digitalcorpora.s3.amazonaws.com/corpora/drives/nps-2008-m57-jean/nps-2008-jean.E02",
+          "sha256": "07f1f78c857d5b5809ac7a68e1467d36872fa74f047ee2c799d37b18aad4f5aa"
+        }
+      ],
+      "large": true,
+      "chunks": 512,
+      "exercises": "M57-Patents 'Jean' laptop: 10 GB Windows XP disk in two EWF segments; MBR; NTFS with a used system's tree"
     }
   ]
 }

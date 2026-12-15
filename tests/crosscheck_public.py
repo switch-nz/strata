@@ -3,10 +3,18 @@ listed in crosscheck_public.json with where to get them and their sha256.
 
 Nothing here is evidence. The images are downloaded once into a cache folder
 (default: crosscheck-cache/, which git ignores), checked against the listed
-digest before every use, and a zip member is extracted beside its zip and
-checked the same way. A download that does not match is deleted, never used."""
+digest before every use, and a zip member or a gzipped file is extracted
+beside it and checked the same way. A download that does not match is
+deleted, never used.
+
+An entry may also list more segments of the same image (E02, ...), how to
+unlock an encrypted volume in it (the published test password, recovery
+password or startup key file), a chunk budget for an image too big to read
+whole, and `large` for one that is gigabytes: those are left out of a run
+unless a pattern names them."""
 
 import fnmatch
+import gzip
 import hashlib
 import json
 import os
@@ -25,13 +33,15 @@ class Image(object):
         self.id = "public:" + entry["id"]
         self.url = entry["url"]
         self.exercises = entry.get("exercises", "")
+        self.large = bool(entry.get("large"))
+        self.chunks = entry.get("chunks")
 
 
 def images(patterns=None, manifest=MANIFEST):
     with open(manifest, encoding="utf-8") as fh:
         listed = [Image(e) for e in json.load(fh)["images"]]
     if not patterns:
-        return listed
+        return [i for i in listed if not i.large]
     return [i for i in listed
             if any(fnmatch.fnmatchcase(i.id, w)
                    or fnmatch.fnmatchcase(i.entry["id"], w)
@@ -59,28 +69,68 @@ def _download(url, dest, want, log):
     os.replace(part, dest)
 
 
+def _cache_path(url, cache):
+    if "/corpora/drives/" in url:
+        rel = url.split("/corpora/drives/", 1)[-1]
+    elif "://raw.githubusercontent.com/" in url:
+        rel = "github/" + url.split("://raw.githubusercontent.com/", 1)[1]
+    else:
+        rel = "other/" + url.rsplit("/", 1)[-1]
+    return os.path.join(cache, rel.replace("/", os.sep))
+
+
+def _fetch_one(url, want, cache, log):
+    path = _cache_path(url, cache)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path) or _sha256(path) != want:
+        _download(url, path, want, log)
+    return path
+
+
 def fetch(image, cache, log=print):
     """The local path of `image`, downloading and extracting it into `cache`
     if it is not there; its digest is checked either way."""
     e = image.entry
-    rel = e["url"].split("/corpora/drives/", 1)[-1].replace("/", os.sep)
-    path = os.path.join(cache, rel)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not os.path.exists(path) or _sha256(path) != e["sha256"]:
-        _download(e["url"], path, e["sha256"], log)
+    path = _fetch_one(e["url"], e["sha256"], cache, log)
+    for seg in e.get("segments", ()):
+        got = _fetch_one(seg["url"], seg["sha256"], cache, log)
+        if os.path.dirname(got) != os.path.dirname(path):
+            raise ValueError("segment %s is not beside %s" % (
+                seg["url"], e["url"]))
     member = e.get("member")
+    if e.get("gzip"):
+        name = os.path.basename(path)
+        member = name[:-3] if name.endswith(".gz") else name + ".raw"
     if not member:
         return path
     out = os.path.join(cache, "extracted", e["id"],
                        os.path.basename(member))
     if not os.path.exists(out) or _sha256(out) != e["member_sha256"]:
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        with zipfile.ZipFile(path) as z, z.open(member) as src, \
-                open(out + ".part", "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
+        if e.get("gzip"):
+            with gzip.open(path) as src, open(out + ".part", "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+        else:
+            with zipfile.ZipFile(path) as z, z.open(member) as src, \
+                    open(out + ".part", "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
         if _sha256(out + ".part") != e["member_sha256"]:
             os.remove(out + ".part")
             raise ValueError("%s in %s does not match its digest"
                              % (member, e["url"]))
         os.replace(out + ".part", out)
+    return out
+
+
+def unlocks(image, cache, log=print):
+    """How to unlock the encrypted volumes in `image`: a list of
+    {"kind", "secret" | "secret_hex" | "bek_path", "offset"?, "name"?}, the
+    startup key files fetched and checked like the images."""
+    out = []
+    for u in image.entry.get("unlock", ()):
+        u = dict(u)
+        bek = u.pop("bek", None)
+        if bek:
+            u["bek_path"] = _fetch_one(bek["url"], bek["sha256"], cache, log)
+        out.append(u)
     return out

@@ -54,5 +54,114 @@
     "kind": "error",
     "key": "sleuthkit:refused",
     "reason": "As the entry above."
+  },
+  {
+    "case": "public:bde-*",
+    "facet": "decrypt",
+    "kind": "differs",
+    "key": "bitlocker@0/*:size",
+    "reference": "libbde",
+    "reason": "Dissect's BitLocker test volumes are cut short to keep its repository small: each file holds only the start of a larger volume. libbde reports the size the volume declares; Strata and Dissect report the bytes the file holds. Every whole chunk both read agrees."
+  },
+  {
+    "case": "public:bde-*",
+    "facet": "decrypt",
+    "kind": "differs",
+    "key": "bitlocker@0/*:size",
+    "reference": "dislocker",
+    "reason": "As for libbde: dislocker writes out the size the volume declares (or, for the part-encrypted Windows 7 volume, stops early), not the bytes the cut-short file holds. Every whole chunk both read agrees."
+  },
+  {
+    "case": "public:bde-eow-partial",
+    "facet": "decrypt",
+    "kind": "differs",
+    "key": "bitlocker@0/*:content",
+    "reference": "libbde",
+    "reason": "54 sectors in the last 3 MiB of this cut-short, part-encrypted (used space only) volume are zeros on disk inside blocks the encrypt-on-write bitmap marks as encrypted. Strata and Dissect follow the bitmap and decrypt them; libbde returns the zeros. They lie past the filesystem's data; everything else agrees."
+  },
+  {
+    "case": "public:bde-eow-partial",
+    "facet": "decrypt",
+    "kind": "differs",
+    "key": "bitlocker@0/*:content",
+    "reference": "Dissect",
+    "reason": "One 1 MiB chunk at 0xC200000. The volume's Encrypt-on-Write bitmap marks 8 MiB blocks of its third region (from 0x2202000) as encrypted or not. Dissect starts counting a run of blocks from the sector it was asked for rather than from the block boundary, so it reads the first 0x1FE000 bytes of block 20 (0xC202000) as plaintext; Strata and libbde decrypt the whole block, as the bitmap says."
+  },
+  {
+    "case": "public:bde-vista",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "libbde",
+    "reason": "libbde looks for metadata 32 GB into this Vista volume, beyond the end of the cut-short test file, and gives up. Dissect reads it, and agrees with Strata on every byte."
+  },
+  {
+    "case": "public:bde-vista",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "dislocker",
+    "reason": "dislocker 0.7.3 crashes on this Vista volume (\"Can't prepare the crypt structure\"). Dissect reads it, and agrees with Strata on every byte."
+  },
+  {
+    "case": "public:bde-win7-partial",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "libbde",
+    "reason": "libbde fails to open this cut-short, part-encrypted Windows 7 volume (a metadata block copy it reads is past the end of the file). Dissect agrees with Strata on every byte, and dislocker on every byte it writes."
+  },
+  {
+    "case": "public:bde-decrypted",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "dislocker",
+    "reason": "dislocker 0.7.3 crashes on the volume header of \"used disk space only\" volumes (GUID 92a84d3b-...). Dissect and libbde agree with Strata."
+  },
+  {
+    "case": "public:bde-eow-partial",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "dislocker",
+    "reason": "dislocker 0.7.3 crashes on the volume header of \"used disk space only\" volumes (GUID 92a84d3b-...). libbde agrees with Strata."
+  },
+  {
+    "case": "public:bde-*",
+    "facet": "fs",
+    "kind": "error",
+    "key": "bitlocker@0/*:libfsntfs:refused",
+    "reason": "The NTFS inside each cut-short test volume is missing most of itself (its MFT is past the end of the file), so libfsntfs refuses it. Only the decryption is compared on these volumes."
+  },
+  {
+    "case": "public:bde-*",
+    "facet": "fs",
+    "kind": "error",
+    "key": "bitlocker@0/*:sleuthkit:refused",
+    "reason": "As for libfsntfs: The Sleuth Kit refuses the NTFS inside each cut-short test volume."
+  },
+  {
+    "case": "public:luks2-*",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "luks@0/*:refused",
+    "reference": "libluksde",
+    "reason": "libluksde reads LUKS1 only and refuses every LUKS2 volume. Dissect reads them, and agrees with Strata on every byte."
+  },
+  {
+    "case": "public:aff4-striped-1",
+    "facet": "container",
+    "kind": "error",
+    "key": "strata:open",
+    "reason": "One volume of a two-volume striped set. Strata refuses it rather than read the stripes held in the other volume as zeroes. (pyaff4 reads it without complaint, returning nothing for the missing stripes.)"
+  },
+  {
+    "case": "public:aff4-exabyte-sparse",
+    "facet": "container",
+    "kind": "error",
+    "key": "unreadable",
+    "reference": "pyaff4",
+    "reason": "Ranges the map does not cover. The map names aff4:Zero as its mapGapDefaultStream, so Strata reads them as zeroes, as the standard says; pyaff4 returns no bytes for them. The ranges the map covers agree."
   }
 ]

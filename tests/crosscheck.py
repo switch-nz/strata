@@ -8,6 +8,8 @@
   python3 tests/crosscheck.py --images PATH... real images (names withheld)
   python3 tests/crosscheck.py --public         published test images (fetched
                                                once, checked by sha256)
+  python3 tests/crosscheck.py --carve          Strata's carver against PhotoRec,
+                                               Foremost and Scalpel
 
 A run reads each image with Strata and with each reference reader that
 handles its format, layer by layer (the disk container, the partition table,
@@ -40,6 +42,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
 import crosscheck_artefacts as artefacts                      # noqa: E402
+import crosscheck_carve as carving                            # noqa: E402
 import crosscheck_corpus as corpus                            # noqa: E402
 import crosscheck_lib as lib                                  # noqa: E402
 import crosscheck_public as public                            # noqa: E402
@@ -49,6 +52,7 @@ import crosscheck_strata as ours                              # noqa: E402
 BASELINE = os.path.join(HERE, "crosscheck_baseline.json")
 PUBLIC_BASELINE = os.path.join(HERE, "crosscheck_public_baseline.json")
 ARTEFACT_BASELINE = os.path.join(HERE, "crosscheck_artefacts_baseline.json")
+CARVE_BASELINE = os.path.join(HERE, "crosscheck_carve_baseline.json")
 
 # coverage statuses
 AGREE, DIFFER, NO_REF, MISSING = "agree", "differ", "no reference", "missing"
@@ -62,6 +66,7 @@ class Run(object):
         self.opts = opts
         self.diffs = []
         self.coverage = []          # (case, layer, reference, status, note)
+        self.unlocks = {}           # case -> [how to unlock its volumes]
 
     def cover(self, case, layer, reference, status, note=""):
         self.coverage.append((case, layer, reference, status, note))
@@ -149,53 +154,131 @@ def check_volumes(run, case, img):
     return layout, mine
 
 
-def check_filesystems(run, case, img):
+def check_filesystems(run, case, img, prefix=""):
     layout = ours.volume.scan(img)
     for p in layout["partitions"]:
         if p.get("allocated") is False or not p.get("detected"):
             continue
-        label = "fs %s@%d" % (p["detected"], p["offset"])
-        try:
-            fs = ours.open_partition(img, p["offset"], p["size"])
-            kind, mine = ours.fs_kind(fs), None
-        except Exception as exc:                               # noqa: BLE001
-            # Strata recognised the filesystem but cannot open it: still ask
-            # the references, so it is known whether they can.
-            fs, kind = None, ours.detected_kind(p["detected"])
-            run.add([lib.difference(
-                "fs", case, lib.ERROR, "strata:%s@%d" % (
-                    type(exc).__name__, p["offset"]), str(exc)[:240])])
-        candidates = refs.references_for("fs", kind)
-        if not candidates:
-            run.cover(case, label, "-", NO_REF, "filesystem %s%s" % (
-                kind, "" if fs else "; Strata cannot open it"))
+        enc = ours.encryption_kind(p["detected"])
+        if enc and not prefix:
+            check_encrypted(run, case, img, p, enc)
             continue
-        if fs is not None:
-            mine = guarded(run, case, "fs", "strata",
-                           lambda: ours.tree(fs, run.opts.hash_bytes))
-        for ref in candidates:
+        check_fs(run, case, img, p["offset"], p["size"], p["detected"],
+                 prefix)
+
+
+def check_fs(run, case, img, offset, size, detected, prefix=""):
+    label = "%sfs %s@%d" % (prefix, detected, offset)
+    try:
+        fs = ours.open_partition(img, offset, size)
+        kind, mine = ours.fs_kind(fs), None
+    except Exception as exc:                                   # noqa: BLE001
+        # Strata recognised the filesystem but cannot open it: still ask
+        # the references, so it is known whether they can.
+        fs, kind = None, ours.detected_kind(detected)
+        run.add([lib.difference(
+            "fs", case, lib.ERROR, "strata:%s%s@%d" % (
+                prefix, type(exc).__name__, offset), str(exc)[:240])])
+    candidates = refs.references_for("fs", kind)
+    if not candidates:
+        run.cover(case, label, "-", NO_REF, "filesystem %s%s" % (
+            kind, "" if fs else "; Strata cannot open it"))
+        return
+    if fs is not None:
+        mine = guarded(run, case, "fs", "strata",
+                       lambda: ours.tree(fs, run.opts.hash_bytes))
+    for ref in candidates:
+        ok, why = ref.available()
+        if not ok:
+            run.cover(case, label, ref.name, MISSING, why)
+            continue
+        found_before = len(run.diffs)
+        theirs = guarded(
+            run, case, "fs", ref.name,
+            lambda: ref.run(lib.SliceIO(img, offset, size),
+                            run.opts.hash_bytes))
+        if prefix:
+            for d in run.diffs[found_before:]:
+                d["key"] = prefix + d["key"]
+        if fs is None:
+            run.cover(case, label, ref.name, DIFFER,
+                      "Strata cannot open it; the reference %s" % (
+                          "failed too" if theirs is None else
+                          "read %d entries" % len(theirs)))
+            continue
+        if mine is None or theirs is None:
+            run.cover(case, label, ref.name, DIFFER, "one side failed")
+            continue
+        found = lib.compare_trees(case, mine, theirs)
+        if prefix:
+            for d in found:
+                d["key"] = prefix + d["key"]
+        run.add(found, ref.name)
+        run.cover(case, label, ref.name,
+                  DIFFER if found else AGREE,
+                  "%d entries / %d" % (len(mine), len(theirs)))
+
+
+def check_encrypted(run, case, img, p, kind):
+    """An encrypted partition: unlocked by Strata and by every reference
+    that reads the format, given the same secret; the decrypted volumes are
+    compared chunk by chunk, then the filesystem in Strata's decrypted
+    volume is compared like any other."""
+    label = "%s@%d" % (kind, p["offset"])
+    keys = [u for u in run.unlocks.get(case, [])
+            if u.get("offset", p["offset"]) == p["offset"]]
+    if not keys:
+        run.cover(case, label, "-", SKIPPED, "encrypted; no key given")
+        return
+    for n, how in enumerate(keys):
+        how = dict(how, format=kind)
+        tag = "%s/%s" % (label, how.get("name") or how.get("kind"))
+        if len(keys) > 1:
+            tag += "#%d" % (n + 1)
+        prefix = tag + ":"
+        plain = guarded(run, case, "decrypt", "strata:" + tag,
+                        lambda: ours.unlock(img, p["offset"], p["size"],
+                                            kind, how))
+        plan = lib.chunk_plan(plain.size if plain else p["size"],
+                              run.opts.chunks, run.opts.seed)
+        mine = guarded(run, case, "decrypt", "strata:" + tag,
+                       lambda: lib.disk_observation(
+                           plain.read_at, plain.size, plan)) \
+            if plain else None
+        for ref in refs.references_for("decrypt", kind):
             ok, why = ref.available()
             if not ok:
-                run.cover(case, label, ref.name, MISSING, why)
+                run.cover(case, tag, ref.name, MISSING, why)
                 continue
-            theirs = guarded(
-                run, case, "fs", ref.name,
-                lambda: ref.run(lib.SliceIO(img, p["offset"], p["size"]),
-                                run.opts.hash_bytes))
-            if fs is None:
-                run.cover(case, label, ref.name, DIFFER,
-                          "Strata cannot open it; the reference %s" % (
-                              "failed too" if theirs is None else
-                              "read %d entries" % len(theirs)))
-                continue
+            try:
+                theirs = ref.run(lib.SliceIO(img, p["offset"], p["size"]),
+                                 how, plan, lib.CHUNK)
+            except refs.Rejected as exc:
+                theirs = None
+                run.add([lib.difference("decrypt", case, lib.ERROR,
+                                        "%s:refused" % tag, str(exc))],
+                        ref.name)
+            except Exception as exc:                           # noqa: BLE001
+                theirs = None
+                if run.opts.trace:
+                    traceback.print_exc()
+                run.add([lib.difference(
+                    "decrypt", case, lib.ERROR,
+                    "%s:%s" % (tag, type(exc).__name__), str(exc)[:240])],
+                    ref.name)
             if mine is None or theirs is None:
-                run.cover(case, label, ref.name, DIFFER, "one side failed")
+                run.cover(case, tag, ref.name, DIFFER, "%s failed" % (
+                    "both" if mine is None and theirs is None else
+                    "Strata" if mine is None else "the reference"))
                 continue
-            found = lib.compare_trees(case, mine, theirs)
+            found = lib.compare_disks(case, mine, theirs, facet="decrypt")
+            for d in found:
+                d["key"] = prefix + d["key"]
             run.add(found, ref.name)
-            run.cover(case, label, ref.name,
-                      DIFFER if found else AGREE,
-                      "%d entries / %d" % (len(mine), len(theirs)))
+            run.cover(case, tag, ref.name, DIFFER if found else AGREE,
+                      "%d bytes" % plain.size)
+        if plain is not None:
+            check_filesystems(run, case, plain, prefix)
 
 
 def run_case(run, case_id, path):
@@ -263,6 +346,73 @@ def check_artefact(run, sample, path):
                   "%d items / %d" % (len(mine), len(theirs)))
 
 
+def check_carve(run, case, path):
+    """Strata's carver and each installed carver over one image: the files
+    of the published answer key Strata does not recover exactly, and the
+    files another carver recovers from where Strata has nothing."""
+    label = "carve"
+    mine = guarded(run, case.id, label, "strata",
+                   lambda: carving.run_carver(carving.strata, path))
+    results = {"Strata": mine}
+    for carver in carving.CARVERS:
+        ok, why = carver.available()
+        if not ok:
+            run.cover(case.id, label, carver.name, MISSING, why)
+            continue
+        theirs = guarded(run, case.id, label, carver.name,
+                         lambda: carving.run_carver(carver.run, path))
+        results[carver.name] = theirs
+        if mine is None or theirs is None:
+            run.cover(case.id, label, carver.name, DIFFER, "%s failed" % (
+                "Strata" if mine is None else "the reference"))
+            continue
+        missed = carving.missed_by(mine, theirs)
+        run.add([lib.difference(
+            label, case.id, lib.ONLY_REF, "@%d %s" % (h["offset"], h["ext"]),
+            "%d bytes" % h["length"]) for h in missed], carver.name)
+        run.cover(case.id, label, carver.name, DIFFER if missed else AGREE,
+                  "%d files / Strata %d; %d from where Strata has none"
+                  % (len(theirs), len(mine), len(missed)))
+    if not case.key or mine is None:
+        return
+    rows = carving.answer_key(case, results)
+    found = []
+    for row in rows:
+        f = row["file"]
+        if "Strata" in row["exact"]:
+            continue
+        others = ", ".join(row["exact"]) or "no carver"
+        if row["strata_at"]:
+            h = row["strata_at"][0]
+            found.append(lib.difference(
+                label, case.id, lib.DIFFERS, "file " + f["name"],
+                "Strata carved %d bytes (published %d); exact from %s"
+                % (h["length"], f["size"], others)))
+        else:
+            found.append(lib.difference(
+                label, case.id, lib.ONLY_REF, "file " + f["name"],
+                "Strata has nothing at byte %d; exact from %s"
+                % (f["offset"], others)))
+    run.add(found, "answer key")
+    tally = "; ".join("%s %d" % (name, sum(1 for r in rows
+                                            if name in r["exact"]))
+                      for name in results if results[name] is not None)
+    run.cover(case.id, "carve answer key", "answer key",
+              DIFFER if found else AGREE,
+              "exact, of %d: %s" % (len(rows), tally))
+
+
+def _secret(text):
+    kind, _, value = text.partition(":")
+    if kind == "bek":
+        return {"kind": "bek", "bek_path": value}
+    if kind == "hex":
+        return {"kind": "password", "secret_hex": value}
+    if kind not in ("password", "recovery"):
+        raise SystemExit("--secret takes password:, recovery:, bek: or hex:")
+    return {"kind": kind, "secret": value}
+
+
 def synthetic_cases(opts):
     wanted = opts.case or ["*"]
     return [c for c in corpus.synthetic()
@@ -289,6 +439,13 @@ def print_list():
     print("\nPublic artefact files (--artefacts):")
     for s in artefacts.samples():
         print("  %s" % s.id)
+    print("\nCarving images (--carve):")
+    for c in carving.cases():
+        print("  %-30s %s" % (c.id, c.exercises))
+    print("\nCarvers (--carve):")
+    for c in carving.CARVERS:
+        ok, why = c.available()
+        print("  %-10s %s" % (c.name, "ok" if ok else why))
 
 
 def report(run, baseline, redact):
@@ -354,10 +511,19 @@ def main(argv=None):
                     "name or kind matches: regf, evtx, pst, prefetch, lnk, "
                     "ole2)")
     ap.add_argument("--artefact-baseline", default=ARTEFACT_BASELINE)
+    ap.add_argument("--carve", nargs="*", metavar="PATTERN",
+                    help="the carving images of tests/crosscheck_carve.json "
+                    "(all, or those matching), carved by Strata and by "
+                    "PhotoRec, Foremost and Scalpel")
+    ap.add_argument("--carve-baseline", default=CARVE_BASELINE)
     ap.add_argument("--cache", default=os.path.join(
         os.path.dirname(HERE), "crosscheck-cache"),
         help="where --public keeps its downloads")
     ap.add_argument("--public-baseline", default=PUBLIC_BASELINE)
+    ap.add_argument("--secret", action="append", metavar="KIND:SECRET",
+                    help="for --images: unlock encrypted volumes with this "
+                    "(password:..., recovery:..., bek:PATH, hex:... for a "
+                    "LUKS passphrase given as bytes); may be repeated")
     ap.add_argument("--names", action="store_true",
                     help="show file and folder names of real images")
     ap.add_argument("--baseline", default=BASELINE)
@@ -380,10 +546,10 @@ def main(argv=None):
 
     run = Run(opts)
     real = bool(opts.images)
-    if sum([real, opts.public is not None,
-            opts.artefacts is not None]) > 1:
-        print("--images, --public and --artefacts cannot be combined",
-              file=sys.stderr)
+    if sum([real, opts.public is not None, opts.artefacts is not None,
+            opts.carve is not None]) > 1:
+        print("--images, --public, --artefacts and --carve cannot be "
+              "combined", file=sys.stderr)
         return 2
     redact = lib.Redactor(real and not opts.names)
     with tempfile.TemporaryDirectory(prefix="crosscheck-") as tmp:
@@ -394,6 +560,7 @@ def main(argv=None):
                                               else p), file=sys.stderr)
                     return 2
                 cid = real_case_id(p)
+                run.unlocks[cid] = [_secret(x) for x in opts.secret or ()]
                 print("running %s" % cid)
                 run_case(run, cid, p)
         elif opts.artefacts is not None:
@@ -405,6 +572,15 @@ def main(argv=None):
                 path = artefacts.fetch(sample, opts.cache)
                 print("running %s" % sample.id)
                 check_artefact(run, sample, path)
+        elif opts.carve is not None:
+            chosen = carving.cases(opts.carve)
+            if not chosen:
+                print("no carving image matches", file=sys.stderr)
+                return 2
+            for case in chosen:
+                path = carving.raw_path(case, opts.cache)
+                print("running %s" % case.id)
+                check_carve(run, case, path)
         elif opts.public is not None:
             chosen = public.images(opts.public)
             if not chosen:
@@ -412,8 +588,16 @@ def main(argv=None):
                 return 2
             for image in chosen:
                 path = public.fetch(image, opts.cache)
+                run.unlocks[image.id] = public.unlocks(image, opts.cache)
                 print("running %s" % image.id)
-                run_case(run, image.id, path)
+                budget = opts.chunks
+                if image.chunks and (opts.chunks is None
+                                     or image.chunks < opts.chunks):
+                    opts.chunks = image.chunks
+                try:
+                    run_case(run, image.id, path)
+                finally:
+                    opts.chunks = budget
         else:
             for case in synthetic_cases(opts):
                 print("running %s" % case.id)
@@ -431,6 +615,8 @@ def main(argv=None):
         baseline = []
     elif opts.artefacts is not None:
         baseline = lib.load_baseline(opts.artefact_baseline)
+    elif opts.carve is not None:
+        baseline = lib.load_baseline(opts.carve_baseline)
     elif opts.public is not None:
         baseline = lib.load_baseline(opts.public_baseline)
     else:

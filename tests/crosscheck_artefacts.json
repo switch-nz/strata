@@ -492,6 +492,20 @@
         "src/test/resources/example-2013.ost": "b18ff390d0c22273029ee580ab6025976af69a4f84e276d1b1c01a988650853d",
         "src/test/resources/passworded.pst": "e1085e210bc823fcfbdd1220da08b51423f3c39301c563a99dde71895f2af217"
       }
+    },
+    {
+      "id": "pst-extractor",
+      "repo": "epfromer/pst-extractor",
+      "commit": "7d08ef9bc7112c23275fa948306c76bba6e24fba",
+      "license": "MIT",
+      "kind": "pst",
+      "prefix": "src/__tests__/testdata/",
+      "exercises": "pst-extractor's test stores: a 14 MB Enron mailbox (PST, Outlook 2003 Unicode) and two Outlook.com OSTs (Outlook 2013+, 4 KiB pages)",
+      "files": {
+        "src/__tests__/testdata/enron.pst": "6152489de3472be6f1f840935d34b6dbf5f62b025dd015929ea9cf66eb5a5b46",
+        "src/__tests__/testdata/mtnman1965@outlook.com.ost": "b884f6313e3507aaa38c1a70fecf2d9e4689923065a3324b61d4ae12887c862d",
+        "src/__tests__/testdata/pstextractortest@outlook.com.ost": "daacd8d441428634e103b7c1e37fe1e5909256cc917551667049b5e84dfcf5f0"
+      }
     }
   ]
 }
