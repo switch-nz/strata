@@ -23,8 +23,8 @@ lands next to the evidence as <name>.strata; it must never be the evidence
 itself or inside an evidence folder. (A RAID set has no file to put a
 default case beside, so those are only opened with an explicit case.)
 
-Finally the whole run is repeated with the evidence files 0444 and the
-evidence directories 0555.
+Finally the whole run is repeated with the evidence files 0400 and the
+evidence directories 0500.
 """
 
 import builtins
@@ -528,17 +528,17 @@ def make_read_only(root):
         for f in files:
             p = os.path.join(here, f)
             if not os.path.islink(p):
-                os.chmod(p, 0o444)
-        os.chmod(here, 0o555)
+                os.chmod(p, 0o400)
+        os.chmod(here, 0o500)
 
 
 def restore_writable(root):
     for here, dirs, files in os.walk(root):
-        os.chmod(here, 0o755)
+        os.chmod(here, 0o700)
         for f in files:
             p = os.path.join(here, f)
             if not os.path.islink(p):
-                os.chmod(p, 0o644)
+                os.chmod(p, 0o600)
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +722,7 @@ class TripwireWorks(unittest.TestCase):
             ("os.open creat", lambda: os.close(
                 os.open(t + "3", os.O_RDONLY | os.O_CREAT))),
             ("os.utime", lambda: os.utime(t, (1, 1))),
-            ("os.chmod", lambda: os.chmod(t, 0o644)),
+            ("os.chmod", lambda: os.chmod(t, 0o600)),
             ("os.truncate", lambda: os.truncate(t, 1)),
             ("os.mkdir", lambda: os.mkdir(os.path.join(ev, "d"))),
             ("os.makedirs", lambda: os.makedirs(os.path.join(ev, "m", "n"))),
@@ -929,7 +929,7 @@ class EvidenceIsNeverWritten(unittest.TestCase):
             self.assertTrue(case.endswith(".strata"), case)
 
     def test_evidence_read_only_on_disk(self):
-        # Files 0444, directories 0555. Run as root this stops nothing,
+        # Files 0400, directories 0500. Run as root this stops nothing,
         # which is what the tripwire is for.
         self.run_all("readonly", True, read_only=True)
 

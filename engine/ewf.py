@@ -305,8 +305,11 @@ class EwfImage:
         base = (_set_letter(self.segment_paths)
                 if len(self.segment_paths) > 1 else None)
         for idx, p in enumerate(self.segment_paths):
-            with open(p, "rb") as fh:
-                head = fh.read(FILE_HEADER)
+            # Through the reader's own handle, so the header is read by the
+            # same open as the rest of the segment.
+            fh = self._fh(idx)
+            fh.seek(0)
+            head = fh.read(FILE_HEADER)
             if head[:8] not in (EVF_SIG, LVF_SIG):
                 raise EwfError(_t("ewf.ewf_segment_file") % p)
             number = struct.unpack("<H", head[9:11])[0] if len(head) >= 11 else 0
@@ -335,6 +338,11 @@ class EwfImage:
                     "segment %d; segments are read in header-number order."
                     % (os.path.basename(p), named, number))
         self.segment_paths = [i[2] for i in kept]
+        # Handles were keyed by position in the name order; drop them now
+        # the order may have changed.
+        while self._handles:
+            self._handles.popitem()[1].close()
+        self._seg_sizes = {}
         self._seg_nums = [i[0] for i in kept]
         if kept:
             first = self.segment_paths[0]
