@@ -164,14 +164,25 @@ def check_filesystems(run, case, img, prefix=""):
         if enc and not prefix:
             check_encrypted(run, case, img, p, enc)
             continue
-        check_fs(run, case, img, p["offset"], p["size"], p["detected"],
-                 prefix)
+        # APFS encrypts inside the filesystem: the keys go to the filesystem
+        # readers, Strata's and the references', and the trees are compared.
+        keys = [u for u in run.unlocks.get(case, [])
+                if u.get("offset", p["offset"]) == p["offset"]] \
+            if (p["detected"] or "").upper() == "APFS" else []
+        for how in keys or [None]:
+            check_fs(run, case, img, p["offset"], p["size"], p["detected"],
+                     prefix, unlock=how)
 
 
-def check_fs(run, case, img, offset, size, detected, prefix=""):
+def check_fs(run, case, img, offset, size, detected, prefix="",
+             unlock=None):
     label = "%sfs %s@%d" % (prefix, detected, offset)
+    if unlock is not None:
+        label += "/" + (unlock.get("name") or unlock.get("kind"))
     try:
         fs = ours.open_partition(img, offset, size)
+        if unlock is not None:
+            ours.unlock_fs(fs, unlock)
         kind, mine = ours.fs_kind(fs), None
     except Exception as exc:                                   # noqa: BLE001
         # Strata recognised the filesystem but cannot open it: still ask
@@ -197,7 +208,8 @@ def check_fs(run, case, img, offset, size, detected, prefix=""):
         theirs = guarded(
             run, case, "fs", ref.name,
             lambda: ref.run(lib.SliceIO(img, offset, size),
-                            run.opts.hash_bytes))
+                            run.opts.hash_bytes,
+                            **({"unlock": unlock} if unlock else {})))
         if prefix:
             for d in run.diffs[found_before:]:
                 d["key"] = prefix + d["key"]
@@ -371,9 +383,12 @@ def check_carve(run, case, path):
         run.add([lib.difference(
             label, case.id, lib.ONLY_REF, "@%d %s" % (h["offset"], h["ext"]),
             "%d bytes" % h["length"]) for h in missed], carver.name)
+        partial = sum(1 for h in mine if h.get("partial"))
         run.cover(case.id, label, carver.name, DIFFER if missed else AGREE,
-                  "%d files / Strata %d; %d from where Strata has none"
-                  % (len(theirs), len(mine), len(missed)))
+                  "%d files / Strata %d%s; %d from where Strata has none"
+                  % (len(theirs), len(mine),
+                     " (%d partial)" % partial if partial else "",
+                     len(missed)))
     if not case.key or mine is None:
         return
     rows = carving.answer_key(case, results)
@@ -387,8 +402,9 @@ def check_carve(run, case, path):
             h = row["strata_at"][0]
             found.append(lib.difference(
                 label, case.id, lib.DIFFERS, "file " + f["name"],
-                "Strata carved %d bytes (published %d); exact from %s"
-                % (h["length"], f["size"], others)))
+                "Strata carved %d bytes%s (published %d); exact from %s"
+                % (h["length"], ", partial: %s" % h["partial"]
+                   if h.get("partial") else "", f["size"], others)))
         else:
             found.append(lib.difference(
                 label, case.id, lib.ONLY_REF, "file " + f["name"],
@@ -613,6 +629,7 @@ def main(argv=None):
                 for name, data in case.companions().items():
                     with open(os.path.join(folder, name), "wb") as fh:
                         fh.write(data)
+                run.unlocks[case.id] = case.unlock(folder)
                 run_case(run, case.id, path)
 
     if real:

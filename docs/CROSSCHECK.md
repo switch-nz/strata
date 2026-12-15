@@ -16,9 +16,9 @@ Layer by layer, each side given the same input:
 | Layer | Strata | Reference |
 |---|---|---|
 | Disk container (EWF, VHD, QCOW2, VMDK, VDI, DMG, AFF4) | the engine's reader | libewf, libvhdi, libqcow, libvmdk, qemu-img, pyaff4 |
-| Encrypted volume (BitLocker, LUKS), unlocked | `bitlocker`, `luks`, as the server reads them | Dissect (`dissect.fve`), libbde, libluksde, dislocker; then every filesystem layer above on the plaintext |
+| Encrypted volume (BitLocker, LUKS, FileVault Core Storage), unlocked | `bitlocker`, `luks`, `filevault`, as the server reads them | Dissect (`dissect.fve`), libbde, libluksde, dislocker, libfvde; then every filesystem layer above on the plaintext |
 | Partition table (GPT, MBR) | `volume.scan` | libvsgpt, libvsmbr, The Sleuth Kit |
-| Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, APFS) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs, The Sleuth Kit (all but APFS) |
+| Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, APFS, encrypted APFS unlocked) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs (which also unlocks encrypted APFS), The Sleuth Kit (all but APFS) |
 | Registry hive | `registry.open_hive`, as the registry viewer walks it | libregf, python-registry, regipy (keys and value names), Dissect (`dissect.regf`) |
 | Windows event log (EVTX) | `evtx.parse` | libevtx (System fields), python-evtx, Dissect (`dissect.eventlog`, System fields) |
 | Prefetch | `prefetch.parse` | libscca |
@@ -105,7 +105,8 @@ like the images), compared as decrypted volumes with every decryption
 reference that handles them, and the plaintext is then read through the
 partition and filesystem layers as any other disk. The BitLocker and LUKS
 volumes are the test data of Dissect (`dissect.fve`), made by Windows Vista
-to 10 and cryptsetup; the AFF4 images are the AFF4 working group's
+to 10 and cryptsetup; the FileVault volumes (one Core Storage, one
+encrypted APFS) are the test data of dfVFS, made by macOS; the AFF4 images are the AFF4 working group's
 reference images, made by Evimetry.
 
 Images of several gigabytes are marked `large` and are left out unless a
@@ -215,8 +216,10 @@ ignores. Review what you share from a real image before sharing it.
 
 ## Not yet covered
 
-FileVault 2 (APFS encryption) is not compared: Strata detects it but does
-not decrypt it. BitLocker To Go on FAT and LUKS with ciphers other than AES
+FileVault is compared on one public volume of each kind (dfVFS's) plus
+synthetic ones; a FileVault system volume whose key material sits on the
+Recovery HD, and Core Storage over several disks (Fusion Drive), have no
+public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
 have no public test images here. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
 browser history, jump list DestList streams, the recycle bin, shellbags and
 the registry transaction logs have none yet. Six mail stores are compared,
