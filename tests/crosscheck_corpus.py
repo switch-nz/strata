@@ -16,11 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 class Case(object):
 
-    def __init__(self, name, suffix, build, companions=None):
+    def __init__(self, name, suffix, build, companions=None, unlock=None):
         self.id = "synthetic:" + name
         self.suffix = suffix
         self.build = build
         self.companions = companions or (lambda: {})
+        # How to unlock its encrypted volume, given the folder the image and
+        # its companions are written to: a list like --secret gives.
+        self.unlock = unlock or (lambda folder: [])
 
 
 def _first(x):
@@ -166,4 +169,37 @@ def synthetic():
         Case("vmdk.stream", ".vmdk",
              lambda: _first(imagebuild_vmdk.build_stream_optimized())),
         Case("dmg", ".dmg", _dmg),
+    ] + _filevault()
+
+
+def _filevault():
+    """FileVault volumes (imagebuild_filevault): Core Storage with a user
+    password and a recovery key, its logical volume split in two; a system
+    volume whose keys are in EncryptedRoot.plist.wipekey beside it; and
+    encrypted APFS with 256-bit and Core Storage compatible keys."""
+    import imagebuild_filevault as fv
+    users = [{"kind": "password", "secret": fv.PASSWORD},
+             {"kind": "recovery", "secret": fv.RECOVERY}]
+    wiped = {}
+
+    def build_wiped():
+        img, wk, _plain = fv.build_corestorage(wiped=True)
+        wiped["wipekey"] = wk
+        return img
+    return [
+        Case("filevault.corestorage", ".img",
+             lambda: fv.build_corestorage(gap_blocks=3)[0],
+             unlock=lambda folder: users),
+        Case("filevault.corestorage.system", ".img", build_wiped,
+             companions=lambda: {
+                 "EncryptedRoot.plist.wipekey": wiped["wipekey"]},
+             unlock=lambda folder: [dict(
+                 users[0], wipekey_path=os.path.join(
+                     folder, "EncryptedRoot.plist.wipekey"))]),
+        Case("filevault.apfs", ".img",
+             lambda: fv.build_apfs_encrypted()[0],
+             unlock=lambda folder: users[:1]),
+        Case("filevault.apfs.cs", ".img",
+             lambda: fv.build_apfs_encrypted(cs_compatible=True)[0],
+             unlock=lambda folder: users[:1]),
     ]

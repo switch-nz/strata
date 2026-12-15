@@ -177,6 +177,10 @@ def probe_vbr(source, offset):
     for at, sig, name in VBR_SIGS:
         if d[at:at + len(sig)] == sig:
             return name
+    # Core Storage physical volume (FileVault 2 before APFS, Fusion Drive):
+    # "CS" at 88, version 1, block type 0x10.
+    if d[88:90] == b"CS" and d[8:12] == b"\x01\x00\x10\x00":
+        return "Core Storage"
     if d[0x438:0x43A] == b"\x53\xEF" or source.read_at(offset + 1024 + 56, 2) == b"\x53\xEF":
         sb = source.read_at(offset + 1024, 1024)
         if len(sb) >= 100:
