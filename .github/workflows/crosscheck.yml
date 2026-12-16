@@ -18,9 +18,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR cancels its older run; on main each commit runs to
+# the end, so a burst of merges does not leave a string of cancelled runs.
 concurrency:
   group: crosscheck-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   crosscheck:
