@@ -13,6 +13,11 @@ records, not how the code changed.
 
 ### Added
 
+- **The examiner validation pack for 0.11.0**
+  ([docs/validation/0.11.0.md](docs/validation/0.11.0.md)), from
+  cross-check runs on the release tag: FileVault, Eric Zimmerman's tools
+  and image hash verification against ewfverify are new in it.
+
 - **Original HFS ("Mac OS Standard") volumes are now read**, as found on
   floppies, CDs and the disks of classic Mac OS machines: the folder tree,
   both forks (the resource fork as a stream), files in more than three
