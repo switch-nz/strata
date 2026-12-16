@@ -11,7 +11,22 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exports now go into the case folder by default.** An export with no
+  folder chosen is written to `exports` inside the case, not to a
+  `strata-export` folder beside the evidence, so Strata no longer writes
+  to the evidence media unless the examiner picks a folder there.
+
 ### Added
+
+- **An examiner validation pack for each release**
+  ([docs/validation](docs/validation/README.md)). One page per release
+  says what Strata was cross-checked against, on which public test images
+  (each listed with its sha256), what came out, what is not covered, and
+  how to repeat every check on your own system, as an input to your own
+  tool validation. It records cross-checking against other open-source
+  tools, not an independent validation.
 
 - **FileVault 2 volumes now unlock with a password or recovery key.** Both
   kinds macOS has written are read: encrypted APFS volumes (macOS 10.13
@@ -46,6 +61,10 @@ records, not how the code changed.
   recovers the eight photos PhotoRec and Strata dropped; Foremost returns
   seven of them with part of the next file appended. To carve only whole
   files, send `"partial": false` with the carve request.
+- A test that opens every supported evidence type, drives the whole
+  application over it and confirms the evidence is byte-identical
+  afterwards, with the same timestamps and permissions, and that nothing
+  opened it for writing.
 
 - **JPEG, GIF and PDF files split across unallocated space are now
   rejoined.** Until now only PNG and ZIP files were rejoined when another
@@ -76,6 +95,48 @@ records, not how the code changed.
   JPEGs broken inside their headers are not rejoined.
 
 ### Fixed
+
+- **Unlocking a LUKS2 volume with a password now takes seconds instead of
+  many minutes when the native sidecar is installed.** Unlocking from the
+  app never used the sidecar for the Argon2id key derivation that
+  cryptsetup uses by default, so one volume could take over ten minutes;
+  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
+  default). The unlock progress bar no longer moves during that step. The
+  keys are the same either way, and without the sidecar Strata still
+  derives them in pure Python.
+- **Verify no longer reports a clean match over a damaged E01 or Ex01.**
+  Image verification was cross-checked against libewf's ewfverify on good
+  and deliberately damaged images. Strata never matched a hash over the
+  wrong bytes, but it missed damage to the image's structure: a missing,
+  duplicated or misnumbered segment, a failed section or table checksum,
+  a stored hash that was zeroed or cut off (shown as "no stored hash"),
+  and a last segment that does not end properly. Each is now an integrity
+  finding on the image, and a missing middle segment no longer shifts the
+  data after it to the wrong offsets. Segments are ordered by the number
+  inside each file, so renamed segments read correctly. Good SMART (.s01)
+  and EWF-S01 images with incompressible data no longer read part of a
+  chunk as zeros. The verify result now gives one verdict (verified,
+  verified with findings, mismatch, or no stored hash) together with the
+  findings, and the message after verifying says which.
+- **Strata refuses to write onto evidence.** An export, manifest, report
+  or new case aimed at an evidence file, one of its segments or parent
+  disks, or anywhere inside an evidence folder is refused before anything
+  is written, including through a link. A folder opened with a trailing
+  slash no longer puts its default case folder inside itself.
+- **Exporting from an AD1 image works on Windows.** An item whose path
+  holds a character Windows does not allow in a file name, such as the
+  colons in an AD1's top folder, could not be exported there. The exported
+  name now replaces those characters; the manifest keeps the original path.
+
+### Fixed
+
+- **A refused request on a network-served case now always gets its
+  refusal.** When Strata is served to the network and a request was turned
+  away (no access token, wrong host or origin), the connection was closed
+  with the request's body still unread. On Windows that close becomes a
+  reset, so the browser or script could see "connection aborted" instead
+  of the 401, 403 or 421 explaining why. Strata now reads a small body (up
+  to 64 KB) before closing; nothing about what is refused has changed.
 
 Found by cross-checking against Eric Zimmerman's tools (PECmd, LECmd,
 JLECmd, EvtxECmd, RBCmd, AppCompatCacheParser, AmcacheParser, MFTECmd) on

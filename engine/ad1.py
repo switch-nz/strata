@@ -5,6 +5,7 @@ import struct
 import threading
 
 from .inflate import DAMAGED, STOPPED, inflate_ended
+from . import verdict as verdict_mod
 from .text import t as _t
 
 SEGMENT_MAGIC = b"ADSEGMENTEDFILE\x00"
@@ -420,7 +421,7 @@ class Ad1:
             return None
         total, digests = self.hash_object(o)
         got_md5, got_sha1 = digests["md5"], digests["sha1"]
-        return {
+        res = {
             "bytes": total,
             "declared_size": o["size"],
             "size_ok": total == o["size"],
@@ -429,6 +430,16 @@ class Ad1:
             "sha1": got_sha1, "stored_sha1": want_sha1 or None,
             "sha1_ok": (got_sha1 == want_sha1) if want_sha1 else None,
         }
+        # No per-file findings exist; a size that is not the declared one is
+        # the only structural sign this check has.
+        problems = [] if res["size_ok"] else [
+            "Read %d bytes where the file declares %d." % (total, o["size"])]
+        checks = [v for v in (res["md5_ok"], res["sha1_ok"]) if v is not None]
+        res["findings"] = problems
+        res["verdict"] = ("mismatch" if not all(checks)
+                          else "verified_with_findings" if problems
+                          else "verified")
+        return res
 
 class Ad1Image:
 
@@ -488,11 +499,12 @@ class Ad1Image:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
-                "computed_sha1": sha1.hexdigest(),
-                "stored_md5": None, "stored_sha1": None,
-                "md5_match": None, "sha1_match": None,
-                "note": _t("ad1.ad1_carries_digest_container")}
+        return verdict_mod.attach(
+            {"computed_md5": md5.hexdigest(),
+             "computed_sha1": sha1.hexdigest(),
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None,
+             "note": _t("ad1.ad1_carries_digest_container")}, self.findings)
 
     def info(self):
         a = self.image.attributes

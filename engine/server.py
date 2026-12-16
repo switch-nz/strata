@@ -92,6 +92,9 @@ _BOUND = {"host": "127.0.0.1", "port": 8722}
 # object (paths, names, notes); the largest the interface sends are notes
 # and templates, far below this.
 MAX_BODY = 16 * 1024 * 1024
+# A refused request's body is read and discarded up to this size, so the
+# refusal reaches the client (see _close_after_refusal).
+_REFUSED_BODY_DRAIN = 64 * 1024
 
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -256,6 +259,109 @@ def _within(root, candidate):
 
 class TaskCancelled(Exception):
     pass
+
+class EvidenceWriteRefused(ValueError):
+    """Raised before anything is written to a path that is, or is inside,
+    evidence that is open or recorded in the case."""
+
+def _real(path):
+    try:
+        return os.path.normcase(os.path.realpath(os.path.abspath(
+            os.path.expanduser(path))))
+    except (OSError, ValueError, TypeError):
+        return None
+
+def _evidence_paths(session):
+    """Every file and folder that is evidence for this session: each open
+    exhibit with all its segments, the parents a differencing disk reads
+    through and RAID members, and every exhibit the open case records."""
+    out = set(getattr(session, "seen_evidence", None) or ())
+    if session is None:
+        return out
+    for item in list(getattr(session, "items", {}).values()):
+        out.add(item.path)
+        img = getattr(item, "image", None)
+        out.update(getattr(img, "segment_paths", None) or [])
+        parents_of = getattr(img, "parent_paths", None)
+        if callable(parents_of):
+            try:
+                out.update(parents_of() or [])
+            except Exception:
+                pass
+    case = getattr(session, "case", None)
+    db = getattr(case, "db", None)
+    if db is not None:
+        try:
+            for row in db.execute("SELECT * FROM evidence"):
+                keys = row.keys() if hasattr(row, "keys") else ()
+                out.add(row["path"] if "path" in keys else row[1])
+                blob = row["parents"] if "parents" in keys else None
+                if blob:
+                    try:
+                        out.update(str(p) for p in json.loads(blob))
+                    except ValueError:
+                        pass
+        except Exception:
+            pass
+    return {p for p in out if p}
+
+def _refuse_evidence_write(session, dest, extra=()):
+    """Refuse `dest` as somewhere to write if it is an evidence file, a
+    segment of one, or lies inside an evidence folder. Paths are compared
+    after resolving links, so a symlink or a ../ route to the evidence is
+    refused too. `extra` adds paths about to become evidence."""
+    target = _real(dest)
+    if target is None:
+        return
+    resolved = list(_resolved_evidence(session))
+    for ev in extra or ():
+        real = _real(ev)
+        if real is not None:
+            resolved.append((ev, real, os.path.isdir(real)))
+    for ev, real, is_dir in resolved:
+        if target == real or (is_dir and _within(real, target)):
+            raise EvidenceWriteRefused(
+                _t("server.evidence_write_refused") % (dest, ev))
+
+def _default_export_dir(session):
+    """Where an export goes when the examiner names no folder: the case's
+    own exports folder. Beside the evidence would write to the evidence
+    media, which a write blocker or read-only mount refuses and which
+    should not change anyway."""
+    case = getattr(session, "case", None)
+    if case is not None and getattr(case, "path", None):
+        return os.path.join(case.path, "exports")
+    return os.path.join(os.path.dirname(session.path), "strata-export")
+
+def _resolved_evidence(session):
+    """(path, resolved path, is a folder) for each evidence path, kept on
+    the session until what is open or recorded changes, so a folder export
+    of many files does not resolve every segment once per file."""
+    if session is None:
+        return []
+    case = getattr(session, "case", None)
+    rows = None
+    db = getattr(case, "db", None)
+    if db is not None:
+        try:
+            rows = db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+        except Exception:
+            rows = None
+    key = (tuple(sorted(getattr(session, "items", {}) or {})), id(case),
+           rows, len(getattr(session, "seen_evidence", None) or ()))
+    memo = getattr(session, "_evidence_memo", None)
+    if memo is not None and memo[0] == key:
+        return memo[1]
+    out = []
+    for ev in _evidence_paths(session):
+        real = _real(ev)
+        if real is not None:
+            out.append((ev, real, os.path.isdir(real)))
+    try:
+        session._evidence_memo = (key, out)
+    except AttributeError:
+        pass
+    return out
 
 class LogReader:
     """A file read a piece at a time, so a sweep over big event logs holds a
@@ -497,6 +603,7 @@ class Session:
                 old.close()
             except Exception:
                 pass
+        _refuse_evidence_write(self, case_path)
         self.case = Case(case_path, name=name, examiner=examiner)
         try:
             self.sweep_cache()
@@ -549,6 +656,11 @@ class Session:
 
     def open(self, path, case_path=None, examiner=None, add=False,
              logical=False, raid=None):
+        if path:
+            # "/evidence/folder/" and "/evidence/folder" are one exhibit; a
+            # trailing separator would also put the default case folder and
+            # exports inside the evidence folder.
+            path = os.path.abspath(path)
         if raid is not None:
             # A RAID set is assembled from its members for this exhibit
             # alone, so it is not shared between sessions as a file is; its
@@ -573,6 +685,10 @@ class Session:
     def _open(self, path, img, case_path, examiner, add, definition=None):
         if not add or self.case is None:
             case_path = case_path or os.path.splitext(path)[0] + ".strata"
+            _refuse_evidence_write(self, case_path,
+                                   extra=[path] + list(
+                                       getattr(img, "segment_paths", None)
+                                       or []))
             if self.case is None or (case_path and
                                      os.path.abspath(case_path) !=
                                      os.path.abspath(self.case.path)):
@@ -595,6 +711,12 @@ class Session:
             again.image.close()
         self.items[ev_id] = item
         self.active_id = ev_id
+        # Remembered after the exhibit is closed: its segments and parents
+        # stay evidence for every later export in this session.
+        seen = getattr(self, "seen_evidence", None)
+        if seen is None:
+            seen = self.seen_evidence = set()
+        seen.update(_evidence_paths(self))
         self.case.log("evidence.open", {"path": path, "evidence_id": ev_id,
                                         "alongside": len(self.items) - 1,
                                         "parents": parents or None,
@@ -1006,6 +1128,41 @@ REGISTRY = sessions_mod.Registry(factory=Session, opener=open_image,
                                  logical_opener=logical_mod.open_logical)
 REGISTRY.adopt_local(SESSION)
 
+def _close_after_refusal(handler):
+    """Mark a refused request's connection to close, first reading and
+    discarding a small request body. Closing a socket with unread data in
+    its receive buffer makes it send a reset instead of a normal close, and
+    on Windows the client then loses the refusal it was already sent
+    ("connection aborted") rather than reading it. Only a body of known,
+    small length is read, and only for a short time: anything else is left
+    unread, as before."""
+    handler.close_connection = True
+    headers = handler.headers
+    if (headers.get("Transfer-Encoding") or "").strip():
+        return
+    raw = (headers.get("Content-Length") or "").strip()
+    if not raw.isdigit():
+        return
+    n = int(raw)
+    rfile = getattr(handler, "rfile", None)
+    if not n or n > _REFUSED_BODY_DRAIN or rfile is None:
+        return
+    conn = getattr(handler, "connection", None)
+    old = conn.gettimeout() if conn is not None else None
+    try:
+        if conn is not None:
+            conn.settimeout(2)
+        rfile.read(n)
+    except OSError:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.settimeout(old)
+            except OSError:
+                pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Strata/0.1"
     protocol_version = "HTTP/1.1"
@@ -1179,21 +1336,21 @@ class Handler(BaseHTTPRequestHandler):
         # as the next request.
         host = self.headers.get("Host")
         if not host_allowed(host):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(421, {"error": _t("server.gate.host")})
             return False
         origin = self.headers.get("Origin")
         site = (self.headers.get("Sec-Fetch-Site") or "").lower()
         if site and site not in ("same-origin", "same-site", "none"):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not origin_allowed(origin, host):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._send(403, {"error": _t("server.gate.origin")})
             return False
         if not token_allowed(self.headers):
-            self.close_connection = True
+            _close_after_refusal(self)
             self._refuse_token()
             return False
         return True
@@ -1234,6 +1391,8 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _fail(self, exc):
+        if isinstance(exc, EvidenceWriteRefused):
+            return self._send(400, {"error": str(exc), "evidence": True})
         ref = uuid.uuid4().hex[:12]
         print("Strata error %s: %s\n%s"
               % (ref, exc, traceback.format_exc()))
@@ -2446,6 +2605,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.path.dirname(s.case.path),
                 "%s-report.html" % os.path.splitext(
                     os.path.basename(s.case.path))[0])
+            _refuse_evidence_write(s, dest)
             try:
                 got = report_mod.write(dest, _render_report(s))
             except ValueError as exc:
@@ -4461,8 +4621,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             entry = body.get("entry") or _entry_from_body(fs, body)
-            out_dir = body.get("dir") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dir") or _default_export_dir(s)
             try:
                 rec, safe, n = _export_one(
                     fs, entry, out_dir, s, dest=body.get("dest"),
@@ -4495,16 +4654,16 @@ class Handler(BaseHTTPRequestHandler):
             if not entry or not entry.get("is_dir"):
                 return self._send(400, {"error": _t("server.export_folder.folder")})
             base = (entry.get("path") or "").rstrip("/\\")
-            out_dir = body.get("dest") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dest") or _default_export_dir(s)
             out_dir = os.path.abspath(os.path.expanduser(out_dir))
+            _refuse_evidence_write(s, out_dir)
 
             ev_at_start = s.current
 
             def run(progress):
                 targets = hashing_mod.collect_scope(
                     fs, _root_node(fs), "folder", entry, None)
-                done = failed = written = 0
+                done = failed = written = refused = 0
                 for i, t in enumerate(targets):
                     progress(i / max(1, len(targets)))
                     p = t.get("path") or t.get("name") or "item"
@@ -4516,12 +4675,18 @@ class Handler(BaseHTTPRequestHandler):
                         done += 1
                     except TaskCancelled:
                         raise
+                    except EvidenceWriteRefused:
+                        refused += 1
+                        failed += 1
                     except Exception:
                         failed += 1
                 s.case.log("export.folder", {"path": entry.get("path"),
                                              "dest": out_dir, "files": done,
-                                             "failed": failed, "snap": snap})
+                                             "failed": failed,
+                                             "refused_evidence": refused,
+                                             "snap": snap})
                 out = {"dir": out_dir, "files": done, "failed": failed,
+                       "refused_evidence": refused,
                        "bytes": written, "considered": len(targets)}
                 if body.get("add_exhibit") and s.case and done:
                     try:
@@ -4538,8 +4703,7 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Every file beneath it, structure preserved."))
 
         if path == "/api/export/manifest":
-            out_dir = body.get("dir") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dir") or _default_export_dir(s)
             rows = body.get("rows") or []
             return self._send(200, _write_manifest(out_dir, rows, s))
 
@@ -4558,12 +4722,12 @@ class Handler(BaseHTTPRequestHandler):
                 dest = os.path.abspath(os.path.expanduser(chosen))
                 out_dir = os.path.dirname(dest)
             else:
-                out_dir = body.get("dir") or os.path.join(
-                    os.path.dirname(s.path), "strata-export")
+                out_dir = body.get("dir") or _default_export_dir(s)
                 name = body.get("name") or ("%016x%s.%s" % (
                     off, "-partial" if body.get("partial") else "",
                     body.get("ext", "bin")))
                 dest = os.path.join(out_dir, name)
+            _refuse_evidence_write(s, dest)
             os.makedirs(out_dir or ".", exist_ok=True)
             src = s.region(part) if part else s.image
 
@@ -4653,6 +4817,24 @@ _FTYP_MIME = {
 
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
                  "deleted", "modified", "exported_at", "examiner", "snapshot"]
+
+_WIN_BAD = set('<>:"|?*')
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
+    "%s%d" % (p, i) for p in ("COM", "LPT") for i in range(1, 10)}
+
+def _windows_rel(rel):
+    """An exported item's path made writable on Windows: a name that holds
+    : * ? " < > | or a control character (an AD1 item's top folder is
+    "image:Partition 1 ..."), ends in a dot or space, or is a device name
+    cannot be created there. The manifest keeps the original path."""
+    parts = []
+    for part in rel.split("/"):
+        part = "".join("_" if (c in _WIN_BAD or ord(c) < 32) else c
+                       for c in part).rstrip(". ")
+        if part.split(".")[0].upper() in _WIN_RESERVED:
+            part = "_" + part
+        parts.append(part or "_")
+    return "/".join(parts)
 
 def _safe_stream_name(stream):
     out = "".join(c if (c.isalnum() or c in "-_.") else "_"
@@ -4808,11 +4990,16 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         if rel is None:
             rel = entry.get("path") or entry.get("name") or "item"
         rel = rel.lstrip("/\\").replace("\\", "/")
+        if os.name == "nt":
+            rel = _windows_rel(rel)
         if stream:
             rel = "%s.stream-%s" % (rel, _safe_stream_name(stream))
         safe = os.path.normpath(os.path.join(out_dir, rel))
         if not _within(out_dir, safe):
             safe = os.path.join(out_dir, os.path.basename(rel) or "item")
+    _refuse_evidence_write(session, safe)
+    if manifest:
+        _refuse_evidence_write(session, os.path.join(out_dir, "manifest.csv"))
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(os.path.dirname(safe) or out_dir, exist_ok=True)
     md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
@@ -4872,6 +5059,8 @@ def _csv_safe(row):
     return out
 
 def _write_manifest(out_dir, rows, session):
+    for name in ("manifest.csv", "manifest.json"):
+        _refuse_evidence_write(session, os.path.join(out_dir, name))
     os.makedirs(out_dir, exist_ok=True)
     csv_path = os.path.join(out_dir, "manifest.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as f:

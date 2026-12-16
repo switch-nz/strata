@@ -6,6 +6,9 @@ Strata's own tests shows that Strata reads what Strata's authors expected, not
 that it reads what other tools read. A disagreement is a lead, not a verdict:
 either reader may be the one that is wrong.
 
+For each release, the [examiner validation pack](validation/README.md)
+sums up what was run, on which data (with hashes), and what came out.
+
 ## What is compared
 
 Layer by layer, each side given the same input:
@@ -61,10 +64,13 @@ standard library.
 The exit status is 1 when a difference is not in the baseline. CI runs the
 synthetic corpus on every change to the engine
 (`.github/workflows/crosscheck.yml`). The public images
-(`.github/workflows/crosscheck-public.yml`) are run weekly, on main and by
-hand with every image, and on a pull request that changes the harness with
-`--quick`, which leaves out the images marked `slow`; a new commit on a pull
-request cancels the run of the one before it.
+(`.github/workflows/crosscheck-public.yml`) are run on a pull request that
+changes the harness, the decryption code or the native sidecar, on main and
+by hand, all with the sidecar built; a new commit on a pull request cancels
+the run of the one before it. The weekly run leaves the sidecar out, so the
+pure-Python fallback is checked against the same references. The run's log
+says which one Strata used (`Strata crypto: native sidecar` or `pure
+Python`).
 
 ## The baseline
 
@@ -110,12 +116,13 @@ Images of several gigabytes are marked `large` and are left out unless a
 pattern names them (`--public nps-2008-m57-jean`); they also carry a chunk
 budget, so the container is sampled rather than read whole.
 
-Images that take many minutes whatever their size are marked `slow`: the
-six LUKS2 volumes whose keys cryptsetup derived with Argon2id (1 GiB, four
-to thirteen passes), which Strata computes in pure Python, so they take
-about three hours between them. `--quick` leaves them out unless a pattern
-names them; the LUKS2 volume made with
-PBKDF2 and the LUKS1 volumes stay in every run.
+Images that take many minutes without the native sidecar are marked
+`slow`: the six LUKS2 volumes whose keys cryptsetup derived with Argon2id
+(1 GiB, four to thirteen passes). With the sidecar they take seconds; in
+pure Python about three hours between them. `--quick` leaves them out
+unless a pattern names them, for a run by hand without the sidecar
+(`./native/build.sh` builds it); the LUKS2 volume made with PBKDF2 and the
+LUKS1 volumes stay in every run.
 
 pyaff4 pins packages that no longer install on current Python. Install it
 in a Python 3.8 environment of its own (`pip install "setuptools<70"
@@ -263,3 +270,22 @@ the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their
 baseline entries); the public images cover those filesystems instead.
+
+## Image hash verification and evidence integrity
+
+`tests/crosscheck_hashverify.py` compares Strata's image verification with
+libewf's `ewfverify` (and `md5sum`/`sha1sum` for raw sets) on good images
+and on about 130 deliberately damaged ones: flipped chunk bytes, damaged
+section and table checksums, a zeroed or cut-off stored hash, missing,
+duplicated, renamed and renumbered segments. It needs `ewf-tools`; point
+`STRATA_EWFTOOLS_DIR` at a recent libewf build to include Ex01. Results:
+[`CROSSCHECK-HASHVERIFY-RESULTS.md`](CROSSCHECK-HASHVERIFY-RESULTS.md).
+
+`tests/test_evidence_readonly.py` runs in the ordinary test suite. It
+builds every supported evidence type, drives the application over each
+(open, walk, read, verify, hash, carve, unlock, export, close, reopen) and
+checks that no call opened evidence for writing and that every evidence
+file and folder is byte-identical afterwards, with the same timestamps and
+permissions. `tests/test_evidence_write_guard.py` checks that exports,
+manifests, reports and case folders are refused when aimed at evidence.
+

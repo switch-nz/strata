@@ -5312,8 +5312,22 @@ async function runVerify() {
     showIntegrity({ verified_at: 'now', stored_md5: r.stored_md5,
                     verified_md5: r.computed_md5 });
   }
-  toast(r.md5_match ? txt('messages.acquisition_hashes_match_media')
-    : `Recomputed MD5 ${r.computed_md5}`);
+  // The verdict weighs every stored hash and what the reader found wrong
+  // with the container; md5_match alone said "match" over a damaged image.
+  const nFind = (r.findings || []).length;
+  // Damage to a chunk is only seen when it is read, so the full read just
+  // done may have found more than opening did; the image panel shows these.
+  if (r.findings && S.image) S.image.findings = r.findings.slice();
+  const verdict = r.verdict || (r.md5_match ? 'verified' : 'no_stored_hash');
+  if (verdict === 'verified') {
+    toast(txt('messages.acquisition_hashes_match_media'));
+  } else if (verdict === 'verified_with_findings') {
+    toast(txt('messages.hashes_match_with_findings', { count: nFind }));
+  } else if (verdict === 'mismatch') {
+    toast(txt('messages.acquisition_hash_mismatch', { md5: r.computed_md5 }));
+  } else {
+    toast(txt('messages.no_stored_hash_computed', { md5: r.computed_md5 }));
+  }
   showPartition(S.image);
 }
 

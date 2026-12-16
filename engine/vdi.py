@@ -5,6 +5,7 @@ import struct
 import sys
 import threading
 
+from . import verdict as verdict_mod
 from .text import t as _t
 
 # VirtualBox's own disk format. A 64-byte text banner, then a pre-header
@@ -252,11 +253,11 @@ class VdiImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
+        return verdict_mod.attach({"computed_md5": md5.hexdigest(),
                 "computed_sha1": sha1.hexdigest(),
                 "stored_md5": None, "stored_sha1": None,
                 "md5_match": None, "sha1_match": None,
-                "note": _t("vdi.vdi_stores_acquisition_hash")}
+                "note": _t("vdi.vdi_stores_acquisition_hash")}, getattr(self, "findings", None))
 
     def info(self):
         f = self.info_fields

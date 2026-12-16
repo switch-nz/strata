@@ -11,7 +11,8 @@ explicit "<" prefix, so results are identical on either endianness; the
 array itself only carries internal integer state.
 
 derive() takes an optional progress callback, invoked with a fraction in
-0.0..1.0 at every slice boundary as ((pass * 4) + slice) / (4 * t).
+0.0..1.0 at every slice boundary as ((pass * 4) + slice) / (4 * t).  When
+the native sidecar does the work it is called once, with 0.0.
 """
 
 import hashlib
@@ -254,11 +255,21 @@ def derive(password, salt, *, t, m_kib, p, out_len, kind="argon2id",
     q = m_prime // p
     seg = q // SYNC_ROUNDS
 
-    if progress is None:
+    # The sidecar runs a whole derivation in one call, so it cannot report
+    # each slice; with a progress callback it gets the start (0.0) only.
+    # Used whenever it loads: in pure Python a LUKS2 default (1 GiB, 4
+    # lanes) takes minutes, in the sidecar seconds.
+    if native.available():
+        if progress is not None:
+            progress(0.0)
         got = _derive_native(password, salt, t, m_kib, p, out_len, kind,
                              version, secret, associated)
         if got is not None:
             return got
+        if progress is not None:
+            # Falling back: 0.0 has been reported already.
+            report = progress
+            progress = lambda frac: frac and report(frac)
 
     h0 = _h(
         struct.pack("<7I", p, out_len, m_kib, t, version, y, len(password))

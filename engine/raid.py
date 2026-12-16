@@ -23,6 +23,7 @@ import os
 import re
 import threading
 
+from . import verdict as verdict_mod
 from .text import t as _t
 
 LEVELS = (0, 1, 5)
@@ -483,11 +484,12 @@ class RaidImage:
         r = self.check_consistency(
             (lambda f: progress(0.5 + 0.5 * f)) if progress else None)
         note = _t("raid.stores_no_hash") + " " + r["summary"]
-        return {"computed_md5": md5.hexdigest(),
-                "computed_sha1": sha1.hexdigest(),
-                "stored_md5": None, "stored_sha1": None,
-                "md5_match": None, "sha1_match": None, "note": note,
-                "raid": r}
+        return verdict_mod.attach(
+            {"computed_md5": md5.hexdigest(),
+             "computed_sha1": sha1.hexdigest(),
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None, "note": note,
+             "raid": r}, getattr(self, "findings", None))
 
     def _title(self):
         n = len(self._members)

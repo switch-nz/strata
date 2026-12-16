@@ -10,6 +10,7 @@ import threading
 import zlib
 
 from . import lzfse
+from . import verdict as verdict_mod
 from .text import t as _t
 
 # Apple's UDIF disk image. A 512-byte "koly" trailer at the end of the file
@@ -310,11 +311,11 @@ class DmgImage:
             pos += len(d)
             if progress:
                 progress(pos / self.size)
-        return {"computed_md5": md5.hexdigest(),
+        return verdict_mod.attach({"computed_md5": md5.hexdigest(),
                 "computed_sha1": sha1.hexdigest(),
                 "stored_md5": None, "stored_sha1": None,
                 "md5_match": None, "sha1_match": None,
-                "note": _t("dmg.dmg_stores_acquisition_hash")}
+                "note": _t("dmg.dmg_stores_acquisition_hash")}, getattr(self, "findings", None))
 
     def info(self):
         kinds = {}

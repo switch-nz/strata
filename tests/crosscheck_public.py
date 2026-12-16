@@ -11,10 +11,10 @@ An entry may also list more segments of the same image (E02, ...), how to
 unlock an encrypted volume in it (the published test password, recovery
 password or startup key file), a chunk budget for an image too big to read
 whole, `large` for one that is gigabytes, and `slow` for one that takes many
-minutes to read whatever its size (a LUKS2 volume whose key is derived with
-Argon2id, which Strata computes in pure Python). Large images are left out of
-a run unless a pattern names them; slow ones are left out of a quick run
-(--quick, as on pull requests) unless a pattern names them."""
+minutes to read without the native sidecar (a LUKS2 volume whose key is
+derived with Argon2id). Large images are left out of a run unless a pattern
+names them; slow ones are left out of a quick run (--quick, for a run by hand
+without the sidecar) unless a pattern names them."""
 
 import fnmatch
 import gzip
