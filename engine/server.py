@@ -4541,6 +4541,8 @@ class Handler(BaseHTTPRequestHandler):
                     r = memmod_mod.process_dlls(
                         s.image, s.memory_ident, layout, match[0])
                     r["process"] = match[0]
+                    r["parameters"] = memmod_mod.process_parameters(
+                        s.image, s.memory_ident, layout, match[0])
                     return r
                 except memproc_mod.ProcessListError as exc:
                     return {"unavailable": exc.message}
