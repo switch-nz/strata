@@ -170,3 +170,88 @@ def process_parameters(phys, ident, layout, process):
         out["current_directory"] = _string(
             r, params + cur["offset"] + dos["offset"])
     return out
+
+
+MAX_ENVIRONMENT = 1 << 20
+
+
+def _environment_block(r, at, size):
+    """The environment block's bytes at `at`: `size` of them where the
+    build records the size, else up to the empty string that ends it.
+    (bytes, reason it stopped short or None)."""
+    out = bytearray()
+    limit = size if size else MAX_ENVIRONMENT
+    pos = at
+    while len(out) < limit:
+        n = min(0x1000 - (pos & 0xFFF), limit - len(out))
+        data = r.raw(pos, n)
+        if data is None:
+            return bytes(out), ("The block is not all in the captured "
+                                "memory; it stops at 0x%X." % pos)
+        out += data
+        pos += n
+        if not size:
+            # Ends at the empty string: two UTF-16 NULs in a row.
+            end = _block_end(out)
+            if end is not None:
+                return bytes(out[:end]), None
+    if not size:
+        return bytes(out), "No end of the block within %d bytes." % limit
+    return bytes(out), None
+
+
+def _block_end(data):
+    for i in range(0, len(data) - 3, 2):
+        if data[i:i + 4] == b"\0\0\0\0":
+            return i + 2
+    return None
+
+
+def parse_environment(data):
+    """[(name, value)] from a UTF-16 environment block, in order. A name
+    may start with "=" (the per-drive current directories, "=C:")."""
+    text = data.decode("utf-16-le", "replace")
+    out = []
+    for entry in text.split("\0"):
+        if not entry:
+            break
+        cut = entry.find("=", 1)
+        if cut < 0:
+            out.append((entry, None))
+        else:
+            out.append((entry[:cut], entry[cut + 1:]))
+    return out
+
+
+def process_environment(phys, ident, layout, process):
+    """A process's environment variables, from its own block (PEB ->
+    ProcessParameters -> Environment) in its own address space:
+    {"variables": [[name, value]], "block", "note"} or {"unavailable"}."""
+    _check(ident, layout)
+    if not process.get("peb") or not process.get("dtb"):
+        return {"unavailable": "The process has no PEB (a kernel or "
+                               "minimal process)."}
+    paging = memvirt.Paging(phys, int(process["dtb"], 16), ident["mode"])
+    r = memproc._Reader(paging, layout)
+    peb = int(process["peb"], 16)
+    params = r.value(peb, "_PEB", "ProcessParameters")
+    if not params:
+        return {"unavailable": "The process's parameters are not in the "
+                               "captured memory."}
+    params = paging.canonical(params)
+    t = "_RTL_USER_PROCESS_PARAMETERS"
+    block = r.value(params, t, "Environment")
+    if block is None:
+        return {"unavailable": "The process's parameters (0x%X) are not in "
+                               "the captured memory." % params}
+    if not block:
+        return {"unavailable": "The process has no environment block."}
+    block = paging.canonical(block)
+    size = r.value(params, t, "EnvironmentSize")
+    if size is not None and size > MAX_ENVIRONMENT:
+        return {"unavailable": "The recorded block size (%d bytes) is "
+                               "beyond any real environment." % size}
+    data, note = _environment_block(r, block, size)
+    return {"variables": [list(v) for v in parse_environment(data)],
+            "block": "0x%X" % block, "note": note,
+            "size_recorded": size is not None}

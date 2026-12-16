@@ -1148,6 +1148,7 @@
   "mem.image_path": "Image path",
   "mem.current_directory": "Current directory",
   "mem.not_in_memory": "Not in the captured memory",
+  "mem.environment": "Environment variables ({n})",
   "mem.processes_reading": "Walking the kernel's process list and scanning memory for process objects…",
   "mem.processes_count": "{listed} on the active list, {scanned} found by scanning memory",
   "mem.where": "Found",

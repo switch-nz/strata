@@ -1860,10 +1860,18 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
         // A NUL inside the recorded length is shown, not hidden.
         `<tr><th>${esc(txt(k))}</th><td class="nm">${esc(v == null ? txt('ui.mem.not_in_memory') : v.replace(/\u0000/g, '␀'))}</td></tr>`).join('')
     }</tbody></table>` : '';
+  const ev = r.environment;
+  const nul = v => String(v).replace(/\u0000/g, '␀');
+  const env = ev ? `<details class="mem-env"><summary>${esc(txt('ui.mem.environment',
+      { n: (ev.variables || []).length.toLocaleString() }))}</summary>
+    ${ev.unavailable || ev.note ? `<div class="notice">${esc(ev.unavailable || ev.note)}</div>` : ''}
+    <table class="dv-list"><tbody>${(ev.variables || []).map(([k, v]) =>
+      `<tr><th class="nm">${esc(nul(k))}</th><td class="nm">${esc(v == null ? '' : nul(v))}</td></tr>`).join('')}
+    </tbody></table></details>` : '';
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
   dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
-         `${back}${params}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+         `${back}${params}${env}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           ${list.length ? memModuleTable(list) : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }
