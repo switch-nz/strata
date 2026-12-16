@@ -111,10 +111,10 @@ def vol_run(python, path, symdir, plugin, *extra):
 
 def compare_scan(ours, theirs):
     """Pool scan results by the physical address of the object (psscan
-    run with --physical reports those in its Offset column)."""
+    run with --physical names its column Offset(P))."""
     s = {int(p["physical"], 16): p for p in ours if p.get("in_scan")}
-    v = {int(row["Offset(V)"]): row for row in theirs
-         if row.get("Offset(V)") is not None}
+    v = {int(row["Offset(P)"]): row for row in theirs
+         if row.get("Offset(P)") is not None}
     diffs = []
     for pa in sorted(set(s) | set(v)):
         if pa not in v:
