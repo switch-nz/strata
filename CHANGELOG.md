@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **A kernel PDB you supply is kept in the case** (issue 64). For a Windows
+  build that Strata does not ship symbols for, the structure layout read
+  from your PDB is stored in the case with the file's name and SHA-256, so
+  reopening the case does not ask for the PDB again.
 - **Windows processes in memory images** (issue 64). Selecting a Windows
   memory image's physical memory now lists the processes on the kernel's
   active process list: PID, parent, name, creation and exit times, thread

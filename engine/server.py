@@ -463,6 +463,22 @@ def _ident_for_ui(ident, layout=None):
     return out
 
 
+def _find_memory_layout(ev, case):
+    """The kernel's structure layout for this evidence, once: Strata's own
+    table first, then one the examiner supplied earlier in this case."""
+    kernel = (ev.memory_ident or {}).get("kernel")
+    if ev.memory_layout is not None or not kernel:
+        return
+    try:
+        ev.memory_layout = kernelsyms_mod.lookup(kernel)
+    except kernelsyms_mod.KernelTableError as exc:
+        ev.memory_layout = exc.message
+    if not isinstance(ev.memory_layout, dict) and case is not None:
+        kept = case.memory_layout(kernel["symbol_key"])
+        if kept is not None:
+            ev.memory_layout = kept
+
+
 class Evidence:
 
     def __init__(self, path, evidence_id, image=None):
@@ -4443,13 +4459,7 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
-                if s.memory_layout is None and \
-                        s.memory_ident.get("kernel"):
-                    try:
-                        s.memory_layout = kernelsyms_mod.lookup(
-                            s.memory_ident["kernel"])
-                    except kernelsyms_mod.KernelTableError as exc:
-                        s.memory_layout = exc.message
+                _find_memory_layout(s, s.case)
                 return _ident_for_ui(s.memory_ident, s.memory_layout)
 
             return self._send(200, s.start_task(
@@ -4466,13 +4476,7 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
-                if s.memory_layout is None and \
-                        s.memory_ident.get("kernel"):
-                    try:
-                        s.memory_layout = kernelsyms_mod.lookup(
-                            s.memory_ident["kernel"])
-                    except kernelsyms_mod.KernelTableError as exc:
-                        s.memory_layout = exc.message
+                _find_memory_layout(s, s.case)
                 layout = s.memory_layout
                 if not isinstance(layout, dict):
                     return {"processes": [], "unavailable":
@@ -4528,9 +4532,9 @@ class Handler(BaseHTTPRequestHandler):
             layout["file"] = pdb_path
             s.memory_layout = layout
             if s.case:
-                s.case.log("memory.pdb", {
-                    "file": pdb_path, "key": layout["key"],
-                    "sha256": hashlib.sha256(data).hexdigest()})
+                # Kept in the case, so the examiner supplies it once.
+                s.case.keep_memory_layout(
+                    layout, pdb_path, hashlib.sha256(data).hexdigest())
             return self._send(200, _ident_for_ui(s.memory_ident, layout))
 
         if path == "/api/timezone/apply":
