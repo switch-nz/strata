@@ -486,6 +486,7 @@ class Evidence:
         self.file_bytes = {}
         self.memory_ident = None
         self.memory_layout = None
+        self.memory_procs = None
 
     def brief(self):
         return {
@@ -507,7 +508,7 @@ class Session:
         "index_tasks", "hive_cache",
         "unlocked", "vault_cache", "reader_cache", "tz_candidates",
         "tz_scanned", "evidence_id", "_structures", "usn", "logfile",
-        "file_bytes", "memory_ident", "memory_layout",
+        "file_bytes", "memory_ident", "memory_layout", "memory_procs",
     )
 
     def __init__(self):
@@ -4456,6 +4457,44 @@ class Handler(BaseHTTPRequestHandler):
                 label="Identifying the operating system",
                 detail="Reading the page tables and looking for the kernel's "
                        "own debug record in memory."))
+
+        if path == "/api/memory/processes":
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+
+            def run(progress):
+                if s.memory_ident is None:
+                    from . import memvirt as memvirt_mod
+                    s.memory_ident = memvirt_mod.identify(s.image)
+                if s.memory_layout is None and \
+                        s.memory_ident.get("kernel"):
+                    try:
+                        s.memory_layout = kernelsyms_mod.lookup(
+                            s.memory_ident["kernel"])
+                    except kernelsyms_mod.KernelTableError as exc:
+                        s.memory_layout = exc.message
+                layout = s.memory_layout
+                if not isinstance(layout, dict):
+                    return {"processes": [], "unavailable":
+                            _t("server.memory.no_layout")}
+                if s.memory_procs is None or \
+                        s.memory_procs.get("layout") != layout["key"] or \
+                        s.memory_procs.get("source") != layout["source"]:
+                    from . import memproc as memproc_mod
+                    try:
+                        r = memproc_mod.active_processes(
+                            s.image, s.memory_ident, layout)
+                    except memproc_mod.ProcessListError as exc:
+                        return {"processes": [], "unavailable": exc.message}
+                    r["source"] = layout["source"]
+                    s.memory_procs = r
+                return s.memory_procs
+
+            return self._send(200, s.start_task(
+                "memory-processes", run,
+                label="Listing processes",
+                detail="Walking the kernel's active process list with this "
+                       "build's own structure layout."))
 
         if path == "/api/memory/pdb":
             # The examiner's copy of the kernel's own PDB, for a build that

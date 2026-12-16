@@ -1360,7 +1360,7 @@ async function selectPartition(ev, p) {
   if (p.allocated === false) {
     return previewNone(txt('messages.unpartitioned_space_filesystem_list'));
   }
-  if (p.memory) return previewNone(txt('messages.memory_no_filesystem'));
+  if (p.memory) return showMemProcesses();
   if (await maybeUnlock(p)) return;
   previewRoot(p);
 }
@@ -1779,6 +1779,43 @@ async function loadMemIdent() {
   }
 }
 
+// The kernel's active process list, read with the exact build's layout.
+async function showMemProcesses() {
+  previewNone(txt('messages.memory_no_filesystem'));
+  const token = Symbol();
+  pvToken = token;
+  dirSet(txt('ui.mem.processes'), '',
+         `<p class="empty">${esc(txt('ui.mem.processes_reading'))}</p>`);
+  const t = await api.post('memory/processes', {});
+  const r = await awaitTask(t, txt('ui.mem.processes_reading'));
+  if (pvToken !== token || !r) return;
+  if (r.unavailable) {
+    return dirSet(txt('ui.mem.processes'), '',
+                  `<p class="empty">${esc(r.unavailable)}</p>`);
+  }
+  const ps = r.processes || [];
+  const rows = ps.map(p => `
+    <tr${p.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
+      <td class="num">${esc(String(p.pid ?? '—'))}</td>
+      <td class="num">${esc(String(p.ppid ?? '—'))}</td>
+      <td class="nm">${esc(p.name ?? '—')}${p.reached === 'backward' ? ' ↺' : ''}</td>
+      <td class="dt">${fmt.time(p.created)}</td>
+      <td class="dt">${fmt.time(p.exited)}</td>
+      <td class="num">${esc(String(p.threads ?? '—'))}</td>
+      <td class="ty2">${esc(p.eprocess)}</td>
+    </tr>`).join('');
+  const notes = (r.findings || []).length
+    ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : '';
+  dirSet(txt('ui.mem.processes'),
+         txt('ui.mem.processes_count', { count: ps.length.toLocaleString() }),
+         `${notes}<table class="dv-list">
+           <thead><tr><th>${txt('ui.mem.pid')}</th><th>${txt('ui.mem.ppid')}</th>
+             <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.created')}</th>
+             <th>${txt('ui.mem.exited')}</th><th>${txt('ui.mem.threads')}</th>
+             <th>${txt('ui.mem.object')}</th></tr></thead>
+           <tbody>${rows}</tbody></table>`);
+}
+
 // A build that isn't in Strata's table: the examiner can give the PDB of
 // that exact build, which the engine reads locally and refuses unless its
 // GUID and age match the kernel.
@@ -1797,6 +1834,9 @@ function bindMemPdb(key) {
     if (r.error) return toast(r.error + (r.advice ? ' ' + r.advice : ''));
     S.memIdent[key] = r;
     toast(txt('ui.mem.pdb_used'));
+    if ($('#dir-name')?.textContent === txt('ui.mem.processes')) {
+      showMemProcesses();
+    }
     const el = $('#mem-ident');
     if (el && String(S.activeId ?? 'single') === key) {
       el.innerHTML = memIdentRows(r);
