@@ -15,6 +15,9 @@
   "NtBuildNumber": 12656704,
   "ObHeaderCookie": 13616936,
   "ObTypeIndexTable": 13618784,
+  "ObpInfoMaskToOffset": 12738432,
+  "ObpObjectTypes": 12735072,
+  "ObpTypeObjectType": 12737328,
   "PsActiveProcessHead": 12706064,
   "PsInitialSystemProcess": 13616160,
   "PsLoadedModuleList": 12757040,
@@ -37,6 +40,78 @@
     }
    },
    "size": 16
+  },
+  "_CM_KEY_BODY": {
+   "fields": {
+    "KeyControlBlock": {
+     "offset": 8,
+     "size": 8,
+     "type": "pointer"
+    },
+    "Type": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 104
+  },
+  "_CM_KEY_CONTROL_BLOCK": {
+   "fields": {
+    "ExtFlags": {
+     "bits": [
+      0,
+      16
+     ],
+     "offset": 8,
+     "size": 4,
+     "type": "bitfield 0:16 of unsigned long"
+    },
+    "Flags": {
+     "bits": [
+      16,
+      16
+     ],
+     "offset": 184,
+     "size": 4,
+     "type": "bitfield 16:16 of unsigned long"
+    },
+    "NameBlock": {
+     "offset": 80,
+     "size": 8,
+     "type": "pointer"
+    },
+    "ParentKcb": {
+     "offset": 72,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 312
+  },
+  "_CM_NAME_CONTROL_BLOCK": {
+   "fields": {
+    "Compressed": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned long"
+    },
+    "Name": {
+     "offset": 26,
+     "size": 2,
+     "type": "array[1] of wchar_t"
+    },
+    "NameLength": {
+     "offset": 24,
+     "size": 2,
+     "type": "unsigned short"
+    }
+   },
+   "size": 32
   },
   "_CURDIR": {
    "fields": {
@@ -233,6 +308,26 @@
    },
    "size": 8
   },
+  "_FILE_OBJECT": {
+   "fields": {
+    "DeviceObject": {
+     "offset": 8,
+     "size": 8,
+     "type": "pointer"
+    },
+    "FileName": {
+     "offset": 88,
+     "size": 16,
+     "type": "_UNICODE_STRING"
+    },
+    "Type": {
+     "offset": 0,
+     "size": 2,
+     "type": "short"
+    }
+   },
+   "size": 216
+  },
   "_HANDLE_TABLE": {
    "fields": {
     "HandleTableList": {
@@ -257,6 +352,44 @@
     }
    },
    "size": 128
+  },
+  "_HANDLE_TABLE_ENTRY": {
+   "fields": {
+    "GrantedAccessBits": {
+     "bits": [
+      0,
+      25
+     ],
+     "offset": 8,
+     "size": 4,
+     "type": "bitfield 0:25 of unsigned long"
+    },
+    "HighValue": {
+     "offset": 8,
+     "size": 8,
+     "type": "long long"
+    },
+    "LowValue": {
+     "offset": 0,
+     "size": 8,
+     "type": "long long"
+    },
+    "NextFreeHandleEntry": {
+     "offset": 8,
+     "size": 8,
+     "type": "pointer"
+    },
+    "ObjectPointerBits": {
+     "bits": [
+      20,
+      44
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 20:44 of unsigned long long"
+    }
+   },
+   "size": 16
   },
   "_KLDR_DATA_TABLE_ENTRY": {
    "fields": {
@@ -478,6 +611,91 @@
    },
    "size": 56
   },
+  "_OBJECT_HEADER_AUDIT_INFO": {
+   "fields": {
+    "SecurityDescriptor": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 16
+  },
+  "_OBJECT_HEADER_CREATOR_INFO": {
+   "fields": {
+    "CreatorUniqueProcess": {
+     "offset": 16,
+     "size": 8,
+     "type": "pointer"
+    },
+    "TypeList": {
+     "offset": 0,
+     "size": 16,
+     "type": "_LIST_ENTRY"
+    }
+   },
+   "size": 32
+  },
+  "_OBJECT_HEADER_HANDLE_INFO": {
+   "fields": {
+    "HandleCountDataBase": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    },
+    "SingleEntry": {
+     "offset": 0,
+     "size": 16,
+     "type": "_OBJECT_HANDLE_COUNT_ENTRY"
+    }
+   },
+   "size": 16
+  },
+  "_OBJECT_HEADER_NAME_INFO": {
+   "fields": {
+    "Directory": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    },
+    "Name": {
+     "offset": 8,
+     "size": 16,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 32
+  },
+  "_OBJECT_HEADER_PADDING_INFO": {
+   "fields": {
+    "PaddingAmount": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 4
+  },
+  "_OBJECT_HEADER_PROCESS_INFO": {
+   "fields": {
+    "ExclusiveProcess": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 16
+  },
+  "_OBJECT_HEADER_QUOTA_INFO": {
+   "fields": {
+    "PagedPoolCharge": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 32
+  },
   "_OBJECT_NAME_INFORMATION": {
    "fields": {
     "Name": {
@@ -487,6 +705,26 @@
     }
    },
    "size": 16
+  },
+  "_OBJECT_TYPE": {
+   "fields": {
+    "Index": {
+     "offset": 40,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "Key": {
+     "offset": 192,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Name": {
+     "offset": 16,
+     "size": 16,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 216
   },
   "_PEB": {
    "fields": {
