@@ -27,7 +27,12 @@ records, not how the code changed.
   (docs/CROSSCHECK-MEMORY-RESULTS.md). Processes and other structures come
   next.
 
-### Added
+- **The examiner validation pack for 0.12.0**
+  ([docs/validation/0.12.0.md](docs/validation/0.12.0.md)), from
+  cross-check runs on the release tag: original HFS, HFS+ made by macOS
+  with compressed files, Apple Partition Map and the new carving rejoins
+  are in it. The 0.11.0 pack now gives the right count of hash
+  verification scenarios (129, not 130).
 
 - **Memory images open as physical memory** (first step of memory
   forensics, issue 64): Windows crash dumps (32- and 64-bit, complete and
