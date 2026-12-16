@@ -241,7 +241,13 @@ jobs:
              "engine/native/${{ matrix.target }}/" 2>/dev/null || true
           ls -l "engine/native/${{ matrix.target }}/"
           python -c "from engine import native; assert native.available(), 'sidecar did not load'; print('native sidecar loaded')"
-          python -m unittest discover -s tests -p "test_*.py" -v
+          set +e
+          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee unit.log
+          status=${PIPESTATUS[0]}
+          # Name the failing tests on the run page (logs are not always
+          # reachable where the run is looked at).
+          if [ "$status" != 0 ]; then python tests/ci_annotate.py unit.log; fi
+          exit $status
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
