@@ -64,10 +64,13 @@ standard library.
 The exit status is 1 when a difference is not in the baseline. CI runs the
 synthetic corpus on every change to the engine
 (`.github/workflows/crosscheck.yml`). The public images
-(`.github/workflows/crosscheck-public.yml`) are run weekly, on main and by
-hand with every image, and on a pull request that changes the harness with
-`--quick`, which leaves out the images marked `slow`; a new commit on a pull
-request cancels the run of the one before it.
+(`.github/workflows/crosscheck-public.yml`) are run on a pull request that
+changes the harness, the decryption code or the native sidecar, on main and
+by hand, all with the sidecar built; a new commit on a pull request cancels
+the run of the one before it. The weekly run leaves the sidecar out, so the
+pure-Python fallback is checked against the same references. The run's log
+says which one Strata used (`Strata crypto: native sidecar` or `pure
+Python`).
 
 ## The baseline
 
@@ -113,12 +116,13 @@ Images of several gigabytes are marked `large` and are left out unless a
 pattern names them (`--public nps-2008-m57-jean`); they also carry a chunk
 budget, so the container is sampled rather than read whole.
 
-Images that take many minutes whatever their size are marked `slow`: the
-six LUKS2 volumes whose keys cryptsetup derived with Argon2id (1 GiB, four
-to thirteen passes), which Strata computes in pure Python, so they take
-about three hours between them. `--quick` leaves them out unless a pattern
-names them; the LUKS2 volume made with
-PBKDF2 and the LUKS1 volumes stay in every run.
+Images that take many minutes without the native sidecar are marked
+`slow`: the six LUKS2 volumes whose keys cryptsetup derived with Argon2id
+(1 GiB, four to thirteen passes). With the sidecar they take seconds; in
+pure Python about three hours between them. `--quick` leaves them out
+unless a pattern names them, for a run by hand without the sidecar
+(`./native/build.sh` builds it); the LUKS2 volume made with PBKDF2 and the
+LUKS1 volumes stay in every run.
 
 pyaff4 pins packages that no longer install on current Python. Install it
 in a Python 3.8 environment of its own (`pip install "setuptools<70"

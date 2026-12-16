@@ -323,6 +323,16 @@ def _refuse_evidence_write(session, dest, extra=()):
             raise EvidenceWriteRefused(
                 _t("server.evidence_write_refused") % (dest, ev))
 
+def _default_export_dir(session):
+    """Where an export goes when the examiner names no folder: the case's
+    own exports folder. Beside the evidence would write to the evidence
+    media, which a write blocker or read-only mount refuses and which
+    should not change anyway."""
+    case = getattr(session, "case", None)
+    if case is not None and getattr(case, "path", None):
+        return os.path.join(case.path, "exports")
+    return os.path.join(os.path.dirname(session.path), "strata-export")
+
 def _resolved_evidence(session):
     """(path, resolved path, is a folder) for each evidence path, kept on
     the session until what is open or recorded changes, so a folder export
@@ -4620,8 +4630,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             entry = body.get("entry") or _entry_from_body(fs, body)
-            out_dir = body.get("dir") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dir") or _default_export_dir(s)
             try:
                 rec, safe, n = _export_one(
                     fs, entry, out_dir, s, dest=body.get("dest"),
@@ -4654,8 +4663,7 @@ class Handler(BaseHTTPRequestHandler):
             if not entry or not entry.get("is_dir"):
                 return self._send(400, {"error": _t("server.export_folder.folder")})
             base = (entry.get("path") or "").rstrip("/\\")
-            out_dir = body.get("dest") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dest") or _default_export_dir(s)
             out_dir = os.path.abspath(os.path.expanduser(out_dir))
             _refuse_evidence_write(s, out_dir)
 
@@ -4704,8 +4712,7 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Every file beneath it, structure preserved."))
 
         if path == "/api/export/manifest":
-            out_dir = body.get("dir") or os.path.join(
-                os.path.dirname(s.path), "strata-export")
+            out_dir = body.get("dir") or _default_export_dir(s)
             rows = body.get("rows") or []
             return self._send(200, _write_manifest(out_dir, rows, s))
 
@@ -4724,8 +4731,7 @@ class Handler(BaseHTTPRequestHandler):
                 dest = os.path.abspath(os.path.expanduser(chosen))
                 out_dir = os.path.dirname(dest)
             else:
-                out_dir = body.get("dir") or os.path.join(
-                    os.path.dirname(s.path), "strata-export")
+                out_dir = body.get("dir") or _default_export_dir(s)
                 name = body.get("name") or ("%016x%s.%s" % (
                     off, "-partial" if body.get("partial") else "",
                     body.get("ext", "bin")))

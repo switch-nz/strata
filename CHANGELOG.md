@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exports now go into the case folder by default.** An export with no
+  folder chosen is written to `exports` inside the case, not to a
+  `strata-export` folder beside the evidence, so Strata no longer writes
+  to the evidence media unless the examiner picks a folder there.
+
 ### Added
 
 - **An examiner validation pack for each release**
@@ -93,6 +100,14 @@ records, not how the code changed.
   volume**, files in use included, because Strata had no list of the HFS+
   space in use and went on without one. HFS+ (and HFS) now give that list,
   and the carve's audit entry records how many ranges in use were left out.
+- **Unlocking a LUKS2 volume with a password now takes seconds instead of
+  many minutes when the native sidecar is installed.** Unlocking from the
+  app never used the sidecar for the Argon2id key derivation that
+  cryptsetup uses by default, so one volume could take over ten minutes;
+  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
+  default). The unlock progress bar no longer moves during that step. The
+  keys are the same either way, and without the sidecar Strata still
+  derives them in pure Python.
 - **Verify no longer reports a clean match over a damaged E01 or Ex01.**
   Image verification was cross-checked against libewf's ewfverify on good
   and deliberately damaged images. Strata never matched a hash over the

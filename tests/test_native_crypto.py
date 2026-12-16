@@ -275,6 +275,50 @@ class HasherNativeDispatch(unittest.TestCase):
         self.assertEqual(got, fuzzyhash._hash_bytes_py(data))
 
 
+class ProgressUsesNative(unittest.TestCase):
+    """A progress callback must not send derive() to pure Python: the
+    examiner app always passes one, and a LUKS2 default (1 GiB, 4 lanes)
+    then took over ten minutes instead of seconds."""
+
+    ARGS = dict(t=3, m_kib=32, p=4, out_len=32, kind="argon2id")
+
+    @unittest.skipUnless(NATIVE, "native sidecar not available")
+    def test_progress_callback_still_runs_native(self):
+        calls = []
+        orig = native.argon2_derive
+
+        def spy(*a, **k):
+            calls.append(1)
+            return orig(*a, **k)
+
+        frames = []
+        native.argon2_derive = spy
+        try:
+            got = derive(b"pw", b"saltsalt", progress=frames.append,
+                         **self.ARGS)
+        finally:
+            native.argon2_derive = orig
+        self.assertEqual(calls, [1])
+        self.assertEqual(frames, [0.0])
+        self.assertEqual(got, derive(b"pw", b"saltsalt", **self.ARGS))
+
+    @unittest.skipUnless(NATIVE, "native sidecar not available")
+    def test_native_error_falls_back_with_progress_once_from_zero(self):
+        orig = native.argon2_derive
+        native.argon2_derive = lambda *a, **k: (_ for _ in ()).throw(
+            NativeError("forced for this test"))
+        frames = []
+        try:
+            got = derive(b"pw", b"saltsalt", progress=frames.append,
+                         **self.ARGS)
+        finally:
+            native.argon2_derive = orig
+        self.assertEqual(got, derive(b"pw", b"saltsalt", **self.ARGS))
+        self.assertEqual(frames[0], 0.0)
+        self.assertEqual(len(frames), 4 * self.ARGS["t"])
+        self.assertTrue(all(a < b for a, b in zip(frames, frames[1:])))
+
+
 class FallbackContract(unittest.TestCase):
     """Runs everywhere: with native forced unavailable, behavior is
     exactly the pure-Python one."""
