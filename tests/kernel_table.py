@@ -111,6 +111,15 @@ def vol_size(isf, t, depth=0):
     return None
 
 
+def anonymous(name):
+    """A structure or union without a tag. The PDB names them all alike
+    (<anonymous-tag>, <unnamed-tag>, __unnamed); Volatility gives each a
+    made-up name from its type index (__anonymous_2b64). Their sizes and
+    fields are still compared."""
+    return name.startswith(("<anonymous-", "<unnamed-", "__unnamed",
+                            "__anonymous"))
+
+
 def compare(pdb, isf):
     """Differences between Strata's reading of the whole PDB and
     Volatility's, plus counts of what was compared."""
@@ -118,8 +127,11 @@ def compare(pdb, isf):
     counts = {"types": 0, "fields": 0, "symbols": 0,
               "types_only_volatility": 0, "types_only_strata": 0}
     ours = set(pdb.type_names())
+    only_vol = []
     for name, vt in sorted(isf["user_types"].items()):
         if name not in ours:
+            if not anonymous(name):
+                only_vol.append(name)
             counts["types_only_volatility"] += 1
             continue
         st = pdb.struct(name)
@@ -155,10 +167,15 @@ def compare(pdb, isf):
                 diffs.append("%s.%s: size %d vs %d" % (name, fname,
                                                        a["size"], size))
             if vtype.get("kind") in ("struct", "union", "class") and \
-                    vtype["name"] != a["type"]:
+                    vtype["name"] != a["type"] and not (
+                        anonymous(a["type"]) and anonymous(vtype["name"])):
                 diffs.append("%s.%s: type %s vs %s" % (
                     name, fname, a["type"], vtype["name"]))
+    only_strata = sorted(n for n in ours - set(isf["user_types"])
+                         if not anonymous(n))
     counts["types_only_strata"] = len(ours - set(isf["user_types"]))
+    counts["named_types_only"] = {"Volatility": only_vol[:40],
+                                  "Strata": only_strata[:40]}
     publics = kernelsyms.undecorated(pdb.symbols())
     vsyms = {n: s.get("address") for n, s in isf.get("symbols", {}).items()}
     for name in sorted(set(publics) & set(vsyms)):
@@ -168,6 +185,9 @@ def compare(pdb, isf):
                 name, publics[name], vsyms[name] or 0))
     counts["symbols_only_strata"] = len(set(publics) - set(vsyms))
     counts["symbols_only_volatility"] = len(set(vsyms) - set(publics))
+    counts["symbol_names_only"] = {
+        "Volatility": sorted(set(vsyms) - set(publics))[:40],
+        "Strata": sorted(set(publics) - set(vsyms))[:40]}
     return diffs, counts
 
 
@@ -284,7 +304,15 @@ def write_results(path, rows):
                     r["key"], c["types_only_volatility"],
                     c["types_only_strata"], c["symbols_only_volatility"],
                     c["symbols_only_strata"]))
-        for d in r.get("diffs", [])[:20]:
+            for side, names in sorted(c["named_types_only"].items()):
+                if names:
+                    lines.append("  - named types only %s finds (first "
+                                 "40): %s" % (side, ", ".join(names)))
+            for side, names in sorted(c["symbol_names_only"].items()):
+                if names:
+                    lines.append("  - symbols only %s names (first 40): %s"
+                                 % (side, ", ".join(names)))
+        for d in r.get("diffs", [])[:200]:
             lines.append("  - %s" % d)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")

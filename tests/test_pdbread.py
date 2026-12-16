@@ -51,6 +51,10 @@ class PdbReaderTests(unittest.TestCase):
         self.assertEqual(f["ActiveProcessLinks"]["size"], 16)
         # A large offset is stored as a numeric leaf of its own kind.
         self.assertEqual(f["CreateTime"]["offset"], 0x80000)
+        # A pointer whose size bits are clear (older compilers) is sized
+        # by its kind.
+        self.assertEqual(
+            self.pdb.struct("_UNICODE_STRING")["fields"]["Buffer"]["size"], 8)
         # Nested types and static members are not fields.
         self.assertNotIn("Nested", f)
         self.assertNotIn("Static", f)

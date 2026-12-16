@@ -336,7 +336,13 @@ class Pdb:
             return rec["size"]
         if kind == LF_POINTER:
             attr = struct.unpack_from("<I", body, 4)[0]
-            return (attr >> 13) & 0x3F
+            size = (attr >> 13) & 0x3F
+            if size == 0:
+                # Older compilers (Windows XP and Vista symbols) leave the
+                # size bits clear; the pointer kind says it: 0x0A is a
+                # 32-bit pointer, 0x0C a 64-bit one.
+                size = {0x0A: 4, 0x0C: 8}.get(attr & 0x1F, 0)
+            return size
         if kind == LF_MODIFIER:
             return self.size_of(struct.unpack_from("<I", body)[0], depth + 1)
         if kind == LF_ARRAY:

@@ -62,8 +62,11 @@ class Types:
         self.records.append(rec + bytes(0xF0 | (n - i) for i in range(n)))
         return 0x1000 + len(self.records) - 1
 
-    def pointer(self, target, size=8):
-        attr = (0x0C if size == 8 else 0x0A) | (size << 13)
+    def pointer(self, target, size=8, old_style=False):
+        """old_style: the size bits left clear, as Windows XP and Vista
+        symbols have them; the pointer kind alone gives the size."""
+        attr = (0x0C if size == 8 else 0x0A) | (0 if old_style
+                                                 else size << 13)
         return self.add(LF_POINTER, struct.pack("<II", target, attr))
 
     def modifier(self, target, const=True):
@@ -208,7 +211,7 @@ def kernel_pdb(guid=GUID, age=1, pointer=8, with_types=True,
     le_ptr = t.pointer(le_fwd, p)
     le_fl = t.fieldlist([("Flink", le_ptr, 0), ("Blink", le_ptr, p)])
     le = t.structure("_LIST_ENTRY", le_fl, 2 * p, 2)
-    wptr = t.pointer(T_WCHAR, p)
+    wptr = t.pointer(T_WCHAR, p, old_style=True)
     us_fl = t.fieldlist([("Length", T_USHORT, 0),
                          ("MaximumLength", T_USHORT, 2),
                          ("Buffer", wptr, p)])

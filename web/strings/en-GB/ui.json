@@ -1131,5 +1131,13 @@
   "mem.symbols": "Symbols ID",
   "mem.kernel_base": "Kernel base",
   "mem.paging": "Paging",
-  "mem.dtb": "Page tables"
+  "mem.dtb": "Page tables",
+  "mem.layout": "Structures",
+  "mem.layout_shipped": "Exact build, in Strata's table",
+  "mem.layout_examiner": "Exact build, from {file}",
+  "mem.layout_missing": "This build is not in Strata's table. Strata reads a kernel's structures only from that exact build's symbols, so processes and modules can't be listed until you give it this build's PDB.",
+  "mem.pdb_label": "This build's PDB (symbol server path {key})",
+  "mem.pdb_use": "Use PDB",
+  "mem.pdb_browse": "Browse…",
+  "mem.pdb_used": "PDB accepted: it is this kernel's exact build."
 }

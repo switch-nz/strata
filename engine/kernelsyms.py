@@ -16,6 +16,9 @@ import os
 
 from . import pdbread
 
+# A kernel's full public PDB is 5 to 30 MB; a file this big is not one.
+MAX_PDB = 256 << 20
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE_DIR = os.path.join(HERE, "kernels")
 
@@ -154,12 +157,12 @@ def shipped_keys():
     return sorted(n[:-5] for n in names if n.endswith(".json"))
 
 
-def from_examiner_pdb(path, kernel):
-    """A layout from a PDB the examiner supplied, for the kernel found in
-    memory (`kernel` as engine/memvirt.py identifies it). Refused unless
-    the file is that exact build."""
+def from_examiner_pdb(path_or_bytes, kernel):
+    """A layout from a PDB the examiner supplied (a path or its bytes), for
+    the kernel found in memory (`kernel` as engine/memvirt.py identifies
+    it). Refused unless the file is that exact build."""
     try:
-        pdb = pdbread.read(path)
+        pdb = pdbread.read(path_or_bytes)
     except pdbread.PdbError as exc:
         raise KernelTableError(exc.message, exc.advice)
     except OSError as exc:

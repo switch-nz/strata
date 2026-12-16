@@ -1773,7 +1773,36 @@ async function loadMemIdent() {
     S.memIdent[key] = r;
   }
   const el = $('#mem-ident');
-  if (el && String(S.activeId ?? 'single') === key) el.innerHTML = memIdentRows(r);
+  if (el && String(S.activeId ?? 'single') === key) {
+    el.innerHTML = memIdentRows(r);
+    bindMemPdb(key);
+  }
+}
+
+// A build that isn't in Strata's table: the examiner can give the PDB of
+// that exact build, which the engine reads locally and refuses unless its
+// GUID and age match the kernel.
+function bindMemPdb(key) {
+  const input = $('#mem-pdb');
+  if (!input) return;
+  $('#mem-pdb-browse')?.addEventListener('click', async () => {
+    const p = await pickPath({ kind: 'any', title: txt('ui.mem.pdb_browse') });
+    if (p) input.value = p;
+  });
+  $('#mem-pdb-use')?.addEventListener('click', async () => {
+    const path = input.value.trim();
+    if (!path) return input.focus();
+    const r = await api.post('memory/pdb', { path })
+      .catch(() => ({ error: txt('messages.engine_did_answer') }));
+    if (r.error) return toast(r.error + (r.advice ? ' ' + r.advice : ''));
+    S.memIdent[key] = r;
+    toast(txt('ui.mem.pdb_used'));
+    const el = $('#mem-ident');
+    if (el && String(S.activeId ?? 'single') === key) {
+      el.innerHTML = memIdentRows(r);
+      bindMemPdb(key);
+    }
+  });
 }
 
 function memIdentRows(r) {
@@ -1786,11 +1815,25 @@ function memIdentRows(r) {
     k && [txt('ui.mem.kernel_base'), esc(k.base)],
     r.mode_text && [txt('ui.mem.paging'), esc(r.mode_text)],
     r.dtb && [txt('ui.mem.dtb'), esc(`${r.dtb} (${r.dtb_source})`)],
+    r.layout?.available && [txt('ui.mem.layout'), esc(r.layout.file
+      ? txt('ui.mem.layout_examiner', { file: r.layout.file })
+      : txt('ui.mem.layout_shipped'))],
   ];
   const notes = [...(r.findings || [])];
   if (r.dtb_note) notes.push(r.dtb_note);
+  if (r.layout?.error) notes.push(r.layout.error);
+  const pdb = k && r.layout && !r.layout.available ? `
+    <div class="notice">${esc(txt('ui.mem.layout_missing'))}</div>
+    <label class="field">
+      <span>${esc(txt('ui.mem.pdb_label', { key: k.symbol_key }))}</span>
+      <input type="text" id="mem-pdb" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="actions">
+      <button class="ghost" id="mem-pdb-browse">${txt('ui.mem.pdb_browse')}</button>
+      <button id="mem-pdb-use">${txt('ui.mem.pdb_use')}</button>
+    </div>` : '';
   return `<h3>${txt('ui.mem.os')}</h3>${kv(rows)}
-    ${notes.length ? `<div class="notice">${notes.map(esc).join('<br>')}</div>` : ''}`;
+    ${notes.length ? `<div class="notice">${notes.map(esc).join('<br>')}</div>` : ''}${pdb}`;
 }
 
 function showPartition(p) {

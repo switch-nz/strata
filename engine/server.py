@@ -27,6 +27,7 @@ from . import timeline as timeline_mod
 from . import profile as profile_mod
 from . import filesearch as filesearch_mod
 from . import hashing as hashing_mod
+from . import kernelsyms as kernelsyms_mod
 from . import textindex as textindex_mod
 from . import appcompat as appcompat_mod
 from . import browser as browser_mod
@@ -439,9 +440,11 @@ class FileRegion:
             data = self.fs.read_file(self.entry)
         return data[off:off + length] if off < len(data) else b""
 
-def _ident_for_ui(ident):
+def _ident_for_ui(ident, layout=None):
     """memvirt.identify() output with addresses as hex text (JavaScript
-    numbers lose precision above 2^53, and kernel addresses are 64-bit)."""
+    numbers lose precision above 2^53, and kernel addresses are 64-bit),
+    and whether the kernel's structure layout is available: Strata reads a
+    Windows kernel's structures only from its exact build's symbols."""
     out = dict(ident)
     out.pop("kernels", None)
     k = out.get("kernel")
@@ -449,6 +452,14 @@ def _ident_for_ui(ident):
         k = dict(k)
         k["base"] = "0x%X" % k["base"]
         out["kernel"] = k
+        if isinstance(layout, dict):
+            out["layout"] = {"available": True, "source": layout["source"],
+                             "key": layout["key"],
+                             "file": layout.get("file"),
+                             "structures": len(layout["types"])}
+        else:
+            out["layout"] = {"available": False,
+                             "error": layout or None}
     return out
 
 
@@ -474,6 +485,7 @@ class Evidence:
         self.logfile = None
         self.file_bytes = {}
         self.memory_ident = None
+        self.memory_layout = None
 
     def brief(self):
         return {
@@ -495,7 +507,7 @@ class Session:
         "index_tasks", "hive_cache",
         "unlocked", "vault_cache", "reader_cache", "tz_candidates",
         "tz_scanned", "evidence_id", "_structures", "usn", "logfile",
-        "file_bytes", "memory_ident",
+        "file_bytes", "memory_ident", "memory_layout",
     )
 
     def __init__(self):
@@ -4430,13 +4442,49 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
-                return _ident_for_ui(s.memory_ident)
+                if s.memory_layout is None and \
+                        s.memory_ident.get("kernel"):
+                    try:
+                        s.memory_layout = kernelsyms_mod.lookup(
+                            s.memory_ident["kernel"])
+                    except kernelsyms_mod.KernelTableError as exc:
+                        s.memory_layout = exc.message
+                return _ident_for_ui(s.memory_ident, s.memory_layout)
 
             return self._send(200, s.start_task(
                 "memory-identify", run,
                 label="Identifying the operating system",
                 detail="Reading the page tables and looking for the kernel's "
                        "own debug record in memory."))
+
+        if path == "/api/memory/pdb":
+            # The examiner's copy of the kernel's own PDB, for a build that
+            # is not in Strata's table. Read here, locally; refused unless
+            # its GUID and age are exactly the kernel's.
+            kernel = (s.memory_ident or {}).get("kernel")
+            if not getattr(s.image, "memory", False) or not kernel:
+                return self._send(400, {"error": _t("server.memory.no_kernel")})
+            pdb_path = body.get("path") or ""
+            try:
+                with open(pdb_path, "rb") as fh:
+                    data = fh.read(kernelsyms_mod.MAX_PDB + 1)
+            except OSError as exc:
+                return self._send(400, {"error": str(exc)})
+            try:
+                if len(data) > kernelsyms_mod.MAX_PDB:
+                    raise kernelsyms_mod.KernelTableError(
+                        _t("server.memory.pdb_too_large"))
+                layout = kernelsyms_mod.from_examiner_pdb(data, kernel)
+            except kernelsyms_mod.KernelTableError as exc:
+                return self._send(400, {"error": exc.message,
+                                        "advice": exc.advice})
+            layout["file"] = pdb_path
+            s.memory_layout = layout
+            if s.case:
+                s.case.log("memory.pdb", {
+                    "file": pdb_path, "key": layout["key"],
+                    "sha256": hashlib.sha256(data).hexdigest()})
+            return self._send(200, _ident_for_ui(s.memory_ident, layout))
 
         if path == "/api/timezone/apply":
             tz = body.get("timezone")
