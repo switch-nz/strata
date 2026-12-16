@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-16
+
 ### Changed
 
 - **Exports now go into the case folder by default.** An export with no
@@ -68,14 +70,12 @@ records, not how the code changed.
 
 ### Fixed
 
-- **Unlocking a LUKS2 volume with a password now takes seconds instead of
-  many minutes when the native sidecar is installed.** Unlocking from the
-  app never used the sidecar for the Argon2id key derivation that
-  cryptsetup uses by default, so one volume could take over ten minutes;
-  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
-  default). The unlock progress bar no longer moves during that step. The
-  keys are the same either way, and without the sidecar Strata still
-  derives them in pure Python.
+- **Strata refuses to write onto evidence.** An export, manifest, report
+  or new case aimed at an evidence file, one of its segments or parent
+  disks, or anywhere inside an evidence folder is refused before anything
+  is written, including through a link. A folder opened with a trailing
+  slash no longer puts its default case folder inside itself.
+
 - **Verify no longer reports a clean match over a damaged E01 or Ex01.**
   Image verification was cross-checked against libewf's ewfverify on good
   and deliberately damaged images. Strata never matched a hash over the
@@ -90,17 +90,20 @@ records, not how the code changed.
   chunk as zeros. The verify result now gives one verdict (verified,
   verified with findings, mismatch, or no stored hash) together with the
   findings, and the message after verifying says which.
-- **Strata refuses to write onto evidence.** An export, manifest, report
-  or new case aimed at an evidence file, one of its segments or parent
-  disks, or anywhere inside an evidence folder is refused before anything
-  is written, including through a link. A folder opened with a trailing
-  slash no longer puts its default case folder inside itself.
+
+- **Unlocking a LUKS2 volume with a password now takes seconds instead of
+  many minutes when the native sidecar is installed.** Unlocking from the
+  app never used the sidecar for the Argon2id key derivation that
+  cryptsetup uses by default, so one volume could take over ten minutes;
+  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
+  default). The unlock progress bar no longer moves during that step. The
+  keys are the same either way, and without the sidecar Strata still
+  derives them in pure Python.
+
 - **Exporting from an AD1 image works on Windows.** An item whose path
   holds a character Windows does not allow in a file name, such as the
   colons in an AD1's top folder, could not be exported there. The exported
   name now replaces those characters; the manifest keeps the original path.
-
-### Fixed
 
 - **A refused request on a network-served case now always gets its
   refusal.** When Strata is served to the network and a request was turned
@@ -121,34 +124,43 @@ their published test files; see `docs/CROSSCHECK-EZ-RESULTS.md`.
   64-bit, with whether the entry was executed where Windows 7 and 8 record
   it, and XP's cache is found under its own key. The Windows 10 format
   before the Creators Update is no longer labelled Windows 8.1.
+
 - **Windows 7 and 8 jump lists now list their entries.** Their DestList
   (version 1) was reported as not implemented. And on Windows 10 and 11, an
   entry carrying a property store no longer throws the entries after it
   out of line.
+
 - **Amcache from Windows 7, 8 and Server 2012 (the File layout) showed a
   timestamp as the file size and the size as the version.** The value
   numbers are now read as published: size, version, link date and the
   file's modified and created times.
+
 - **Event logs: text with a quote or an ampersand lost the rest of the
   record.** Windows writes such characters as entity references; Strata
   stopped at the first one without saying so, dropping every later value
   of the record (HTTP headers in CAPI2 logs, command lines, XML in event
   data). They are now read in text and in attribute values.
+
 - **Forwarded and exported event logs are now decoded.** Records written
   without templates (Windows Event Forwarding writes them so) showed no
   event id, provider, channel or data. All 653 records of the evtx crate's
   ForwardedEvents sample now read.
+
 - **Event logs: a record with an impossible size no longer loses the rest
   of its chunk.** Reading resumes at the next record, and a finding says
   where (114 of 449 records were lost in one published sample).
+
 - **Event data with the same name twice keeps both values** where they
   differ (Security 4648 has two LogonGuid values); the second was lost.
+
 - **Event data of type SizeT is shown in hex** (`0x24c`), as Windows shows
   it, rather than in decimal.
+
 - **Hexadecimal event data is shown as Windows shows it**, in lower case
   and without leading zeros: a logon ID reads `0x3e7`, not
   `0x00000000000003E7`, so it matches Event Viewer and other tools when
   searched for or compared side by side.
+
 - **NTFS: a file name longer than its attribute's declared content** (seen
   in deleted records) is read whole rather than cut short.
 
@@ -1710,7 +1722,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/switch-nz/strata/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/switch-nz/strata/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/switch-nz/strata/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/switch-nz/strata/compare/v0.8.0...v0.9.0
