@@ -78,7 +78,7 @@ class ReferenceError_(Exception):
     pass
 
 
-def vol_run(python, path, symdir, plugin):
+def vol_run(python, path, symdir, plugin, *extra):
     # Volatility's own command line script, beside that Python (run
     # through "python -c" its option parser misreads the arguments).
     here = os.path.dirname(shutil.which(python) or python)
@@ -89,7 +89,7 @@ def vol_run(python, path, symdir, plugin):
         # --clear-cache: Volatility indexes the symbol folder once and
         # keeps the index, which would miss builds converted after it.
         [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r",
-         "json", "-f", path, plugin], capture_output=True)
+         "json", "-f", path, plugin] + list(extra), capture_output=True)
     if out.returncode:
         raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
             plugin, out.returncode,
@@ -99,7 +99,7 @@ def vol_run(python, path, symdir, plugin):
 
 def compare_scan(ours, theirs):
     """Pool scan results by the physical address of the object (psscan
-    reports physical addresses in its Offset column)."""
+    run with --physical reports those in its Offset column)."""
     s = {int(p["physical"], 16): p for p in ours if p.get("in_scan")}
     v = {int(row["Offset(V)"]): row for row in theirs
          if row.get("Offset(V)") is not None}
@@ -198,7 +198,8 @@ def main(argv=None):
                 continue
             syms = vol_symbols(args.vol, key, args.pdb_dir, symdir)
             vol = vol_run(args.vol, path, syms, "windows.pslist")
-            vscan = vol_run(args.vol, path, syms, "windows.psscan")
+            vscan = vol_run(args.vol, path, syms, "windows.psscan",
+                            "--physical")
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
