@@ -1,0 +1,73 @@
+name: Kernel symbols
+
+# Builds Strata's kernel layout table (engine/kernels/) from Microsoft's
+# public symbols and compares every structure, field and public symbol in
+# each kernel PDB with Volatility 3's own converter. See
+# tests/kernel_table.py and docs/KERNEL-TABLE-RESULTS.md.
+#
+# On a branch other than main the table and the results are (re)written
+# and committed back to the branch, so the committed table is exactly what
+# this job made from Microsoft's files. On main the table must regenerate
+# byte for byte. Any difference from Volatility fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/pdbread.py"
+      - "engine/kernelsyms.py"
+      - "engine/kernels/**"
+      - "tests/kernel_table.py"
+      - ".github/workflows/kernel-symbols.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-symbols-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  table:
+    name: Build and cross-check the kernel table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference converter
+        run: python3 -m pip install volatility3==2.28.2
+      - uses: actions/cache@v5
+        with:
+          path: ~/strata-pdbs
+          key: kernel-pdbs-${{ hashFiles('tests/kernel_table.py') }}
+          restore-keys: kernel-pdbs-
+      - name: Build the table and compare with Volatility
+        id: build
+        run: |
+          set +e
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            python3 tests/kernel_table.py --pdb-dir ~/strata-pdbs \
+              --vol python3 --results /tmp/KERNEL-TABLE-RESULTS.md
+          else
+            python3 tests/kernel_table.py --pdb-dir ~/strata-pdbs \
+              --vol python3 --results docs/KERNEL-TABLE-RESULTS.md --write
+          fi
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the table to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add engine/kernels docs/KERNEL-TABLE-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Table and results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Kernel table generated from Microsoft's public symbols"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: exit ${{ steps.build.outputs.rc }}

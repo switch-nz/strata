@@ -1,0 +1,581 @@
+{
+ "age": 2,
+ "ambiguous": [],
+ "guid": "79682A989AB049B491E4E18B258C7A1C",
+ "key": "ntkrnlmp.pdb/79682A989AB049B491E4E18B258C7A1C2",
+ "pdb": "ntkrnlmp.pdb",
+ "pointer_size": 4,
+ "symbols": {
+  "KdDebuggerDataBlock": 978072,
+  "KiProcessorBlock": 1230848,
+  "MmPfnDatabase": 1230528,
+  "MmSystemRangeStart": 1230552,
+  "NtBuildLab": 410816,
+  "NtBuildLabEx": 411040,
+  "NtBuildNumber": 410812,
+  "PsActiveProcessHead": 1065296,
+  "PsInitialSystemProcess": 1228848,
+  "PsLoadedModuleList": 1104176,
+  "PsLoadedModuleResource": 1104224,
+  "PspCidTable": 1065332,
+  "SeTokenObjectType": 3186644
+ },
+ "types": {
+  "_CLIENT_ID": {
+   "fields": {
+    "UniqueProcess": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "UniqueThread": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 8
+  },
+  "_CURDIR": {
+   "fields": {
+    "DosPath": {
+     "offset": 0,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "Handle": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 12
+  },
+  "_EPROCESS": {
+   "fields": {
+    "ActiveProcessLinks": {
+     "offset": 160,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "ActiveThreads": {
+     "offset": 376,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "CreateTime": {
+     "offset": 136,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "ExitStatus": {
+     "offset": 556,
+     "size": 4,
+     "type": "long"
+    },
+    "ExitTime": {
+     "offset": 144,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "Flags": {
+     "offset": 552,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Flags2": {
+     "offset": 548,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "ImageFileName": {
+     "offset": 332,
+     "size": 16,
+     "type": "array[16] of unsigned char"
+    },
+    "InheritedFromUniqueProcessId": {
+     "offset": 292,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ObjectTable": {
+     "offset": 220,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Pcb": {
+     "offset": 0,
+     "size": 128,
+     "type": "_KPROCESS"
+    },
+    "Peb": {
+     "offset": 392,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SeAuditProcessCreationInfo": {
+     "offset": 460,
+     "size": 4,
+     "type": "_SE_AUDIT_PROCESS_CREATION_INFO"
+    },
+    "SectionBaseAddress": {
+     "offset": 276,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Session": {
+     "offset": 328,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ThreadListHead": {
+     "offset": 360,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "Token": {
+     "offset": 224,
+     "size": 4,
+     "type": "_EX_FAST_REF"
+    },
+    "UniqueProcessId": {
+     "offset": 156,
+     "size": 4,
+     "type": "pointer"
+    },
+    "VadRoot": {
+     "offset": 568,
+     "size": 32,
+     "type": "_MM_AVL_TABLE"
+    }
+   },
+   "size": 624
+  },
+  "_ETHREAD": {
+   "fields": {
+    "Cid": {
+     "offset": 524,
+     "size": 8,
+     "type": "_CLIENT_ID"
+    },
+    "CreateTime": {
+     "offset": 480,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "ExitTime": {
+     "offset": 488,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "StartAddress": {
+     "offset": 504,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Tcb": {
+     "offset": 0,
+     "size": 480,
+     "type": "_KTHREAD"
+    },
+    "ThreadListEntry": {
+     "offset": 584,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "Win32StartAddress": {
+     "offset": 576,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 648
+  },
+  "_EX_FAST_REF": {
+   "fields": {
+    "Object": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Value": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 4
+  },
+  "_HANDLE_TABLE": {
+   "fields": {
+    "HandleCount": {
+     "offset": 48,
+     "size": 4,
+     "type": "long"
+    },
+    "HandleTableList": {
+     "offset": 16,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "NextHandleNeedingPool": {
+     "offset": 52,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "TableCode": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "UniqueProcessId": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 56
+  },
+  "_KPROCESS": {
+   "fields": {
+    "ActiveProcessors": {
+     "offset": 52,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "DirectoryTableBase": {
+     "offset": 24,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Header": {
+     "offset": 0,
+     "size": 16,
+     "type": "_DISPATCHER_HEADER"
+    },
+    "ProcessListEntry": {
+     "offset": 112,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "ThreadListHead": {
+     "offset": 80,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    }
+   },
+   "size": 128
+  },
+  "_KTHREAD": {
+   "fields": {
+    "Process": {
+     "offset": 324,
+     "size": 4,
+     "type": "pointer"
+    },
+    "State": {
+     "offset": 92,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "Teb": {
+     "offset": 132,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ThreadListEntry": {
+     "offset": 452,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    }
+   },
+   "size": 480
+  },
+  "_LDR_DATA_TABLE_ENTRY": {
+   "fields": {
+    "BaseDllName": {
+     "offset": 44,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "DllBase": {
+     "offset": 24,
+     "size": 4,
+     "type": "pointer"
+    },
+    "EntryPoint": {
+     "offset": 28,
+     "size": 4,
+     "type": "pointer"
+    },
+    "FullDllName": {
+     "offset": 36,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "InLoadOrderLinks": {
+     "offset": 0,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "InMemoryOrderLinks": {
+     "offset": 8,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "SizeOfImage": {
+     "offset": 32,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 104
+  },
+  "_LIST_ENTRY": {
+   "fields": {
+    "Blink": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Flink": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 8
+  },
+  "_MMVAD_SHORT": {
+   "fields": {
+    "EndingVpn": {
+     "offset": 16,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "LeftChild": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "RightChild": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "StartingVpn": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "u": {
+     "offset": 20,
+     "size": 4,
+     "type": "<unnamed-tag>"
+    }
+   },
+   "size": 32
+  },
+  "_OBJECT_HEADER": {
+   "fields": {
+    "Body": {
+     "offset": 24,
+     "size": 8,
+     "type": "_QUAD"
+    },
+    "Flags": {
+     "offset": 15,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "HandleCount": {
+     "offset": 4,
+     "size": 4,
+     "type": "long"
+    },
+    "PointerCount": {
+     "offset": 0,
+     "size": 4,
+     "type": "long"
+    },
+    "Type": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 32
+  },
+  "_OBJECT_NAME_INFORMATION": {
+   "fields": {
+    "Name": {
+     "offset": 0,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 8
+  },
+  "_PEB": {
+   "fields": {
+    "BeingDebugged": {
+     "offset": 2,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "ImageBaseAddress": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Ldr": {
+     "offset": 12,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ProcessParameters": {
+     "offset": 16,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SessionId": {
+     "offset": 468,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 568
+  },
+  "_PEB_LDR_DATA": {
+   "fields": {
+    "InInitializationOrderModuleList": {
+     "offset": 28,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "InLoadOrderModuleList": {
+     "offset": 12,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "InMemoryOrderModuleList": {
+     "offset": 20,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    }
+   },
+   "size": 48
+  },
+  "_POOL_HEADER": {
+   "fields": {
+    "BlockSize": {
+     "bits": [
+      0,
+      9
+     ],
+     "offset": 2,
+     "size": 2,
+     "type": "bitfield 0:9 of unsigned short"
+    },
+    "PoolIndex": {
+     "bits": [
+      9,
+      7
+     ],
+     "offset": 0,
+     "size": 2,
+     "type": "bitfield 9:7 of unsigned short"
+    },
+    "PoolTag": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PoolType": {
+     "bits": [
+      9,
+      7
+     ],
+     "offset": 2,
+     "size": 2,
+     "type": "bitfield 9:7 of unsigned short"
+    },
+    "PreviousSize": {
+     "bits": [
+      0,
+      9
+     ],
+     "offset": 0,
+     "size": 2,
+     "type": "bitfield 0:9 of unsigned short"
+    }
+   },
+   "size": 8
+  },
+  "_RTL_USER_PROCESS_PARAMETERS": {
+   "fields": {
+    "CommandLine": {
+     "offset": 64,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "CurrentDirectory": {
+     "offset": 36,
+     "size": 12,
+     "type": "_CURDIR"
+    },
+    "DllPath": {
+     "offset": 48,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "Environment": {
+     "offset": 72,
+     "size": 4,
+     "type": "pointer"
+    },
+    "EnvironmentSize": {
+     "offset": 656,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "ImagePathName": {
+     "offset": 56,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 660
+  },
+  "_SE_AUDIT_PROCESS_CREATION_INFO": {
+   "fields": {
+    "ImageFileName": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 4
+  },
+  "_UNICODE_STRING": {
+   "fields": {
+    "Buffer": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Length": {
+     "offset": 0,
+     "size": 2,
+     "type": "unsigned short"
+    },
+    "MaximumLength": {
+     "offset": 2,
+     "size": 2,
+     "type": "unsigned short"
+    }
+   },
+   "size": 8
+  }
+ }
+}
