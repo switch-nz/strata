@@ -126,28 +126,11 @@ def _process(r, eprocess):
     }
 
 
-def active_processes(phys, ident, layout, limit=MAX_PROCESSES):
-    """The processes on the kernel's active list, in list order:
-    {"processes": [...], "findings": [...]}. Each process records how it
-    was reached ("forward" from the list head, or "backward" when the
-    forward walk broke before it)."""
-    kernel = ident.get("kernel")
-    if not kernel or not layout:
-        raise ProcessListError(
-            "The kernel's exact build and its structure layout are needed "
-            "to read its processes.")
-    if layout.get("key") != kernel["symbol_key"]:
-        raise ProcessListError(
-            "The structure layout is for %s, not this kernel (%s)."
-            % (layout.get("key"), kernel["symbol_key"]))
-    if "PsActiveProcessHead" not in layout["symbols"]:
-        raise ProcessListError(
-            "This build's symbols give no PsActiveProcessHead.")
-    paging = memvirt.Paging(phys, int(ident["dtb"], 16), ident["mode"])
-    r = _Reader(paging, layout)
-    head = paging.canonical(kernel["base"] +
-                            layout["symbols"]["PsActiveProcessHead"])
-    links = r.offset("_EPROCESS", "ActiveProcessLinks")
+def walk_list(r, head, limit, what="entries"):
+    """The entries of a kernel doubly linked list (a _LIST_ENTRY head), in
+    list order: ([(entry address, "forward" or "backward")], findings).
+    Each link is checked both ways; where the forward walk breaks, the
+    rest is walked backward from the head."""
     blink_at = r.offset("_LIST_ENTRY", "Blink")
     flink_at = r.offset("_LIST_ENTRY", "Flink")
     findings = []
@@ -176,9 +159,7 @@ def active_processes(phys, ident, layout, limit=MAX_PROCESSES):
                                                         prev))
                 return cur
             seen.add(cur)
-            p = _process(r, cur - links)
-            p["reached"] = direction
-            out.append(p)
+            out.append((cur, direction))
             prev = cur
             cur = r.pointer(cur + step)
         if cur is None:
@@ -193,18 +174,49 @@ def active_processes(phys, ident, layout, limit=MAX_PROCESSES):
             return cur
         return None
 
-    if r.pointer(head) is None:
-        raise ProcessListError(
-            "The list head (PsActiveProcessHead, 0x%X) is not in the "
-            "captured memory." % head)
     broke = walk(head, flink_at, blink_at, "forward")
     if broke is not None:
         forward = len(out)
         walk(head, blink_at, flink_at, "backward")
         if len(out) > forward:
             findings.append(
-                "%d more processes were reached walking backward from the "
-                "head." % (len(out) - forward))
+                "%d more %s were reached walking backward from the "
+                "head." % (len(out) - forward, what))
+    return out, findings
+
+
+def active_processes(phys, ident, layout, limit=MAX_PROCESSES):
+    """The processes on the kernel's active list, in list order:
+    {"processes": [...], "findings": [...]}. Each process records how it
+    was reached ("forward" from the list head, or "backward" when the
+    forward walk broke before it)."""
+    kernel = ident.get("kernel")
+    if not kernel or not layout:
+        raise ProcessListError(
+            "The kernel's exact build and its structure layout are needed "
+            "to read its processes.")
+    if layout.get("key") != kernel["symbol_key"]:
+        raise ProcessListError(
+            "The structure layout is for %s, not this kernel (%s)."
+            % (layout.get("key"), kernel["symbol_key"]))
+    if "PsActiveProcessHead" not in layout["symbols"]:
+        raise ProcessListError(
+            "This build's symbols give no PsActiveProcessHead.")
+    paging = memvirt.Paging(phys, int(ident["dtb"], 16), ident["mode"])
+    r = _Reader(paging, layout)
+    head = paging.canonical(kernel["base"] +
+                            layout["symbols"]["PsActiveProcessHead"])
+    links = r.offset("_EPROCESS", "ActiveProcessLinks")
+    if r.pointer(head) is None:
+        raise ProcessListError(
+            "The list head (PsActiveProcessHead, 0x%X) is not in the "
+            "captured memory." % head)
+    entries, findings = walk_list(r, head, limit, "processes")
+    out = []
+    for at, direction in entries:
+        p = _process(r, at - links)
+        p["reached"] = direction
+        out.append(p)
     return {"processes": out, "findings": findings,
             "list_head": "0x%X" % head, "layout": layout["key"]}
 

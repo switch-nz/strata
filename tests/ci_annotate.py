@@ -17,7 +17,11 @@ def main(path):
         if not m:
             continue
         body = block.split("\n-" * 1, 1)[-1]
-        lines = [l for l in body.splitlines() if l.strip()][-12:]
+        # The last block runs on into the summary and whatever the
+        # interpreter printed at exit: keep the traceback only.
+        body = re.split(r"\n-{60,}\nRan \d+ test", body)[0]
+        lines = [l for l in body.splitlines() if l.strip() and
+                 "ResourceWarning" not in l][-12:]
         msg = "%s: %s%%0A%s" % (m.group(1), m.group(2).strip(),
                                 "%0A".join(lines))
         print("::error title=%s::%s" % (m.group(2).strip()[:120], msg))

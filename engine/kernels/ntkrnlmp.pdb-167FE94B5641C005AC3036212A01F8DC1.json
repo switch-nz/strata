@@ -203,6 +203,21 @@
    },
    "size": 2200
   },
+  "_EWOW64PROCESS": {
+   "fields": {
+    "Machine": {
+     "offset": 8,
+     "size": 2,
+     "type": "unsigned short"
+    },
+    "Peb": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 16
+  },
   "_EX_FAST_REF": {
    "fields": {
     "Object": {
@@ -503,6 +518,26 @@
    },
    "size": 1992
   },
+  "_PEB32": {
+   "fields": {
+    "ImageBaseAddress": {
+     "offset": 8,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Ldr": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "ProcessParameters": {
+     "offset": 16,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 1152
+  },
   "_PEB_LDR_DATA": {
    "fields": {
     "InInitializationOrderModuleList": {
@@ -640,6 +675,26 @@
      "offset": 0,
      "size": 8,
      "type": "pointer"
+    }
+   },
+   "size": 8
+  },
+  "_STRING32": {
+   "fields": {
+    "Buffer": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Length": {
+     "offset": 0,
+     "size": 2,
+     "type": "unsigned short"
+    },
+    "MaximumLength": {
+     "offset": 2,
+     "size": 2,
+     "type": "unsigned short"
     }
    },
    "size": 8

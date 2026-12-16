@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Kernel modules and DLLs in Windows memory images** (issue 64). The
+  Processes view has a Kernel modules list (the drivers the kernel had
+  loaded), and selecting a process shows the DLLs its loader had loaded,
+  each with base address, size, name and path. Both lists are the
+  kernel's and the process's own, read with the exact build's layout and
+  checked link by link; where a list breaks or its pages were not
+  captured, Strata says so. For a 32-bit process on 64-bit Windows only
+  the 64-bit DLLs are listed, and the view says so: the kernel's symbols
+  do not define the 32-bit loader structures.
 - **A kernel PDB you supply is kept in the case** (issue 64). For a Windows
   build that Strata does not ship symbols for, the structure layout read
   from your PDB is stored in the case with the file's name and SHA-256, so

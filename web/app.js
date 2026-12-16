@@ -1795,7 +1795,7 @@ async function showMemProcesses() {
   }
   const ps = r.processes || [];
   const rows = ps.map(p => `
-    <tr${p.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
+    <tr${p.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}${p.on_list && p.eprocess ? ` class="mem-proc" data-ep="${esc(p.eprocess)}" data-name="${esc(p.name ?? '')}" data-pid="${esc(String(p.pid ?? ''))}"` : ''}>
       <td class="num">${esc(String(p.pid ?? '—'))}</td>
       <td class="num">${esc(String(p.ppid ?? '—'))}</td>
       <td class="nm">${esc(p.name ?? '—')}${p.reached === 'backward' ? ' ↺' : ''}</td>
@@ -1812,12 +1812,62 @@ async function showMemProcesses() {
   dirSet(txt('ui.mem.processes'),
          txt('ui.mem.processes_count', { listed: (r.listed ?? ps.length).toLocaleString(),
                                           scanned: (r.scanned ?? 0).toLocaleString() }),
-         `${notes}<table class="dv-list">
+         `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
+           <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
+         ${notes}<table class="dv-list">
            <thead><tr><th>${txt('ui.mem.pid')}</th><th>${txt('ui.mem.ppid')}</th>
              <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.created')}</th>
              <th>${txt('ui.mem.exited')}</th><th>${txt('ui.mem.threads')}</th>
              <th>${txt('ui.mem.where')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
            <tbody>${rows}</tbody></table>`);
+  $('#mem-show-modules')?.addEventListener('click', () => showMemModules());
+  document.querySelectorAll('tr.mem-proc').forEach(tr => {
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => showMemDlls(tr.dataset.ep, tr.dataset.name, tr.dataset.pid));
+  });
+}
+
+// One table of loaded modules: the kernel's drivers, or one process's DLLs.
+function memModuleTable(list) {
+  const rows = list.map(m => `
+    <tr${m.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
+      <td class="ty2">${esc(m.base ?? '—')}</td>
+      <td class="num">${m.size == null ? '—' : esc('0x' + m.size.toString(16).toUpperCase())}</td>
+      <td class="nm">${esc(m.name ?? '—')}${m.reached === 'backward' ? ' ↺' : ''}</td>
+      <td class="nm">${esc(m.path ?? '—')}</td>
+    </tr>`).join('');
+  return `<table class="dv-list">
+    <thead><tr><th>${txt('ui.mem.base')}</th><th>${txt('ui.mem.size')}</th>
+      <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.path')}</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+async function showMemModuleList(title, endpoint, body, key, countKey) {
+  const token = Symbol();
+  pvToken = token;
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.modules_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post(endpoint, body);
+  const r = await awaitTask(t, txt('ui.mem.modules_reading'));
+  if (pvToken !== token || !r) return;
+  const list = r[key] || [];
+  const notes = [...(r.findings || [])];
+  if (r.unavailable) notes.push(r.unavailable);
+  dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
+         `${back}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+          ${list.length ? memModuleTable(list) : ''}`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+}
+
+function showMemModules() {
+  return showMemModuleList(txt('ui.mem.modules'), 'memory/modules', {},
+                           'modules', 'ui.mem.modules_count');
+}
+
+function showMemDlls(eprocess, name, pid) {
+  return showMemModuleList(txt('ui.mem.dlls_of', { name, pid }), 'memory/dlls',
+                           { eprocess }, 'dlls', 'ui.mem.dlls_count');
 }
 
 // A build that isn't in Strata's table: the examiner can give the PDB of

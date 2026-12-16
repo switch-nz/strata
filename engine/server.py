@@ -503,6 +503,7 @@ class Evidence:
         self.memory_ident = None
         self.memory_layout = None
         self.memory_procs = None
+        self.memory_mods = None
 
     def brief(self):
         return {
@@ -525,6 +526,7 @@ class Session:
         "unlocked", "vault_cache", "reader_cache", "tz_candidates",
         "tz_scanned", "evidence_id", "_structures", "usn", "logfile",
         "file_bytes", "memory_ident", "memory_layout", "memory_procs",
+        "memory_mods",
     )
 
     def __init__(self):
@@ -4500,6 +4502,56 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Walking the kernel's active process list and "
                        "scanning memory for process objects, with this "
                        "build's own structure layout."))
+
+        if path in ("/api/memory/modules", "/api/memory/dlls"):
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+            want = body.get("eprocess")
+
+            def run(progress):
+                if s.memory_ident is None:
+                    from . import memvirt as memvirt_mod
+                    s.memory_ident = memvirt_mod.identify(s.image)
+                _find_memory_layout(s, s.case)
+                layout = s.memory_layout
+                if not isinstance(layout, dict):
+                    return {"unavailable": _t("server.memory.no_layout")}
+                from . import memmod as memmod_mod
+                from . import memproc as memproc_mod
+                try:
+                    if path == "/api/memory/modules":
+                        cache = s.memory_mods
+                        if cache is None or cache.get("layout") != \
+                                layout["key"] or cache.get("source") != \
+                                layout["source"]:
+                            cache = memmod_mod.kernel_modules(
+                                s.image, s.memory_ident, layout)
+                            cache.update(layout=layout["key"],
+                                         source=layout["source"])
+                            s.memory_mods = cache
+                        return cache
+                    # One process on the active list, named by its object.
+                    listed = memproc_mod.active_processes(
+                        s.image, s.memory_ident, layout)
+                    match = [p for p in listed["processes"]
+                             if p["eprocess"] == want]
+                    if not match:
+                        return {"unavailable":
+                                _t("server.memory.not_listed")}
+                    r = memmod_mod.process_dlls(
+                        s.image, s.memory_ident, layout, match[0])
+                    r["process"] = match[0]
+                    return r
+                except memproc_mod.ProcessListError as exc:
+                    return {"unavailable": exc.message}
+
+            kind = "modules" if path == "/api/memory/modules" else "dlls"
+            return self._send(200, s.start_task(
+                "memory-" + kind, run,
+                label="Listing kernel modules" if kind == "modules"
+                else "Listing a process's DLLs",
+                detail="Walking the kernel's own list with this build's "
+                       "structure layout."))
 
         if path == "/api/memory/pdb":
             # The examiner's copy of the kernel's own PDB, for a build that

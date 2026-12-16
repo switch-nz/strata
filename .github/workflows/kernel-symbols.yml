@@ -20,6 +20,8 @@ on:
       - "engine/memproc.py"
       - "engine/memvirt.py"
       - "tests/crosscheck_processes.py"
+      - "engine/memmod.py"
+      - "tests/crosscheck_modules.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -118,19 +120,30 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-PROCESSES-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Compare module and DLL lists
+        id: modules
+        run: |
+          set +e
+          python3 tests/crosscheck_modules.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-MODULES-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
-          git add docs/CROSSCHECK-PROCESSES-RESULTS.md
+          git add docs/CROSSCHECK-PROCESSES-RESULTS.md \
+            docs/CROSSCHECK-MODULES-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Process list cross-check results"
+            git commit -m "Process and module cross-check results"
             # The branch may have moved while the images downloaded.
             git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
       - name: Result
-        run: exit ${{ steps.compare.outputs.rc }}
+        run: |
+          test "${{ steps.compare.outputs.rc }}" = 0
+          test "${{ steps.modules.outputs.rc }}" = 0

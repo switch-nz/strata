@@ -51,6 +51,18 @@ FIELDS = {
     "_KLDR_DATA_TABLE_ENTRY": ["InLoadOrderLinks", "DllBase", "EntryPoint",
                                "SizeOfImage", "FullDllName",
                                "BaseDllName"],
+    # A 32-bit process on 64-bit Windows (WOW64) has a second, 32-bit
+    # loader list; where the kernel's own PDB defines the 32-bit forms,
+    # they are kept too.
+    "_EWOW64PROCESS": ["Peb", "Machine"],
+    "_PEB32": ["Ldr", "ImageBaseAddress", "ProcessParameters"],
+    "_PEB_LDR_DATA32": ["InLoadOrderModuleList"],
+    "_LDR_DATA_TABLE_ENTRY32": ["InLoadOrderLinks", "DllBase",
+                                "SizeOfImage", "FullDllName",
+                                "BaseDllName"],
+    "_LIST_ENTRY32": ["Flink", "Blink"],
+    "_STRING32": ["Length", "MaximumLength", "Buffer"],
+    "_UNICODE_STRING32": ["Length", "MaximumLength", "Buffer"],
     "_RTL_USER_PROCESS_PARAMETERS": ["CurrentDirectory", "DllPath",
                                      "ImagePathName", "CommandLine",
                                      "Environment", "EnvironmentSize"],
