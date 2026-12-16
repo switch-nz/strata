@@ -39,7 +39,14 @@ def mod_layout(kernel):
             "SizeOfImage": f(0x40, 4, "unsigned long"),
             "FullDllName": f(0x48, 16, "_UNICODE_STRING"),
             "BaseDllName": f(0x58, 16, "_UNICODE_STRING")}},
-        "_PEB": {"size": 0x100, "fields": {"Ldr": f(0x18, 8)}},
+        "_PEB": {"size": 0x100, "fields": {
+            "Ldr": f(0x18, 8), "ProcessParameters": f(0x20, 8)}},
+        "_CURDIR": {"size": 0x18, "fields": {
+            "DosPath": f(0, 16, "_UNICODE_STRING")}},
+        "_RTL_USER_PROCESS_PARAMETERS": {"size": 0x100, "fields": {
+            "CurrentDirectory": f(0x38, 0x18, "_CURDIR"),
+            "ImagePathName": f(0x60, 16, "_UNICODE_STRING"),
+            "CommandLine": f(0x70, 16, "_UNICODE_STRING")}},
         "_PEB_LDR_DATA": {"size": 0x58, "fields": {
             "InLoadOrderModuleList": f(0x10, 16, "_LIST_ENTRY")}},
     })
@@ -66,6 +73,17 @@ class Modules(unittest.TestCase):
             p.map(PEB + 0x1000)
         heads["dlls"] = PEB + 0x1000 + 0x10
         p.write_virtual(PEB + 0x18, struct.pack("<Q", PEB + 0x1000))
+        # Process parameters, on the PEB's page past the PEB itself.
+        params, text = PEB + 0x400, PEB + 0x800
+        for at, value in ((0x38, "C:\\Users\\a\\"),
+                          (0x60, "C:\\Windows\\x.exe"),
+                          (0x70, "x.exe --flag \"quoted arg\"")):
+            data = value.encode("utf-16-le")
+            p.write_virtual(text, data)
+            p.write_virtual(params + at, struct.pack(
+                "<HHIQ", len(data), len(data), 0, text))
+            text += len(data) + 0x10
+        p.write_virtual(PEB + 0x20, struct.pack("<Q", params))
         for kind, area in (("kernel", AREA), ("dlls", AREA + 0x10000)):
             entries = [area + i * 0x100 for i in range(len(names))]
             links = [heads[kind]] + entries
@@ -140,6 +158,17 @@ class Modules(unittest.TestCase):
                                 dict(self.process, wow64=True))
         self.assertEqual([m["name"] for m in r["dlls"]], ["a.dll"])
         self.assertTrue(any("32-bit DLLs" in f for f in r["findings"]))
+
+    def test_process_parameters(self):
+        self.build(["a.dll"])
+        r = memmod.process_parameters(self.img, self.ident, self.layout,
+                                      self.process)
+        self.assertEqual(r, {"image_path": "C:\\Windows\\x.exe",
+                             "command_line": 'x.exe --flag "quoted arg"',
+                             "current_directory": "C:\\Users\\a\\"})
+        r = memmod.process_parameters(self.img, self.ident, self.layout,
+                                      dict(self.process, peb=None))
+        self.assertIn("no PEB", r["unavailable"])
 
     def test_process_without_peb(self):
         self.build(["a.dll"])

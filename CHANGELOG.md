@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **Process command lines in Windows memory images** (issue 64). Selecting
+  a process shows its command line, image path and current directory, as
+  the process itself recorded them, above its DLLs; where those pages were
+  not captured, Strata says so.
 - **Kernel modules and DLLs in Windows memory images** (issue 64). The
   Processes view has a Kernel modules list (the drivers the kernel had
   loaded), and selecting a process shows the DLLs its loader had loaded,

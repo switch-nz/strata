@@ -1852,10 +1852,17 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
   const r = await awaitTask(t, txt('ui.mem.modules_reading'));
   if (pvToken !== token || !r) return;
   const list = r[key] || [];
+  const pp = r.parameters;
+  const params = pp ? `<table class="dv-list"><tbody>${pp.unavailable
+    ? `<tr><td>${esc(pp.unavailable)}</td></tr>`
+    : [['ui.mem.command_line', pp.command_line], ['ui.mem.image_path', pp.image_path],
+       ['ui.mem.current_directory', pp.current_directory]].map(([k, v]) =>
+        `<tr><th>${esc(txt(k))}</th><td class="nm">${esc(v ?? txt('ui.mem.not_in_memory'))}</td></tr>`).join('')
+    }</tbody></table>` : '';
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
   dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
-         `${back}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+         `${back}${params}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           ${list.length ? memModuleTable(list) : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }

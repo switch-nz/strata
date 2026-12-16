@@ -131,3 +131,40 @@ def process_dlls(phys, ident, layout, process):
             "kernel's symbols do not define the 32-bit loader structures, "
             "and Strata does not use offsets from anywhere else.")
     return {"dlls": out, "findings": findings}
+
+
+def process_parameters(phys, ident, layout, process):
+    """A process's own record of how it was started, from its PEB's
+    process parameters, in its own address space: {"image_path",
+    "command_line", "current_directory"} (each None if not in memory), or
+    {"unavailable": reason}."""
+    _check(ident, layout)
+    if not process.get("peb") or not process.get("dtb"):
+        return {"unavailable": "The process has no PEB (a kernel or "
+                               "minimal process)."}
+    paging = memvirt.Paging(phys, int(process["dtb"], 16), ident["mode"])
+    r = memproc._Reader(paging, layout)
+    peb = int(process["peb"], 16)
+    params = r.value(peb, "_PEB", "ProcessParameters")
+    if params is None:
+        return {"unavailable": "The process's PEB (0x%X) is not in the "
+                               "captured memory." % peb}
+    if not params:
+        return {"unavailable": "The process's parameters are not set up "
+                               "(it was starting or exiting)."}
+    params = paging.canonical(params)
+    t = "_RTL_USER_PROCESS_PARAMETERS"
+    if r.raw(params, 8) is None:
+        return {"unavailable": "The process's parameters (0x%X) are not in "
+                               "the captured memory." % params}
+    out = {
+        "image_path": _string(r, params + r.offset(t, "ImagePathName")),
+        "command_line": _string(r, params + r.offset(t, "CommandLine")),
+        "current_directory": None,
+    }
+    cur = r.field(t, "CurrentDirectory")
+    dos = r.field("_CURDIR", "DosPath")
+    if cur and dos:
+        out["current_directory"] = _string(
+            r, params + cur["offset"] + dos["offset"])
+    return out

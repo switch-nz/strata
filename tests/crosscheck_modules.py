@@ -42,7 +42,9 @@ def strata(path):
         dlls = {}
         for p in procs:
             dlls[p["pid"]] = dict(memmod.process_dlls(img, ident, layout, p),
-                                  name=p["name"], wow64=p.get("wow64"))
+                                  name=p["name"], wow64=p.get("wow64"),
+                                  parameters=memmod.process_parameters(
+                                      img, ident, layout, p))
         return ident["kernel"]["symbol_key"], mods, dlls
     finally:
         close = getattr(img, "close", None)
@@ -154,6 +156,36 @@ def compare_dlls(ours, theirs, explained):
     return diffs
 
 
+def _vol_args(v):
+    # Volatility writes why it could not read a command line in its place.
+    v = _text(v)
+    if v is None or v.startswith(("Required memory at ", "Process ")):
+        return None
+    return v
+
+
+def compare_cmdlines(ours, theirs, explained):
+    """Command lines by PID: ours from process_parameters(), theirs from
+    windows.cmdline. Where only one tool could read it, that is noted, not
+    counted: which pages each reaches is compared by the DLL lists."""
+    diffs = []
+    v = {row.get("PID"): _vol_args(row.get("Args")) for row in theirs}
+    for pid in sorted(set(ours) | set(v), key=lambda x: x or 0):
+        mine = ((ours.get(pid) or {}).get("parameters") or {}).get(
+            "command_line")
+        vol = v.get(pid)
+        if mine == vol:
+            continue
+        label = "PID %s %s command line" % (pid, (ours.get(pid) or {})
+                                            .get("name"))
+        if mine is None or vol is None:
+            explained.append("%s: only %s could read it" % (
+                label, "Strata" if vol is None else "Volatility"))
+            continue
+        diffs.append("%s: %r vs %r" % (label, mine, vol))
+    return diffs
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--images", required=True)
@@ -184,6 +216,7 @@ def main(argv=None):
             syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
             vmods = cp.vol_run(args.vol, path, syms, "windows.modules")
             vdlls = cp.vol_run(args.vol, path, syms, "windows.dlllist")
+            vcmd = cp.vol_run(args.vol, path, syms, "windows.cmdline")
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
@@ -195,6 +228,7 @@ def main(argv=None):
         diffs = compare_modules(mods["modules"], vmods)
         explained = []
         diffs += compare_dlls(dlls, vdlls, explained)
+        diffs += compare_cmdlines(dlls, vcmd, explained)
         failed |= bool(diffs)
         findings = ["kernel modules: " + f for f in mods["findings"]]
         if explained:
@@ -236,7 +270,8 @@ def write_results(path, rows):
         "`windows.modules` and `windows.dlllist`, given the same build's "
         "symbols converted from the same Microsoft PDB. Kernel modules are "
         "matched by the address of their loader entry, DLLs by process and "
-        "base address; base, size, name and path are compared. Both tools "
+        "base address; base, size, name and path are compared; command "
+        "lines are compared by process with `windows.cmdline`. Both tools "
         "walk the same lists: agreement is agreement, not verification "
         "against the machine.",
         "",
