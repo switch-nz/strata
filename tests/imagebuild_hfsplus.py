@@ -39,6 +39,16 @@ class File(Node):
         self.times = times
 
 
+class Symlink(File):
+    """A symbolic link: a file whose mode says so and whose data fork holds
+    the target path, with type/creator slnk/rhap as macOS writes them."""
+
+    def __init__(self, name, target, times=None):
+        File.__init__(self, name, target.encode("utf-8"), ftype=b"slnk",
+                      creator=b"rhap", times=times)
+        self.mode = 0o120755
+
+
 class Dir(Node):
     def __init__(self, name, children=(), cnid=None, times=None):
         Node.__init__(self, name)
@@ -349,8 +359,11 @@ def build(entries, block_size=4096, node_size=4096, name="TESTVOL",
         d, r = plan[id(f)]
         t = _mac(f.times)
         parent = next(p for p, c in items if c is f)
-        data = struct.pack(">HHIIIIIII", 2, f.flags, 0, f.cnid, t, t, t, t, 0)
-        data += _perms(f.owner_flags, f.special)
+        # kHFSHasAttributesMask (0x0004): macOS sets it on every file that
+        # has extended attributes, and libfshfs looks for none without it.
+        flags = f.flags | (0x0004 if f.xattrs else 0)
+        data = struct.pack(">HHIIIIIII", 2, flags, 0, f.cnid, t, t, t, t, 0)
+        data += _perms(f.owner_flags, f.special, getattr(f, "mode", 0o100644))
         data += f.ftype + f.creator + struct.pack(">H", 0) + bytes(6)
         data += bytes(16) + struct.pack(">II", 0, 0)
         data += _fork(len(f.data), *d) + _fork(len(f.rsrc), *r)

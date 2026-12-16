@@ -87,11 +87,13 @@ jobs:
       - name: Install the reference readers
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-utils dislocker testdisk foremost scalpel
+          sudo apt-get install -y qemu-utils dislocker testdisk foremost scalpel \
+            hfsutils
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
-            pytsk3 libbde-python libluksde-python libfvde-python dissect.fve
+            pytsk3 libbde-python libluksde-python libfvde-python dissect.fve \
+            machfs
       - name: Build Strata's native sidecar
         # Not on the weekly run, which checks the pure-Python fallback.
         if: github.event_name != 'schedule'

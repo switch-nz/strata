@@ -55,7 +55,8 @@ unallocated space are reachable throughout.
 | **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, slack |
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such |
 | **APFS** | container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
-| **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, and transparently compressed files (zlib, LZVN) |
+| **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, symbolic links, transparently compressed files (zlib, LZVN, LZFSE, stored), and volumes inside an HFS wrapper |
+| **HFS** (Mac OS Standard) | master directory block, catalog and extents-overflow B-trees, both forks, Finder type and creator, Mac Roman names, local-time timestamps |
 
 **Encrypted volumes** — BitLocker (FVE), LUKS1 and LUKS2 (Argon2id/i/d and
 PBKDF2 keyslots), and FileVault 2 (encrypted APFS volumes, and Core Storage

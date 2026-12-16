@@ -18,6 +18,23 @@ records, not how the code changed.
   cross-check runs on the release tag: FileVault, Eric Zimmerman's tools
   and image hash verification against ewfverify are new in it.
 
+- **Original HFS ("Mac OS Standard") volumes are now read**, as found on
+  floppies, CDs and the disks of classic Mac OS machines: the folder tree,
+  both forks (the resource fork as a stream), files in more than three
+  pieces, Finder type and creator, and slack. HFS records times in the
+  local time of the Mac that wrote them, so they are shown as recorded,
+  with no time zone, and the volume's findings say so. Names are read as
+  Mac Roman. An HFS+ volume stored inside an HFS wrapper (as Mac OS 8.1 to
+  10.4 formatted disks for older Macs) is now opened too; before, neither
+  was recognised. Cross-checked against hfsutils and machfs, which agree
+  on every name, size and content, on dfVFS's public HFS test image and on
+  volumes written by hfsutils and by machfs; the wrapper against The Sleuth
+  Kit ([#50](https://github.com/switch-nz/strata/issues/50)).
+- **HFS+ and APFS files compressed with decmpfs types 9 and 10 (stored
+  uncompressed) are now read**; they were listed with no contents before.
+  The layout is the one libfshfs and apfs-fuse read, and libfshfs agrees
+  on the contents. LZBITMAP (types 13 and 14) is now named when a file uses
+  it, though still not decompressed.
 - **JPEG, GIF and PDF files split across unallocated space are now
   rejoined.** Until now only PNG and ZIP files were rejoined when another
   file's data sat in the middle of them, because only their checksums
@@ -45,6 +62,24 @@ records, not how the code changed.
   are now carved whole, the rest of each found past the photo written into
   their gap. Progressive JPEGs, PDFs with cross-reference streams, and
   JPEGs broken inside their headers are not rejoined.
+
+### Fixed
+
+- **HFS+ symbolic links were listed as ordinary files** holding the target
+  path. They are now listed as symbolic links, as macOS, libfshfs and The
+  Sleuth Kit show them. Found by cross-checking a volume made by macOS.
+- **Every HFS+ or APFS file compressed into its resource fork with LZVN or
+  LZFSE carried a false note** that its block table "lists one block more
+  than its size implies". The table's last entry is where the data ends,
+  as Apple and afsctool write it, not another block. The contents were
+  read correctly.
+- **The slack of an HFS+ file was reported in the wrong place** whenever
+  the file's last run was longer than one block: the offset pointed into
+  the file's own data. It now follows the file's last byte.
+- **Carving "unallocated space only" on an HFS+ volume carved the whole
+  volume**, files in use included, because Strata had no list of the HFS+
+  space in use and went on without one. HFS+ (and HFS) now give that list,
+  and the carve's audit entry records how many ranges in use were left out.
 
 ## [0.11.0] - 2026-12-16
 

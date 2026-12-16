@@ -587,6 +587,20 @@
       ]
     },
     {
+      "id": "dfvfs-hfs",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/hfs.raw",
+      "sha256": "88f1f131409eda86b86b31bb75f11f8bda5f87968ace2cda5c9e9ab1e4c12379",
+      "bytes": 4194304,
+      "exercises": "Classic HFS (Mac OS Standard) volume (dfVFS's test data): master directory block, catalog with a folder and files"
+    },
+    {
+      "id": "dfvfs-hfsplus-zlib",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/hfsplus_zlib.dmg",
+      "sha256": "5a21d44542141f93e26c3ff02057ebb6cc691c812897409f157dcaa27d629422",
+      "bytes": 20056,
+      "exercises": "HFS+ made by macOS (dfVFS's test data): compressed DMG, files compressed with decmpfs (zlib), a symbolic link, a hard link"
+    },
+    {
       "id": "fvde-corestorage",
       "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/fvdetest.qcow2",
       "sha256": "d69ca8fccf930a0b5a5b32219184b1692d5f6331a72fd88442386dbbb20078af",

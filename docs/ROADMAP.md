@@ -109,15 +109,16 @@ recognised and refused by name today; these entries are about *reading* it.
 
 ### Filesystems
 
-- [~] **HFS+ and APFS compression, HFS+ hard links** — `com.apple.decmpfs`
-      files compressed with zlib or LZVN (in the attribute or the resource
-      fork) are decompressed on HFS+ and APFS; HFS+ file hard links read as
-      the file they stand for, and directory hard links are listed with
-      their target. Tested on synthetic volumes (an independent reader,
-      libfshfs, confirmed the builder's hard-link layout). LZFSE is read too,
-      checked against Apple's reference encoder. Not done: files stored raw
-      (types 9 and 10), APFS hard links, and **HFS** (the original, not
-      HFS+).
+- [x] **HFS+ and APFS compression, HFS+ hard links, original HFS** —
+      `com.apple.decmpfs` files compressed with zlib, LZVN or LZFSE, or
+      stored uncompressed (types 9 and 10), in the attribute or the resource
+      fork, are read on HFS+ and APFS; HFS+ file hard links read as the file
+      they stand for, and directory hard links are listed with their target.
+      The original **HFS** is read, and so is HFS+ inside an HFS wrapper.
+      Cross-checked against libfshfs, The Sleuth Kit, hfsutils and machfs on
+      public and synthetic volumes. Not done: LZBITMAP (types 13 and 14),
+      APFS hard links, HFS names in scripts other than Mac Roman, and the
+      Apple Partition Map that classic Mac disks were partitioned with.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 

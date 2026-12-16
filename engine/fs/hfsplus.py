@@ -149,6 +149,8 @@ class HfsPlus:
         (self.file_count, self.folder_count, self.block_size,
          self.total_blocks, self.free_blocks) = struct.unpack_from(">IIIII", d, 32)
         self.next_cnid = struct.unpack_from(">I", d, 64)[0]
+        self.cluster_size = self.block_size          # as carving asks for it
+        self.data_offset = 0
         self.journal_block = struct.unpack_from(">I", d, 12)[0]
 
         self.allocation_fork = Fork(d, 112)
@@ -299,6 +301,12 @@ class HfsPlus:
                                 "_rsrc_blocks", "_owner_flags", "modified",
                                 "accessed", "attr_modified"):
                         rec[key] = node[key]
+                    # The link record's own mode and owner are placeholders
+                    # macOS writes; the file's are the node's.
+                    for key in ("mode", "uid", "gid", "type"):
+                        rec.pop(key, None)
+                        if key in node:
+                            rec[key] = node[key]
                 elif kind == (b"fdrp", b"MACS"):
                     if dir_links is None:
                         dir_links = self._private_children(
@@ -413,12 +421,15 @@ class HfsPlus:
         cnid = struct.unpack_from(">I", node, off + 8)[0]
         (created, modified, attr_mod, accessed,
          backup) = struct.unpack_from(">IIIII", node, off + 12)
+        # HFSPlusBSDInfo: owner, group, admin flags, owner flags, mode.
+        uid, gid = struct.unpack_from(">II", node, off + 32)
         owner_flags = node[off + 41]
+        mode = struct.unpack_from(">H", node, off + 42)[0]
         special = struct.unpack_from(">I", node, off + 44)[0]
         ftype, creator = bytes(node[off + 48:off + 52]), bytes(node[off + 52:off + 56])
         data_fork = Fork(node, off + 88)
         rsrc_fork = Fork(node, off + 168)
-        return {
+        rec = {
             "_owner_flags": owner_flags, "_special": special,
             "_ftype": ftype, "_creator": creator,
             "_rsrc_blocks": rsrc_fork.total_blocks,
@@ -433,6 +444,12 @@ class HfsPlus:
             "_data_blocks": data_fork.total_blocks,
             "_rsrc_extents": rsrc_fork.extents,
         }
+        if mode:
+            rec.update({"mode": mode, "uid": uid, "gid": gid})
+        if mode & 0xF000 == 0xA000:
+            # A symbolic link: its data fork holds the target path.
+            rec["type"] = "symlink"
+        return rec
 
     def listdir(self, cnid=CNID_ROOT_FOLDER, path="/"):
         by_parent, _threads = self._index()
@@ -551,9 +568,11 @@ class HfsPlus:
             info["runs"] = runs
             tail = (entry.get("size") or 0) % self.block_size
             if tail and runs:
+                # Slack follows the file's last byte: the end of what it
+                # uses of its last run, which may be several blocks long.
                 last = runs[-1]
                 info["slack"] = {
-                    "offset": last["offset"] + tail,
+                    "offset": last["offset"] + last["used"],
                     "length": self.block_size - tail,
                 }
         if entry.get("resource_size"):
@@ -606,6 +625,34 @@ class HfsPlus:
             info["compression"]["findings"] = list(comp.findings)
             text += " " + " ".join(comp.findings)
         return text
+
+    def allocated_extents(self):
+        """(start, end) byte ranges in use: the volume header and its copy,
+        the system files, the journal, and every file's data and resource
+        fork, for a caller (carving) that wants to leave them out."""
+        bs = self.block_size
+        out = [(0, 1536)]
+        size = getattr(self.source, "size", 0) or 0
+        if size >= 1024:
+            out.append((size - 1024, size))
+        for fork in (self.allocation_fork, self.extents_fork,
+                     self.catalog_fork, self.attributes_fork):
+            for s, c in fork.extents:
+                out.append((s * bs, (s + c) * bs))
+        by_parent, _threads = self._index()
+        seen = set()
+        for recs in by_parent.values():
+            for rec in recs:
+                if rec["is_dir"]:
+                    continue
+                key = rec.get("_content_cnid", rec["cnid"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                for fork in ("data", "rsrc"):
+                    for s, c in self._all_extents(rec, fork):
+                        out.append((s * bs, (s + c) * bs))
+        return out
 
     def volume_name(self):
         """The volume's name: the key of the root folder's record, whose

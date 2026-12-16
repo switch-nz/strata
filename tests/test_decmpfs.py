@@ -139,11 +139,13 @@ class Header(unittest.TestCase):
     def test_every_type_maps_to_a_codec_and_a_place(self):
         want = {3: ("zlib", False), 4: ("zlib", True), 7: ("LZVN", False),
                 8: ("LZVN", True), 9: ("raw", False), 10: ("raw", True),
-                11: ("LZFSE", False), 12: ("LZFSE", True)}
+                11: ("LZFSE", False), 12: ("LZFSE", True),
+                13: ("LZBITMAP", False), 14: ("LZBITMAP", True)}
         for kind, (codec, fork) in want.items():
             h = decmpfs.parse_header(build.header(kind, 1))
             self.assertEqual((h["codec"], h["in_resource_fork"]), (codec, fork))
-            self.assertEqual(h["supported"], codec in ("zlib", "LZVN", "LZFSE"))
+            self.assertEqual(h["supported"],
+                             codec in ("zlib", "LZVN", "LZFSE", "raw"))
 
     def test_other_values_are_not_headers(self):
         for value in (None, b"", b"fpmc", b"fpmc" + bytes(11),
@@ -157,7 +159,7 @@ class Header(unittest.TestCase):
         self.assertIn("type 99", decmpfs.describe(h))
 
     def test_an_unsupported_codec_is_refused_by_name(self):
-        for kind, text in ((9, "raw"), (10, "raw"), (5, "type 5")):
+        for kind, text in ((13, "LZBITMAP"), (14, "LZBITMAP"), (5, "type 5")):
             h = decmpfs.parse_header(build.header(kind, 10))
             with self.assertRaises(decmpfs.DecmpfsError) as cm:
                 decmpfs.Compressed(h)
@@ -342,6 +344,59 @@ class Lzfse(unittest.TestCase):
         self.assertTrue(c.findings)
 
 
+class Raw(unittest.TestCase):
+    """Types 9 and 10: stored uncompressed, each block marked 0xCC. The
+    layout is the one libfshfs and apfs-fuse read."""
+
+    DATA = bytes(range(256)) * 600 + b"tail"          # three blocks
+
+    def test_attribute_type(self):
+        c = compressed(build.header(9, 500) + build.raw_block(b"r" * 500))
+        self.assertEqual(c.read_at(0, 500), b"r" * 500)
+        self.assertEqual(c.read_at(498, 10), b"rr")
+        self.assertEqual(c.findings, [])
+        self.assertIn("raw (type 9, attribute)", decmpfs.describe(c.header))
+
+    def test_resource_fork_type(self):
+        fork = build.lzvn_fork([build.raw_block(b)
+                                for b in build.split(self.DATA)])
+        c = compressed(build.header(10, len(self.DATA)), fork)
+        self.assertEqual(c.read_at(0, len(self.DATA)), self.DATA)
+        self.assertEqual(c.read_at(65530, 20), self.DATA[65530:65550])
+        self.assertEqual(c.findings, [])
+
+    def test_a_block_without_the_marker_is_zeros_and_said(self):
+        parts = build.split(self.DATA)
+        blocks = [build.raw_block(p) for p in parts]
+        blocks[1] = b"\xff" + parts[1]
+        c = compressed(build.header(10, len(self.DATA)),
+                       build.lzvn_fork(blocks))
+        got = c.read_at(0, len(self.DATA))
+        self.assertEqual(got[:65536], parts[0])
+        self.assertEqual(got[65536:131072], bytes(65536))
+        self.assertEqual(got[131072:], parts[2])
+        self.assertTrue(any("0xCC" in f and "0xFF" in f for f in c.findings))
+
+    def test_a_short_block_is_padded_and_said(self):
+        c = compressed(build.header(9, 10) + build.raw_block(b"abc"))
+        self.assertEqual(c.read_at(0, 10), b"abc" + bytes(7))
+        self.assertTrue(any("3 of 10" in f for f in c.findings))
+
+    def test_a_marker_with_no_data_is_said(self):
+        c = compressed(build.header(9, 5) + b"\xcc")
+        self.assertEqual(c.read_at(0, 5), bytes(5))
+        self.assertTrue(any("0 of 5" in f for f in c.findings))
+        fork = build.lzvn_fork([b"\xcc"])
+        c = compressed(build.header(10, 1000), fork)
+        self.assertEqual(c.read_at(0, 1000), bytes(1000))
+        self.assertTrue(c.findings)
+
+    def test_an_empty_payload_is_said(self):
+        c = compressed(build.header(9, 4))
+        self.assertEqual(c.read_at(0, 4), bytes(4))
+        self.assertTrue(any("no data" in f for f in c.findings))
+
+
 class ResourceFork(unittest.TestCase):
     """Types 4 and 8: 64 KiB blocks in the resource fork."""
 
@@ -378,6 +433,20 @@ class ResourceFork(unittest.TestCase):
             blocks = [build.lzvn_literals(b) for b in build.split(data)]
             c = compressed(build.header(8, n), build.lzvn_fork(blocks))
             self.assertEqual(c.read_at(0, n), data, n)
+
+    def test_the_table_ends_with_the_end_offset_or_not(self):
+        # Apple and afsctool write numBlocks + 1 offsets, the last being the
+        # end of the data; a table of numBlocks offsets is read as well. A
+        # real file must not be reported as having a block too many.
+        data = self.data(2 * 65536 + 9)
+        blocks = [build.lzvn_literals(b) for b in build.split(data)]
+        for end in (True, False):
+            fork = build.lzvn_fork(blocks, end_entry=end)
+            first = struct.unpack_from("<I", fork)[0]
+            self.assertEqual(first // 4, len(blocks) + end)
+            c = compressed(build.header(8, len(data)), fork)
+            self.assertEqual(c.read_at(0, len(data)), data, end)
+            self.assertEqual(c.findings, [], end)
 
     def test_lzvn_blocks_stored_uncompressed_are_read(self):
         data = self.data(65536 + 30)

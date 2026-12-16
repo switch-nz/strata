@@ -16,13 +16,18 @@ into blocks of 64 KiB of uncompressed data each:
    4    zlib           resource fork
    7    LZVN           attribute
    8    LZVN           resource fork
-   9/10 stored raw     (attribute / resource fork; not read here)
+   9    none (raw)     attribute
+  10    none (raw)     resource fork
   11/12 LZFSE          (attribute / resource fork)
+  13/14 LZBITMAP       (attribute / resource fork; not read here)
 
 The numbering and the block tables follow libfshfs and Apple's published
-LZFSE sources; zlib, LZVN and LZFSE are decoded. A block that is stored
+LZFSE sources; zlib, LZVN, LZFSE and raw are decoded. A block that is stored
 uncompressed starts with a marker byte (0xFF for zlib and LZFSE, 0x06 for
-LZVN) and carries the data after it."""
+LZVN) and carries the data after it. The raw types store every block that
+way, with the marker 0xCC, and lay out their resource fork like LZVN's (a
+table of 32-bit offsets, then the blocks); libfshfs and apfs-fuse agree on
+both."""
 
 import struct
 import zlib
@@ -37,6 +42,8 @@ MAX_BLOCKS = 1 << 22
 _BLOCK_CACHE = 16
 
 CODEC_ZLIB, CODEC_LZVN, CODEC_RAW, CODEC_LZFSE = "zlib", "LZVN", "raw", "LZFSE"
+CODEC_LZBITMAP = "LZBITMAP"
+RAW_MARKER = 0xCC
 
 # type -> (codec, held in the resource fork?)
 TYPES = {
@@ -44,8 +51,9 @@ TYPES = {
     7: (CODEC_LZVN, False), 8: (CODEC_LZVN, True),
     9: (CODEC_RAW, False), 10: (CODEC_RAW, True),
     11: (CODEC_LZFSE, False), 12: (CODEC_LZFSE, True),
+    13: (CODEC_LZBITMAP, False), 14: (CODEC_LZBITMAP, True),
 }
-SUPPORTED = (CODEC_ZLIB, CODEC_LZVN, CODEC_LZFSE)
+SUPPORTED = (CODEC_ZLIB, CODEC_LZVN, CODEC_LZFSE, CODEC_RAW)
 
 
 class DecmpfsError(ValueError):
@@ -222,8 +230,17 @@ def _lzfse_block(data, expected):
         raise DecmpfsError(str(exc))
 
 
+def _raw_block(data, expected):
+    # Every block is "stored": the marker 0xCC, then the data. A block
+    # without it is not one Apple wrote, so it is refused, not guessed at.
+    if data[:1] != bytes((RAW_MARKER,)):
+        raise DecmpfsError(_t("decmpfs.raw_marker") % (
+            "0x%02X" % data[0] if data else "no data"))
+    return bytes(data[1:1 + expected])
+
+
 _BLOCK_DECODERS = {CODEC_ZLIB: _zlib_block, CODEC_LZVN: _lzvn_block,
-                   CODEC_LZFSE: _lzfse_block}
+                   CODEC_LZFSE: _lzfse_block, CODEC_RAW: _raw_block}
 
 
 class Compressed:
@@ -283,14 +300,22 @@ class Compressed:
                 off, length = struct.unpack_from("<II", raw, k * 8)
                 table.append((count_at + off, length))
         else:
+            # A table of 32-bit offsets, one per block and then one for where
+            # the next block would go (the end of the data), as Apple writes
+            # it (and afsctool, whose table is numBlocks + 1 long). The table
+            # is its own first entry's length. If data follows the last
+            # offset, that offset starts a block too: a table without the
+            # end entry, which libfshfs also reads.
             first = struct.unpack_from("<I", self._read_fork(0, 4))[0]
             count = first // 4
             if first % 4 or count == 0 or count > MAX_BLOCKS:
                 raise DecmpfsError(_t("decmpfs.table_layout"))
             raw = self._read_fork(0, first)
             offs = list(struct.unpack("<%dI" % count, raw))
-            offs.append(self._rsize)
-            table = [(offs[k], offs[k + 1] - offs[k]) for k in range(count)]
+            if offs[-1] < self._rsize:
+                offs.append(self._rsize)
+            table = [(offs[k], offs[k + 1] - offs[k])
+                     for k in range(len(offs) - 1)]
             if any(length < 0 for _o, length in table):
                 raise DecmpfsError(_t("decmpfs.table_layout"))
         if len(table) != want:
@@ -318,7 +343,7 @@ class Compressed:
             self._note(("bad", index), _t("decmpfs.block_failed") % (
                 index, exc))
         if len(data) < expected:
-            if data:
+            if ("bad", index) not in self._noted:
                 self._note(("short", index), _t("decmpfs.block_short") % (
                     index, len(data), expected))
             data = data + bytes(expected - len(data))

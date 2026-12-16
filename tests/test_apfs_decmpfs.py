@@ -130,9 +130,9 @@ class Compressed(unittest.TestCase):
             compressed_file(7, SMALL, "l-inline"),
             compressed_file(4, BIG, "z-fork"),
             compressed_file(8, BIG, "l-fork"),
-            ("raw", UF_COMPRESSED,
+            ("lzbitmap", UF_COMPRESSED,
              [lambda oid: embedded(oid, "com.apple.decmpfs",
-                                   dc.header(9, 900) + b"\xcc")], None),
+                                   dc.header(13, 900) + b"\xff")], None),
             ("lzfse", UF_COMPRESSED,
              [lambda oid: embedded(oid, "com.apple.decmpfs",
                                    dc.header(11, len(LZ_PLAIN)) + LZ_STREAM)],
@@ -175,10 +175,10 @@ class Compressed(unittest.TestCase):
         self.assertEqual(self.fs.read_file(e), LZ_BIG)
 
     def test_a_method_that_is_not_read_is_reported_not_faked(self):
-        e = self.v.entry("raw")
+        e = self.v.entry("lzbitmap")
         self.assertTrue(e["compression_unsupported"])
         self.assertEqual(self.fs.read_file(e), b"")
-        self.assertIn("raw", self.fs.stat(e)["note"])
+        self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
         self.assertTrue(any("does not decompress" in f
                             for f in self.fs.info()["findings"]))
 
@@ -192,6 +192,25 @@ class Compressed(unittest.TestCase):
         e = self.v.entry("unflagged")
         self.assertNotIn("compression", e)
         self.assertEqual(e["size"], 0)
+
+    def test_raw_types_are_read(self):
+        # Types 9 and 10 (stored, each block marked 0xCC), in a volume of
+        # their own: the test catalog holds one leaf block.
+        data = bytes(range(251)) * 300                # two 64 KiB blocks
+        v = Volume([
+            ("raw", UF_COMPRESSED,
+             [lambda oid: embedded(oid, "com.apple.decmpfs",
+                                   dc.header(9, 900) + dc.raw_block(b"R" * 900))],
+             None),
+            compressed_file(10, data, "raw-fork",
+                            blocks=[dc.raw_block(b) for b in dc.split(data)])])
+        e = v.entry("raw")
+        self.assertEqual(v.fs.read_file(e), b"R" * 900)
+        self.assertIn("raw (type 9", v.fs.stat(e)["note"])
+        e = v.entry("raw-fork")
+        self.assertEqual(e["size"], len(data))
+        self.assertEqual(v.fs.read_file(e), data)
+        self.assertIn("raw (type 10", v.fs.stat(e)["note"])
 
     def test_bad_table_raises(self):
         v = Volume([("bad", UF_COMPRESSED,

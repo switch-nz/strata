@@ -159,8 +159,14 @@ class Compression(unittest.TestCase):
              compressed("empty", 3, b""),
              hb.File("stored", rsrc=dc.zlib_fork([dc.zlib_block(b"raw!", True)]),
                      xattrs={XATTR: dc.header(4, 4)}, owner_flags=0x20),
-             hb.File("raw", xattrs={XATTR: dc.header(9, 500) + b"\xcc"},
+             hb.File("lzbitmap", xattrs={XATTR: dc.header(13, 500) + b"\xff"},
                      owner_flags=0x20),
+             hb.File("raw", xattrs={XATTR: dc.header(9, 500)
+                                    + dc.raw_block(b"R" * 500)},
+                     owner_flags=0x20),
+             hb.File("raw-fork", rsrc=dc.lzvn_fork(
+                 [dc.raw_block(b) for b in dc.split(BIG)]),
+                 xattrs={XATTR: dc.header(10, len(BIG))}, owner_flags=0x20),
              hb.File("lzfse", xattrs={XATTR: dc.header(
                  11, len(LZ_PLAIN)) + LZ_STREAM}, owner_flags=0x20),
              hb.File("noattr", b"stored text", owner_flags=0x20),
@@ -213,13 +219,22 @@ class Compression(unittest.TestCase):
         self.assertEqual(self.fs.read_file(e), LZ_PLAIN)
         self.assertIn("LZFSE", self.fs.stat(e)["note"])
 
-    def test_a_method_that_is_not_read_is_reported_and_not_faked(self):
+    def test_raw_types_are_read(self):
         e = find(self.fs, "raw")
+        self.assertEqual(self.fs.read_file(e), b"R" * 500)
+        self.assertIn("raw (type 9", self.fs.stat(e)["note"])
+        e = find(self.fs, "raw-fork")
+        self.assertEqual(e["size"], len(BIG))
+        self.assertEqual(self.fs.read_file(e), BIG)
+        self.assertIn("raw (type 10", self.fs.stat(e)["note"])
+
+    def test_a_method_that_is_not_read_is_reported_and_not_faked(self):
+        e = find(self.fs, "lzbitmap")
         self.assertTrue(e["compression_unsupported"])
         self.assertEqual(e["size"], 0)
         self.assertEqual(self.fs.read_file(e), b"")
         self.assertEqual(e["uncompressed_size"], 500)
-        self.assertIn("raw", self.fs.stat(e)["note"])
+        self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
         self.assertTrue(any("does not decompress" in f
                             for f in self.fs.info()["findings"]))
 
@@ -258,6 +273,42 @@ class DamagedCompression(unittest.TestCase):
         with self.assertRaises(decmpfs.DecmpfsError):
             fs.read_file(find(fs, "f"))
         self.assertIn("could not be read", fs.stat(find(fs, "f"))["note"])
+
+
+class Symlinks(unittest.TestCase):
+    """A symbolic link (mode S_IFLNK; its data fork is the target path) is
+    listed as one, as libfshfs and The Sleuth Kit list it, not as a file;
+    found by the cross-check on dfVFS's hfsplus_zlib.dmg, made by macOS."""
+
+    def test_a_symbolic_link_is_typed_as_one(self):
+        fs = mount(hb.build([hb.File("target.txt", b"pointed at"),
+                             hb.Symlink("a_link", "target.txt")]))
+        e = find(fs, "a_link")
+        self.assertEqual(e["type"], "symlink")
+        self.assertEqual(e["mode"] & 0o170000, 0o120000)
+        self.assertEqual(fs.read_file(e), b"target.txt")
+        self.assertNotIn("type", find(fs, "target.txt"))
+
+    def test_slack_is_after_the_last_byte_of_a_long_run(self):
+        data = b"q" * 9000                       # three 4 KiB blocks, one run
+        img = hb.build([hb.File("long", data)])
+        fs = mount(img)
+        info = fs.stat(find(fs, "long"))
+        run = info["runs"][0]
+        self.assertEqual(info["slack"]["offset"], run["offset"] + 9000)
+        self.assertEqual(img[info["slack"]["offset"] - 4:
+                             info["slack"]["offset"]], b"qqqq")
+
+    def test_allocated_extents_cover_files_and_system_files(self):
+        img = hb.build([hb.File("long", b"q" * 9000)])
+        fs = mount(img)
+        spans = fs.allocated_extents()
+        run = fs.stat(find(fs, "long"))["runs"][0]
+        self.assertIn((run["offset"], run["offset"] + run["length"]), spans)
+        cat = fs.catalog_fork.extents[0]
+        self.assertIn((cat[0] * fs.block_size,
+                       (cat[0] + cat[1]) * fs.block_size), spans)
+        self.assertEqual(fs.cluster_size, fs.block_size)
 
 
 if __name__ == "__main__":

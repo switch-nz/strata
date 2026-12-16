@@ -532,6 +532,114 @@ def _libfshfs(fileobj, hash_bytes):
         volume.close()
 
 
+# -- classic HFS -----------------------------------------------------------------
+# Neither libfshfs nor The Sleuth Kit reads the original HFS. Two readers that
+# share no code with each other or with Strata do: hfsutils (Robert Leslie's
+# libhfs and its command-line tools, packaged by Debian and Ubuntu) and machfs
+# (Elliot Nunn's pure-Python HFS library). Names are compared as macOS shows
+# them, with a "/" in a name as ":".
+
+def _hfs_name(raw):
+    return raw.decode("mac_roman").replace("/", ":")
+
+
+def _spill(fileobj, folder):
+    """The volume as a file in `folder`, for a reader that wants a path."""
+    path = os.path.join(folder, "volume.hfs")
+    fileobj.seek(0)
+    with open(path, "wb") as out:
+        shutil.copyfileobj(fileobj, out, 1 << 20)
+    return path
+
+
+def _macbinary_forks(blob):
+    """(data fork, resource fork) of a MacBinary file, as hcopy -m writes."""
+    if len(blob) < 128:
+        raise ValueError("MacBinary header is cut short")
+    dlen = int.from_bytes(blob[83:87], "big")
+    rlen = int.from_bytes(blob[87:91], "big")
+    rsrc_at = 128 + -(-dlen // 128) * 128
+    return blob[128:128 + dlen], blob[rsrc_at:rsrc_at + rlen]
+
+
+@reference("fs", ("hfs",), "hfsutils", tools=("hmount", "hls", "hcopy"),
+           hint="apt install hfsutils")
+def _hfsutils(fileobj, hash_bytes):
+    import re
+    line_re = re.compile(rb"^\s*(\d+) ([df]).*?"
+                         rb"[A-Z][a-z]{2} [ \d]\d (?: \d{4}|\d\d:\d\d) (.*)$")
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home, LC_ALL="C")
+        image = _spill(fileobj, home)
+
+        def run(*args):
+            got = subprocess.run(list(args), env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=300)
+            if got.returncode:
+                raise Rejected((got.stderr or b"").decode(
+                    "utf-8", "replace").strip()[:240])
+            return got.stdout
+
+        run("hmount", image)
+        try:
+            out, stack = [], [(b":", "")]
+            while stack and len(out) < MAX_ENTRIES:
+                where, base = stack.pop()
+                for line in run("hls", "-lai", where).splitlines():
+                    m = line_re.match(line)
+                    if not m:
+                        continue
+                    raw, kind = m.group(3), m.group(2)
+                    path = base + "/" + _hfs_name(raw)
+                    target = where + raw
+                    if kind == b"d":
+                        out.append(lib.entry_observation(path, "dir"))
+                        stack.append((target + b":", path))
+                        continue
+                    data, rsrc = _macbinary_forks(run("hcopy", "-m", target, "-"))
+                    streams = {}
+                    if rsrc:
+                        streams["rsrc"] = (len(rsrc), lib.sha(rsrc[:hash_bytes]))
+                    out.append(lib.entry_observation(
+                        path, "file", len(data), lib.sha(data[:hash_bytes]),
+                        streams))
+        finally:
+            subprocess.run(["humount"], env=env, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    out.sort(key=lambda e: e["path"])
+    return out
+
+
+@reference("fs", ("hfs",), "machfs", modules=("machfs",),
+           hint="pip install machfs")
+def _machfs(fileobj, hash_bytes):
+    import machfs
+    fileobj.seek(0)
+    volume = machfs.Volume()
+    try:
+        volume.read(fileobj.read())
+    except Exception as exc:                               # noqa: BLE001
+        raise Rejected(("%s: %s" % (type(exc).__name__, exc))[:240])
+    out, stack = [], [("", volume)]
+    while stack and len(out) < MAX_ENTRIES:
+        base, folder = stack.pop()
+        for name, item in folder.items():
+            path = base + "/" + name.replace("/", ":")
+            if isinstance(item, machfs.Folder):
+                out.append(lib.entry_observation(path, "dir"))
+                stack.append((path, item))
+                continue
+            streams = {}
+            if item.rsrc:
+                streams["rsrc"] = (len(item.rsrc),
+                                   lib.sha(bytes(item.rsrc[:hash_bytes])))
+            out.append(lib.entry_observation(
+                path, "file", len(item.data),
+                lib.sha(bytes(item.data[:hash_bytes])), streams))
+    out.sort(key=lambda e: e["path"])
+    return out
+
+
 @reference("fs", ("ext",), "libfsext", modules=("pyfsext",),
            hint="pip install libfsext-python")
 def _libfsext(fileobj, hash_bytes):

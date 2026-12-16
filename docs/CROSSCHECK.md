@@ -18,7 +18,7 @@ Layer by layer, each side given the same input:
 | Disk container (EWF, VHD, QCOW2, VMDK, VDI, DMG, AFF4) | the engine's reader | libewf, libvhdi, libqcow, libvmdk, qemu-img, pyaff4 |
 | Encrypted volume (BitLocker, LUKS, FileVault Core Storage), unlocked | `bitlocker`, `luks`, `filevault`, as the server reads them | Dissect (`dissect.fve`), libbde, libluksde, dislocker, libfvde; then every filesystem layer above on the plaintext |
 | Partition table (GPT, MBR) | `volume.scan` | libvsgpt, libvsmbr, The Sleuth Kit |
-| Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, APFS, encrypted APFS unlocked) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs (which also unlocks encrypted APFS), The Sleuth Kit (all but APFS) |
+| Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, HFS, APFS, encrypted APFS unlocked) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs (which also unlocks encrypted APFS), The Sleuth Kit (all but HFS and APFS), hfsutils and machfs (HFS) |
 | Registry hive | `registry.open_hive`, as the registry viewer walks it | libregf, python-registry, regipy (keys and value names), Dissect (`dissect.regf`) |
 | Windows event log (EVTX) | `evtx.parse` | libevtx (System fields), python-evtx, Dissect (`dissect.eventlog`, System fields) |
 | Prefetch | `prefetch.parse` | libscca |
