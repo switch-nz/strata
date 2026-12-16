@@ -129,6 +129,13 @@ class WriteGuard(unittest.TestCase):
             self.s.new_case(self.piece2)
         self.assertUntouched()
 
+    def test_default_export_dir_is_in_the_case(self):
+        self.s.open(self.piece1, self.case_path)
+        self.assertEqual(server._default_export_dir(self.s),
+                         os.path.join(self.case_path, "exports"))
+        self.assertEqual(sorted(os.listdir(self.ev_dir)),
+                         ["disk.001", "disk.002"])
+
 
 class WindowsExportNames(unittest.TestCase):
 

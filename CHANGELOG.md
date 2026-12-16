@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exports now go into the case folder by default.** An export with no
+  folder chosen is written to `exports` inside the case, not to a
+  `strata-export` folder beside the evidence, so Strata no longer writes
+  to the evidence media unless the examiner picks a folder there.
+
 ### Added
 
 - **An examiner validation pack for each release**
