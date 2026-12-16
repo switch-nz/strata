@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.11.0**
+  ([docs/validation/0.11.0.md](docs/validation/0.11.0.md)), from
+  cross-check runs on the release tag: FileVault, Eric Zimmerman's tools
+  and image hash verification against ewfverify are new in it.
+
 ## [0.11.0] - 2026-12-16
 
 ### Changed
