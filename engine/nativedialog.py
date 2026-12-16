@@ -9,10 +9,11 @@ TIMEOUT = 300
 IMAGE_TYPES = [
     ("Evidence images", "*.E01 *.Ex01 *.L01 *.dd *.raw *.img *.001 *.bin "
                         "*.vhdx *.avhdx *.vmdk *.vhd *.vdi *.qcow2 *.ad1 *.aff "
-                        "*.aff4"),
+                        "*.aff4 *.dmp *.lime *.mem *.vmem"),
     ("EnCase / EWF", "*.E01 *.Ex01 *.L01"),
     ("Raw", "*.dd *.raw *.img *.001 *.bin"),
     ("Virtual disks", "*.vhdx *.avhdx *.vmdk *.vhd *.vdi *.qcow2"),
+    ("Memory images", "*.dmp *.lime *.mem *.vmem *.raw *.bin"),
     ("All files", "*"),
 ]
 CASE_TYPES = [("Strata case", "*.strata"), ("All files", "*")]

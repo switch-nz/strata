@@ -43,7 +43,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("image", nargs="?",
                     help="evidence to open at start: E01/L01, raw or split "
-                         "raw, VMDK, VHD/VHDX or AD1")
+                         "raw, VMDK, VHD/VHDX, AD1, or a memory image "
+                         "(crash dump, LiME, raw)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8722)
     ap.add_argument("--examiner", default=os.environ.get("STRATA_EXAMINER"),

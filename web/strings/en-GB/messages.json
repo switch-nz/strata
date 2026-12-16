@@ -157,5 +157,6 @@
   "templates_need_evidence": "Open evidence to try a template on it.",
   "hashes_match_with_findings": "Acquisition hashes match, but reading the image raised {count} integrity finding(s). Check the image details before relying on it.",
   "acquisition_hash_mismatch": "Acquisition hash does NOT match the media. Recomputed MD5 {md5}.",
-  "no_stored_hash_computed": "No stored acquisition hash to compare. Recomputed MD5 {md5}."
+  "no_stored_hash_computed": "No stored acquisition hash to compare. Recomputed MD5 {md5}.",
+  "memory_no_filesystem": "Physical memory: no filesystem to list. The hex view and carving read physical addresses here; addresses the image holds no page for read as zeros."
 }

@@ -31,6 +31,15 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
 
+**Memory images** — physical memory as captured, with no analysis above it
+yet: raw captures (recognised by the interrupt vector table at address 0, or
+a `.mem` / `.vmem` extension), Windows crash dumps (`PAGEDUMP` / `PAGEDU64`,
+complete and bitmap) and LiME. Each opens as its physical address space, so
+the hex view and carving work on physical addresses; the dump header's own
+claims (Windows build, architecture, kernel page table base) are shown as the
+header's. Kernel, small and triage dumps are refused. Processes, network and
+the rest of memory analysis are on the [roadmap](docs/ROADMAP.md#memory).
+
 **Logical evidence** — a folder, a zip, or a single file opened as an exhibit
 in its own right.
 

@@ -14,6 +14,7 @@ from . import qcow2 as qcow2_mod
 from . import dmg as dmg_mod
 from . import aff4 as aff4_mod
 from . import ewf2 as ewf2_mod
+from . import memimage as mem_mod
 from .inflate import DAMAGED, ENDED, STOPPED, inflate_ended
 import zlib
 from collections import OrderedDict
@@ -1341,6 +1342,14 @@ def open_image(path):
             # path again; each seeks before every read.
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
                                 head, tail)
+        if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head):
+            try:
+                return mem_mod.open_container(
+                    path, os.fdopen(os.dup(fh.fileno()), "rb"), head)
+            except mem_mod.MemImageError as exc:
+                raise UnsupportedContainer(
+                    _t("ewf.memory_image") % exc.message.rstrip("."),
+                    exc.advice)
     sig = head[:8]
     if sig in (EVF_SIG, LVF_SIG):
         return EwfImage(path)
@@ -1377,7 +1386,11 @@ def open_image(path):
     known = identify_unsupported(head)
     if known:
         raise UnsupportedContainer(*known)
-    return RawImage(path)
+    raw = RawImage(path)
+    reason = mem_mod.raw_memory_reason(path, head)
+    if reason:
+        return mem_mod.RawMemory(raw, reason)
+    return raw
 
 class OffsetReader:
 
