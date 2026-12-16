@@ -1,5 +1,6 @@
 {
  "age": 2,
+ "ambiguous": [],
  "guid": "1B2D0DFE2FB942758D615C901BE04692",
  "key": "ntoskrnl.pdb/1B2D0DFE2FB942758D615C901BE046922",
  "pdb": "ntoskrnl.pdb",
