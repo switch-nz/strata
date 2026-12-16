@@ -77,7 +77,7 @@ class Modules(unittest.TestCase):
         params, text = PEB + 0x400, PEB + 0x800
         for at, value in ((0x38, "C:\\Users\\a\\"),
                           (0x60, "C:\\Windows\\x.exe"),
-                          (0x70, "x.exe --flag \"quoted arg\"")):
+                          (0x70, "x.exe --flag \"quoted arg\"\0S-1-5-18")):
             data = value.encode("utf-16-le")
             p.write_virtual(text, data)
             p.write_virtual(params + at, struct.pack(
@@ -164,7 +164,7 @@ class Modules(unittest.TestCase):
         r = memmod.process_parameters(self.img, self.ident, self.layout,
                                       self.process)
         self.assertEqual(r, {"image_path": "C:\\Windows\\x.exe",
-                             "command_line": 'x.exe --flag "quoted arg"',
+                             "command_line": 'x.exe --flag "quoted arg"\0S-1-5-18',
                              "current_directory": "C:\\Users\\a\\"})
         r = memmod.process_parameters(self.img, self.ident, self.layout,
                                       dict(self.process, peb=None))

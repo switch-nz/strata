@@ -21,7 +21,9 @@ MAX_MODULES = 1 << 14
 
 
 def _string(r, at):
-    """A _UNICODE_STRING at `at`, or None if it cannot be read."""
+    """A _UNICODE_STRING at `at`, or None if it cannot be read. All the
+    recorded length is kept, a NUL inside it included (some command lines
+    carry more after one)."""
     length = r.value(at, "_UNICODE_STRING", "Length")
     buf = r.value(at, "_UNICODE_STRING", "Buffer")
     if length is None or buf is None:

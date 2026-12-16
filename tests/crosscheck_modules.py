@@ -178,6 +178,14 @@ def compare_cmdlines(ours, theirs, explained):
             continue
         label = "PID %s %s command line" % (pid, (ours.get(pid) or {})
                                             .get("name"))
+        if mine and vol and mine.split("\0", 1)[0] == vol:
+            # Explained: the string's recorded length runs past a NUL (as
+            # with taskeng.exe or audiodg.exe arguments); Volatility stops
+            # at the NUL, Strata keeps all the recorded length holds.
+            explained.append("%s: Volatility stops at a NUL inside the "
+                             "recorded length; Strata keeps the rest (%r)"
+                             % (label, mine))
+            continue
         if mine is None or vol is None:
             explained.append("%s: only %s could read it" % (
                 label, "Strata" if vol is None else "Volatility"))

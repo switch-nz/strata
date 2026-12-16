@@ -1857,7 +1857,8 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
     ? `<tr><td>${esc(pp.unavailable)}</td></tr>`
     : [['ui.mem.command_line', pp.command_line], ['ui.mem.image_path', pp.image_path],
        ['ui.mem.current_directory', pp.current_directory]].map(([k, v]) =>
-        `<tr><th>${esc(txt(k))}</th><td class="nm">${esc(v ?? txt('ui.mem.not_in_memory'))}</td></tr>`).join('')
+        // A NUL inside the recorded length is shown, not hidden.
+        `<tr><th>${esc(txt(k))}</th><td class="nm">${esc(v == null ? txt('ui.mem.not_in_memory') : v.replace(/\u0000/g, '␀'))}</td></tr>`).join('')
     }</tbody></table>` : '';
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
