@@ -330,6 +330,12 @@ def pool_scan(phys, ident, layout, progress=None):
                                 p = _plausible(r, body, kernel_lo)
                                 if p:
                                     p["physical"] = "0x%X" % body
+                                    # Pool type 0: the block was freed;
+                                    # what follows its header may already
+                                    # be reused, the object is a remnant.
+                                    p["freed"] = r.value(
+                                        head, "_POOL_HEADER",
+                                        "PoolType") == 0
                                     found[body] = p
                                     break
                                 body += unit

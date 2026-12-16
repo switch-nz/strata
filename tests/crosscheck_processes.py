@@ -128,7 +128,7 @@ def vol_scan(python, path, symdir):
     return rows
 
 
-def compare_scan(ours, theirs):
+def compare_scan(ours, theirs, notes):
     """Pool scan results by the physical address of the object (psscan
     run with --physical names its column Offset(P))."""
     s = {int(p["physical"], 16): p for p in ours if p.get("in_scan")}
@@ -137,6 +137,18 @@ def compare_scan(ours, theirs):
     diffs = []
     for pa in sorted(set(s) | set(v)):
         if pa not in v:
+            if s[pa].get("freed") and s[pa].get("exited"):
+                # Explained: in a freed pool block the allocator's free
+                # list overwrites the start of the block, where the object
+                # header sits; Volatility checks that header (its
+                # PointerCount) and drops the object, Strata checks the
+                # process body only. Reported, not counted.
+                notes.append("scan 0x%X %s (PID %s): only Strata finds it, "
+                             "an exited process in a freed pool block "
+                             "whose object header the free list has "
+                             "overwritten" % (pa, s[pa]["name"],
+                                              s[pa]["pid"]))
+                continue
             diffs.append("scan 0x%X %s (PID %s): only Strata finds it" % (
                 pa, s[pa]["name"], s[pa]["pid"]))
         elif pa not in s:
@@ -241,13 +253,15 @@ def main(argv=None):
             continue
         listed = [p for p in r["processes"] if p["on_list"]]
         diffs = compare(listed, vol)
-        sdiffs = compare_scan(r["processes"], vscan)
+        notes = []
+        sdiffs = compare_scan(r["processes"], vscan, notes)
         failed |= bool(diffs) or bool(sdiffs)
         rows.append({"image": name, "key": key,
                      "strata": len(listed), "volatility": len(vol),
                      "strata_scan": r["scanned"],
                      "volatility_scan": len(vscan),
-                     "findings": r["findings"], "diffs": diffs + sdiffs})
+                     "findings": notes + r["findings"],
+                     "diffs": diffs + sdiffs})
         print("%s (%s): list Strata %d / Volatility %d, scan Strata %d / "
               "Volatility %d; %d differences" % (
                   name, key, len(listed), len(vol), r["scanned"],

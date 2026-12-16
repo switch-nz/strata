@@ -148,6 +148,11 @@ class ActiveList(unittest.TestCase):
         both = {p["name"]: p for p in self.both["processes"]}
         self.assertTrue(both["a-very-long-nam"]["in_scan"])
 
+    def test_scan_marks_objects_in_freed_blocks(self):
+        self.build(["System", "hidden.exe"], unlink=1)
+        both = {p["name"]: p for p in self.both["processes"]}
+        self.assertFalse(both["hidden.exe"]["freed"])
+
     def test_broken_back_link_is_reported_and_walked_round(self):
         r = self.build(["System", "a.exe", "b.exe", "c.exe"], bad_back=2)
         self.assertEqual([(p["name"], p["reached"]) for p in r["processes"]],
