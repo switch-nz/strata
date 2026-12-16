@@ -68,6 +68,14 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Unlocking a LUKS2 volume with a password now takes seconds instead of
+  many minutes when the native sidecar is installed.** Unlocking from the
+  app never used the sidecar for the Argon2id key derivation that
+  cryptsetup uses by default, so one volume could take over ten minutes;
+  the sidecar now derives it (about 3 seconds for cryptsetup's 1 GiB
+  default). The unlock progress bar no longer moves during that step. The
+  keys are the same either way, and without the sidecar Strata still
+  derives them in pure Python.
 - **Verify no longer reports a clean match over a damaged E01 or Ex01.**
   Image verification was cross-checked against libewf's ewfverify on good
   and deliberately damaged images. Strata never matched a hash over the

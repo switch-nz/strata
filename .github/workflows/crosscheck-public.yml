@@ -8,10 +8,12 @@ name: Cross-check (public images)
 # tests/crosscheck_carve.json with Strata, PhotoRec, Foremost and Scalpel.
 # About 600 MB is downloaded once and cached; each file is checked against
 # its sha256. The large images (gigabytes) are left to a run by hand.
-# Runs weekly, on main, and by hand with every image (about three hours:
-# Strata derives the Argon2id keys of six LUKS2 volumes in pure Python), and
-# on pull requests that change the harness with --quick, which leaves those
-# six out. A new commit on a pull request cancels its run still going.
+# Runs on pull requests that change the harness, on main and by hand with
+# Strata's native sidecar built, so the Argon2id keys of the six LUKS2
+# volumes take seconds. The weekly run leaves the sidecar out on purpose and
+# checks the pure-Python fallback against the same references (about three
+# hours, most of it those six keys). A new commit on a pull request cancels
+# its run still going.
 # See docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
 on:
@@ -27,6 +29,11 @@ on:
       - 'tests/crosscheck_carve*'
       - 'tests/crosscheck_scalpel.conf'
       - 'engine/carve.py'
+      - 'engine/luks.py'
+      - 'engine/bitlocker.py'
+      - 'engine/crypto/**'
+      - 'engine/native.py'
+      - 'native/**'
       - '.github/workflows/crosscheck-public.yml'
   pull_request:
     paths:
@@ -36,6 +43,11 @@ on:
       - 'tests/crosscheck_carve*'
       - 'tests/crosscheck_scalpel.conf'
       - 'engine/carve.py'
+      - 'engine/luks.py'
+      - 'engine/bitlocker.py'
+      - 'engine/crypto/**'
+      - 'engine/native.py'
+      - 'native/**'
       - '.github/workflows/crosscheck-public.yml'
   workflow_dispatch:
 
@@ -80,17 +92,19 @@ jobs:
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
             pytsk3 libbde-python libluksde-python libfvde-python dissect.fve
+      - name: Build Strata's native sidecar
+        # Not on the weekly run, which checks the pure-Python fallback.
+        if: github.event_name != 'schedule'
+        run: |
+          ./native/build.sh
+          python3 -c "from engine import native; assert native.available(), 'sidecar did not load'"
       - name: Restore the downloaded images
         uses: actions/cache@v6
         with:
           path: crosscheck-cache
           key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json', 'tests/crosscheck_carve.json') }}
       - name: Compare
-        # Pull requests leave out the images marked slow in
-        # tests/crosscheck_public.json; main and the weekly run read them.
-        run: >-
-          python3 tests/crosscheck.py --public --strict
-          ${{ github.event_name == 'pull_request' && '--quick' || '' }}
+        run: python3 tests/crosscheck.py --public --strict
       - name: Carve
         if: always()
         run: python3 tests/crosscheck.py --carve --strict
