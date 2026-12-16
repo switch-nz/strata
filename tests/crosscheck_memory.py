@@ -25,7 +25,8 @@ Public images (download, decompress, put in one folder, pass --images):
     linux-sample-1.bin            gunzip; raw
   Digital Corpora, 2009-M57-Patents scenario (digitalcorpora.s3.amazonaws.com/
   corpora/scenarios/2009-m57-patents/ram/):
-    jo-2009-12-11.winddramimage   unzip; 32-bit complete crash dump
+    jo-2009-12-11.winddramimage   unzip; 32-bit complete crash dump (XP)
+    terry-2009-12-07.winddramimage  unzip; 32-bit complete crash dump (Vista)
 
 Their SHA-256 values are pinned in PUBLIC; a file that differs is reported
 and skipped. Derived and damaged images are built from linux-sample-1.bin
@@ -38,10 +39,12 @@ Reference: pip install volatility3 into any Python >= 3.8 and set
 STRATA_VOL_PYTHON to it. Without it the run is skipped (exit 0)."""
 
 import argparse
+import collections
 import fnmatch
 import hashlib
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -65,6 +68,8 @@ PUBLIC = {
         "c4aeeb1b461378eef796944884d1d60adaa99cbae4d035923c144b08deee1e6e",
     "linux-sample-1.bin":
         "8ce57b7c7b423173ce970fe8f51e7016c04ef1b4a5f73d5c5f1001d5c18780bc",
+    "terry-2009-12-07.winddramimage":
+        "41b1d9311ef9890acc4be5a91885cb984ff72171f041b4e276d1b2491053215b",
     "jo-2009-12-11.winddramimage":
         "e5f7c65339c2fef679b375f0175e9bb9c5c4bacbf452737de19e1629d93c58c9",
 }
@@ -158,6 +163,202 @@ def judge(name, s, v, damaged):
         diffs.append("DTB %s vs %s" % (s["details"].get(
             "directory_table_base"), v["dtb"]))
     return ("DISAGREE", "; ".join(diffs)) if diffs else ("AGREE", "")
+
+
+# --- virtual memory and the kernel -----------------------------------------
+
+def random_mapped(paging, rng, count):
+    """`count` virtual addresses, each found by descending from the top
+    table through randomly chosen entries that point somewhere (valid or in
+    transition), so large pages, transition entries and every level are
+    sampled in proportion to how the tables branch, not to address order."""
+    from engine import memvirt
+    lo, hi = memvirt.kernel_range(paging.mode)
+    out = []
+    tries = 0
+    while len(out) < count and tries < count * 20:
+        tries += 1
+        base, prefix = paging.top, 0
+        for depth, (shift, bits, large_ok) in enumerate(paging.levels):
+            table = paging._table(base)
+            if table is None:
+                break
+            first = max(0, (lo - prefix) >> shift) if lo > prefix else 0
+            last = min((1 << bits) - 1, ((hi - 1) - prefix) >> shift)
+            n = len(table) // paging.width
+            entries = struct.unpack("<%d%s" % (n, paging.fmt[1]), table)
+            live = [i for i in range(first, last + 1)
+                    if paging._next(entries[i])]
+            if not live:
+                break
+            i = rng.choice(live)
+            prefix += i << shift
+            e = entries[i]
+            final = depth == len(paging.levels) - 1
+            if final or (large_ok and e & 1 and e & 0x80):
+                out.append(paging.canonical(
+                    prefix + rng.randrange(0, 1 << shift, PAGE)))
+                break
+            base = paging._next(e)[0]
+    return out
+
+
+def through_uniform_table(paging, va):
+    """True when translating `va` passes through a table whose entries are
+    all the same value. Windows 10 and later map unused stretches of kernel
+    space that way; Volatility treats such a table as absent (a scanning
+    shortcut its intel.py documents), while the processor, and Strata,
+    follow it."""
+    base = paging.top
+    for depth, (shift, bits, large_ok) in enumerate(paging.levels):
+        table = paging._table(base)
+        if table is None:
+            return False
+        if table == table[:paging.width] * (len(table) // paging.width):
+            return True
+        index = (va >> shift) & ((1 << bits) - 1)
+        e = struct.unpack_from(paging.fmt, table, index * paging.width)[0]
+        nxt = paging._next(e)
+        if nxt is None or depth == len(paging.levels) - 1 or \
+                (large_ok and e & 1 and e & 0x80):
+            return False
+        base = nxt[0]
+    return False
+
+
+def through_transition_bit7(paging, va):
+    """True when translating `va` passes, above the last level, through an
+    entry in transition with bit 7 set. In a valid entry bit 7 is the
+    large-page bit; in a transition entry it is part of the protection
+    field (MM_READWRITE is 4 there, which sets it), so the entry still
+    points at a page table. Volatility reads it as a large page."""
+    base = paging.top
+    last = len(paging.levels) - 1
+    for depth, (shift, bits, large_ok) in enumerate(paging.levels):
+        table = paging._table(base)
+        if table is None:
+            return False
+        index = (va >> shift) & ((1 << bits) - 1)
+        e = struct.unpack_from(paging.fmt, table, index * paging.width)[0]
+        nxt = paging._next(e)
+        if nxt is None or depth == last:
+            return False
+        if large_ok and not e & 1 and e & 0x80:
+            return True
+        if large_ok and e & 1 and e & 0x80:
+            return False
+        base = nxt[0]
+    return False
+
+
+def virtual_check(name, path, python, rng, extra_vas=()):
+    """Strata's identification (page table base, kernel) against what
+    Volatility's own automagic settles on, and the translation of kernel
+    addresses through the page table base Strata chose, read by both."""
+    from engine import memvirt
+    img = ewf_engine.open_image(path)
+    try:
+        ident = memvirt.identify(img)
+        row = {"strata": {k: ident.get(k) for k in
+                          ("os", "mode", "dtb", "dtb_source",
+                           "windows_version", "findings")}}
+        kernel = ident.get("kernel")
+        if kernel:
+            row["strata"]["kernel"] = {
+                "base": "0x%X" % kernel["base"], "pdb": kernel["pdb"],
+                "guid": kernel["guid"], "age": kernel["age"]}
+        if ident.get("os") != "Windows" or not kernel:
+            return row
+        paging = memvirt.Paging(img, int(ident["dtb"], 16), ident["mode"])
+        vas = [kernel["base"] + i for i in range(
+            0, kernel["size_of_image"], PAGE)]
+        vas.append(memvirt.KUSER[ident["mode"]])
+        vas += [paging.canonical(va) for va in extra_vas]
+        vas += random_mapped(paging, rng, 3000)
+        lo, hi = memvirt.kernel_range(ident["mode"])
+        vas += [paging.canonical(rng.randrange(lo, hi) & ~0xFFF)
+                for _ in range(2000)]
+        mine = []
+        states = collections.Counter()
+        for va in vas:
+            try:
+                pa, _, state = paging.translate(va)
+                mine.append("0x%X" % pa)
+                states[state] += 1
+            except memvirt.Unavailable:
+                mine.append("unavailable")
+        row["strata"]["sampled"] = len(vas)
+        row["strata"]["states"] = dict(states)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt",
+                                         delete=False) as fh:
+            fh.write("\n".join("%X" % (va & 0xFFFFFFFFFFFFFFFF)
+                               for va in vas))
+            listing = fh.name
+        try:
+            r = subprocess.run([python, "-I", os.path.join(
+                HERE, "crosscheck_memory_vol.py"), path, "--virtual",
+                listing, ident["dtb"], ident["mode"]],
+                capture_output=True, text=True, timeout=7200)
+        finally:
+            os.unlink(listing)
+        if r.returncode:
+            row["volatility"] = {"refused": (r.stderr.strip().splitlines()
+                                             or ["?"])[-1][:300]}
+            return row
+        v = json.loads(r.stdout)
+        theirs = v.pop("translations", [])
+        row["volatility"] = v
+        diff, uniform, trans_ps = [], 0, 0
+        for va, a, b in zip(vas, mine, theirs):
+            if a == b:
+                continue
+            if b == "unavailable" and through_uniform_table(paging, va):
+                uniform += 1
+                continue
+            if through_transition_bit7(paging, va):
+                trans_ps += 1
+                continue
+            diff.append((hex(va), a, b))
+        row["translation_disagreements"] = len(diff)
+        row["translation_examples"] = diff[:12]
+        row["uniform_table_skips"] = uniform
+        row["transition_bit7"] = trans_ps
+        return row
+    finally:
+        img.close()
+
+
+def judge_virtual(row):
+    s, v = row["strata"], row.get("volatility")
+    if s.get("os") != "Windows":
+        return "NOT-WINDOWS", s.get("os") or "unidentified"
+    if not v or "refused" in v:
+        return "DISAGREE", "Volatility: %s" % (v or {}).get("refused")
+    diffs = []
+    vk, sk = v.get("kernel") or {}, s.get("kernel") or {}
+    for k in ("base", "pdb", "guid", "age"):
+        if str(vk.get(k)).lower() != str(sk.get(k)).lower():
+            diffs.append("kernel %s %s vs %s" % (k, sk.get(k), vk.get(k)))
+    if row.get("translation_disagreements"):
+        diffs.append("%d of %d translations differ" % (
+            row["translation_disagreements"], s["sampled"]))
+    if diffs:
+        return "DISAGREE", "; ".join(diffs)
+    note = "kernel %s/%s%X; %d translations agree (%s)" % (
+        sk["pdb"], sk["guid"], sk["age"],
+        s["sampled"] - row.get("uniform_table_skips", 0) -
+        row.get("transition_bit7", 0),
+        ", ".join("%s %d" % kv for kv in sorted(s["states"].items())))
+    if row.get("transition_bit7"):
+        note += "; %d resolve through a page table in transition, which " \
+                "Volatility reads as a large page" % row["transition_bit7"]
+        code = "KNOWN"
+    else:
+        code = "AGREE"
+    if row.get("uniform_table_skips"):
+        note += "; %d more resolve through a uniform table Volatility " \
+                "skips by design" % row["uniform_table_skips"]
+    return code, note
 
 
 # --- scenarios -------------------------------------------------------------------
@@ -261,6 +462,8 @@ def main():
     ap.add_argument("--only", help="glob over scenario names")
     ap.add_argument("--json", help="write every result here")
     ap.add_argument("-v", action="store_true")
+    ap.add_argument("--skip-virtual", action="store_true",
+                    help="containers only")
     a = ap.parse_args()
     python = os.environ.get("STRATA_VOL_PYTHON")
     if not python:
@@ -309,6 +512,54 @@ def main():
                 print("   volatility:", json.dumps(
                     {k: v.get(k) for k in ("layer", "refused",
                                            "mapped_bytes", "errors")}))
+        if not a.skip_virtual:
+            print("virtual memory and kernel identification:")
+            rng = random.Random(64)
+            for name in PUBLIC:
+                path = os.path.join(a.images or "", name)
+                if not (a.images and os.path.exists(path)) or \
+                        (a.only and not fnmatch.fnmatch(name, a.only)):
+                    continue
+                row = virtual_check(name, path, python, rng)
+                code, note = judge_virtual(row)
+                key = "virtual:" + name
+                if key in KNOWN and code == "DISAGREE":
+                    code, note = "KNOWN", KNOWN[key]
+                elif key in KNOWN:
+                    code, note = "STALE", "listed in KNOWN but now " + code
+                if code in ("DISAGREE", "STALE"):
+                    failed = True
+                row.update(scenario=key, code=code, note=note)
+                rows.append(row)
+                print("%-30s %-13s %s" % (name, code, note))
+                if a.v:
+                    print("   ", json.dumps(row)[:2000])
+            # Page tables built entry by entry (tests/imagebuild_memory.py):
+            # every mode, large pages, transition pages and page tables,
+            # and each kind of entry that holds no page.
+            for mode in ("x64", "pae", "x86"):
+                name = "paged-%s.lime" % mode
+                if a.only and not fnmatch.fnmatch(name, a.only):
+                    continue
+                paged, _, _ = build.windows_like(mode)
+                path = os.path.join(tmp, name)
+                build.write_lime(path, bytes(paged.mem),
+                                 [(0, len(paged.mem))])
+                row = virtual_check(name, path, python, rng,
+                                    sorted(paged.expect))
+                code, note = judge_virtual(row)
+                key = "virtual:" + name
+                if key in KNOWN and code == "DISAGREE":
+                    code, note = "KNOWN", KNOWN[key]
+                elif key in KNOWN:
+                    code, note = "STALE", "listed in KNOWN but now " + code
+                if code in ("DISAGREE", "STALE"):
+                    failed = True
+                row.update(scenario=key, code=code, note=note)
+                rows.append(row)
+                print("%-30s %-13s %s" % (name, code, note))
+                if a.v:
+                    print("   ", json.dumps(row)[:2500])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if a.json:

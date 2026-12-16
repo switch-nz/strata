@@ -1,0 +1,653 @@
+"""Virtual memory over a memory image: page tables, and which kernel the
+image holds.
+
+Three Intel paging modes, each read from the processor manuals' published
+formats: x86 two-level paging (4 KiB and 4 MiB pages), PAE (2 MiB and
+4 KiB), and x64 four-level paging (1 GiB, 2 MiB and 4 KiB). ARM64 is not
+read yet.
+
+Windows marks a page that has left a working set but whose physical page
+has not yet been reused as "in transition" (not valid to the processor,
+bit 11 set, bit 10 clear). Its data is still the page's data, so it is
+read, as every Windows memory tool reads it, but each translation says
+whether it went through a transition entry. Every other entry that is not
+valid (in the page file, a prototype PTE, demand zero) is reported as not
+resident with that reason; nothing is invented for it.
+
+The kernel is identified from the image alone (docs/ROADMAP.md, Memory):
+the CodeView record that the linker writes into ntoskrnl's debug directory
+names the exact build of the kernel's symbols (PDB name, GUID and age).
+A record counts only when it is reached through the page tables from a PE
+image whose own debug directory points at it; a loose copy of the string
+elsewhere in memory identifies nothing.
+"""
+
+import re
+import struct
+from collections import OrderedDict
+
+PAGE = 0x1000
+
+VALID = 1
+PS = 1 << 7
+PROTO = 1 << 10
+TRANS = 1 << 11
+
+X64, PAE, X86 = "x64", "pae", "x86"
+
+MODES = {
+    X64: "x64 four-level paging",
+    PAE: "x86 PAE paging",
+    X86: "x86 two-level paging",
+}
+
+KERNEL_PDBS = (b"ntkrnlmp.pdb", b"ntoskrnl.pdb", b"ntkrnlpa.pdb",
+               b"ntkrpamp.pdb")
+
+# Where Windows maps KUSER_SHARED_DATA in kernel space.
+KUSER = {X64: 0xFFFFF78000000000, PAE: 0xFFDF0000, X86: 0xFFDF0000}
+
+# A self-referencing top-level entry maps the page tables into kernel
+# space. These are the indexes Windows uses: x64 picks one between 0x100
+# and 0x1FE at boot (0x1ED before Windows 10 1607), 32-bit uses 0x300.
+X64_SELF_RANGE = range(0x100, 0x1FF)
+
+
+class Unavailable(Exception):
+    """A virtual address that does not resolve to captured memory."""
+
+    def __init__(self, va, reason):
+        super().__init__("0x%X: %s" % (va, reason))
+        self.va = va
+        self.reason = reason
+
+
+def software_pte_reason(entry, mode):
+    """Why a Windows page table entry that is not valid holds no page."""
+    if entry == 0:
+        return "not mapped"
+    if entry & PROTO:
+        return "prototype PTE (shared section; not resolved yet)"
+    high = entry >> 32 if mode != X86 else entry >> 12
+    if high:
+        return "in the page file"
+    return "not resident (demand zero or not yet committed)"
+
+
+class Paging:
+    """Translation for one address space: a mode and a directory table base
+    (the CR3 value) over a physical memory image (engine/memimage.py)."""
+
+    def __init__(self, phys, dtb, mode):
+        self.phys = phys
+        self.mode = mode
+        self.dtb = dtb
+        self._tables = OrderedDict()
+        if mode == X64:
+            self.width, self.fmt = 8, "<Q"
+            # (shift, index bits, large page allowed)
+            self.levels = ((39, 9, False), (30, 9, True), (21, 9, True),
+                           (12, 9, False))
+            self.valid_mask = 0x000FFFFFFFFFF000
+            # A Windows entry that is not valid carries extra high bits
+            # in its frame number on processors that need the L1 Terminal
+            # Fault mitigation (they point the entry at memory that cannot
+            # exist). The frame is the bits below 45, the 32 TiB a
+            # Windows machine can address.
+            self.trans_mask = 0x00001FFFFFFFF000
+            self.top = dtb & 0x000FFFFFFFFFF000
+        elif mode == PAE:
+            self.width, self.fmt = 8, "<Q"
+            self.levels = ((30, 2, False), (21, 9, True), (12, 9, False))
+            self.valid_mask = 0x000FFFFFFFFFF000
+            self.trans_mask = 0x0000003FFFFFF000
+            self.top = dtb & 0xFFFFFFE0
+        elif mode == X86:
+            self.width, self.fmt = 4, "<I"
+            self.levels = ((22, 10, True), (12, 10, False))
+            self.valid_mask = 0xFFFFF000
+            self.trans_mask = 0xFFFFF000
+            self.top = dtb & 0xFFFFF000
+        else:
+            raise ValueError(mode)
+        self.va_bits = 48 if mode == X64 else 32
+
+    # --- table reads ----------------------------------------------------------
+
+    def _table(self, base):
+        t = self._tables.get(base)
+        if t is None:
+            size = 32 if (self.mode == PAE and base == self.top) else PAGE
+            present = self.phys.present(base, size)
+            if sum(n for _, n in present) != size:
+                return None
+            t = self.phys.read_at(base, size)
+            self._tables[base] = t
+            if len(self._tables) > 4096:
+                self._tables.popitem(last=False)
+        else:
+            self._tables.move_to_end(base)
+        return t
+
+    def _next(self, entry):
+        """(physical address of what the entry points at, state) or None."""
+        if entry & VALID:
+            return entry & self.valid_mask, "valid"
+        if entry & TRANS and not entry & PROTO:
+            return entry & self.trans_mask, "transition"
+        return None
+
+    def canonical(self, va):
+        if self.mode == X64 and va & (1 << 47):
+            return va | 0xFFFF000000000000
+        return va
+
+    # --- translation ----------------------------------------------------------
+
+    def translate(self, va):
+        """(physical address, page size, "valid" or "transition") for `va`,
+        or Unavailable with the reason."""
+        va &= (1 << self.va_bits) - 1
+        base = self.top
+        state = "valid"
+        for depth, (shift, bits, large_ok) in enumerate(self.levels):
+            table = self._table(base)
+            if table is None:
+                raise Unavailable(self.canonical(va),
+                                  "page table at physical 0x%X was not "
+                                  "captured" % base)
+            index = (va >> shift) & ((1 << bits) - 1)
+            entry = struct.unpack_from(self.fmt, table,
+                                       index * self.width)[0]
+            nxt = self._next(entry)
+            if nxt is None:
+                raise Unavailable(self.canonical(va),
+                                  software_pte_reason(entry, self.mode))
+            if nxt[1] == "transition":
+                state = "transition"
+            last = depth == len(self.levels) - 1
+            if not last and large_ok and entry & VALID and entry & PS:
+                size = 1 << shift
+                frame = entry & self.valid_mask & ~(size - 1)
+                if self.mode == X86:
+                    frame &= 0xFFC00000
+                return frame | (va & (size - 1)), size, state
+            if last:
+                return nxt[0] | (va & 0xFFF), PAGE, state
+            base = nxt[0]
+        raise AssertionError("unreachable")
+
+    def read(self, va, length):
+        """Bytes at `va`, with zeros where a page does not resolve, and the
+        list of (va, length) that did not."""
+        out = bytearray(length)
+        missing = []
+        pos = 0
+        while pos < length:
+            at = va + pos
+            take = min(PAGE - (at & 0xFFF), length - pos)
+            try:
+                pa, _, _ = self.translate(at)
+                got = self.phys.read_at(pa, take)
+                out[pos:pos + len(got)] = got
+                if self.phys.present(pa, take) != [(pa, take)]:
+                    missing.append((at, take))
+            except Unavailable:
+                missing.append((at, take))
+            pos += take
+        return bytes(out), missing
+
+    def read_present(self, va, length):
+        """Bytes at `va`, or None when any of them does not resolve."""
+        data, missing = self.read(va, length)
+        return None if missing else data
+
+    def walk(self, lo=0, hi=None):
+        """Every resolving range in [lo, hi), in address order, as
+        (virtual address, physical address, length, state); adjacent pages
+        that are adjacent in both spaces and share a state are joined."""
+        hi = (1 << self.va_bits) if hi is None else min(hi, 1 << self.va_bits)
+        lo &= (1 << self.va_bits) - 1
+        if hi <= lo:
+            return
+        run = None
+        for va, pa, size, state in self._walk(self.top, 0, 0, lo, hi,
+                                              "valid"):
+            if run and run[0] + run[2] == va and run[1] + run[2] == pa \
+                    and run[3] == state:
+                run[2] += size
+                continue
+            if run:
+                yield (self.canonical(run[0]), run[1], run[2], run[3])
+            run = [va, pa, size, state]
+        if run:
+            yield (self.canonical(run[0]), run[1], run[2], run[3])
+
+    def _walk(self, base, depth, prefix, lo, hi, state):
+        shift, bits, large_ok = self.levels[depth]
+        table = self._table(base)
+        if table is None:
+            return
+        span = 1 << shift
+        first = max(0, (lo - prefix) >> shift) if lo > prefix else 0
+        last = min((1 << bits) - 1, (hi - 1 - prefix) >> shift)
+        if last < first:
+            return
+        count = len(table) // self.width
+        entries = struct.unpack("<%d%s" % (count, self.fmt[1]), table)
+        for index in range(first, last + 1):
+            entry = entries[index]
+            if not entry:
+                continue
+            nxt = self._next(entry)
+            if nxt is None:
+                continue
+            va = prefix + (index << shift)
+            st = "transition" if nxt[1] == "transition" else state
+            final = depth == len(self.levels) - 1
+            if not final and large_ok and entry & VALID and entry & PS:
+                frame = entry & self.valid_mask & ~(span - 1)
+                if self.mode == X86:
+                    frame &= 0xFFC00000
+                a, b = max(va, lo), min(va + span, hi)
+                yield a, frame + (a - va), b - a, st
+            elif final:
+                yield va, nxt[0], span, st
+            else:
+                for r in self._walk(nxt[0], depth + 1, va, lo, hi, st):
+                    yield r
+
+
+    def find_va(self, targets, lo=0, hi=None, limit=64):
+        """Virtual addresses in [lo, hi) whose page maps to one of the
+        physical pages in `targets`: [(va, physical page)]. Leaf tables are
+        searched for the target's frame bytes, not decoded entry by entry,
+        so a whole kernel address space is covered in seconds."""
+        hi = (1 << self.va_bits) if hi is None else min(hi, 1 << self.va_bits)
+        lo &= (1 << self.va_bits) - 1
+        targets = sorted(set(t & ~0xFFF for t in targets))
+        out = []
+        self._find(self.top, 0, 0, lo, hi, targets, out, limit)
+        return [(self.canonical(va), pa) for va, pa in out]
+
+    def _find(self, base, depth, prefix, lo, hi, targets, out, limit):
+        shift, bits, large_ok = self.levels[depth]
+        table = self._table(base)
+        if table is None or len(out) >= limit:
+            return
+        final = depth == len(self.levels) - 1
+        first = max(0, (lo - prefix) >> shift) if lo > prefix else 0
+        last = min((1 << bits) - 1, (hi - 1 - prefix) >> shift)
+        if final:
+            for t in targets:
+                needle = struct.pack(self.fmt, t)
+                needle = needle[2:6] if self.width == 8 else needle[2:4]
+                at = table.find(needle)
+                while at >= 0:
+                    index = (at - 2) // self.width
+                    if (at - 2) % self.width == 0 and first <= index <= last:
+                        e = struct.unpack_from(self.fmt, table,
+                                               index * self.width)[0]
+                        nxt = self._next(e)
+                        if nxt and nxt[0] == t:
+                            out.append((prefix + (index << shift), t))
+                    at = table.find(needle, at + 1)
+            return
+        count = len(table) // self.width
+        entries = struct.unpack("<%d%s" % (count, self.fmt[1]), table)
+        span = 1 << shift
+        for index in range(first, last + 1):
+            entry = entries[index]
+            if not entry:
+                continue
+            nxt = self._next(entry)
+            if nxt is None:
+                continue
+            va = prefix + (index << shift)
+            if large_ok and entry & VALID and entry & PS:
+                frame = entry & self.valid_mask & ~(span - 1)
+                if self.mode == X86:
+                    frame &= 0xFFC00000
+                for t in targets:
+                    if frame <= t < frame + span:
+                        out.append((va + (t - frame), t))
+                continue
+            self._find(nxt[0], depth + 1, va, lo, hi, targets, out, limit)
+            if len(out) >= limit:
+                return
+
+
+# --- finding the directory table base ---------------------------------------------
+
+def _self_ref(page, pa, width, indexes):
+    """The one index in `indexes` whose valid entry points at `pa` itself,
+    or None (none, or more than one anywhere in the page)."""
+    fmt = "<Q" if width == 8 else "<I"
+    mask = 0x000FFFFFFFFFF000 if width == 8 else 0xFFFFF000
+    # Bits 16-47 (16-31 for 32-bit entries) of the entry are the address
+    # alone: no flag or no-execute bit can differ there, so a page without
+    # them is ruled out by one search.
+    needle = struct.pack(fmt, pa)[2:6] if width == 8 else \
+        struct.pack(fmt, pa)[2:4]
+    if needle not in page:
+        return None
+    hits = []
+    for i in range(PAGE // width):
+        e = struct.unpack_from(fmt, page, i * width)[0]
+        if e & VALID and (e & mask) == pa:
+            hits.append(i)
+    if len(hits) == 1 and hits[0] in indexes:
+        return hits[0]
+    return None
+
+
+def is_self_referencing(phys, dtb, mode):
+    """True when `dtb` holds the self-referencing entry Windows keeps in its
+    top-level table (in the fourth page directory, for PAE)."""
+    if mode == X64:
+        top = dtb & 0x000FFFFFFFFFF000
+        page = phys.read_at(top, PAGE)
+        return _self_ref(page, top, 8, X64_SELF_RANGE) is not None
+    if mode == X86:
+        top = dtb & 0xFFFFF000
+        page = phys.read_at(top, PAGE)
+        return _self_ref(page, top, 4, (0x300,)) is not None
+    pdpt = phys.read_at(dtb & 0xFFFFFFE0, 32)
+    if len(pdpt) < 32:
+        return False
+    pd3 = struct.unpack_from("<Q", pdpt, 24)[0]
+    if not pd3 & VALID:
+        return False
+    pd3 &= 0x000FFFFFFFFFF000
+    page = phys.read_at(pd3, PAGE)
+    return _self_ref(page, pd3, 8, (3,)) is not None
+
+
+def find_dtbs(phys, limit=8):
+    """Candidate (dtb, mode) pairs found by scanning physical memory for a
+    self-referencing top-level table, most likely first. Each is only a
+    candidate until a kernel is found through it."""
+    found = []
+    for start, length in phys.runs_present():
+        pa = start + (-start % PAGE)
+        while pa + PAGE <= start + length:
+            chunk_len = min(1 << 22, start + length - pa)
+            chunk_len -= chunk_len % PAGE
+            data = phys.read_at(pa, chunk_len)
+            for off in range(0, len(data), PAGE):
+                page = data[off:off + PAGE]
+                here = pa + off
+                if here == 0:
+                    continue
+                for mode, width, indexes in (
+                        (X64, 8, X64_SELF_RANGE), (X86, 4, (0x300,)),
+                        (PAE, 8, (3,))):
+                    if _self_ref(page, here, width, indexes) is None:
+                        continue
+                    if mode == X64:
+                        # A valid entry with bit 7 set is reserved in a
+                        # PML4; a real one has none.
+                        if any(e & VALID and e & PS for e in
+                               struct.unpack("<512Q", page)):
+                            continue
+                        found.append((here, X64))
+                    elif mode == X86:
+                        found.append((here, X86))
+                    else:
+                        top = here - 4 * PAGE
+                        if top >= 0:
+                            pdpt = phys.read_at(top, 32)
+                            want = [top + (i + 1) * PAGE for i in range(4)]
+                            got = [e & 0x000FFFFFFFFFF000 for e in
+                                   struct.unpack("<4Q", pdpt)]
+                            if got == want:
+                                found.append((top, PAE))
+                    if len(found) >= limit:
+                        return found
+            pa += chunk_len
+    return found
+
+
+# --- identifying the kernel -----------------------------------------------------
+
+RSDS = re.compile(rb"RSDS(.{16})(.{4})((?i:nt[a-z]{4,6}\.pdb))\x00",
+                  re.DOTALL)
+
+
+def guid_text(raw):
+    d1, d2, d3 = struct.unpack_from("<IHH", raw)
+    return "%08X%04X%04X%s" % (d1, d2, d3, raw[8:].hex().upper())
+
+
+def scan_codeview(phys):
+    """Physical addresses of kernel CodeView records: [(pa, name, guid,
+    age)]. Records that straddle a page boundary are found too, since
+    whole runs are scanned with an overlap."""
+    out = []
+    seen = set()
+    for start, length in phys.runs_present():
+        pos = start
+        while pos < start + length:
+            n = min(1 << 24, start + length - pos)
+            data = phys.read_at(pos, n + 64)
+            for m in RSDS.finditer(data):
+                if m.start() >= n:
+                    continue
+                name = m.group(3).lower()
+                if name not in KERNEL_PDBS:
+                    continue
+                pa = pos + m.start()
+                if pa in seen:
+                    continue
+                seen.add(pa)
+                out.append((pa, name.decode(), guid_text(m.group(1)),
+                            struct.unpack("<I", m.group(2))[0]))
+            pos += n
+    return out
+
+
+def parse_pe(read, base):
+    """Header facts of the PE image mapped at `base`, read through `read`
+    (va, n) -> bytes or None; None when it is not a PE image."""
+    head = read(base, PAGE)
+    if not head or head[:2] != b"MZ":
+        return None
+    e_lfanew = struct.unpack_from("<I", head, 0x3C)[0]
+    if e_lfanew > PAGE - 0x108 or head[e_lfanew:e_lfanew + 4] != b"PE\0\0":
+        return None
+    machine, sections, stamp = struct.unpack_from("<HHI", head, e_lfanew + 4)
+    opt = e_lfanew + 24
+    magic = struct.unpack_from("<H", head, opt)[0]
+    if magic == 0x20B:
+        size_of_image = struct.unpack_from("<I", head, opt + 56)[0]
+        dirs = opt + 112
+    elif magic == 0x10B:
+        size_of_image = struct.unpack_from("<I", head, opt + 56)[0]
+        dirs = opt + 96
+    else:
+        return None
+    if dirs + 7 * 8 > len(head):
+        return None
+    debug_rva, debug_size = struct.unpack_from("<II", head, dirs + 6 * 8)
+    return {"machine": machine, "timestamp": stamp,
+            "size_of_image": size_of_image, "debug_rva": debug_rva,
+            "debug_size": debug_size, "pe32plus": magic == 0x20B}
+
+
+def codeview_of(read, base, pe):
+    """Virtual address of the CodeView record the PE's debug directory
+    names, or None."""
+    if not pe["debug_rva"] or pe["debug_size"] < 28 or \
+            pe["debug_size"] > 28 * 32:
+        return None
+    raw = read(base + pe["debug_rva"], pe["debug_size"])
+    if raw is None:
+        return None
+    for i in range(0, len(raw) - 27, 28):
+        kind, size, rva = struct.unpack_from("<I I I", raw, i + 12)
+        if kind == 2 and size >= 24:
+            return base + rva
+    return None
+
+
+def kernel_range(mode):
+    if mode == X64:
+        return 0xFFFF800000000000, 0x10000000000000000
+    return 0x80000000, 0x100000000
+
+
+def identify_kernel(phys, paging, records=None, back_limit=64 << 20):
+    """Kernels whose CodeView record is reached through `paging` from a PE
+    image that names it: [{base, pdb, guid, age, ...}]."""
+    records = scan_codeview(phys) if records is None else records
+    if not records:
+        return []
+    wanted = {r[0] & ~0xFFF: r for r in records}
+    lo, hi = kernel_range(paging.mode)
+    hits = [(va, wanted[page]) for va, page in
+            paging.find_va(list(wanted), lo, hi)]
+    read = paging.read_present
+    kernels = []
+    seen = set()
+    for page_va, (rec_pa, name, guid, age) in hits:
+        rec_va = page_va + (rec_pa & 0xFFF)
+        base = page_va
+        stop = max(0, page_va - back_limit)
+        while base >= stop:
+            pe = parse_pe(read, base)
+            if pe and pe["size_of_image"] and \
+                    base <= rec_va < base + pe["size_of_image"]:
+                if codeview_of(read, base, pe) == rec_va:
+                    key = (base, guid, age)
+                    if key not in seen:
+                        seen.add(key)
+                        kernels.append({
+                            "base": paging.canonical(base), "pdb": name,
+                            "guid": guid, "age": age,
+                            "symbol_key": "%s/%s%X" % (name, guid, age),
+                            "timestamp": pe["timestamp"],
+                            "size_of_image": pe["size_of_image"],
+                            "machine": pe["machine"]})
+                break
+            base -= PAGE
+    return kernels
+
+
+def kuser_version(paging):
+    """(major, minor, build or None) from KUSER_SHARED_DATA, or None."""
+    data = paging.read_present(KUSER[paging.mode], 0x280)
+    if data is None:
+        return None
+    build_raw, = struct.unpack_from("<I", data, 0x260)
+    major, minor = struct.unpack_from("<II", data, 0x26C)
+    if not (4 <= major <= 10 and minor <= 3):
+        return None
+    # NtBuildNumber (Windows 10 and later): the build, with 0xF or 0xC in
+    # the top nibble on some releases for a free or checked build.
+    build = build_raw & 0xFFFF if major >= 10 and \
+        build_raw & 0x0FFF0000 == 0 and build_raw & 0xFFFF else None
+    return major, minor, build
+
+
+LINUX_BANNER = re.compile(rb"Linux version [0-9][^\x00\n]{10,400}")
+
+
+def linux_banners(phys, limit=16):
+    out = OrderedDict()
+    for start, length in phys.runs_present():
+        pos = start
+        while pos < start + length:
+            n = min(1 << 24, start + length - pos)
+            data = phys.read_at(pos, n + 512)
+            for m in LINUX_BANNER.finditer(data):
+                if m.start() < n:
+                    b = m.group(0).decode("ascii", "replace")
+                    out[b] = out.get(b, 0) + 1
+            pos += n
+    return sorted(out.items(), key=lambda kv: -kv[1])[:limit]
+
+
+# --- putting it together ------------------------------------------------------------
+
+def _header_mode(details):
+    if details.get("bits") == 64:
+        return X64 if details.get("machine") == "x64" else None
+    if details.get("bits") == 32:
+        return PAE if details.get("pae") else X86
+    return None
+
+
+def identify(phys):
+    """What the image itself says about the machine, for a memory image
+    from engine/memimage.py: {"os", "mode", "dtb", "dtb_source", "kernel",
+    "windows_version", "findings", ...}. Nothing here comes from what the
+    examiner was told; the dump header's claims are checked, not trusted."""
+    d = getattr(phys, "details", {}) or {}
+    out = {"os": None, "findings": []}
+    records = scan_codeview(phys)
+    candidates = []
+    header_dtb = d.get("directory_table_base")
+    if header_dtb:
+        mode = _header_mode(d)
+        dtb = int(header_dtb, 16)
+        if mode and is_self_referencing(phys, dtb, mode):
+            candidates.append((dtb, mode, "dump header"))
+        else:
+            out["findings"].append(
+                "The dump header's page table base (%s) is not a "
+                "self-referencing %s table in this image; it was not used."
+                % (header_dtb, MODES.get(mode, "page")))
+    if records:
+        candidates += [(dtb, mode, "found by scan")
+                       for dtb, mode in find_dtbs(phys)
+                       if (dtb, mode) not in [(c[0], c[1])
+                                              for c in candidates]]
+    for dtb, mode, source in candidates:
+        paging = Paging(phys, dtb, mode)
+        kernels = identify_kernel(phys, paging, records)
+        if not kernels:
+            continue
+        out.update(os="Windows", mode=mode, mode_text=MODES[mode],
+                   dtb="0x%X" % dtb, dtb_source=source, kernels=kernels,
+                   kernel=kernels[0])
+        if len({k["symbol_key"] for k in kernels}) > 1:
+            out["findings"].append(
+                "More than one kernel image is mapped (%s); each is "
+                "listed, and none is chosen for analysis."
+                % ", ".join(sorted({k["symbol_key"] for k in kernels})))
+            out["kernel"] = None
+        v = kuser_version(paging)
+        if v:
+            out["windows_version"] = "%d.%d%s (shared data page)" % (
+                v[0], v[1], " build %d" % v[2] if v[2] else "")
+            if v[2] and d.get("windows_build") and \
+                    v[2] // 1000 != d["windows_build"] // 1000:
+                out["findings"].append(
+                    "The dump header records build %d but the kernel's "
+                    "shared data page says %d." % (d["windows_build"], v[2]))
+        if source == "dump header":
+            out["dtb_note"] = (
+                "The dump header's page table base: the address space "
+                "that was current when the dump was written, which may "
+                "be any process's. The kernel image reads the same through "
+                "every process's tables; session space and user space are "
+                "that process's own.")
+        return out
+    if records:
+        out["findings"].append(
+            "A Windows kernel's debug record (%s) is in this image, but no "
+            "page table maps it from a kernel image that names it, so the "
+            "kernel is not identified." % ", ".join(
+                sorted({"%s/%s%X" % (r[1], r[2], r[3]) for r in records})))
+        return out
+    banners = linux_banners(phys)
+    if banners:
+        out.update(os="Linux", linux_banners=[b for b, _ in banners])
+        out["findings"].append(
+            "Linux kernel version string(s) found in memory: %s. Linux page "
+            "tables and structures are not read yet."
+            % "; ".join(b for b, _ in banners[:3]))
+        return out
+    out["findings"].append(
+        "No operating system was identified in this image.")
+    return out

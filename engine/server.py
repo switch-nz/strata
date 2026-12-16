@@ -439,6 +439,19 @@ class FileRegion:
             data = self.fs.read_file(self.entry)
         return data[off:off + length] if off < len(data) else b""
 
+def _ident_for_ui(ident):
+    """memvirt.identify() output with addresses as hex text (JavaScript
+    numbers lose precision above 2^53, and kernel addresses are 64-bit)."""
+    out = dict(ident)
+    out.pop("kernels", None)
+    k = out.get("kernel")
+    if k:
+        k = dict(k)
+        k["base"] = "0x%X" % k["base"]
+        out["kernel"] = k
+    return out
+
+
 class Evidence:
 
     def __init__(self, path, evidence_id, image=None):
@@ -460,6 +473,7 @@ class Evidence:
         self.usn = None
         self.logfile = None
         self.file_bytes = {}
+        self.memory_ident = None
 
     def brief(self):
         return {
@@ -481,7 +495,7 @@ class Session:
         "index_tasks", "hive_cache",
         "unlocked", "vault_cache", "reader_cache", "tz_candidates",
         "tz_scanned", "evidence_id", "_structures", "usn", "logfile",
-        "file_bytes",
+        "file_bytes", "memory_ident",
     )
 
     def __init__(self):
@@ -4407,6 +4421,22 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Reading the SYSTEM hive and the Unix zone files. On "
                        "NTFS the first directory read builds the master file "
                        "table index, which is the slow part."))
+
+        if path == "/api/memory/identify":
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+
+            def run(progress):
+                if s.memory_ident is None:
+                    from . import memvirt as memvirt_mod
+                    s.memory_ident = memvirt_mod.identify(s.image)
+                return _ident_for_ui(s.memory_ident)
+
+            return self._send(200, s.start_task(
+                "memory-identify", run,
+                label="Identifying the operating system",
+                detail="Reading the page tables and looking for the kernel's "
+                       "own debug record in memory."))
 
         if path == "/api/timezone/apply":
             tz = body.get("timezone")
