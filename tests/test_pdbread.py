@@ -7,6 +7,7 @@ import random
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -14,7 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import kernelsyms, pdbread  # noqa: E402
+from engine import kernelsyms, pdbread, server  # noqa: E402
+import imagebuild_memory as membuild  # noqa: E402
 import imagebuild_pdb as build  # noqa: E402
 
 
@@ -84,6 +86,16 @@ class PdbReaderTests(unittest.TestCase):
         u = self.pdb.struct("_EX_FAST_REF")
         self.assertTrue(u["union"])
         self.assertEqual(u["fields"]["Object"]["offset"], 0)
+
+    def test_one_name_two_layouts(self):
+        pdb = pdbread.read(build.kernel_pdb(duplicate=True)[0])
+        self.assertEqual(pdb.struct("_EX_FAST_REF")["definitions"], 2)
+        self.assertEqual([d["size"] for d in pdb.definitions("_EX_FAST_REF")],
+                         [8, 16])
+        self.assertEqual(self.pdb.struct("_EX_FAST_REF")["definitions"], 1)
+        layout = kernelsyms.layout_from_pdb(pdb, "ntkrnlmp.pdb")
+        self.assertNotIn("_EX_FAST_REF", layout["types"])
+        self.assertEqual(layout["ambiguous"], ["_EX_FAST_REF"])
 
     def test_missing_structure(self):
         self.assertIsNone(self.pdb.struct("_NOT_THERE"))
@@ -155,6 +167,7 @@ class KernelTableTests(unittest.TestCase):
         self.assertEqual(layout["symbols"]["PsActiveProcessHead"],
                          self.expected["symbols"]["PsActiveProcessHead"])
         self.assertNotIn("KiSystemStartup", layout["symbols"])
+        self.assertEqual(layout["ambiguous"], [])
         json.dumps(layout)
 
     def test_32_bit_decorated_names(self):
@@ -165,10 +178,13 @@ class KernelTableTests(unittest.TestCase):
         self.assertEqual(layout["pointer_size"], 4)
         self.assertEqual(layout["symbols"]["PsActiveProcessHead"],
                          expected["symbols"]["_PsActiveProcessHead"])
-        plain = kernelsyms.undecorated({"_KeBugCheckEx@4": 1, "Foo": 2,
-                                        "_Foo": 3, "?x@@YAXXZ": 4})
+        plain = kernelsyms.undecorated({
+            "_KeBugCheckEx@4": 1, "Foo": 2, "_Foo": 3, "?x@@YAXXZ": 4,
+            "__real@41612a8800000000": 5, "\x7fCI_NULL_THUNK_DATA": 6})
         self.assertEqual(plain, {"KeBugCheckEx": 1, "Foo": 2,
-                                 "?x@@YAXXZ": 4})
+                                 "?x@@YAXXZ": 4,
+                                 "__real@41612a8800000000": 5,
+                                 "CI_NULL_THUNK_DATA": 6})
 
     def test_examiner_pdb_for_the_right_build(self):
         layout = kernelsyms.from_examiner_pdb(self.path, kernel())
@@ -225,6 +241,100 @@ class KernelTableTests(unittest.TestCase):
                              name + ".json")
             self.assertIn("_EPROCESS", layout["types"])
             self.assertIn("PsActiveProcessHead", layout["symbols"])
+
+
+class _Handler(object):
+    def __init__(self, session):
+        self._sess = session
+        self.sent = None
+
+    def _session(self):
+        return self._sess
+
+    def _send(self, code, body, ctype="application/json"):
+        self.sent = (code, body)
+
+
+class ServerTests(unittest.TestCase):
+    """A Windows-like memory image whose kernel build is not in Strata's
+    table: the inspector says so, a PDB of another build is refused, and
+    the exact build's PDB is accepted and logged in the case."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        paged, _, _ = membuild.windows_like("x64")
+        self.path = os.path.join(self.tmp, "mem.lime")
+        membuild.write_lime(self.path, bytes(paged.mem),
+                            [(0, len(paged.mem))])
+        self.s = server.Session()
+        self.s.open(self.path, case_path=os.path.join(self.tmp, "c.strata"))
+        self.addCleanup(self._close)
+        # windows_like's kernel: GUID 00112233-4455-6677-8899-AABBCCDDEEFF
+        # as stored, age 7.
+        self.guid = uuid.UUID(bytes_le=bytes.fromhex(
+            "00112233445566778899AABBCCDDEEFF"))
+
+    def _close(self):
+        for name in ("close", "close_all"):
+            fn = getattr(self.s, name, None)
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    pass
+                break
+
+    def post(self, path, body):
+        fh = _Handler(self.s)
+        server.Handler._api_post(fh, path, body)
+        return fh.sent
+
+    def identify(self):
+        code, body = self.post("/api/memory/identify", {})
+        self.assertEqual(code, 200, body)
+        tid = body.get("task") or body.get("id")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            t = self.s.tasks[tid]
+            if t["state"] not in ("running", "queued"):
+                return t["result"]
+            time.sleep(0.05)
+        self.fail("identify did not finish")
+
+    def pdb_file(self, guid, age):
+        data, _ = build.kernel_pdb(guid=guid, age=age)
+        path = os.path.join(self.tmp, "%s-%d.pdb" % (guid.hex, age))
+        with open(path, "wb") as fh:
+            fh.write(data)
+        return path
+
+    def test_examiner_pdb(self):
+        r = self.identify()
+        self.assertEqual(r["kernel"]["age"], 7)
+        self.assertEqual(r["layout"], {"available": False, "error": None})
+        code, body = self.post("/api/memory/pdb",
+                               {"path": self.pdb_file(self.guid, 6)})
+        self.assertEqual(code, 400)
+        self.assertIn("not the kernel in this image", body["error"])
+        code, body = self.post("/api/memory/pdb",
+                               {"path": os.path.join(self.tmp, "none")})
+        self.assertEqual(code, 400)
+        path = self.pdb_file(self.guid, 7)
+        code, body = self.post("/api/memory/pdb", {"path": path})
+        self.assertEqual(code, 200, body)
+        self.assertTrue(body["layout"]["available"])
+        self.assertEqual(body["layout"]["source"], "examiner-supplied PDB")
+        self.assertEqual(body["layout"]["file"], path)
+        self.assertEqual(self.identify()["layout"]["file"], path)
+        logged = [a for a in self.s.case.audit() if
+                  "memory.pdb" in json.dumps(a)]
+        self.assertTrue(logged)
+
+    def test_pdb_before_identification_is_refused(self):
+        code, body = self.post("/api/memory/pdb",
+                               {"path": self.pdb_file(self.guid, 7)})
+        self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":

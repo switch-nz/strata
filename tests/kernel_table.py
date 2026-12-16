@@ -136,6 +136,18 @@ def compare(pdb, isf):
             continue
         st = pdb.struct(name)
         counts["types"] += 1
+        if st["definitions"] > 1:
+            # The PDB gives this name more than one layout. Strata's table
+            # leaves such a structure out; Volatility keeps one of them,
+            # which must at least be one the PDB holds.
+            counts.setdefault("ambiguous", []).append(
+                "%s (%s bytes; Volatility kept %d)" % (
+                    name, " or ".join(str(d["size"]) for d in
+                                      pdb.definitions(name)), vt["size"]))
+            if vt["size"] not in [d["size"] for d in pdb.definitions(name)]:
+                diffs.append("%s: Volatility's size %d is none of the PDB's"
+                             % (name, vt["size"]))
+            continue
         if st["size"] != vt["size"]:
             diffs.append("%s: size %d vs %d" % (name, st["size"],
                                                 vt["size"]))
@@ -304,6 +316,10 @@ def write_results(path, rows):
                     r["key"], c["types_only_volatility"],
                     c["types_only_strata"], c["symbols_only_volatility"],
                     c["symbols_only_strata"]))
+            if c.get("ambiguous"):
+                lines.append("  - names the PDB defines more than once "
+                             "(left out of Strata's table): %s" %
+                             ", ".join(c["ambiguous"]))
             for side, names in sorted(c["named_types_only"].items()):
                 if names:
                     lines.append("  - named types only %s finds (first "

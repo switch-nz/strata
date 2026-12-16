@@ -95,9 +95,14 @@ def layout_from_pdb(pdb, name):
     {name: rva}}. Missing structures and fields are simply absent: which
     exist differs between Windows releases, and absence is information."""
     types = {}
+    ambiguous = []
     for struct_name, wanted in sorted(FIELDS.items()):
         s = pdb.struct(struct_name)
         if s is None:
+            continue
+        if s["definitions"] > 1:
+            # Two layouts under one name: never pick one.
+            ambiguous.append(struct_name)
             continue
         types[struct_name] = {
             "size": s["size"],
@@ -109,7 +114,7 @@ def layout_from_pdb(pdb, name):
     ptr = 8 if types.get("_LIST_ENTRY", {}).get("size") == 16 else 4
     return {"key": pdb.key(name), "pdb": name.lower(), "guid": pdb.guid,
             "age": pdb.dbi_age, "pointer_size": ptr, "types": types,
-            "symbols": symbols}
+            "symbols": symbols, "ambiguous": ambiguous}
 
 
 def undecorated(publics):
@@ -120,11 +125,14 @@ def undecorated(publics):
     out = {}
     for raw, rva in publics.items():
         name = raw
-        if name[:1] in ("_", "@"):
+        if name[:1] in ("_", "@", "\x7f"):
             name = name[1:]
-        head, sep, tail = name.rpartition("@")
-        if sep and tail.isdigit() and head and not head.startswith("?"):
-            name = head
+        if "@" in name:
+            # Only a stack-byte count is decoration; any other @ is part
+            # of the name (C++ and compiler constants: __real@4161...).
+            head, _, tail = name.partition("@")
+            name = head if tail.isdigit() and head and \
+                not head.startswith("?") else raw
         if name and (name not in out or raw == name):
             out[name] = rva
     return out

@@ -245,6 +245,7 @@ class Pdb:
             ti += 1
         self._types = records
         by_name = {}
+        every = {}
         for ti, (kind, body) in records.items():
             if kind in (LF_STRUCTURE, LF_CLASS, LF_UNION, LF_INTERFACE):
                 try:
@@ -253,11 +254,12 @@ class Pdb:
                     continue
                 if rec["prop"] & FWDREF:
                     by_name.setdefault(rec["name"], None)
-                elif by_name.get(rec["name"]) is None:
+                    continue
+                every.setdefault(rec["name"], []).append(ti)
+                if by_name.get(rec["name"]) is None:
                     by_name[rec["name"]] = ti
-            elif kind == LF_ENUM:
-                pass
         self._by_name = by_name
+        self._every = every
 
     def _composite(self, kind, body):
         if kind == LF_UNION:
@@ -356,15 +358,35 @@ class Pdb:
 
     @_checked
     def struct(self, name):
-        """{"size", "union", "fields": {name: {"offset", "type"}}} for a
-        structure or union by name, or None when the PDB has no complete
-        definition of it. Base-class members and nested and static members
-        are not fields."""
+        """{"size", "union", "fields": {name: {"offset", "type"}},
+        "definitions"} for a structure or union by name, or None when the
+        PDB has no complete definition of it. Base-class members and nested
+        and static members are not fields. "definitions" counts the
+        different layouts the PDB gives that name: a kernel's PDB can hold
+        two (the Windows 10 build 19041 kernel's has two _KPRCB layouts),
+        and a reader that picks one of them is guessing."""
         if self._types is None:
             self._load_types()
         ti = self._by_name.get(name)
         if not ti:
             return None
+        out = self._struct_at(ti, name)
+        out["definitions"] = len(self.definitions(name))
+        return out
+
+    @_checked
+    def definitions(self, name):
+        """Every distinct layout the PDB gives this name, in type order."""
+        if self._types is None:
+            self._load_types()
+        seen = []
+        for ti in self._every.get(name, []):
+            d = self._struct_at(ti, name)
+            if d not in seen:
+                seen.append(d)
+        return seen
+
+    def _struct_at(self, ti, name):
         kind, body = self._types[ti]
         rec = self._composite(kind, body)
         fields = {}

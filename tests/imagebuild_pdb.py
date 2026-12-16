@@ -199,7 +199,7 @@ GUID = uuid.UUID("167fe94b-5641-c005-ac30-36212a01f8dc")
 
 def kernel_pdb(guid=GUID, age=1, pointer=8, with_types=True,
                block_size=512, omap=False, decorated=False,
-               cpp_members=True, split=True):
+               cpp_members=True, split=True, duplicate=False):
     """A PDB shaped like a kernel's: _LIST_ENTRY, _UNICODE_STRING,
     _KPROCESS, _EPROCESS (field list split by LF_INDEX, a bitfield, an
     array, a union, a forward reference) and public symbols in two
@@ -225,6 +225,9 @@ def kernel_pdb(guid=GUID, age=1, pointer=8, with_types=True,
     vptr = T_64PVOID if p == 8 else T_32PVOID
     u_fl = t.fieldlist([("Value", T_UQUAD, 0), ("Object", vptr, 0)])
     fast_ref = t.union("_EX_FAST_REF", u_fl, 8)
+    if duplicate:       # a second, different layout under the same name
+        t.union("_EX_FAST_REF", t.fieldlist([("Value", T_UQUAD, 0)]), 16)
+        t.union("_EX_FAST_REF", u_fl, 8)        # and a repeat of the first
     state = t.enum("_STATE", [("Running", 2), ("Big", 0x9000)])
     cpid = t.modifier(vptr)
     ep_tail = t.fieldlist([("ImageFileName", uchar15, 0x5A8),
