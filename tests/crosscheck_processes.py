@@ -68,9 +68,21 @@ def vol_symbols(python, key, pdb_dir, symdir):
     if not os.path.exists(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         pdb = kernel_table.fetch(key, pdb_dir)
+        # -p names the database: older PDBs (XP, Vista) carry no IPI
+        # stream, so pdbconv would otherwise record "unknown.pdb" and
+        # Volatility's offline lookup by name, GUID and age misses it.
         subprocess.run([python, "-m", "volatility3.framework.symbols."
-                        "windows.pdbconv", "-f", pdb, "-o", target],
+                        "windows.pdbconv", "-f", pdb, "-p", name,
+                        "-o", target],
                        check=True, stdout=subprocess.DEVNULL)
+        with open(target) as f:
+            pdb_meta = json.load(f)["metadata"]["windows"]["pdb"]
+        got = "%s/%s%X" % (pdb_meta["database"].lower(),
+                           pdb_meta["GUID"].replace("-", "").upper(),
+                           pdb_meta["age"])
+        if got != key.lower().split("/")[0] + "/" + ident.upper():
+            raise ReferenceError_("converted symbols are for %s, not %s"
+                                  % (got, key))
     return symdir
 
 
