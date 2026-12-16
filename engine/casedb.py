@@ -1022,6 +1022,39 @@ class Case:
         r = self.db.execute("SELECT value FROM meta WHERE key=?", (k,)).fetchone()
         return r["value"] if r else default
 
+    # --- structure layouts from the examiner's own PDBs -------------------
+
+    _LAYOUT_KEY = "memory_layout:"
+
+    def memory_layout(self, symbol_key):
+        """The structure layout built earlier in this case from the
+        examiner's PDB for this exact kernel build, or None. Kept as the
+        layout itself (with the PDB's name and SHA-256), so reopening the
+        case needs neither the PDB nor the path it was read from."""
+        raw = self.get(self._LAYOUT_KEY + symbol_key)
+        if not raw:
+            return None
+        try:
+            kept = json.loads(raw)
+            layout = kept["layout"]
+            if layout.get("key") != symbol_key or \
+                    not isinstance(layout.get("types"), dict):
+                return None
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+        return dict(layout, source="examiner-supplied PDB",
+                    file=kept.get("file"), sha256=kept.get("sha256"))
+
+    @_writes
+    def keep_memory_layout(self, layout, file, sha256):
+        kept = {k: v for k, v in layout.items()
+                if k not in ("source", "file", "sha256")}
+        self._set(self._LAYOUT_KEY + layout["key"], json.dumps(
+            {"layout": kept, "file": file, "sha256": sha256},
+            sort_keys=True))
+        self.log("memory.pdb", {"file": file, "key": layout["key"],
+                                "sha256": sha256})
+
     def folder_columns(self):
         """The folder-listing columns this case shows, in order, or None for
         the default set. A display preference shared by everyone who opens

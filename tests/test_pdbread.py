@@ -297,7 +297,7 @@ class ServerTests(unittest.TestCase):
             "00112233445566778899AABBCCDDEEFF"))
 
     def _close(self):
-        for name in ("close", "close_all"):
+        for name in ("close_case", "close_all"):
             fn = getattr(self.s, name, None)
             if fn is not None:
                 try:
@@ -352,6 +352,31 @@ class ServerTests(unittest.TestCase):
         logged = [a for a in self.s.case.audit() if
                   "memory.pdb" in json.dumps(a)]
         self.assertTrue(logged)
+
+    def test_examiner_pdb_is_kept_in_the_case(self):
+        self.identify()
+        path = self.pdb_file(self.guid, 7)
+        code, body = self.post("/api/memory/pdb", {"path": path})
+        self.assertEqual(code, 200, body)
+        os.remove(path)     # reopening must not need the PDB again
+        case_path = self.s.case.path
+        self._close()
+        self.s = server.Session()
+        self.s.open(self.path, case_path=case_path)
+        r = self.identify()
+        self.assertTrue(r["layout"]["available"])
+        self.assertEqual(r["layout"]["source"], "examiner-supplied PDB")
+        self.assertEqual(r["layout"]["file"], path)
+
+    def test_kept_layout_is_only_used_for_its_own_build(self):
+        # A damaged or foreign entry in the case is ignored, never used.
+        case = self.s.case
+        key = self.identify()["kernel"]["symbol_key"]
+        case._set(case._LAYOUT_KEY + key, "{not json")
+        self.assertIsNone(case.memory_layout(key))
+        case._set(case._LAYOUT_KEY + key, json.dumps(
+            {"layout": {"key": "other.pdb/0", "types": {}}}))
+        self.assertIsNone(case.memory_layout(key))
 
     def test_pdb_before_identification_is_refused(self):
         code, body = self.post("/api/memory/pdb",
