@@ -1,7 +1,11 @@
+import bisect
 import re
 import struct
 import zlib
 from . import entropy as entropy_mod
+from . import carvepdf
+from . import gifscan
+from . import jpegscan
 
 MAX_CARVE = 128 * 1024 * 1024
 
@@ -1104,7 +1108,8 @@ def _zip_all_ok(buf, entries, budget):
     return True
 
 _GAP_RESOLVERS = {"png": ("png_crc", _png_split),
-                  "zip": ("zip_crc", _zip_split)}
+                  "zip": ("zip_crc", _zip_split),
+                  "pdf": ("pdf_xref", carvepdf.pdf_split)}
 
 def _gap_carve(source, sig, segments, sector, align_base):
     """Checks a header-to-end-marker span of a checksummed type, read from
@@ -1138,6 +1143,264 @@ def _gap_carve(source, sig, segments, sector, align_base):
     for e1, gap in cuts:
         segments = _cut(segments, e1, e1 + gap)
     return segments, check, len(cuts)
+
+# -- JPEG and GIF rejoining ---------------------------------------------------
+#
+# A JPEG or GIF has no checksum, and its compressed data is forgiving: a
+# JPEG decoder that loses its place finds it again within a few codes, a
+# run of zero bytes decodes as blocks, and a GIF's LZW codes take almost any
+# bits once its table is full. So decoding alone cannot say where a gap
+# starts or ends, and a search that tries many places for one finds wrong
+# reassemblies that decode. A gap is therefore rejoined only where it is
+# plain to see:
+#
+#   * the gap starts at the first sector that cannot be compressed image
+#     data (empty, text, mostly zeros, another file's header -- the tests of
+#     _sector_not_image), no later than where decoding stopped fitting, and
+#     the data decodes cleanly up to it;
+#   * its last sector cannot be image data either, and the sector after it
+#     can;
+#   * with the gap out, the data decodes (engine/jpegscan.py,
+#     engine/gifscan.py) on to the end: for a JPEG, the end-of-image marker
+#     exactly when the picture's last block is complete, with every restart
+#     marker in place; for a GIF, the trailer, with every picture's LZW
+#     codes valid and coming to exactly its pixel count;
+#   * of all the ways to rejoin it like that, exactly one works, and no
+#     sector of the result is one that cannot be image data.
+#
+# Even so, a JPEG rejoined this way is not reported as confirmed (see
+# _OPEN_RESOLVERS). A gap made of other pictures' data is not rejoined: the
+# photo is carved as it was before (a partial file, if its end is not
+# reached). The end of
+# the file is wherever decoding finds it, so the search runs over the whole
+# probe rather than up to a footer.
+#
+# What a sector of another file of the same type starts with: compressed
+# image data never does.
+_OWN = {"jpg": b"\xff\xd8\xff", "gif": b"GIF8"}
+GAP_OPEN_BUDGET = 8 << 20     # compressed bytes decoded per JPEG/GIF hit
+
+
+def _jpeg_split(data, phase, sector, budget=None):
+    """(cuts, end) for a JPEG starting at data[0]: the (e1, gap) to remove
+    in turn ([] when it decodes as it is) and where the file ends once they
+    are removed; None if there is not exactly one reassembly that decodes
+    to its end marker under the rules above."""
+    scan = jpegscan.parse(data)
+    if scan is None:
+        return None
+    budget = budget or [GAP_OPEN_BUDGET]
+    res, pos, cps = jpegscan.run(data, scan, scan.initial(), budget, sector)
+    return _open_rejoin(data, scan.start, phase, sector, budget, res, pos,
+                        _jpeg_follow(scan, [scan.initial()] + cps, sector),
+                        _OWN["jpg"], jpegscan)
+
+
+def _jpeg_follow(scan, cps, step):
+    """For _open_rejoin: decodes data up to a break e1 from the nearest
+    saved state, and returns a function that decodes the data rejoined
+    after the break from the last MCU boundary before it -- or None if the
+    data does not decode cleanly up to the break."""
+    def follow(data, e1, budget):
+        i = bisect.bisect_right([c[0] for c in cps], e1) - 1
+        if i < 0:
+            return None
+        res, _, fine = jpegscan.run(data[:e1], scan, cps[i], budget, 1)
+        if res != jpegscan.SHORT:
+            return None
+        states = cps[:i + 1] + [c for c in fine if c[0] <= e1]
+
+        def resume(rest):
+            res, p, more = jpegscan.run(rest, scan, states[-1], budget,
+                                        step)
+            return res, p, _jpeg_follow(scan, states + more, step)
+        return resume
+    return follow
+
+
+def _gif_split(data, phase, sector, budget=None):
+    """As _jpeg_split, for a GIF: its blocks and LZW codes are followed by
+    engine/gifscan.py."""
+    if len(data) < 13:
+        return None
+    lo = 13 + (3 * (2 << (data[10] & 7)) if data[10] & 0x80 else 0)
+    budget = budget or [GAP_OPEN_BUDGET]
+    res, pos = gifscan.check(data, budget)
+    return _open_rejoin(data, lo, phase, sector, budget, res, pos,
+                        _gif_follow, _OWN["gif"], gifscan)
+
+
+def _gif_follow(data, e1, budget):
+    # GIFs are small: each rejoined candidate is checked from the start.
+    if gifscan.check(data[:e1], budget)[0] != gifscan.SHORT:
+        return None
+
+    def resume(rest):
+        res, p = gifscan.check(rest, budget)
+        return res, p, _gif_follow
+    return resume
+
+
+def _open_rejoin(data, lo, phase, sector, budget, res, pos, follow, own,
+                 mod):
+    if res == mod.END:
+        if _bad_sector(data, lo, pos, phase, sector, own) is None:
+            return [], pos
+        return None
+    if res != mod.ERROR:
+        return None
+    found = []
+    cache = {}
+
+    def not_image(at):
+        # Sectors of data as read, by offset; the searches below look at
+        # the same sectors again through each candidate's cuts.
+        got = cache.get(at)
+        if got is None:
+            got = cache[at] = bool(_sector_not_image(data[at:at + sector],
+                                                     own))
+        return got
+    _open_search(data, lo, lo, pos, phase, sector, GAP_MAX_FRAGMENTS - 1,
+                 budget, [], 0, found, follow, not_image, mod)
+    if len(found) != 1 or budget[0] < 0:
+        return None
+    return found[0]
+
+
+def _bad_sector(data, lo, hi, phase, sector, own):
+    """First sector boundary b at or after lo whose whole sector lies
+    before hi and cannot be compressed image data, or None."""
+    b = lo + (-(phase + lo) % sector)
+    while b + sector <= min(hi, len(data)):
+        if _sector_not_image(data[b:b + sector], own):
+            return b
+        b += sector
+    return None
+
+
+# A decoder notices bad data at or after the point it starts, give or take
+# the GIF sub-block (up to 256 bytes) it was reading.
+GAP_OPEN_SLACK = 256
+
+
+def _open_search(data, lo, start, err, phase, sector, depth, budget, cuts,
+                 shift, found, follow, not_image, mod):
+    """Adds to found each (cuts, end) that rejoins data under the rules
+    above. data decodes cleanly from lo to at least start, and stops
+    fitting at err; shift is how far data from start on lies before where
+    it was read (not_image takes offsets as read). Stops early once two
+    reassemblies are found (the answer is then ambiguous) or the budget
+    runs out."""
+    if depth <= 0 or len(found) > 1 or budget[0] < 0:
+        return
+    n = len(data)
+    e1 = start + (-(phase + start) % sector)
+    while e1 + sector <= n and not not_image(e1 + shift):
+        e1 += sector
+    # The gap must start where the data stopped fitting, not later.
+    if e1 + sector > n or e1 > err + GAP_OPEN_SLACK:
+        return
+    resume = follow(data, e1, budget)
+    if resume is None or budget[0] < 0:
+        return
+    r = e1 + sector
+    while r + sector <= n:
+        if not not_image(r - sector + shift) or not_image(r + shift):
+            r += sector
+            continue
+        # Every candidate costs at least a sector, so that a probe full of
+        # them runs out of budget rather than time.
+        budget[0] -= sector
+        rest = data[:e1] + data[r:]
+        budget[0] -= len(rest) >> 6       # the copy, at memcpy speed
+        res, p, follow2 = resume(rest)
+        if budget[0] < 0:
+            return
+        done = cuts + [(e1, r - e1)]
+        if res == mod.END:
+            if _bad_sector(rest, lo, p, phase, sector,
+                           _OWN["jpg" if mod is jpegscan else "gif"]) is None:
+                found.append((done, p))
+        elif res == mod.ERROR and p > e1:
+            _open_search(rest, lo, e1, p, phase, sector, depth - 1, budget,
+                         done, shift + r - e1, found, follow2, not_image,
+                         mod)
+        if len(found) > 1:
+            return
+        r += sector
+
+# (check, resolver, whether the check confirms a rejoin). A JPEG's does
+# not: in tests with real camera photos, about one in a hundred blocks of
+# another photo from the same camera, put where a photo's own block was
+# lost, decoded to the end marker with every block in place (the decoder
+# finds its place again, and the same tables read both). So a JPEG rejoined
+# across unallocated gaps is reported as checked by decoding, not confirmed:
+# the picture shows whether it is right.
+_OPEN_RESOLVERS = {"jpg": ("jpeg_decode", _jpeg_split, False),
+                   "gif": ("gif_lzw", _gif_split, True)}
+
+
+def _open_suspect(source, sig, abs_pos, length, method, sector, align_base):
+    """Whether a JPEG or GIF hit may run across a gap: its structure could
+    not be followed to the end (or only to an end marker), or a sector in
+    the span it was given cannot be image data."""
+    if method in ("none", "footer"):
+        return True
+    if method != "structure" or not length or length > GAP_SEARCH_LIMIT:
+        return False
+    buf = source.read_at(abs_pos, length)
+    if sig.ext == "jpg":
+        scan = jpegscan.parse(buf)
+        if scan is None:
+            return False
+        lo = scan.start
+    else:
+        lo = 13
+    return _bad_sector(buf, lo, len(buf), (abs_pos - align_base) % sector,
+                       sector, _OWN[sig.ext]) is not None
+
+
+def _open_carve(source, sig, abs_pos, end, merged, sector, align_base):
+    """For a JPEG or GIF: reads up to GAP_SEARCH_LIMIT bytes from its
+    header, skipping allocated extents, and looks for the unallocated gaps
+    whose removal makes it decode to its end. Returns (segments, check,
+    gaps_removed) as _gap_carve does, or None."""
+    check, resolver, _ = _OPEN_RESOLVERS[sig.ext]
+    cap = min(sig.max_size, end - abs_pos, GAP_SEARCH_LIMIT)
+    segments, at, left = [], abs_pos, cap
+    i = _next_excluded_index(abs_pos, merged) if merged else None
+    while left > 0:
+        stop = merged[i][0] if i is not None and i < len(merged) else None
+        if stop is None or stop - at >= left:
+            segments.append([at, left])
+            break
+        if stop > at:
+            segments.append([at, stop - at])
+            left -= stop - at
+        # Skipping an extent that is not a whole number of sectors would
+        # move the sector boundaries the search places breaks on.
+        if (merged[i][1] - merged[i][0]) % sector:
+            break
+        at = merged[i][1]
+        i += 1
+    data = b"".join(source.read_at(o, n) for o, n in segments)
+    total = sum(n for _, n in segments)
+    if len(data) < total:
+        segments = _cut(segments, len(data), total)
+    try:
+        found = resolver(data, (abs_pos - align_base) % sector, sector)
+    except (struct.error, ValueError, IndexError):
+        return None
+    if found is None:
+        return None
+    cuts, length = found
+    for e1, gap in cuts:
+        segments = _cut(segments, e1, e1 + gap)
+    segments = _cut(segments, length, cap + 1)
+    if not segments or len(segments) > GAP_MAX_FRAGMENTS:
+        return None
+    return segments, check, len(cuts)
+
 
 def _first_empty_sector(buf, size):
     zero = bytes(size)
@@ -1394,6 +1657,7 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
     merged = _merge(exclude or [])
     sector = alignment if alignment > 1 else 512
     results = []
+    searched_heads = []
     pos = start
     total = max(1, end - start)
     overlap = max(4096, max([len(s.head) + s.header_offset for s in sigs] or [0]))
@@ -1435,6 +1699,26 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                             fragments, split_by = segments, verified_by
                         elif not fragments:
                             verified_by = None
+                if sig.ext in _OPEN_RESOLVERS and not sig.custom and \
+                        not verified_by and not any(
+                            a <= abs_pos < b for a, b in searched_heads) \
+                        and _open_suspect(source, sig, abs_pos, length,
+                                          method, sector, align_base):
+                    found = _open_carve(source, sig, abs_pos, end, merged,
+                                        sector, align_base)
+                    if found:
+                        segments, check, removed = found
+                        length = segments[-1][0] + segments[-1][1] - abs_pos
+                        method = "structure"
+                        searched_heads.append((abs_pos, abs_pos +
+                                               segments[0][1]))
+                        if len(segments) > 1:
+                            fragments = segments
+                            split_by = check if removed else "allocated_extent"
+                            if _OPEN_RESOLVERS[sig.ext][2]:
+                                verified_by = check
+                        else:
+                            fragments, split_by = None, None
                 stopped = None
                 if partial and sig.ext in _PARTIAL and fragments is None \
                         and method in ("none", "footer"):
@@ -1445,6 +1729,11 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                                           sector)
                     if got and (not length or got[0] < length):
                         (length, stopped), method = got, "partial"
+                        searched_heads.append((abs_pos, abs_pos + length))
+                # A second start-of-image inside the part of a photo already
+                # searched (some cameras write one after the EXIF block) is
+                # the same picture: it is not searched for gaps again.
+                del searched_heads[:-64]
                 if not length:
                     continue
                 head_len = fragments[0][1] if fragments else length
@@ -1559,13 +1848,19 @@ def _estimate(source, sig, abs_pos, cap, read_probe, merged, sector):
 
 def _within(r, prev):
     """Whether hit r lies inside the bytes prev is made of: inside its span
-    and, if prev is rejoined from fragments, inside one fragment rather
-    than in the unrelated data of a gap between them."""
+    and, if prev is rejoined from fragments, each piece of r inside one of
+    them rather than in the unrelated data of a gap between them."""
     lo, hi = r["offset"], r["offset"] + r["length"]
     if not (prev["offset"] <= lo and hi <= prev["offset"] + prev["length"]):
         return False
     frags = prev.get("fragments")
-    return not frags or any(o <= lo and hi <= o + n for o, n in frags)
+    if not frags:
+        return True
+    # A rejoined hit inside a rejoined one (a second start-of-image in a
+    # photo's header, rejoined across the same gap) is inside it when each
+    # of its pieces is.
+    return all(any(o <= a and a + m <= o + n for o, n in frags)
+               for a, m in r.get("fragments") or [[lo, hi - lo]])
 
 def _dedupe(results):
     out = []
