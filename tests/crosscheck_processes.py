@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,9 +79,14 @@ class ReferenceError_(Exception):
 
 
 def vol_run(python, path, symdir, plugin):
+    # Volatility's own command line script, beside that Python (run
+    # through "python -c" its option parser misreads the arguments).
+    here = os.path.dirname(shutil.which(python) or python)
+    vol = os.path.join(here, "vol")
+    if not os.path.exists(vol):
+        vol = shutil.which("vol") or "vol"
     out = subprocess.run(
-        [python, "-c", "from volatility3.cli import main; main()",
-         "--offline", "-q", "-s", symdir, "-r", "json", "-f", path,
+        [vol, "--offline", "-q", "-s", symdir, "-r", "json", "-f", path,
          plugin], capture_output=True)
     if out.returncode:
         raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
