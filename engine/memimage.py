@@ -95,9 +95,12 @@ class _FileBacked:
     memory = True
     bytes_per_sector = 512
 
-    def __init__(self, path, fh=None):
+    def __init__(self, path, fh):
+        # The handle comes from open_image(), as for the VDI, QCOW2 and DMG
+        # readers: this module never opens a path itself, so the file read is
+        # the one open_image() already identified.
         self.path = path
-        self._fh = fh or open(path, "rb")
+        self._fh = fh
         self._io_lock = threading.Lock()
         self.file_size = os.fstat(self._fh.fileno()).st_size
         self.findings = []
@@ -266,7 +269,7 @@ class CrashDump(_FileBacked):
 
     FORMAT = "Windows crash dump"
 
-    def __init__(self, path, fh=None):
+    def __init__(self, path, fh):
         super().__init__(path, fh)
         self._fh.seek(0)
         head = self._fh.read(0x2000)
@@ -457,7 +460,7 @@ class LimeImage(_FileBacked):
 
     FORMAT = "LiME memory image"
 
-    def __init__(self, path, fh=None):
+    def __init__(self, path, fh):
         super().__init__(path, fh)
         runs, pos, previous_end = [], 0, 0
         while pos + LIME_HEADER.size <= self.file_size:
