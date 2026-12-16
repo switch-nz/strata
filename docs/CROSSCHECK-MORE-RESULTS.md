@@ -129,6 +129,34 @@ baseline.
   carved header to footer across 1.68 MB of other files; it is now the
   5,120 bytes of that first run, which The Sleuth Kit's `istat` confirms.
 
+- JPEG, GIF and PDF files split by a gap in unallocated space are now
+  rejoined (before, only PNG and ZIP were, on their checksums). A PDF is
+  rejoined when every object and cross-reference section lands where its
+  table records it and each compressed stream a gap falls in inflates
+  whole; a JPEG or GIF when its compressed data decodes to its end with the
+  gap out and the gap is plainly not image data at both ends (empty, text,
+  mostly zeros, another file's header). Rejoined JPEGs are marked as
+  checked by decoding rather than confirmed: with real camera photos, about
+  one in a hundred blocks of another photo from the same camera, put where
+  a lost block was, still decodes to the end marker, so a JPEG's decoding
+  cannot rule out a wrong join the way a checksum can. On DFTT test 2 that removes the
+  ext2 indirect blocks from all six JPEG, GIF and PDF files, which now
+  match their published MD5s. On `canon2-gen6`, four of the photos kept as
+  partial were not overwritten but fragmented, their rest further on the
+  card past other photos; they are now carved whole. One of the four,
+  `IMG_0048.JPG`, is still in the FAT, and its cluster chain gives the same
+  bytes as the rejoined file. A gap made of other photos' data is not
+  rejoined, so the DFTT test 8 JPEG stays partial.
+
+DFTT carving test 2, the 10 published files recovered exactly:
+
+| Strata (before) | Strata (now) | PhotoRec | Foremost | Scalpel |
+|---|---|---|---|---|
+| 1 | 6 | 1 | 1 | 0 |
+
+The other four (a BMP, a DOC, an XLS and a PPT) have no structure that
+says where the indirect block is, and still carry it.
+
 DFTT carving test 1, the 8 published files recovered exactly:
 
 | Strata (before) | Strata (now) | PhotoRec | Foremost | Scalpel |
@@ -160,17 +188,18 @@ declares.
   not in the file. pyaff4 also returns nothing, rather than zeroes, for the
   holes of the 9 EB sparse image.
 - **Carvers** on DFTT test 2: ext2 put a 1 KiB indirect block inside each
-  file, and the published MD5s are of the files without it. No carver
-  removes it; all four keep it, so only the one unfragmented file is exact
-  from any of them. Foremost and Scalpel also return a JPEG (`sherry.jpg`)
-  whose scan data the indirect block breaks, with the block inside;
-  PhotoRec refuses it, and Strata keeps the part before the block as a
-  partial photo.
-- **Carvers** on the camera card `canon2-gen6`: seven photos were
-  overwritten part-way. Foremost joins what is left of each to the next
+  file, and the published MD5s are of the files without it. PhotoRec,
+  Foremost and Scalpel keep it, so only the one unfragmented file is exact
+  from PhotoRec and Foremost, and none from Scalpel; Strata takes it out of the JPEG, GIF and PDF files (see
+  above) and keeps it in the BMP, DOC, XLS and PPT. Foremost and Scalpel
+  return `sherry.jpg` with the block inside, which breaks its scan data;
+  PhotoRec refuses it.
+- **Carvers** on the camera card `canon2-gen6`: seven photos have another
+  photo where their data breaks off. Foremost joins each to that next
   file up to its thumbnail's end marker, and Scalpel runs on to its 5 MB
-  limit; PhotoRec refuses them. Strata keeps what is left of each as a
-  partial photo, ending where the next file starts.
+  limit; PhotoRec refuses them. Strata rejoins the four whose rest is
+  still on the card, past the other photo, and keeps what is left of the
+  others as partial photos, ending where the next file starts.
 - **PhotoRec** on DFTT test 8 finds a text file Strata has no signature
   for. It used to count as covered only because it sat inside Strata's
   header-to-footer hit for the fragmented JPEG above.

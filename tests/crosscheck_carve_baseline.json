@@ -13,7 +13,7 @@
     "kind": "differs",
     "key": "file *",
     "reference": "answer key",
-    "reason": "What this image tests: ext2 put an indirect block (1 KiB of block numbers) inside each of these files' runs, and the published MD5s are of the files without it. No carver removes indirect blocks: Strata, PhotoRec, Foremost and Scalpel all keep it (only main_dive.jpg, which has none, is exact from any of them). Strata's OLE sizing refuses stats.xls (its tables are no longer where its header says) and falls back to the next file's start. sherry.jpg: Strata keeps the first 12 KiB, up to the indirect block, as a partial photo; Foremost and Scalpel carve header to footer with the block inside."
+    "reason": "What this image tests: ext2 put an indirect block (1 KiB of block numbers) inside each of these files' runs, and the published MD5s are of the files without it. Strata takes it out of the JPEG, GIF and PDF files, whose own structure confirms where it is, so those six are exact; PhotoRec, Foremost and Scalpel keep it everywhere (only main_dive.jpg, which has none, is exact from PhotoRec and Foremost). haxor2.bmp, jimmy.doc and test.ppt have nothing that says where the block is, so Strata keeps it in them too. Strata's OLE sizing refuses stats.xls (its tables are no longer where its header says) and falls back to the next file's start."
   },
   {
     "case": "public:dftt-8-jpeg-search",
