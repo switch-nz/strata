@@ -11,6 +11,36 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **JPEG, GIF and PDF files split across unallocated space are now
+  rejoined.** Until now only PNG and ZIP files were rejoined when another
+  file's data sat in the middle of them, because only their checksums
+  could confirm where the gap was. A PDF is now rejoined when every object
+  and cross-reference section lands exactly where its cross-reference table
+  records it with the gap out, and the compressed stream the gap falls in
+  inflates whole; a break that nothing confirms is not joined. A GIF or
+  JPEG is rejoined only across a gap that is plainly not picture data at
+  both ends (empty, text, mostly zeros or another file's start), when its
+  compressed data then decodes all the way to its end and exactly one way
+  of rejoining it does: for a GIF, every picture's codes valid and coming
+  to exactly its pixel count; for a JPEG, every block complete and every
+  restart marker in place up to the end marker. PDF and GIF rejoins show
+  "Rejoin confirmed by" with the check used (`verified_by`: `pdf_xref` or
+  `gif_lzw`). A rejoined JPEG is not shown as confirmed (`split_by`:
+  `jpeg_decode`, no `verified_by`): a JPEG has no checksum, and in tests
+  with real camera photos a block of another photo from the same camera,
+  left where one of the photo's own blocks was lost, sometimes decoded in
+  its place. Its notice says what was checked and to look at the picture
+  for a band or a brightness shift at the join. A gap made of other
+  photos is not rejoined, and the photo is carved as before. On the DFTT
+  carving test 2 image this takes the ext2 indirect blocks out of all six
+  JPEG, GIF and PDF files, which now match their published hashes (one did
+  before); on `nps-2009-canon2-gen6`, four of the photos carved as partial
+  are now carved whole, the rest of each found past the photo written into
+  their gap. Progressive JPEGs, PDFs with cross-reference streams, and
+  JPEGs broken inside their headers are not rejoined.
+
 ## [0.11.0] - 2026-12-16
 
 ### Changed
@@ -67,34 +97,6 @@ records, not how the code changed.
   application over it and confirms the evidence is byte-identical
   afterwards, with the same timestamps and permissions, and that nothing
   opened it for writing.
-
-- **JPEG, GIF and PDF files split across unallocated space are now
-  rejoined.** Until now only PNG and ZIP files were rejoined when another
-  file's data sat in the middle of them, because only their checksums
-  could confirm where the gap was. A PDF is now rejoined when every object
-  and cross-reference section lands exactly where its cross-reference table
-  records it with the gap out, and the compressed stream the gap falls in
-  inflates whole; a break that nothing confirms is not joined. A GIF or
-  JPEG is rejoined only across a gap that is plainly not picture data at
-  both ends (empty, text, mostly zeros or another file's start), when its
-  compressed data then decodes all the way to its end and exactly one way
-  of rejoining it does: for a GIF, every picture's codes valid and coming
-  to exactly its pixel count; for a JPEG, every block complete and every
-  restart marker in place up to the end marker. PDF and GIF rejoins show
-  "Rejoin confirmed by" with the check used (`verified_by`: `pdf_xref` or
-  `gif_lzw`). A rejoined JPEG is not shown as confirmed (`split_by`:
-  `jpeg_decode`, no `verified_by`): a JPEG has no checksum, and in tests
-  with real camera photos a block of another photo from the same camera,
-  left where one of the photo's own blocks was lost, sometimes decoded in
-  its place. Its notice says what was checked and to look at the picture
-  for a band or a brightness shift at the join. A gap made of other
-  photos is not rejoined, and the photo is carved as before. On the DFTT
-  carving test 2 image this takes the ext2 indirect blocks out of all six
-  JPEG, GIF and PDF files, which now match their published hashes (one did
-  before); on `nps-2009-canon2-gen6`, four of the photos carved as partial
-  are now carved whole, the rest of each found past the photo written into
-  their gap. Progressive JPEGs, PDFs with cross-reference streams, and
-  JPEGs broken inside their headers are not rejoined.
 
 ### Fixed
 
