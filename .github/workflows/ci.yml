@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly, so macOS is checked even on a day with no merges while it is
+  # off pull requests (see MACOS-OFF-PRS below). 14:23 UTC is about 3 AM NZ.
+  schedule:
+    - cron: '23 14 * * *'
   workflow_dispatch:
     inputs:
       tag:
@@ -13,6 +17,8 @@ on:
 
 permissions:
   contents: read
+  # macos-result reads this run's own job list.
+  actions: read
 
 # A newer push to a PR supersedes the run for the older one. On main every
 # merged commit runs to the end instead, so each one has a full result and a
@@ -71,6 +77,20 @@ jobs:
       - name: Run the app and exercise it over HTTP
         run: python tests/smoke.py
 
+  # MACOS-OFF-PRS (temporary, Dec 2026): GitHub's macOS arm64 runners are
+  # short of capacity, and a macOS job that never gets a runner is cancelled
+  # and fails the whole run, so PRs kept failing with nothing wrong in the
+  # code. Until that eases, the two macOS jobs below do not run on pull
+  # requests; they run on every push to main (each merge), nightly, and on a
+  # manual or release dispatch. On main and nightly they are also allowed to
+  # go without a runner: macos-result fails the run for a real macOS failure
+  # and only warns when a job was never picked up. Release dispatches keep
+  # the strict behaviour, since the sidecar zip needs both macOS builds.
+  #
+  # To undo: delete the `if:` and `continue-on-error:` lines marked
+  # MACOS-OFF-PRS on smoke-macos and native-build-macos, delete the
+  # macos-result job, and drop the schedule trigger if it is no longer
+  # wanted.
   smoke-macos:
     # macOS runs every Python version in ONE job rather than one job each.
     # GitHub runs at most 5 macOS jobs at a time per account, and on top of
@@ -82,6 +102,8 @@ jobs:
     # version runs even if an earlier one fails. PRs run the oldest and
     # newest Python; pushes to main (and so every release) run them all.
     name: Smoke test (macos-latest, Python ${{ github.event_name == 'pull_request' && '3.8 and 3.14' || '3.8 to 3.14' }})
+    if: github.event_name != 'pull_request'  # MACOS-OFF-PRS
+    continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}  # MACOS-OFF-PRS
     runs-on: macos-latest
     env:
       PYTHONS: ${{ github.event_name == 'pull_request' && '3.8 3.14' || '3.8 3.9 3.10 3.11 3.12 3.13 3.14' }}
@@ -265,6 +287,8 @@ jobs:
     # native targets; x86_64 is cross-compiled here and can only be built,
     # exactly as when it had a job of its own.
     name: Native sidecar (aarch64-apple-darwin and x86_64-apple-darwin)
+    if: github.event_name != 'pull_request'  # MACOS-OFF-PRS
+    continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}  # MACOS-OFF-PRS
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -315,6 +339,41 @@ jobs:
           name: strata-native-x86_64-apple-darwin
           path: native/target/x86_64-apple-darwin/release/libstrata_native.dylib
           if-no-files-found: error
+
+  macos-result:
+    # MACOS-OFF-PRS: the macOS jobs above may fail without failing the run
+    # (continue-on-error), so this job decides. It reads the two jobs' real
+    # conclusions from the API: a failure fails this job and so the run; a
+    # job cancelled before any step ran (no runner was found) only leaves a
+    # warning. Skipped on pull requests along with the macOS jobs.
+    name: macOS result
+    needs: [smoke-macos, native-build-macos]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the macOS jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | test("macos-latest|apple-darwin")) | [.conclusion, (.steps | length | tostring), .name] | @tsv' \
+            > jobs.tsv
+          cat jobs.tsv
+          [ -s jobs.tsv ] || { echo "::error::Could not find the macOS jobs in this run"; exit 1; }
+          bad=0
+          while IFS=$'\t' read -r conclusion steps name; do
+            case "$conclusion" in
+              success) ;;
+              cancelled)
+                if [ "$steps" = "0" ]; then
+                  echo "::warning::$name never got a macOS runner (GitHub capacity); not counted as a failure."
+                else
+                  echo "::error::$name was cancelled part-way through."; bad=1
+                fi ;;
+              *) echo "::error::$name finished as '$conclusion'."; bad=1 ;;
+            esac
+          done < jobs.tsv
+          exit $bad
 
   native-release:
     # Packages the built sidecars as one zip laid out as engine/native/
