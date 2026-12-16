@@ -13,6 +13,11 @@ records, not how the code changed.
 
 ### Added
 
+- **Open handles in Windows memory images** (issue 64). Selecting a
+  process shows the handles it held: each one's type, granted access and
+  what it refers to (a file with its device, a registry key's full path,
+  another process or thread, or a named object). Parts of the handle table
+  that were not captured are reported, not skipped silently.
 - **Process tree in Windows memory images** (issue 64). The Processes view
   can show processes under their parents. A parent is named only when a
   process with the parent PID was created before the child: PIDs are
