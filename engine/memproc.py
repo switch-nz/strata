@@ -253,10 +253,12 @@ def _plausible(r, pa, kernel_lo):
     ep = r.layout["types"]["_EPROCESS"]
     if r.raw(pa, ep["size"]) is None:
         return None
-    name = r.raw(pa + r.offset("_EPROCESS", "ImageFileName"), 15)
+    # The whole array: a 15-character name fills it (XP to 8.1 keep a
+    # 16th byte for the NUL, Windows 10 has none).
+    field = r.layout["types"]["_EPROCESS"]["fields"]["ImageFileName"]
+    name = r.raw(pa + field["offset"], field["size"])
     text = name.split(b"\0", 1)[0]
-    if not text or len(text) == 15 and b"\0" not in name or \
-            any(c < 0x20 or c > 0x7E for c in text):
+    if not text or any(c < 0x20 or c > 0x7E for c in text):
         return None
     pid = r.value(pa, "_EPROCESS", "UniqueProcessId")
     ppid = r.value(pa, "_EPROCESS", "InheritedFromUniqueProcessId")

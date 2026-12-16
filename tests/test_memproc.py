@@ -141,6 +141,13 @@ class ActiveList(unittest.TestCase):
         self.assertTrue(all(p["on_list"] and p["in_scan"]
                             for p in self.both["processes"]))
 
+    def test_scan_finds_names_that_fill_the_array(self):
+        # A 15-character name leaves no NUL in a 15-byte ImageFileName.
+        self.build(["System", "a-very-long-name.exe"])
+        self.assertEqual(self.both["findings"], [])
+        both = {p["name"]: p for p in self.both["processes"]}
+        self.assertTrue(both["a-very-long-nam"]["in_scan"])
+
     def test_broken_back_link_is_reported_and_walked_round(self):
         r = self.build(["System", "a.exe", "b.exe", "c.exe"], bad_back=2)
         self.assertEqual([(p["name"], p["reached"]) for p in r["processes"]],
