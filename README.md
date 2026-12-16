@@ -37,8 +37,11 @@ a `.mem` / `.vmem` extension), Windows crash dumps (`PAGEDUMP` / `PAGEDU64`,
 complete and bitmap) and LiME. Each opens as its physical address space, so
 the hex view and carving work on physical addresses; the dump header's own
 claims (Windows build, architecture, kernel page table base) are shown as the
-header's. Kernel, small and triage dumps are refused. Processes, network and
-the rest of memory analysis are on the [roadmap](docs/ROADMAP.md#memory).
+header's. Kernel, small and triage dumps are refused. For Windows memory the
+page tables are walked (x64, PAE, 32-bit) and the exact kernel build is
+identified from the memory itself; Linux is recognised by its version string.
+Processes, network and the rest of memory analysis are on the
+[roadmap](docs/ROADMAP.md#memory).
 
 **Logical evidence** — a folder, a zip, or a single file opened as an exhibit
 in its own right.

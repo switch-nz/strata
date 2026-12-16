@@ -80,5 +80,92 @@ def main(path):
     print(json.dumps(out))
 
 
+def virtual(path, va_file, dtb=None, mode=None):
+    """The layer stack Volatility builds by itself (its LayerStacker, as
+    every plugin run starts), the kernel its PDB scanner settles on, and the
+    translation of every virtual address listed in `va_file` (hex, one per
+    line). No symbols are needed for any of it."""
+    import logging
+    logging.disable(logging.CRITICAL)
+    from volatility3 import framework
+    from volatility3.framework import contexts, automagic, constants
+    from volatility3.framework import exceptions, layers
+    from volatility3.framework.automagic import stacker, pdbscan
+    from volatility3.framework.layers import physical
+    framework.import_files(layers, True)
+    ctx = contexts.Context()
+    # Named as Volatility's own command line names it: parts of its kernel
+    # search look the physical layer up by this name.
+    ctx.config["memory_layer.location"] = "file://" + path
+    ctx.add_layer(physical.FileLayer(ctx, "memory_layer", "memory_layer"))
+    available = automagic.available(ctx)
+    st = [a for a in available if isinstance(a, stacker.LayerStacker)][0]
+    out = {"volatility": constants.PACKAGE_VERSION}
+    try:
+        st.stack_layer(ctx, "memory_layer")
+    except Exception as exc:
+        out["refused"] = "stacking failed: %s" % exc
+    vlayer = None
+    for name, layer in ctx.layers.items():
+        if isinstance(layer, layers.intel.Intel):
+            vlayer = layer
+    if vlayer is None:
+        out.setdefault("refused", "no virtual layer stacked")
+        print(json.dumps(out))
+        return
+    out["layer"] = type(vlayer).__name__
+    out["dtb"] = "0x%X" % vlayer.config["page_map_offset"]
+    from volatility3.framework.symbols import native
+    if "pdbscan" not in ctx.symbol_space:
+        ctx.symbol_space.append(native.NativeTable("pdbscan",
+                                                   native.std_ctypes))
+    scanner = [a for a in available
+               if isinstance(a, pdbscan.KernelPDBScanner)][0]
+    try:
+        found = scanner.determine_valid_kernel(ctx, [vlayer.name])
+    except Exception as exc:
+        import traceback
+        found = None
+        out["kernel_error"] = "%s (%s)" % (exc, traceback.format_exc(
+            ).strip().splitlines()[-3].strip())
+    if found:
+        _, base, kernel = found
+        guid = kernel["GUID"]
+        out["kernel"] = {"base": "0x%X" % vlayer.canonicalize(base)
+                         if hasattr(vlayer, "canonicalize") else hex(base),
+                         "pdb": kernel["pdb_name"], "guid": guid.upper()
+                         if isinstance(guid, str) else guid,
+                         "age": kernel["age"]}
+    if dtb is not None:
+        # The same tables Strata walked, so a difference is in translation
+        # and not in which process's address space was chosen.
+        cls = {"x64": layers.intel.WindowsIntel32e,
+               "pae": layers.intel.WindowsIntelPAE,
+               "x86": layers.intel.WindowsIntel}[mode]
+        ctx.config["strata_dtb.memory_layer"] = vlayer.config["memory_layer"]
+        ctx.config["strata_dtb.page_map_offset"] = dtb
+        vlayer = cls(ctx, "strata_dtb", "strata_dtb",
+                     metadata={"os": "Windows"})
+        ctx.add_layer(vlayer)
+        out["translated_through"] = "0x%X (%s)" % (dtb, cls.__name__)
+    results = []
+    with open(va_file) as fh:
+        for line in fh:
+            va = int(line, 16)
+            try:
+                pa, size, lname = vlayer._translate(va)
+                results.append("0x%X" % pa if lname == vlayer._base_layer
+                               else "unavailable")
+            except exceptions.InvalidAddressException:
+                results.append("unavailable")
+    out["translations"] = results
+    print(json.dumps(out))
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) > 3 and sys.argv[2] == "--virtual":
+        virtual(sys.argv[1], sys.argv[3],
+                int(sys.argv[4], 16) if len(sys.argv) > 5 else None,
+                sys.argv[5] if len(sys.argv) > 5 else None)
+    else:
+        main(sys.argv[1])

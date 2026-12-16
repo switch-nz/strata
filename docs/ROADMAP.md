@@ -220,14 +220,24 @@ In the order each step depends on the last:
       are Xpress-compressed — a decompression problem before a memory one,
       and the same family as the LZXPRESS already written for prefetch.
 - [ ] **Physical to virtual** — find and walk the page tables per
-      architecture: x64 four-level paging, PAE, and ARM64.
+      architecture. Done: x64 four-level paging, PAE and x86 two-level
+      paging, with Windows transition pages read and labelled, the page
+      table base found by its self-reference when no header gives it.
+      Left: ARM64, and Linux and macOS page tables.
 - [ ] **Identify the operating system from the image itself**, not from what
       the examiner was told. A near-miss profile yields process lists that look
       plausible and are wrong in detail; refuse an image whose kernel cannot be
-      identified rather than analyse it against a neighbour.
-- [ ] **Structure definitions without a dependency** — ship a compact table
-      generated from public symbol data, or derive offsets from the image by
-      pattern. The whole feature turns on this choice; make it deliberately.
+      identified rather than analyse it against a neighbour. Done for
+      Windows: the exact kernel build (PDB name, GUID, age) from the
+      kernel's own debug record, accepted only when the page tables map it
+      inside the PE image that names it. Linux is recognised by its version
+      string only.
+- [ ] **Structure definitions without a dependency.** Decided (2026-12): a
+      compact table of the offsets Strata needs, generated from Microsoft's
+      public symbols and keyed to the exact kernel build; an image whose
+      build is not in the table is refused unless the examiner supplies
+      that build's PDB, which is read locally. No offsets derived by
+      pattern.
 - [ ] **Processes** — the active list and a pool-scan cross-check, reported
       separately, since a process hidden from one but present in the other is
       a finding. Command lines, environment, handles, modules, and parent/child

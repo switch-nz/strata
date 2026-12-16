@@ -13,6 +13,22 @@ records, not how the code changed.
 
 ### Added
 
+- **Memory images: the system they came from, found in the memory
+  itself** (issue 64). For Windows, Strata now walks the page tables (x64,
+  PAE and 32-bit) and identifies the exact kernel build from the kernel's
+  own debug record (its symbol file name, GUID and age), accepting it only
+  when the page tables map it inside the kernel image that names it. The
+  inspector shows the system, the kernel build, where the kernel is loaded,
+  the paging mode and the page table base, with where that came from. A
+  crash dump header's page table base is checked before it is used. Pages
+  Windows holds "in transition" are read and labelled as such. Linux
+  images are recognised by their kernel version string. Cross-checked
+  against Volatility 3 on XP, Vista and Windows 10 images
+  (docs/CROSSCHECK-MEMORY-RESULTS.md). Processes and other structures come
+  next.
+
+### Added
+
 - **Memory images open as physical memory** (first step of memory
   forensics, issue 64): Windows crash dumps (32- and 64-bit, complete and
   bitmap dumps), LiME captures, and raw captures (recognised by the

@@ -1755,6 +1755,44 @@ function memoryRows(img) {
     ])}`;
 }
 
+// What the memory itself says about the machine: found by the engine from
+// the page tables and the kernel's own debug record, once per exhibit.
+async function loadMemIdent() {
+  const key = String(S.activeId ?? 'single');
+  S.memIdent = S.memIdent || {};
+  let r = S.memIdent[key];
+  if (!r) {
+    const el = $('#mem-ident');
+    if (el) {
+      el.innerHTML = `<h3>${txt('ui.mem.os')}</h3>
+        <p class="empty">${txt('ui.mem.identifying')}</p>`;
+    }
+    const t = await api.post('memory/identify', {});
+    r = await awaitTask(t, txt('ui.mem.identifying'));
+    if (!r) return;
+    S.memIdent[key] = r;
+  }
+  const el = $('#mem-ident');
+  if (el && String(S.activeId ?? 'single') === key) el.innerHTML = memIdentRows(r);
+}
+
+function memIdentRows(r) {
+  const k = r.kernel;
+  const rows = [
+    [txt('ui.mem.os_found'), esc(r.os || txt('ui.mem.not_identified'))],
+    r.windows_version && [txt('ui.mem.windows_version'), esc(r.windows_version)],
+    k && [txt('ui.mem.kernel'), esc(k.pdb)],
+    k && [txt('ui.mem.symbols'), esc(`${k.guid}${Number(k.age).toString(16).toUpperCase()}`)],
+    k && [txt('ui.mem.kernel_base'), esc(k.base)],
+    r.mode_text && [txt('ui.mem.paging'), esc(r.mode_text)],
+    r.dtb && [txt('ui.mem.dtb'), esc(`${r.dtb} (${r.dtb_source})`)],
+  ];
+  const notes = [...(r.findings || [])];
+  if (r.dtb_note) notes.push(r.dtb_note);
+  return `<h3>${txt('ui.mem.os')}</h3>${kv(rows)}
+    ${notes.length ? `<div class="notice">${notes.map(esc).join('<br>')}</div>` : ''}`;
+}
+
 function showPartition(p) {
   const i = $('#inspect');
   if (p === S.image || p.format) {
@@ -1781,7 +1819,7 @@ function showPartition(p) {
           && [txt('ui.kv.parent_found_by'), esc(a['parent found by'])],
         ...(S.image.raid ? raidRows(a) : []),
       ])}
-      ${S.image.memory ? memoryRows(S.image) : ''}
+      ${S.image.memory ? memoryRows(S.image) + '<div id="mem-ident"></div>' : ''}
       <h3>${txt('ui.stored_hashes')}</h3>
       ${kv([
         [txt('ui.kv.md5'), esc(S.image.stored_md5 || 'not stored')],
@@ -1794,6 +1832,7 @@ function showPartition(p) {
         <button class="ghost" id="btn-verify">${txt('ui.verify_hashes')}</button>
       </div>`;
     $('#btn-verify')?.addEventListener('click', runVerify);
+    if (S.image.memory) loadMemIdent();
     return;
   }
   i.innerHTML = `

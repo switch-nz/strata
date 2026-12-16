@@ -113,3 +113,190 @@ def write_bitmap_dump(path, memory, ranges, bits, wide=True, kernel=False,
         out.write(trailing)
         if truncate is not None:
             out.truncate(truncate)
+
+
+# --- page tables ----------------------------------------------------------------
+
+class PagedMemory:
+    """A physical memory image holding Windows-style page tables built
+    here, entry by entry, with a record of what every mapped virtual page
+    should translate to, so a reader is checked against the builder's own
+    bookkeeping and not against itself.
+
+    mode is "x64", "pae" or "x86". Pages are allocated from 1 MiB up."""
+
+    LEVELS = {"x64": ((39, 9), (30, 9), (21, 9), (12, 9)),
+              "pae": ((30, 2), (21, 9), (12, 9)),
+              "x86": ((22, 10), (12, 10))}
+
+    def __init__(self, mode, size=32 << 20, self_index=None):
+        self.mode = mode
+        self.mem = bytearray(size)
+        self.next = 0x100000
+        self.width = 4 if mode == "x86" else 8
+        self.fmt = "<I" if mode == "x86" else "<Q"
+        self.expect = {}        # va page -> (pa page or None, state)
+        if mode == "pae":
+            # Windows' PAE layout: the page-directory-pointer table, then
+            # its four page directories, the last mapping itself at index 3.
+            self.dtb = self.alloc(5)
+            for i in range(4):
+                self._set(self.dtb + 8 * i, self.dtb + (i + 1) * PAGE | 1)
+            pd3 = self.dtb + 4 * PAGE
+            for i in range(4):
+                self._set(pd3 + 8 * i, self.dtb + (i + 1) * PAGE | 0x63)
+        else:
+            self.dtb = self.alloc()
+            index = self_index if self_index is not None else (
+                0x1ED if mode == "x64" else 0x300)
+            self._set(self.dtb + index * self.width, self.dtb | 0x63)
+        self.tables = {}
+
+    def alloc(self, n=1):
+        at = self.next
+        self.next += n * PAGE
+        return at
+
+    def _get(self, at):
+        return struct.unpack_from(self.fmt, self.mem, at)[0]
+
+    def _set(self, at, value):
+        struct.pack_into(self.fmt, self.mem, at, value)
+
+    def _slot(self, va, depth_stop):
+        """Physical address of the entry for `va` at level `depth_stop`,
+        creating valid tables above it as needed."""
+        levels = self.LEVELS[self.mode]
+        base = self.dtb
+        for depth, (shift, bits) in enumerate(levels):
+            index = (va >> shift) & ((1 << bits) - 1)
+            slot = base + index * self.width
+            if self.mode == "pae" and depth == 0:
+                slot = self.dtb + index * 8
+            if depth == depth_stop:
+                return slot
+            e = self._get(slot)
+            if not e & 1:
+                t = self.alloc()
+                e = t | (1 if self.mode == "pae" and depth == 0 else 0x63)
+                self._set(slot, e)
+            base = e & (0xFFFFF000 if self.mode == "x86"
+                        else 0x000FFFFFFFFFF000)
+        raise ValueError(depth_stop)
+
+    def map(self, va, pa=None, state="valid", flags=0x63):
+        """Map one 4 KiB page; returns its physical address."""
+        pa = self.alloc() if pa is None else pa
+        last = len(self.LEVELS[self.mode]) - 1
+        entry = pa | flags if state == "valid" else \
+            pa | 0x800 | 0x80 | 0x20     # transition; protection bits set
+        self._set(self._slot(va, last), entry)
+        self.expect[va & ~0xFFF] = (pa, state)
+        return pa
+
+    def map_large(self, va, pa):
+        """A 2 MiB page (x64, PAE) or 4 MiB page (x86) at the level above."""
+        last = len(self.LEVELS[self.mode]) - 1
+        size = 1 << self.LEVELS[self.mode][last - 1][0]
+        self._set(self._slot(va, last - 1), pa | 0xE3)
+        for off in range(0, size, PAGE):
+            self.expect[(va & ~(size - 1)) + off] = (pa + off, "valid")
+
+    def unmapped(self, va, entry):
+        """A leaf entry that is not valid (page file, prototype, demand
+        zero, zero)."""
+        last = len(self.LEVELS[self.mode]) - 1
+        self._set(self._slot(va, last), entry)
+        self.expect[va & ~0xFFF] = (None, None)
+
+    def write(self, pa, data):
+        self.mem[pa:pa + len(data)] = data
+
+    def write_virtual(self, va, data):
+        for off in range(0, len(data), PAGE):
+            pa = self.expect[(va + off) & ~0xFFF][0]
+            self.write(pa + ((va + off) & 0xFFF),
+                       data[off:off + PAGE - ((va + off) & 0xFFF)])
+
+
+def kernel_pe(pdb=b"ntkrnlmp.pdb", guid=bytes(range(16)), age=3, x64=True,
+              size=0x6000, stamp=0x5F5E1000):
+    """A minimal PE image whose debug directory names `pdb`: what Strata's
+    kernel identification needs and nothing more."""
+    img = bytearray(size)
+    img[0:2] = b"MZ"
+    struct.pack_into("<I", img, 0x3C, 0x80)
+    img[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHI", img, 0x84, 0x8664 if x64 else 0x14C, 1, stamp)
+    opt = 0x98
+    struct.pack_into("<H", img, opt, 0x20B if x64 else 0x10B)
+    struct.pack_into("<I", img, opt + 56, size)
+    dirs = opt + (112 if x64 else 96)
+    debug_rva, cv_rva = 0x2000, 0x3010
+    struct.pack_into("<II", img, dirs + 6 * 8, debug_rva, 28)
+    struct.pack_into("<IIHHIIII", img, debug_rva, 0, stamp, 0, 0, 2,
+                     24 + len(pdb) + 1, cv_rva, cv_rva)
+    rec = b"RSDS" + guid + struct.pack("<I", age) + pdb + b"\0"
+    img[cv_rva:cv_rva + len(rec)] = rec
+    return bytes(img)
+
+
+def transition_table(paged, va):
+    """Put the entry above `va`'s page table into transition, with bit 7
+    (a protection bit in that format, the large-page bit only in a valid
+    entry) set, as Windows does when a page table page leaves the working
+    set but stays in memory."""
+    last = len(paged.LEVELS[paged.mode]) - 1
+    slot = paged._slot(va, last - 1)
+    e = paged._get(slot)
+    frame = e & (0xFFFFF000 if paged.mode == "x86" else 0x000FFFFFFFFFF000)
+    paged._set(slot, frame | 0x800 | 0x80 | 0x20)
+    size = 1 << paged.LEVELS[paged.mode][last - 1][0]
+    lo = va & ~(size - 1)
+    for page, (pa, state) in list(paged.expect.items()):
+        if lo <= page < lo + size and pa is not None:
+            paged.expect[page] = (pa, "transition")
+
+
+def windows_like(mode):
+    """A PagedMemory with a kernel image, KUSER_SHARED_DATA, every kind of
+    entry, and a loose copy of a kernel debug record that nothing maps.
+    Returns (paged, kernel base, facts)."""
+    x64 = mode == "x64"
+    p = PagedMemory(mode)
+    kbase = 0xFFFFF80012340000 if x64 else 0x804D7000
+    guid = bytes.fromhex("00112233445566778899AABBCCDDEEFF")
+    pe = kernel_pe(b"ntkrnlmp.pdb" if x64 else b"ntkrnlpa.pdb"
+                   if mode == "pae" else b"ntoskrnl.pdb", guid, 7, x64)
+    # The kernel's pages deliberately out of order in physical memory.
+    pages = [p.alloc() for _ in range(len(pe) // PAGE)]
+    for i, pa in enumerate(reversed(pages)):
+        p.map(kbase + i * PAGE, pa)
+    p.write_virtual(kbase, pe)
+    kuser = 0xFFFFF78000000000 if x64 else 0xFFDF0000
+    pa = p.map(kuser)
+    shared = bytearray(PAGE)
+    struct.pack_into("<I", shared, 0x260, 19045 if x64 else 0)
+    struct.pack_into("<II", shared, 0x26C, 10 if x64 else 5, 0 if x64 else 1)
+    p.write(pa, bytes(shared))
+    # A loose copy of a different kernel's record, mapped by nothing.
+    loose = p.alloc()
+    p.write(loose + 0x100, b"RSDS" + bytes(16) + struct.pack("<I", 1) +
+            b"ntkrnlmp.pdb\0")
+    user = 0x10000
+    p.map(user, state="valid", flags=0x67)
+    p.map(user + PAGE, state="transition")
+    p.unmapped(user + 2 * PAGE, 0x00000123_00000080 if mode != "x86"
+               else 0x12300080)                         # page file
+    p.unmapped(user + 3 * PAGE, 0x400 | 0x80)          # prototype
+    p.unmapped(user + 4 * PAGE, 0x80)                   # demand zero
+    big = 0x40000000 if mode != "x86" else 0x40000000
+    p.map_large(big, 0x1000000 if mode != "x86" else 0x1400000)
+    # A page table in transition, whose entry has bit 7 set.
+    tva = (0x7FF000000000 if x64 else 0x60000000)
+    p.map(tva, state="valid")
+    p.map(tva + PAGE, state="valid")
+    transition_table(p, tva)
+    # The GUID as the symbol server spells it: the first three fields are
+    # little-endian in the record.
+    return p, kbase, {"guid": "33221100554477668899AABBCCDDEEFF", "age": 7}

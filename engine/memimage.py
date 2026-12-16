@@ -158,6 +158,10 @@ class _FileBacked:
             i += 1
         return out
 
+    def runs_present(self):
+        """(physical address, length) of every captured run."""
+        return [(p, n) for p, _, n in self.runs]
+
     def read_at(self, offset, length):
         if offset < 0 or length <= 0 or offset >= self.size:
             return b""
@@ -231,7 +235,7 @@ LABELS = (
     ("windows_build", "Windows build (header)"),
     ("machine", "Architecture (header)"), ("processors", "Processors (header)"),
     ("system_time", "Written (header)"), ("bugcheck_code", "Bug check"),
-    ("directory_table_base", "Kernel DTB (header)"), ("pae", "PAE (header)"),
+    ("directory_table_base", "DTB (header)"), ("pae", "PAE (header)"),
     ("ranges", "LiME ranges"), ("recognised_by", "Recognised by"),
 )
 
@@ -547,6 +551,9 @@ class RawMemory:
     def present(self, offset, length):
         end = min(offset + length, self.size)
         return [(offset, end - offset)] if 0 <= offset < end else []
+
+    def runs_present(self):
+        return [(0, self.size)] if self.size else []
 
     def read_at(self, offset, length):
         return self._raw.read_at(offset, length)

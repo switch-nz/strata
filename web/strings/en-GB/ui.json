@@ -1121,5 +1121,15 @@
   "show_partition.memory": "Memory image",
   "kv.captured": "Captured",
   "kv.address_space": "Address space",
-  "kv.physical_runs": "Physical runs"
+  "kv.physical_runs": "Physical runs",
+  "mem.os": "Found in memory",
+  "mem.identifying": "Identifying the operating system…",
+  "mem.os_found": "System",
+  "mem.not_identified": "not identified",
+  "mem.windows_version": "Version",
+  "mem.kernel": "Kernel",
+  "mem.symbols": "Symbols ID",
+  "mem.kernel_base": "Kernel base",
+  "mem.paging": "Paging",
+  "mem.dtb": "Page tables"
 }
