@@ -29,7 +29,8 @@ GPT_GUIDS = {
 
 GENERIC_TYPES = {
     "Microsoft Basic Data", "Linux filesystem", "Apple HFS/HFS+",
-    "Unknown GUID", "Empty",
+    "Unknown GUID", "Empty", "Apple_HFS", "Apple_UNIX_SVR2", "Apple_Boot",
+    "Apple_Recovery",
 }
 
 VBR_SIGS = [
@@ -291,6 +292,109 @@ def parse_mbr(source, sector_size=512, findings=None):
             parts.extend(_logical_partitions(source, sector_size, start,
                                              count, findings))
     return ("GPT protective" if protective else "MBR"), parts
+
+# Apple Partition Map (Inside Macintosh: Devices, "SCSI Manager"): the disks
+# of Macs before Intel, iPods, and Mac CDs. Block 0 is a driver descriptor
+# ("ER", then the block size the map counts in); the map's entries ("PM")
+# fill blocks 1 to N, one per block, N given by every entry. Each names its
+# start and length in blocks, a name and a type ("Apple_HFS",
+# "Apple_partition_map" for the map itself, "Apple_Free" for unused space,
+# "Apple_Driver43" and the like for driver code). The Linux kernel and The
+# Sleuth Kit read the map the same way.
+APM_MAX_ENTRIES = 512
+APM_FREE = "Apple_Free"
+# Entries that are Apple's own structures, not volumes: labelled as such,
+# though they are probed like any other in case one holds a filesystem.
+APM_NOT_VOLUMES = ("Apple_partition_map", "Apple_Driver", "Apple_Patches",
+                   "Apple_Void", "Apple_FWDriver")
+APM_NOTES = {
+    "Apple_partition_map": "The partition map itself, not a volume.",
+    "Apple_Void": "An empty entry kept to pad the map, not a volume.",
+}
+APM_OTHER_NOTE = ("Apple driver or system code, not a volume (from its type "
+                  "in the partition map).")
+
+
+def _apm_text(raw):
+    return raw.split(b"\x00", 1)[0].decode("mac_roman")
+
+
+def parse_apm(source, findings=None, sector_size=512):
+    """("APM", partitions) for a disk with an Apple Partition Map, or
+    (None, []). Free-space entries are left out: the gaps they describe are
+    shown as unpartitioned, as for the other schemes."""
+    if findings is None:
+        findings = []
+    ddr = source.read_at(0, 512)
+    if len(ddr) < 512:
+        return None, []
+    block = 512
+    if ddr[:2] == b"ER":
+        block = struct.unpack_from(">H", ddr, 2)[0]
+        if block < 512 or block % 512 or block > 1 << 16:
+            findings.append(
+                "The driver descriptor gives a block size of %d bytes, "
+                "which is not a usable one (a multiple of 512, up to 64 KiB); "
+                "the partition map is read in 512-byte blocks." % block)
+            block = 512
+    first = source.read_at(block, 512)
+    if len(first) < 512 or first[:2] != b"PM":
+        return None, []
+    if ddr[:2] != b"ER" and _apm_text(first[48:80]) != "Apple_partition_map":
+        return None, []                 # "PM" alone is too weak a sign
+    count = struct.unpack_from(">I", first, 4)[0]
+    if not 1 <= count <= APM_MAX_ENTRIES:
+        findings.append("The partition map says it has %d entries; only the "
+                        "first is read." % count)
+        count = 1
+    parts = []
+    for i in range(count):
+        e = source.read_at((i + 1) * block, 512)
+        if len(e) < 512 or e[:2] != b"PM":
+            findings.append(
+                "Partition map entry %d of %d is missing or damaged (no PM "
+                "signature); the map is read up to it." % (i + 1, count))
+            break
+        if struct.unpack_from(">I", e, 4)[0] != count:
+            findings.append(
+                "Partition map entry %d gives a different entry count from "
+                "the first; the first entry's count is used." % (i + 1))
+        start, length = struct.unpack_from(">II", e, 8)
+        ptype = _apm_text(e[48:80])
+        if ptype == APM_FREE:
+            continue
+        if not length:
+            findings.append(
+                "Partition map entry %d (%s) has a length of zero; it holds "
+                "nothing and is not listed." % (i + 1, ptype))
+            continue
+        if start * block >= source.size:
+            findings.append(
+                "Partition map entry %d (%s) starts past the end of the "
+                "image; it is listed but cannot be read." % (i + 1, ptype))
+        elif (start + length) * block > source.size:
+            findings.append(
+                "Partition map entry %d (%s) runs %d bytes past the end of "
+                "the image: the image is cut short, or the entry is wrong."
+                % (i + 1, ptype, (start + length) * block - source.size))
+        status = struct.unpack_from(">I", e, 88)[0]
+        parts.append({
+            "scheme": "APM", "index": i, "slot": "APM %d" % (i + 1),
+            "type_id": ptype, "type": ptype, "name": _apm_text(e[16:48]),
+            "status": status, "map_block_size": block,
+            "start_sector": start * block // sector_size,
+            "sector_count": length * block // sector_size,
+            "offset": start * block, "size": length * block,
+        })
+    spans = sorted((p["offset"], p["offset"] + p["size"], p["index"])
+                   for p in parts)
+    for (a0, a1, ai), (b0, b1, bi) in zip(spans, spans[1:]):
+        if b0 < a1:
+            findings.append(
+                "Partition map entries %d and %d overlap by %d bytes."
+                % (ai + 1, bi + 1, min(a1, b1) - b0))
+    return ("APM" if parts else None), parts
+
 
 def _logical_partitions(source, sector_size, ext_start, ext_count, findings):
     """The logical partitions in an extended partition: a chain of extended
@@ -601,6 +705,15 @@ def scan(source):
             return {"scheme": "None (unpartitioned)",
                     "findings": gpt_findings, "partitions": [whole]}
         scheme, parts = parse_mbr(source, ss, gpt_findings)
+        if not parts:
+            scheme, parts = parse_apm(source, gpt_findings, ss)
+        else:
+            apm, apm_parts = parse_apm(source, [], ss)
+            if apm_parts:
+                gpt_findings.append(
+                    "This disk also carries an Apple Partition Map, of %d "
+                    "partitions, as hybrid CD and USB images do; the MBR "
+                    "layout is shown." % len(apm_parts))
         if scheme == "GPT protective":
             gpt_findings.append(
                 "This disk carries a protective MBR, which means it was "
@@ -632,6 +745,21 @@ def scan(source):
                          "after it (MBR 5 onwards), not a volume itself.")
             continue
         detected = identify_fs(source, p["offset"])
+        if p.get("scheme") == "APM" and p["type"].startswith(
+                APM_NOT_VOLUMES):
+            # The map's own entry, drivers and patches: Apple's structures,
+            # not volumes. They are probed all the same, since the table is
+            # the easier thing to falsify, and said to be one if they hold
+            # a filesystem.
+            p["allocated"] = True
+            p["detected"] = detected
+            p["label"] = volume_label(source, p["offset"], detected)
+            p["note"] = (APM_NOTES.get(p["type"], APM_OTHER_NOTE)
+                         if not detected else
+                         "The partition map says %s, which is not a volume, "
+                         "but a filesystem starts here (%s)." % (
+                             p["type"], detected))
+            continue
         p["detected"] = detected
         p["allocated"] = True
         p["label"] = volume_label(source, p["offset"], detected)
@@ -673,6 +801,9 @@ def scan(source):
             })
 
     cursor, end = ss, source.size
+    if scheme == "APM":
+        # Block 0, the driver descriptor, is a whole map block.
+        cursor = max(ss, parts[0].get("map_block_size", ss))
     if scheme == "GPT":
         usable = gpt_usable(source, ss)
         if usable:

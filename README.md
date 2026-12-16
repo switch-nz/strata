@@ -35,8 +35,9 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 in its own right.
 
 **Volume layout** — MBR, including logical partitions in extended
-partitions, and GPT, including damaged tables, protective-MBR
-cases, and discrepancies between the partition table and the boot record.
+partitions, GPT, including damaged tables, protective-MBR
+cases, and discrepancies between the partition table and the boot record,
+and the Apple Partition Map of older Macs, iPods and Mac CDs.
 Unpartitioned gaps are shown rather than hidden.
 
 **Acquisition integrity** — stored acquisition hashes are recovered and can be

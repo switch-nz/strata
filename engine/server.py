@@ -4884,7 +4884,7 @@ def _exhibit_kind(path, asked="auto"):
         if not isinstance(img, ewf_mod.RawImage):
             return "image"
         scan = volume_mod.scan(img)
-        if scan.get("scheme") in ("MBR", "GPT"):
+        if scan.get("scheme") in ("MBR", "GPT", "APM"):
             return "image"
         for p in scan.get("partitions") or []:
             if p.get("detected"):

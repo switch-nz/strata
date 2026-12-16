@@ -64,13 +64,16 @@ def partitions(img):
     entries of an MBR are not partitions and are left out."""
     layout = volume.scan(img)
     schemes = set(p.get("scheme") for p in layout["partitions"]
-                  if p.get("scheme") in ("GPT", "MBR"))
+                  if p.get("scheme") in ("GPT", "MBR", "APM"))
     scheme = schemes.pop() if len(schemes) == 1 else None
     out = []
     for p in layout["partitions"]:
         if p.get("allocated") is False or p.get("scheme") != scheme \
                 or p.get("container"):
             continue
+        if p.get("type") == "Apple_partition_map":
+            continue            # the map itself: no reference lists it
+                                # as a partition in use
         out.append({"index": p["index"], "offset": p["offset"],
                     "size": p["size"], "type": p["type_id"],
                     "identifier": p.get("guid")})

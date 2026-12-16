@@ -58,6 +58,13 @@
     "reason": "libfshfs does not open an HFS+ volume inside an HFS wrapper (it refuses the embedded signature H+). The Sleuth Kit does, and agrees with Strata on every entry."
   },
   {
+    "case": "synthetic:apm.2048",
+    "facet": "volumes",
+    "kind": "error",
+    "key": "sleuthkit:refused",
+    "reason": "A partition map counted in 2048-byte blocks, as on Mac CDs. The Sleuth Kit opens volume systems with 512-byte sectors and refuses this one; libvsapm reads it and agrees with Strata on every partition, and the filesystems inside agree with their references."
+  },
+  {
     "case": "synthetic:vmdk.*",
     "facet": "container",
     "kind": "error",

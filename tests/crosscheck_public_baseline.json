@@ -28,14 +28,14 @@
     "reason": "The same folder as the entry above, as libfshfs and The Sleuth Kit spell it."
   },
   {
-    "case": "public:dfvfs-hfsplus-zlib",
+    "case": "public:dfvfs-[ah]*",
     "facet": "fs",
     "kind": "only_strata",
     "key": "/\u0000\u0000\u0000\u0000HFS+ Private Data",
-    "reason": "The same hard-link folder as in nps-2009-hfsjtest1: four NUL characters, kept by Strata, shown as U+2400 by libfshfs and '^' by The Sleuth Kit."
+    "reason": "dfVFS's HFS+ images made by macOS (hfsplus_zlib.dmg, and the volume in apm.dmg) have the same hard-link folder as nps-2009-hfsjtest1: four NUL characters, kept by Strata, shown as U+2400 by libfshfs and '^' by The Sleuth Kit."
   },
   {
-    "case": "public:dfvfs-hfsplus-zlib",
+    "case": "public:dfvfs-[ah]*",
     "facet": "fs",
     "kind": "only_ref",
     "key": "/*HFS+ Private Data",

@@ -874,7 +874,26 @@ def _libvsmbr(fileobj):
         volume.close()
 
 
-@reference("volumes", ("mbr", "gpt"), "sleuthkit", modules=("pytsk3",),
+@reference("volumes", ("apm",), "libvsapm", modules=("pyvsapm",),
+           hint="pip install libvsapm-python")
+def _libvsapm(fileobj):
+    import pyvsapm
+    volume = pyvsapm.volume()
+    try:
+        volume.open_file_object(fileobj)
+    except OSError as exc:
+        raise Rejected(str(exc)[:240])
+    try:
+        # libvsapm lists free space (Apple_Free) as partitions too, and
+        # leaves out the map's own entry; Strata shows free space as gaps.
+        return [{"offset": p.volume_offset, "size": p.size}
+                for p in volume.partitions
+                if p.type_string != "Apple_Free"]
+    finally:
+        volume.close()
+
+
+@reference("volumes", ("mbr", "gpt", "apm"), "sleuthkit", modules=("pytsk3",),
            hint="pip install pytsk3")
 def _tsk_volumes(fileobj):
     import pytsk3
@@ -883,6 +902,9 @@ def _tsk_volumes(fileobj):
     except (IOError, OSError) as exc:
         raise Rejected(str(exc).strip()[:240])
     block = vs.info.block_size
+    # An Apple Partition Map's own entry is marked allocated when its status
+    # says so; it is the table, not a partition, and is compared as such.
     return [{"offset": p.start * block, "size": p.len * block}
             for p in vs
-            if int(p.flags) & int(pytsk3.TSK_VS_PART_FLAG_ALLOC)]
+            if int(p.flags) & int(pytsk3.TSK_VS_PART_FLAG_ALLOC)
+            and p.desc != b"Apple_partition_map"]
