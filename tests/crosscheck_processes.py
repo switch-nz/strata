@@ -86,8 +86,10 @@ def vol_run(python, path, symdir, plugin):
     if not os.path.exists(vol):
         vol = shutil.which("vol") or "vol"
     out = subprocess.run(
-        [vol, "--offline", "-q", "-s", symdir, "-r", "json", "-f", path,
-         plugin], capture_output=True)
+        # --clear-cache: Volatility indexes the symbol folder once and
+        # keeps the index, which would miss builds converted after it.
+        [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r",
+         "json", "-f", path, plugin], capture_output=True)
     if out.returncode:
         raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
             plugin, out.returncode,
@@ -128,12 +130,15 @@ def seconds(t):
 
 def compare(ours, theirs):
     diffs = []
-    s = {int(p["eprocess"], 16): p for p in ours}
+    # Volatility gives a 64-bit kernel address without its sign extension
+    # (0x840F65D02080 for 0xFFFF840F65D02080): compare the low 48 bits.
+    low = (1 << 48) - 1
+    s = {int(p["eprocess"], 16) & low: p for p in ours}
     v = {}
     for row in theirs:
         off = row.get("Offset(V)")
         if off is not None:
-            v[int(off)] = row
+            v[int(off) & low] = row
     for va in sorted(set(s) | set(v)):
         if va not in v:
             diffs.append("0x%X %s: only Strata lists it" % (va,
