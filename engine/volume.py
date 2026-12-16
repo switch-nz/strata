@@ -653,6 +653,10 @@ def gpt_usable(source, sector_size=512):
 def scan(source):
     ss = getattr(source, "bytes_per_sector", 512) or 512
 
+    if getattr(source, "memory", False):
+        from . import memimage as memimage_mod
+        return memimage_mod.scan(source)
+
     if getattr(source, "logical", False):
         kind = getattr(source, "kind", "folder")
         return {

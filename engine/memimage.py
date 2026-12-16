@@ -1,0 +1,655 @@
+"""Memory images: the containers a capture of physical memory arrives in.
+
+A memory image is not a disk. What the file holds is a machine's physical
+address space, and the container says which physical page each stored page
+belongs to. This module reads that mapping and nothing above it: no page
+tables, no operating system structures (docs/ROADMAP.md, Memory).
+
+Three containers, each read from its own published layout:
+
+  * Raw: the file is the address space, byte for byte from address 0
+    (dd of /dev/mem or /dev/fmem, WinPmem raw, VMware .vmem, windd and mdd
+    without a header). Recognised by content (the real-mode interrupt vector
+    table at address 0) or by a .vmem/.mem extension, never by .raw/.img/.bin
+    alone, which disks use too.
+  * Microsoft crash dumps, "PAGEDUMP" (32-bit) and "PAGEDU64" (64-bit):
+    complete dumps, which list physical runs in the header, and bitmap dumps
+    (full "FDMP" or kernel "SDMP"), which mark each stored page in a bitmap.
+  * LiME (Linux Memory Extractor) in its lime format: a header per range,
+    each giving the first and last physical address stored after it.
+
+Physical addresses the container holds no page for read as zeros, as every
+memory tool shows them; `runs` and info()["memory"] say what is present, so a
+zero is never mistaken for captured data. The acquisition hash an examiner
+compares against is a hash of the file, so verify() hashes the file, not the
+address space.
+"""
+
+import bisect
+import hashlib
+import io
+import os
+import re
+import struct
+import threading
+
+from . import verdict as verdict_mod
+
+PAGE = 0x1000
+LIME_MAGIC = 0x4C694D45
+LIME_HEADER = struct.Struct("<IIQQ8s")
+
+# A physical address space larger than this is a damaged header, not a
+# machine: 4 PiB, the limit of 52-bit physical addressing.
+MAX_PHYSICAL = 1 << 52
+MAX_LIME_RANGES = 1 << 16
+
+RAW_EXTENSIONS = (".vmem", ".mem")
+
+MACHINES = {0x14C: "x86 (32-bit)", 0x8664: "x64", 0xAA64: "ARM64",
+            0x1C4: "ARM (32-bit)"}
+
+DUMP_TYPES = {1: "complete memory dump", 2: "kernel memory dump",
+              3: "small memory dump (minidump)", 4: "triage dump",
+              5: "bitmap dump", 6: "kernel memory dump (bitmap)",
+              7: "automatic memory dump"}
+
+
+class MemImageError(Exception):
+
+    def __init__(self, message, advice=""):
+        super().__init__(message)
+        self.message = message
+        self.advice = advice
+
+
+def _filetime(value):
+    """A FILETIME as an ISO UTC string, or None when it is unset or absurd."""
+    if not value or value >= 0x7FFF_FFFF_FFFF_FFFF:
+        return None
+    seconds = value / 10_000_000 - 11644473600
+    if seconds < 0 or seconds > 32503680000:
+        return None
+    import datetime
+    t = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=seconds)
+    return t.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _merge(runs):
+    """Join runs that are adjacent both in memory and in the file."""
+    out = []
+    for phys, off, length in runs:
+        if out:
+            p0, o0, l0 = out[-1]
+            if p0 + l0 == phys and o0 + l0 == off:
+                out[-1] = (p0, o0, l0 + length)
+                continue
+        out.append((phys, off, length))
+    return out
+
+
+class _FileBacked:
+    """Physical address space over one container file: `runs` are
+    (physical address, file offset, length), sorted and not overlapping."""
+
+    memory = True
+    bytes_per_sector = 512
+
+    def __init__(self, path, fh=None):
+        self.path = path
+        self._fh = fh or open(path, "rb")
+        self._io_lock = threading.Lock()
+        self.file_size = os.fstat(self._fh.fileno()).st_size
+        self.findings = []
+        self.header = {}
+        self.stored_md5 = None
+        self.stored_sha1 = None
+        self.segment_paths = [path]
+        self._pos = 0
+        self.runs = []
+        self.details = {}
+
+    def _finish(self, runs, size=None):
+        runs = _merge(sorted(runs))
+        # A run that reaches past the end of the file was cut short when the
+        # file was copied or written: the part that is missing is reported
+        # and reads as absent, never as a page that happened to be zero.
+        kept, missing = [], 0
+        for phys, off, length in runs:
+            have = max(0, min(length, self.file_size - off))
+            if have < length:
+                missing += length - have
+            if have:
+                kept.append((phys, off, have))
+        if missing:
+            self.findings.append(
+                "The file is shorter than its header says: %d bytes (%d "
+                "pages) of captured memory are missing from the end, so "
+                "those addresses read as absent. The file was most likely "
+                "truncated in copying; obtain a complete copy."
+                % (missing, missing // PAGE))
+        self.runs = kept
+        self._starts = [r[0] for r in kept]
+        top = max((p + n for p, _, n in runs), default=0)
+        self.size = max(size or 0, top)
+        if self.size > MAX_PHYSICAL:
+            raise MemImageError(
+                "The header describes %d bytes of physical memory, more than "
+                "any machine can address." % self.size,
+                "The header is damaged; this file cannot be read as memory.")
+        self.mapped = sum(n for _, _, n in kept)
+
+    # --- reading ---------------------------------------------------------
+
+    def present(self, offset, length):
+        """The parts of [offset, offset + length) the container holds, as
+        (physical address, length) pairs."""
+        out = []
+        end = offset + length
+        i = max(0, bisect.bisect_right(self._starts, offset) - 1)
+        while i < len(self.runs) and self.runs[i][0] < end:
+            phys, _, n = self.runs[i]
+            lo, hi = max(offset, phys), min(end, phys + n)
+            if lo < hi:
+                out.append((lo, hi - lo))
+            i += 1
+        return out
+
+    def read_at(self, offset, length):
+        if offset < 0 or length <= 0 or offset >= self.size:
+            return b""
+        length = min(length, self.size - offset)
+        out = bytearray(length)
+        i = max(0, bisect.bisect_right(self._starts, offset) - 1)
+        end = offset + length
+        with self._io_lock:
+            while i < len(self.runs) and self.runs[i][0] < end:
+                phys, off, n = self.runs[i]
+                lo, hi = max(offset, phys), min(end, phys + n)
+                if lo < hi:
+                    self._fh.seek(off + (lo - phys))
+                    got = self._fh.read(hi - lo)
+                    out[lo - offset:lo - offset + len(got)] = got
+                i += 1
+        return bytes(out)
+
+    def read(self, n=-1):
+        d = self.read_at(self._pos, self.size - self._pos if n < 0 else n)
+        self._pos += len(d)
+        return d
+
+    def seek(self, off, whence=io.SEEK_SET):
+        if whence == io.SEEK_SET:
+            self._pos = off
+        elif whence == io.SEEK_CUR:
+            self._pos += off
+        else:
+            self._pos = self.size + off
+        return self._pos
+
+    def close(self):
+        self._fh.close()
+
+    def verify(self, progress=None):
+        md5, sha1 = hashlib.md5(), hashlib.sha1()
+        pos = 0
+        with self._io_lock:
+            self._fh.seek(0)
+            while True:
+                d = self._fh.read(1 << 20)
+                if not d:
+                    break
+                md5.update(d)
+                sha1.update(d)
+                pos += len(d)
+                if progress and self.file_size:
+                    progress(pos / self.file_size)
+        return verdict_mod.attach(
+            {"computed_md5": md5.hexdigest(), "computed_sha1": sha1.hexdigest(),
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None,
+             "hashed": "the image file as stored (%d bytes)" % pos},
+            self.findings)
+
+    def memory_info(self):
+        return memory_summary(self)
+
+    def info(self):
+        return {"format": self.FORMAT,
+                "segments": [os.path.basename(self.path)],
+                "size": self.size, "bytes_per_sector": 512,
+                "acquisition": acquisition(self),
+                "memory": self.memory_info(),
+                "findings": list(self.findings)}
+
+
+LABELS = (
+    ("dump_type", "Dump type"), ("bitmap", "Bitmap"),
+    ("windows_build", "Windows build (header)"),
+    ("machine", "Architecture (header)"), ("processors", "Processors (header)"),
+    ("system_time", "Written (header)"), ("bugcheck_code", "Bug check"),
+    ("directory_table_base", "Kernel DTB (header)"), ("pae", "PAE (header)"),
+    ("ranges", "LiME ranges"), ("recognised_by", "Recognised by"),
+)
+
+
+def acquisition(img):
+    """What the container records, for the inspector: the capture's shape
+    first, then the header's own claims, labelled as the header's."""
+    out = {"container size on disk": img.file_size,
+           "captured memory": img.mapped,
+           "physical runs": len(img.runs),
+           "address space": img.size}
+    for key, label in LABELS:
+        if key in img.details:
+            out[label] = img.details[key]
+    return out
+
+
+def memory_summary(img):
+    runs = img.runs
+    return {
+        "container": img.FORMAT,
+        "address_space": img.size,
+        "captured_bytes": img.mapped,
+        "runs": [{"start": p, "length": n} for p, _, n in runs],
+        "details": dict(img.details),
+    }
+
+
+# --- Microsoft crash dumps ---------------------------------------------------
+
+class CrashDump(_FileBacked):
+    """A complete or bitmap crash dump, 32-bit (PAGEDUMP) or 64-bit
+    (PAGEDU64). Offsets are those of _DUMP_HEADER / _DUMP_HEADER64 and
+    _SUMMARY_DUMP as published with the Windows debugging tools."""
+
+    FORMAT = "Windows crash dump"
+
+    def __init__(self, path, fh=None):
+        super().__init__(path, fh)
+        self._fh.seek(0)
+        head = self._fh.read(0x2000)
+        if head[:4] != b"PAGE" or head[4:8] not in (b"DUMP", b"DU64"):
+            raise MemImageError("Not a Windows crash dump.")
+        wide = head[4:8] == b"DU64"
+        self.header_size = 0x2000 if wide else 0x1000
+        if len(head) < self.header_size:
+            raise MemImageError(
+                "The file ends inside the crash dump header.",
+                "The file is truncated; obtain a complete copy.")
+        u32 = lambda o: struct.unpack_from("<I", head, o)[0]
+        u64 = lambda o: struct.unpack_from("<Q", head, o)[0]
+        ptr = u64 if wide else u32
+        if wide:
+            fields = dict(dtb=0x10, pslm=0x20, psap=0x28, machine=0x30,
+                          cpus=0x34, bugcheck=0x38, kdbg=0x80, pmb=0x88,
+                          dumptype=0xF98, systime=0xFA8, uptime=0x1030)
+        else:
+            fields = dict(dtb=0x10, pslm=0x18, psap=0x1C, machine=0x20,
+                          cpus=0x24, bugcheck=0x28, kdbg=0x60, pmb=0x64,
+                          dumptype=0xF88, systime=0xFC0, uptime=0xFB8)
+        dump_type = u32(fields["dumptype"])
+        machine = u32(fields["machine"])
+        major, build = u32(8), u32(12)
+        d = self.details
+        d["bits"] = 64 if wide else 32
+        d["dump_type"] = DUMP_TYPES.get(dump_type, "type %d" % dump_type)
+        d["machine"] = MACHINES.get(machine, "0x%X" % machine)
+        d["windows_build"] = build
+        d["build_kind"] = {0xF: "free (retail)", 0xC: "checked"}.get(
+            major, "0x%X" % major)
+        d["processors"] = u32(fields["cpus"])
+        d["bugcheck_code"] = "0x%08X" % u32(fields["bugcheck"])
+        d["directory_table_base"] = "0x%X" % ptr(fields["dtb"])
+        d["kd_debugger_data_block"] = "0x%X" % ptr(fields["kdbg"])
+        d["ps_active_process_head"] = "0x%X" % ptr(fields["psap"])
+        d["ps_loaded_module_list"] = "0x%X" % ptr(fields["pslm"])
+        if not wide:
+            d["pae"] = bool(head[0x5C])
+        st = _filetime(u64(fields["systime"]))
+        if st:
+            d["system_time"] = st
+
+        if dump_type == 1:
+            runs = self._run_list(head, fields["pmb"], wide)
+            self._finish(runs)
+        elif dump_type == 5:
+            runs, size = self._bitmap()
+            self._finish(runs, size)
+        else:
+            raise MemImageError(
+                "A Windows %s (dump type %d). Only complete and bitmap dumps "
+                "hold physical memory as pages Strata can place."
+                % (d["dump_type"], dump_type),
+                "Kernel, small and triage dumps keep only selected pages "
+                "with their own index. Acquire a complete memory dump or a "
+                "raw image instead.")
+        if dump_type == 5 and d.get("bitmap") == "kernel (SDMP)":
+            self.findings.append(
+                "A kernel bitmap dump: Windows wrote only the pages it "
+                "classed as kernel memory, so user processes' memory is "
+                "largely absent. Absence of user data here is not evidence "
+                "that it did not exist.")
+        if machine not in MACHINES:
+            self.findings.append(
+                "The header names machine type 0x%X, which is not a known "
+                "Windows architecture; the header may be damaged." % machine)
+
+    def _run_list(self, head, at, wide):
+        count, pages = struct.unpack_from("<II", head, at)
+        width = 16 if wide else 8
+        first = at + (16 if wide else 8)
+        limit = ((0x348 if wide else 0x320) - first) // width
+        if count == 0 or count > limit:
+            raise MemImageError(
+                "The crash dump header lists %d physical memory runs, which "
+                "its run table cannot hold (at most %d)." % (count, limit),
+                "The header is damaged; this file cannot be read as memory.")
+        runs, offset, total, previous_end = [], self.header_size, 0, 0
+        for i in range(count):
+            if wide:
+                base, n = struct.unpack_from("<QQ", head, first + i * 16)
+            else:
+                base, n = struct.unpack_from("<II", head, first + i * 8)
+            if base * PAGE < previous_end:
+                raise MemImageError(
+                    "Physical memory run %d starts at 0x%X, inside or before "
+                    "the run before it." % (i + 1, base * PAGE),
+                    "The header is damaged; this file cannot be read as "
+                    "memory.")
+            if n:
+                runs.append((base * PAGE, offset, n * PAGE))
+            previous_end = (base + n) * PAGE
+            offset += n * PAGE
+            total += n
+        if total != pages:
+            self.findings.append(
+                "The header says %d pages in all, but its runs add up to %d; "
+                "the runs were followed." % (pages, total))
+        self.details["page_runs"] = count
+        self._trailing(offset)
+        return runs
+
+    def _bitmap(self):
+        self._fh.seek(self.header_size)
+        summary = self._fh.read(0x38)
+        if len(summary) < 0x38:
+            raise MemImageError("The file ends inside the bitmap header.",
+                                "The file is truncated; obtain a complete "
+                                "copy.")
+        sig, valid = summary[:4], summary[4:8]
+        if sig not in (b"FDMP", b"SDMP") or valid != b"DUMP":
+            raise MemImageError(
+                "A bitmap crash dump whose bitmap header is missing or "
+                "damaged (%r)." % sig,
+                "Without the bitmap no page can be placed; this file cannot "
+                "be read as memory.")
+        self.details["bitmap"] = ("full (FDMP)" if sig == b"FDMP"
+                                  else "kernel (SDMP)")
+        first, pages, bits = struct.unpack_from("<QQQ", summary, 0x20)
+        if bits * PAGE > MAX_PHYSICAL or first < self.header_size + 0x38:
+            raise MemImageError(
+                "The bitmap header is not plausible (%d bits, data at 0x%X)."
+                % (bits, first),
+                "The header is damaged; this file cannot be read as memory.")
+        nbytes = (bits + 7) // 8
+        if self.header_size + 0x38 + nbytes > first:
+            raise MemImageError(
+                "The bitmap (%d bytes) runs into the page data at 0x%X."
+                % (nbytes, first),
+                "The header is damaged; this file cannot be read as memory.")
+        bitmap = self._fh.read(nbytes)
+        if len(bitmap) < nbytes:
+            raise MemImageError("The file ends inside the page bitmap.",
+                                "The file is truncated; obtain a complete "
+                                "copy.")
+        # Only the first `bits` bits are pages; anything after them in the
+        # last byte is padding and places nothing.
+        if bits % 8:
+            bitmap = bitmap[:-1] + bytes([bitmap[-1] & ((1 << (bits % 8)) - 1)])
+        # Whole bytes of set bits are taken as spans and only mixed bytes
+        # bit by bit, so a fragmented bitmap of a large machine (16 million
+        # pages for 64 GiB) is still one pass.
+        spans = []
+
+        def add(page, count):
+            if spans and spans[-1][0] + spans[-1][1] == page:
+                spans[-1][1] += count
+            else:
+                spans.append([page, count])
+
+        for m in re.finditer(rb"\xff+|[^\x00\xff]", bitmap):
+            lo, hi = m.span()
+            if bitmap[lo] == 0xFF:
+                add(lo * 8, (hi - lo) * 8)
+                continue
+            byte = bitmap[lo]
+            for bit in range(8):
+                if byte >> bit & 1:
+                    add(lo * 8 + bit, 1)
+        runs, offset, set_bits = [], first, 0
+        for page, count in spans:
+            runs.append((page * PAGE, offset, count * PAGE))
+            offset += count * PAGE
+            set_bits += count
+        if set_bits != pages:
+            self.findings.append(
+                "The bitmap marks %d pages as present but the header says "
+                "%d; the bitmap was followed." % (set_bits, pages))
+        self.details["bitmap_pages"] = set_bits
+        self._trailing(offset)
+        return runs, bits * PAGE
+
+    def _trailing(self, data_end):
+        extra = self.file_size - data_end
+        if extra > 0:
+            self.findings.append(
+                "%d bytes follow the last page of memory in the file. They "
+                "are not physical memory (Windows can append secondary dump "
+                "data there) and are not shown in the address space."
+                % extra)
+
+
+# --- LiME ------------------------------------------------------------------
+
+class LimeImage(_FileBacked):
+
+    FORMAT = "LiME memory image"
+
+    def __init__(self, path, fh=None):
+        super().__init__(path, fh)
+        runs, pos, previous_end = [], 0, 0
+        while pos + LIME_HEADER.size <= self.file_size:
+            self._fh.seek(pos)
+            magic, version, start, end, _ = LIME_HEADER.unpack(
+                self._fh.read(LIME_HEADER.size))
+            if magic != LIME_MAGIC:
+                if not runs:
+                    raise MemImageError("Not a LiME memory image.")
+                self.findings.append(
+                    "%d bytes after the last range at file offset 0x%X do not "
+                    "start with a LiME header and are not shown in the "
+                    "address space." % (self.file_size - pos, pos))
+                break
+            if version != 1:
+                raise MemImageError(
+                    "LiME range header %d at file offset 0x%X has version %d; "
+                    "only version 1 is defined." % (len(runs) + 1, pos,
+                                                    version),
+                    "The file is damaged or from an unknown LiME release.")
+            if end < start or end >= MAX_PHYSICAL:
+                raise MemImageError(
+                    "LiME range %d at file offset 0x%X runs from 0x%X to "
+                    "0x%X, which is not a range." % (len(runs) + 1, pos,
+                                                     start, end),
+                    "The file is damaged; this range cannot be placed.")
+            if start < previous_end:
+                raise MemImageError(
+                    "LiME range %d starts at 0x%X, inside or before the "
+                    "range before it, so two captures of the same address "
+                    "would disagree about which is shown."
+                    % (len(runs) + 1, start),
+                    "The file is damaged or was assembled from more than "
+                    "one capture.")
+            length = end - start + 1
+            runs.append((start, pos + LIME_HEADER.size, length))
+            previous_end = end + 1
+            pos += LIME_HEADER.size + length
+            if len(runs) > MAX_LIME_RANGES:
+                raise MemImageError("More than %d LiME ranges."
+                                    % MAX_LIME_RANGES,
+                                    "The file is damaged.")
+        else:
+            if 0 < self.file_size - pos < LIME_HEADER.size and runs:
+                self.findings.append(
+                    "%d bytes at the end of the file are too short to be a "
+                    "LiME header and are not shown." % (self.file_size - pos))
+        if not runs:
+            raise MemImageError("Not a LiME memory image.")
+        self.details["ranges"] = len(runs)
+        self._finish(runs)
+
+
+# --- raw ---------------------------------------------------------------------
+
+class RawMemory:
+    """A raw memory image: the file is the address space. Wraps the raw
+    reader (which already handles split pieces) so hashing and reads stay
+    exactly as for any raw file."""
+
+    memory = True
+    FORMAT = "Raw memory image"
+
+    def __init__(self, raw, reason):
+        self._raw = raw
+        self.path = raw.path
+        self.size = raw.size
+        self.file_size = raw.size
+        self.findings = list(raw.findings)
+        self.findings.append(
+            "Read as a raw memory image (%s): file offset is physical "
+            "address. Nothing in a raw image records which addresses the "
+            "capture tool skipped, so device memory the tool wrote as zeros "
+            "cannot be told apart from memory that held zeros." % reason)
+        self.runs = [(0, 0, raw.size)] if raw.size else []
+        self.mapped = raw.size
+        self.details = {"recognised_by": reason}
+        self.bytes_per_sector = 512
+        self.header = {}
+        self.stored_md5 = None
+        self.stored_sha1 = None
+        self.segment_paths = raw.segment_paths
+
+    def present(self, offset, length):
+        end = min(offset + length, self.size)
+        return [(offset, end - offset)] if 0 <= offset < end else []
+
+    def read_at(self, offset, length):
+        return self._raw.read_at(offset, length)
+
+    def read(self, n=-1):
+        return self._raw.read(n)
+
+    def seek(self, off, whence=io.SEEK_SET):
+        return self._raw.seek(off, whence)
+
+    def close(self):
+        self._raw.close()
+
+    def verify(self, progress=None):
+        return self._raw.verify(progress)
+
+    def memory_info(self):
+        return memory_summary(self)
+
+    def info(self):
+        out = self._raw.info()
+        out["format"] = self.FORMAT
+        out["acquisition"] = acquisition(self)
+        out["memory"] = self.memory_info()
+        out["findings"] = list(self.findings)
+        return out
+
+
+# --- recognition -------------------------------------------------------------
+
+def is_crash_dump(head):
+    return head[:4] == b"PAGE" and head[4:8] in (b"DUMP", b"DU64")
+
+
+def is_lime(head):
+    # The magic alone: a damaged version field is refused by LimeImage with
+    # a reason, rather than the file passing as a raw disk.
+    return len(head) >= 4 and struct.unpack_from("<I", head)[0] == LIME_MAGIC
+
+
+def looks_like_ivt(head):
+    """True when the first 128 bytes read as a PC's real-mode interrupt
+    vector table: 32 far pointers, nearly all into the BIOS segments
+    (0xC000 and above), as physical address 0 holds on any machine that
+    booted through a BIOS or a UEFI compatibility module. A disk's first
+    sector holds boot code or zeros there instead."""
+    if len(head) < 128:
+        return False
+    segs = [struct.unpack_from("<H", head, i * 4 + 2)[0] for i in range(32)]
+    return sum(1 for s in segs if s >= 0xC000) >= 28 and len(set(segs)) <= 6
+
+
+def raw_memory_reason(path, head):
+    if looks_like_ivt(head):
+        return "the file starts with a PC interrupt vector table, as " \
+               "physical address 0 does"
+    if os.path.splitext(path)[1].lower() in RAW_EXTENSIONS:
+        return "the %s extension, which memory capture tools use" % \
+               os.path.splitext(path)[1].lower()
+    return None
+
+
+def open_container(path, fh, head):
+    """CrashDump or LimeImage over `fh`, which it takes over (and closes
+    when it refuses the file); None when `head` is neither."""
+    try:
+        if is_crash_dump(head):
+            return CrashDump(path, fh)
+        if is_lime(head):
+            return LimeImage(path, fh)
+    except Exception:
+        fh.close()
+        raise
+    fh.close()
+    return None
+
+
+def scan(img):
+    """The volume layout for a memory image: one region, the physical
+    address space, with what the container recorded about it."""
+    d = img.details
+    findings = list(img.findings)
+    note = ("Physical memory: %d bytes captured in %d run(s) across an "
+            "address space of %d bytes. A memory image has no partitions or "
+            "filesystems; the hex view and carving read physical addresses "
+            "here, and addresses outside the runs read as zeros."
+            % (img.mapped, len(img.runs), img.size))
+    if "windows_build" in d:
+        findings.insert(0, (
+            "Windows crash dump header (as Windows recorded it, not yet "
+            "checked against the memory itself): %s, build %d, %s, "
+            "%d processor(s)%s." % (
+                d["dump_type"], d["windows_build"], d["machine"],
+                d["processors"],
+                ", written %s" % d["system_time"] if d.get("system_time")
+                else "")))
+    return {
+        "scheme": "None (memory image)",
+        "findings": findings,
+        "memory": img.memory_info(),
+        "partitions": [{
+            "scheme": "-", "slot": "Physical memory",
+            "type": "Physical memory (%s)" % img.FORMAT,
+            "detected": None, "type_id": "-", "label": None,
+            "start_sector": 0, "sector_count": img.size // 512,
+            "offset": 0, "size": img.size, "allocated": True,
+            "memory": True, "note": note,
+        }],
+    }

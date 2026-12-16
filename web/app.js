@@ -1226,7 +1226,7 @@ const logicalRegion = p => !!(p && p.logical);
 function partName(p, parts) {
   if (!p) return txt('ui.whole_image');
   if (p.allocated === false) return txt('ui.unpartitioned_space');
-  if (logicalRegion(p)) return p.slot;
+  if (logicalRegion(p) || p.memory) return p.slot;
   const n = partNumber(p, parts);
   // The name the partition table gives the partition (as FTK Imager and
   // Disk Management show it); a partition with none, as on an MBR disk, is
@@ -1360,6 +1360,7 @@ async function selectPartition(ev, p) {
   if (p.allocated === false) {
     return previewNone(txt('messages.unpartitioned_space_filesystem_list'));
   }
+  if (p.memory) return previewNone(txt('messages.memory_no_filesystem'));
   if (await maybeUnlock(p)) return;
   previewRoot(p);
 }
@@ -1416,7 +1417,7 @@ function partitionNode(ev, p, parts, depth) {
     cls: p.allocated === false ? 'gap' : '',
     depth,
     data: { part: p.offset, ev: ev.evidence_id ?? '' },
-    expandable: p.allocated !== false,
+    expandable: p.allocated !== false && !p.memory,
     onClick: () => selectPartition(ev, p),
     expand: async (holder, d) => {
       if (!await useExhibit(ev)) {
@@ -1736,6 +1737,24 @@ function raidRows(a) {
   return rows;
 }
 
+// A memory image's container facts: how much was captured, and what the
+// header claims (labelled as the header's by the engine), in its order.
+function memoryRows(img) {
+  const m = img.memory;
+  const skip = new Set(['container size on disk', 'captured memory',
+                        'physical runs', 'address space']);
+  const extra = Object.entries(img.acquisition || {})
+    .filter(([k]) => !skip.has(k))
+    .map(([k, v]) => [esc(k), esc(typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v))]);
+  return `<h3>${txt('ui.show_partition.memory')}</h3>
+    ${kv([
+      [txt('ui.kv.captured'), fmt.bytes(m.captured_bytes)],
+      [txt('ui.kv.address_space'), fmt.bytes(m.address_space)],
+      [txt('ui.kv.physical_runs'), (m.runs || []).length.toLocaleString()],
+      ...extra,
+    ])}`;
+}
+
 function showPartition(p) {
   const i = $('#inspect');
   if (p === S.image || p.format) {
@@ -1762,6 +1781,7 @@ function showPartition(p) {
           && [txt('ui.kv.parent_found_by'), esc(a['parent found by'])],
         ...(S.image.raid ? raidRows(a) : []),
       ])}
+      ${S.image.memory ? memoryRows(S.image) : ''}
       <h3>${txt('ui.stored_hashes')}</h3>
       ${kv([
         [txt('ui.kv.md5'), esc(S.image.stored_md5 || 'not stored')],
