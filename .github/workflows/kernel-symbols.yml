@@ -70,6 +70,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Kernel table generated from Microsoft's public symbols"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
       - name: Result
@@ -127,6 +128,8 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Process list cross-check results"
+            # The branch may have moved while the images downloaded.
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
       - name: Result
