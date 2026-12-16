@@ -253,4 +253,5 @@ def process_environment(phys, ident, layout, process):
                                "beyond any real environment." % size}
     data, note = _environment_block(r, block, size)
     return {"variables": [list(v) for v in parse_environment(data)],
-            "block": "0x%X" % block, "note": note}
+            "block": "0x%X" % block, "note": note,
+            "size_recorded": size is not None}

@@ -212,13 +212,40 @@ def compare_environments(ours, theirs, explained):
             continue
         label = "PID %s %s environment" % (pid, (ours.get(pid) or {})
                                            .get("name"))
+        notes = []
         # Volatility leaves out a variable whose name starts with "=" (the
         # per-drive current directories) and one with an empty value.
         shown = [x for x in mine if not x[0].startswith("=") and x[1]]
+        if len(shown) != len(mine):
+            notes.append("leaves out %d variables named with a leading "
+                         "\"=\" or with no value" % (len(mine) - len(shown)))
+        # An entry with no "=" (text past the block's end, or a damaged
+        # entry) Volatility reports as its text less the last character
+        # "=" the whole text; Strata lists it with no value.
+        odd = [x for x in vol if x[0] and x[1] and x[1][:-1] == x[0] and
+               "=" not in x[1]]
+        if odd:
+            vol = [x for x in vol if x not in odd]
+            notes.append("reports %d entries with no \"=\" as name/value "
+                         "pairs made from the same text" % len(odd))
+        if not env.get("size_recorded") and len(vol) < len(shown) and \
+                shown[:len(vol)] == vol:
+            # XP records no block size; Volatility reads only as many bytes
+            # as the process parameters' own length.
+            notes.append("reads only the first %d of %d variables (XP "
+                         "records no block size; it reads the parameters' "
+                         "length)" % (len(vol), len(shown)))
+            vol = shown
+        if env.get("size_recorded") and len(vol) > len(shown) and \
+                vol[:len(shown)] == shown:
+            # Volatility splits all EnvironmentSize bytes; the block ends
+            # earlier, at its empty string, and what follows is stale.
+            notes.append("reads past the block's end (its empty string) "
+                         "and lists %d stale fragments from the bytes "
+                         "after it" % (len(vol) - len(shown)))
+            vol = shown
         if shown == vol:
-            explained.append("%s: Volatility leaves out %d variables named "
-                             "with a leading \"=\" or with no value" % (
-                                 label, len(mine) - len(shown)))
+            explained.append("%s: Volatility %s" % (label, "; ".join(notes)))
             continue
         if not mine or not vol:
             explained.append("%s: only %s could read it (%d variables)" % (
@@ -226,9 +253,14 @@ def compare_environments(ours, theirs, explained):
                 len(mine or vol)))
             continue
         a, b = set(shown), set(vol)
-        diffs.append("%s: %d only Strata %s, %d only Volatility %s" % (
-            label, len(a - b), sorted(a - b)[:3], len(b - a),
-            sorted(b - a)[:3]))
+        at = next((i for i, (x, y) in enumerate(zip(shown, vol)) if x != y),
+                  min(len(shown), len(vol)))
+        diffs.append("%s: %d only Strata %s, %d only Volatility %s; lists "
+                     "differ from entry %d (%r vs %r)" % (
+                         label, len(a - b), sorted(a - b)[:3], len(b - a),
+                         sorted(b - a)[:3], at,
+                         shown[at] if at < len(shown) else None,
+                         vol[at] if at < len(vol) else None))
     return diffs
 
 
