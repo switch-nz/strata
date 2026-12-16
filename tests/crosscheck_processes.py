@@ -73,11 +73,19 @@ def vol_symbols(python, key, pdb_dir, symdir):
     return symdir
 
 
+class ReferenceError_(Exception):
+    pass
+
+
 def vol_run(python, path, symdir, plugin):
     out = subprocess.run(
         [python, "-c", "from volatility3.cli import main; main()",
          "--offline", "-q", "-s", symdir, "-r", "json", "-f", path,
-         plugin], check=True, capture_output=True)
+         plugin], capture_output=True)
+    if out.returncode:
+        raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
+            plugin, out.returncode,
+            out.stderr.decode("utf-8", "replace").strip()[-1500:]))
     return json.loads(out.stdout)
 
 
@@ -172,13 +180,23 @@ def main(argv=None):
                   % name)
             failed = True
             continue
-        key, r = strata(path)
-        if key is None:
-            print("%s: not Windows, skipped" % name)
+        try:
+            key, r = strata(path)
+            if key is None:
+                print("%s: not Windows, skipped" % name)
+                continue
+            syms = vol_symbols(args.vol, key, args.pdb_dir, symdir)
+            vol = vol_run(args.vol, path, syms, "windows.pslist")
+            vscan = vol_run(args.vol, path, syms, "windows.psscan")
+        except Exception as exc:    # recorded in the results, then failed
+            failed = True
+            print("%s: %s: %s" % (name, type(exc).__name__, exc))
+            rows.append({"image": name, "key": "-", "strata": 0,
+                         "volatility": 0, "strata_scan": 0,
+                         "volatility_scan": 0, "findings": [],
+                         "diffs": ["could not be compared: %s: %s" % (
+                             type(exc).__name__, exc)]})
             continue
-        syms = vol_symbols(args.vol, key, args.pdb_dir, symdir)
-        vol = vol_run(args.vol, path, syms, "windows.pslist")
-        vscan = vol_run(args.vol, path, syms, "windows.psscan")
         listed = [p for p in r["processes"] if p["on_list"]]
         diffs = compare(listed, vol)
         sdiffs = compare_scan(r["processes"], vscan)
