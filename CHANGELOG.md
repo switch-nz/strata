@@ -13,6 +13,11 @@ records, not how the code changed.
 
 ### Added
 
+- **Process tree in Windows memory images** (issue 64). The Processes view
+  can show processes under their parents. A parent is named only when a
+  process with the parent PID was created before the child: PIDs are
+  reused, so a later holder of that PID is never shown as the parent, and
+  the row says the parent is gone or its PID was reused.
 - **Process environment variables in Windows memory images** (issue 64).
   Selecting a process shows its environment variables from its own block,
   including the per-drive current directories (names starting with "=").

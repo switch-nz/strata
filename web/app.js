@@ -1794,11 +1794,35 @@ async function showMemProcesses() {
                   `<p class="empty">${esc(r.unavailable)}</p>`);
   }
   const ps = r.processes || [];
-  const rows = ps.map(p => `
+  // As a tree: each process under the parent the engine could name (the
+  // same parent PID, created before it); depth indents the name.
+  const depth = new Map();
+  let order = ps;
+  if (S.memTree) {
+    const kids = new Map();
+    ps.forEach((p, i) => {
+      const k = p.parent ?? -1;
+      if (!kids.has(k)) kids.set(k, []);
+      kids.get(k).push(i);
+    });
+    order = [];
+    const seen = new Set();
+    const walk = (i, d) => {
+      if (seen.has(i)) return;
+      seen.add(i); depth.set(i, d); order.push(ps[i]);
+      (kids.get(i) || []).forEach(j => walk(j, d + 1));
+    };
+    (kids.get(-1) || []).forEach(i => walk(i, 0));
+    ps.forEach((_, i) => walk(i, 0));
+  }
+  const parentNote = p => p.parent_note === 'pid_reused'
+    ? txt('ui.mem.parent_reused', { ppid: p.ppid })
+    : p.parent_note === 'absent' ? txt('ui.mem.parent_absent', { ppid: p.ppid }) : '';
+  const rows = order.map(p => `
     <tr${p.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}${p.on_list && p.eprocess ? ` class="mem-proc" data-ep="${esc(p.eprocess)}" data-name="${esc(p.name ?? '')}" data-pid="${esc(String(p.pid ?? ''))}"` : ''}>
       <td class="num">${esc(String(p.pid ?? '—'))}</td>
-      <td class="num">${esc(String(p.ppid ?? '—'))}</td>
-      <td class="nm">${esc(p.name ?? '—')}${p.reached === 'backward' ? ' ↺' : ''}</td>
+      <td class="num"${parentNote(p) ? ` title="${esc(parentNote(p))}"` : ''}>${esc(String(p.ppid ?? '—'))}${parentNote(p) ? ' *' : ''}</td>
+      <td class="nm" style="padding-left:${8 + 16 * (depth.get(ps.indexOf(p)) || 0)}px">${esc(p.name ?? '—')}${p.reached === 'backward' ? ' ↺' : ''}</td>
       <td class="dt">${fmt.time(p.created)}</td>
       <td class="dt">${fmt.time(p.exited)}</td>
       <td class="num">${esc(String(p.threads ?? '—'))}</td>
@@ -1813,6 +1837,7 @@ async function showMemProcesses() {
          txt('ui.mem.processes_count', { listed: (r.listed ?? ps.length).toLocaleString(),
                                           scanned: (r.scanned ?? 0).toLocaleString() }),
          `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
+           <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
            <thead><tr><th>${txt('ui.mem.pid')}</th><th>${txt('ui.mem.ppid')}</th>
@@ -1821,6 +1846,7 @@ async function showMemProcesses() {
              <th>${txt('ui.mem.where')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
            <tbody>${rows}</tbody></table>`);
   $('#mem-show-modules')?.addEventListener('click', () => showMemModules());
+  $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
     tr.addEventListener('click', () => showMemDlls(tr.dataset.ep, tr.dataset.name, tr.dataset.pid));
