@@ -117,8 +117,9 @@ recognised and refused by name today; these entries are about *reading* it.
       The original **HFS** is read, and so is HFS+ inside an HFS wrapper.
       Cross-checked against libfshfs, The Sleuth Kit, hfsutils and machfs on
       public and synthetic volumes. Not done: LZBITMAP (types 13 and 14),
-      APFS hard links, HFS names in scripts other than Mac Roman, and the
-      Apple Partition Map that classic Mac disks were partitioned with.
+      APFS hard links, and HFS names in scripts other than Mac Roman. The
+      Apple Partition Map that classic Mac disks were partitioned with is
+      read too (cross-checked against libvsapm and The Sleuth Kit).
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 

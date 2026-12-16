@@ -93,7 +93,7 @@ jobs:
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
             pytsk3 libbde-python libluksde-python libfvde-python dissect.fve \
-            machfs
+            machfs libvsapm-python
       - name: Build Strata's native sidecar
         # Not on the weekly run, which checks the pure-Python fallback.
         if: github.event_name != 'schedule'

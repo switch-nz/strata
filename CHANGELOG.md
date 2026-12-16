@@ -62,6 +62,17 @@ records, not how the code changed.
   are now carved whole, the rest of each found past the photo written into
   their gap. Progressive JPEGs, PDFs with cross-reference streams, and
   JPEGs broken inside their headers are not rejoined.
+- **Disks partitioned with an Apple Partition Map are now read**: the
+  disks of Macs before the move to Intel, Mac-formatted iPods, and Mac CDs
+  (maps counted in 512- or 2048-byte blocks). Each partition is listed with
+  its name and type from the map; the map's own entry and driver
+  partitions are labelled as such (and flagged if a filesystem is found
+  in one anyway), and free space is shown as unpartitioned. Before, such a disk showed no
+  partitions at all. A damaged map entry stops the map there, with a
+  finding. A disk that carries both an MBR and a map (hybrid CD and USB
+  images) is still shown by its MBR, with a finding that the map is there
+  too. Cross-checked against libvsapm and The Sleuth Kit on dfVFS's
+  apm.dmg, made by macOS, and on disks partitioned by parted.
 
 ### Fixed
 

@@ -103,6 +103,14 @@ def _hfs_wrapper():
     return hb.wrap(_hfs())
 
 
+def _apm(block=512):
+    import imagebuild_apm as apm
+    return apm.build([("Apple_Driver43", "Macintosh", b"\x00" * 8192),
+                      ("Apple_HFS", "Old Mac", _classic_hfs()),
+                      ("Apple_HFS", "Newer Mac", _hfs())],
+                     block=block, gap_blocks=8 if block == 512 else 2)
+
+
 def _hfs_fragmented():
     import imagebuild_hfsplus as hb
     return hb.build(
@@ -190,6 +198,8 @@ def synthetic():
         Case("hfsplus.gpt", ".img", _gpt_hfs),
         Case("hfsplus.wrapper", ".img", _hfs_wrapper),
         Case("hfs", ".img", _classic_hfs),
+        Case("apm", ".img", _apm),
+        Case("apm.2048", ".img", lambda: _apm(2048)),
         Case("ewf", ".E01", lambda: _first(imagebuild_ewf.build_e01())),
         Case("ewf2", ".Ex01", _ewf2),
         Case("vhd.dynamic", ".vhd", _vhd_dynamic),

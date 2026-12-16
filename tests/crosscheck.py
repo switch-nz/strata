@@ -124,7 +124,7 @@ def check_container(run, case, path, img):
 
 def check_volumes(run, case, img):
     scheme, layout, mine = ours.partitions(img)
-    if scheme not in ("GPT", "MBR"):
+    if scheme not in ("GPT", "MBR", "APM"):
         return layout, mine
     for ref in refs.references_for("volumes", scheme.lower()):
         ok, why = ref.available()
