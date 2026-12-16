@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-16
+
 ### Added
 
 - **The examiner validation pack for 0.11.0**
@@ -76,21 +78,24 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Carving "unallocated space only" on an HFS+ volume carved the whole
+  volume**, files in use included, because Strata had no list of the HFS+
+  space in use and went on without one. HFS+ (and HFS) now give that list,
+  and the carve's audit entry records how many ranges in use were left out.
+
 - **HFS+ symbolic links were listed as ordinary files** holding the target
   path. They are now listed as symbolic links, as macOS, libfshfs and The
   Sleuth Kit show them. Found by cross-checking a volume made by macOS.
+
 - **Every HFS+ or APFS file compressed into its resource fork with LZVN or
   LZFSE carried a false note** that its block table "lists one block more
   than its size implies". The table's last entry is where the data ends,
   as Apple and afsctool write it, not another block. The contents were
   read correctly.
+
 - **The slack of an HFS+ file was reported in the wrong place** whenever
   the file's last run was longer than one block: the offset pointed into
   the file's own data. It now follows the file's last byte.
-- **Carving "unallocated space only" on an HFS+ volume carved the whole
-  volume**, files in use included, because Strata had no list of the HFS+
-  space in use and went on without one. HFS+ (and HFS) now give that list,
-  and the carve's audit entry records how many ranges in use were left out.
 
 ## [0.11.0] - 2026-12-16
 
@@ -1803,7 +1808,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/switch-nz/strata/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/switch-nz/strata/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/switch-nz/strata/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/switch-nz/strata/compare/v0.9.0...v0.9.1
