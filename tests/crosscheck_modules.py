@@ -1,0 +1,225 @@
+"""Cross-check Strata's Windows module lists (engine/memmod.py) against
+Volatility 3's windows.modules and windows.dlllist, on the public memory
+images tests/crosscheck_memory.py pins.
+
+Kernel modules are matched by the address of their loader entry; base,
+size, name and path are compared. DLLs are matched by process (PID) and
+base address; size, name and path are compared. Volatility is given the
+same build's symbols, converted from the same Microsoft PDB, and runs
+offline (see tests/crosscheck_processes.py).
+
+    python tests/crosscheck_modules.py --images DIR --vol PYTHON \\
+        [--pdb-dir DIR] [--results docs/CROSSCHECK-MODULES-RESULTS.md]
+"""
+
+import argparse
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from engine import ewf, kernelsyms, memmod, memproc, memvirt  # noqa: E402
+import crosscheck_memory  # noqa: E402
+import crosscheck_processes as cp  # noqa: E402
+
+# Volatility gives 64-bit kernel addresses without their sign extension:
+# compare the low 48 bits.
+LOW = (1 << 48) - 1
+
+
+def strata(path):
+    img = ewf.open_image(path)
+    try:
+        ident = memvirt.identify(img)
+        if ident.get("os") != "Windows" or not ident.get("kernel"):
+            return None, None, None
+        layout = kernelsyms.lookup(ident["kernel"])
+        mods = memmod.kernel_modules(img, ident, layout)
+        procs = memproc.active_processes(img, ident, layout)["processes"]
+        dlls = {}
+        for p in procs:
+            dlls[p["pid"]] = dict(memmod.process_dlls(img, ident, layout, p),
+                                  name=p["name"])
+        return ident["kernel"]["symbol_key"], mods, dlls
+    finally:
+        close = getattr(img, "close", None)
+        if close:
+            close()
+
+
+def _num(v):
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return int(v, 16) if v.lower().startswith("0x") else int(v)
+    return int(v)
+
+
+def _text(v):
+    # Volatility writes a value it could not read as null (or a marker).
+    if v is None or not isinstance(v, str) or v in ("N/A", "-"):
+        return None
+    return v
+
+
+def compare_fields(label, ours, theirs, diffs):
+    for key, vol_key, norm in (("base", "Base", _num),
+                               ("size", "Size", _num),
+                               ("name", "Name", _text),
+                               ("path", "Path", _text)):
+        x, y = ours.get(key), theirs.get(vol_key)
+        x, y = norm(x), norm(y)
+        if key == "base" and x is not None and y is not None:
+            x, y = x & LOW, y & LOW
+        if x != y:
+            diffs.append("%s: %s %r vs %r" % (label, key, x, y))
+
+
+def compare_modules(ours, theirs):
+    diffs = []
+    s = {int(m["entry"], 16) & LOW: m for m in ours}
+    v = {_num(row["Offset"]) & LOW: row for row in theirs
+         if row.get("Offset") is not None}
+    for at in sorted(set(s) | set(v)):
+        if at not in v:
+            diffs.append("module 0x%X %s: only Strata lists it"
+                         % (at, s[at]["name"]))
+        elif at not in s:
+            diffs.append("module 0x%X %s: only Volatility lists it"
+                         % (at, v[at].get("Name")))
+        else:
+            compare_fields("module 0x%X %s" % (at, s[at]["name"]),
+                           s[at], v[at], diffs)
+    return diffs
+
+
+def compare_dlls(ours, theirs):
+    """ours: {pid: process_dlls() result}; theirs: dlllist rows."""
+    diffs = []
+    v = {}
+    for row in theirs:
+        if row.get("Base") is None:
+            continue
+        v.setdefault(row.get("PID"), {})[_num(row["Base"]) & LOW] = row
+    for pid in sorted(set(ours) | set(v), key=lambda x: x or 0):
+        mine = {_num(d["base"]) & LOW: d
+                for d in (ours.get(pid) or {}).get("dlls", [])
+                if d.get("base")}
+        vol = v.get(pid, {})
+        name = (ours.get(pid) or {}).get("name")
+        for base in sorted(set(mine) | set(vol)):
+            label = "PID %s %s DLL at 0x%X" % (pid, name, base)
+            if base not in vol:
+                diffs.append("%s %s: only Strata lists it"
+                             % (label, mine[base]["name"]))
+            elif base not in mine:
+                diffs.append("%s %s: only Volatility lists it"
+                             % (label, vol[base].get("Name")))
+            else:
+                compare_fields(label, mine[base], vol[base], diffs)
+    return diffs
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--images", required=True)
+    ap.add_argument("--vol", required=True,
+                    help="Python with volatility3 installed")
+    ap.add_argument("--pdb-dir", default=os.path.join(
+        tempfile.gettempdir(), "strata-pdbs"))
+    ap.add_argument("--results")
+    args = ap.parse_args(argv)
+    failed = False
+    rows = []
+    symdir = tempfile.mkdtemp(prefix="strata-isf-")
+    for name, digest in crosscheck_memory.PUBLIC.items():
+        path = os.path.join(args.images, name)
+        if not os.path.exists(path):
+            print("%s: not present, skipped" % name)
+            continue
+        if cp.sha256(path) != digest:
+            print("%s: SHA-256 differs from the pinned value, skipped"
+                  % name)
+            failed = True
+            continue
+        try:
+            key, mods, dlls = strata(path)
+            if key is None:
+                print("%s: not Windows, skipped" % name)
+                continue
+            syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
+            vmods = cp.vol_run(args.vol, path, syms, "windows.modules")
+            vdlls = cp.vol_run(args.vol, path, syms, "windows.dlllist")
+        except Exception as exc:    # recorded in the results, then failed
+            failed = True
+            print("%s: %s: %s" % (name, type(exc).__name__, exc))
+            rows.append({"image": name, "key": "-", "mods": (0, 0),
+                         "dlls": (0, 0), "unavailable": 0, "findings": [],
+                         "diffs": ["could not be compared: %s: %s" % (
+                             type(exc).__name__, exc)]})
+            continue
+        diffs = compare_modules(mods["modules"], vmods)
+        diffs += compare_dlls(dlls, vdlls)
+        failed |= bool(diffs)
+        findings = ["kernel modules: " + f for f in mods["findings"]]
+        partial = sum(1 for d in dlls.values() if d.get("findings"))
+        unavailable = sum(1 for d in dlls.values() if d.get("unavailable"))
+        if partial:
+            findings.append(
+                "%d processes have a DLL list that is cut short where its "
+                "pages are not in the captured memory." % partial)
+        ours_dlls = sum(len(d["dlls"]) for d in dlls.values())
+        rows.append({"image": name, "key": key,
+                     "mods": (len(mods["modules"]), len(vmods)),
+                     "dlls": (ours_dlls, len(vdlls)),
+                     "unavailable": unavailable,
+                     "findings": findings, "diffs": diffs})
+        print("%s (%s): modules Strata %d / Volatility %d, DLLs Strata %d "
+              "/ Volatility %d; %d differences" % (
+                  name, key, len(mods["modules"]), len(vmods), ours_dlls,
+                  len(vdlls), len(diffs)))
+        for d in diffs[:80] + findings:
+            print("  " + d)
+    if args.results:
+        write_results(args.results, rows)
+    return 1 if failed else 0
+
+
+def write_results(path, rows):
+    lines = [
+        "# Windows modules and DLLs, cross-checked",
+        "",
+        "Generated by `tests/crosscheck_modules.py` "
+        "(.github/workflows/kernel-symbols.yml). Strata's kernel module "
+        "list and per-process DLL lists (`engine/memmod.py`, with the "
+        "layout it ships for each kernel build) against Volatility 3's "
+        "`windows.modules` and `windows.dlllist`, given the same build's "
+        "symbols converted from the same Microsoft PDB. Kernel modules are "
+        "matched by the address of their loader entry, DLLs by process and "
+        "base address; base, size, name and path are compared. Both tools "
+        "walk the same lists: agreement is agreement, not verification "
+        "against the machine.",
+        "",
+        "| image | kernel build | kernel modules (Strata / Volatility) | "
+        "DLLs (Strata / Volatility) | processes with no loader data in "
+        "memory | differences | findings |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append("| `%s` | `%s` | %d / %d | %d / %d | %d | %d | %d |" % (
+            r["image"], r["key"], r["mods"][0], r["mods"][1], r["dlls"][0],
+            r["dlls"][1], r["unavailable"], len(r["diffs"]),
+            len(r["findings"])))
+    lines.append("")
+    for r in rows:
+        for d in r["diffs"][:100] + r["findings"]:
+            lines.append("- `%s`: %s" % (r["image"], d))
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

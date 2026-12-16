@@ -1,0 +1,153 @@
+"""Loaded modules (engine/memmod.py) on Windows-like memory built entry by
+entry: the kernel's module list, a process's DLL list, a cut back link,
+a name whose page is missing, loader data not in memory, and a layout for
+another build."""
+
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from engine import ewf, memmod, memproc, memvirt  # noqa: E402
+import imagebuild_memory as build  # noqa: E402
+from test_memproc import layout_for  # noqa: E402
+
+MODS_RVA = 0x5000
+AREA = 0xFFFF800000200000       # where the entries and strings are built
+PEB = 0xFFFF800000300000
+
+
+def mod_layout(kernel):
+    layout = layout_for(kernel)
+    f = lambda off, size, typ="pointer": {  # noqa: E731
+        "offset": off, "size": size, "type": typ}
+    layout["symbols"]["PsLoadedModuleList"] = MODS_RVA
+    layout["types"].update({
+        "_UNICODE_STRING": {"size": 16, "fields": {
+            "Length": f(0, 2, "unsigned short"),
+            "MaximumLength": f(2, 2, "unsigned short"),
+            "Buffer": f(8, 8)}},
+        "_LDR_DATA_TABLE_ENTRY": {"size": 0x80, "fields": {
+            "InLoadOrderLinks": f(0, 16, "_LIST_ENTRY"),
+            "DllBase": f(0x30, 8),
+            "SizeOfImage": f(0x40, 4, "unsigned long"),
+            "FullDllName": f(0x48, 16, "_UNICODE_STRING"),
+            "BaseDllName": f(0x58, 16, "_UNICODE_STRING")}},
+        "_PEB": {"size": 0x100, "fields": {"Ldr": f(0x18, 8)}},
+        "_PEB_LDR_DATA": {"size": 0x58, "fields": {
+            "InLoadOrderModuleList": f(0x10, 16, "_LIST_ENTRY")}},
+    })
+    return layout
+
+
+class Modules(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def build(self, names, bad_back=None, missing_name=None, ldr=True):
+        """The kernel's module list and one process's DLL list, both holding
+        `names` in order. bad_back: index whose back link is wrong;
+        missing_name: index whose name strings are on a page not in the
+        image; ldr=False: the process's loader data is not in memory."""
+        p, kbase, _ = build.windows_like("x64")
+        heads = {"kernel": kbase + MODS_RVA}
+        p.map(AREA)
+        p.map(AREA + 0x10000)
+        p.map(PEB)
+        if ldr:
+            p.map(PEB + 0x1000)
+        heads["dlls"] = PEB + 0x1000 + 0x10
+        p.write_virtual(PEB + 0x18, struct.pack("<Q", PEB + 0x1000))
+        for kind, area in (("kernel", AREA), ("dlls", AREA + 0x10000)):
+            entries = [area + i * 0x100 for i in range(len(names))]
+            links = [heads[kind]] + entries
+            for n, at in enumerate(links):
+                prv = links[n - 1]
+                if n and n - 1 == bad_back:
+                    prv = area + 0x8000
+                if (at & ~0xFFF) in p.expect:
+                    p.write_virtual(at, struct.pack(
+                        "<QQ", links[(n + 1) % len(links)], prv))
+            for i, (name, e) in enumerate(zip(names, entries)):
+                text = name.encode("utf-16-le")
+                path = ("C:\\Windows\\" + name).encode("utf-16-le")
+                strings = e + 0x80 if i != missing_name else \
+                    0xFFFF800000700000
+                if i != missing_name:
+                    p.write_virtual(strings, text + path)
+                p.write_virtual(e + 0x30, struct.pack(
+                    "<Q", 0x7FF600000000 + i * 0x100000))
+                p.write_virtual(e + 0x40, struct.pack("<I", 0x1000 * (i + 1)))
+                p.write_virtual(e + 0x48, struct.pack(
+                    "<HHIQ", len(path), len(path), 0, strings + len(text)))
+                p.write_virtual(e + 0x58, struct.pack(
+                    "<HHIQ", len(text), len(text), 0, strings))
+        path = os.path.join(self.tmp, "mem.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        self.addCleanup(getattr(img, "close", lambda: None))
+        self.img = img
+        self.ident = memvirt.identify(img)
+        self.layout = mod_layout(self.ident["kernel"])
+        self.process = {"pid": 4, "name": "x.exe", "peb": "0x%X" % PEB,
+                        "dtb": self.ident["dtb"]}
+        return (memmod.kernel_modules(img, self.ident, self.layout),
+                memmod.process_dlls(img, self.ident, self.layout,
+                                    self.process))
+
+    def test_intact_lists(self):
+        names = ["ntoskrnl.exe", "hal.dll", "kdcom.dll"]
+        k, d = self.build(names)
+        for r, key in ((k, "modules"), (d, "dlls")):
+            self.assertEqual(r["findings"], [])
+            ms = r[key]
+            self.assertEqual([m["name"] for m in ms], names)
+            self.assertEqual(ms[1]["path"], "C:\\Windows\\hal.dll")
+            self.assertEqual(ms[2]["base"], "0x7FF600200000")
+            self.assertEqual(ms[2]["size"], 0x3000)
+            self.assertEqual({m["reached"] for m in ms}, {"forward"})
+
+    def test_broken_back_link_is_reported_and_walked_round(self):
+        k, d = self.build(["a.sys", "b.sys", "c.sys"], bad_back=1)
+        for r, key in ((k, "modules"), (d, "dlls")):
+            self.assertEqual([(m["name"], m["reached"]) for m in r[key]],
+                             [("a.sys", "forward"), ("c.sys", "backward"),
+                              ("b.sys", "backward")])
+            self.assertTrue(any("does not link back" in f
+                                for f in r["findings"]))
+
+    def test_name_not_in_memory_is_left_empty(self):
+        k, _ = self.build(["a.sys", "b.sys"], missing_name=1)
+        self.assertEqual([m["name"] for m in k["modules"]], ["a.sys", None])
+        self.assertEqual(k["modules"][1]["base"], "0x7FF600100000")
+
+    def test_loader_data_not_in_memory(self):
+        _, d = self.build(["a.dll"], ldr=False)
+        self.assertEqual(d["dlls"], [])
+        self.assertIn("not in the captured memory", d["unavailable"])
+
+    def test_process_without_peb(self):
+        self.build(["a.dll"])
+        r = memmod.process_dlls(self.img, self.ident, self.layout,
+                                dict(self.process, peb=None))
+        self.assertIn("no PEB", r["unavailable"])
+
+    def test_layout_for_another_build_is_refused(self):
+        self.build(["a.sys"])
+        other = dict(self.layout, key="ntkrnlmp.pdb/0000")
+        with self.assertRaises(memproc.ProcessListError):
+            memmod.kernel_modules(self.img, self.ident, other)
+        with self.assertRaises(memproc.ProcessListError):
+            memmod.process_dlls(self.img, self.ident, other, self.process)
+
+
+if __name__ == "__main__":
+    unittest.main()
