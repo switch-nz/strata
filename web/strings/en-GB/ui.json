@@ -95,6 +95,8 @@
   "carve.category.system": "System artefacts",
   "carve.check.png_crc": "every PNG chunk CRC",
   "carve.check.zip_crc": "every ZIP member CRC",
+  "carve.check.pdf_xref": "every PDF cross-reference offset and the compressed streams around each gap",
+  "carve.check.gif_lzw": "every GIF block and the pixel count of its compressed pictures, across gaps that are plainly not image data",
   "carve.custom": "Custom signatures",
   "carve.custom_flag": "custom",
   "carve.edit": "Edit",
