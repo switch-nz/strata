@@ -21,9 +21,12 @@ records, not how the code changed.
   link in the list is checked both ways: where the list is cut or altered,
   or a page of it was not captured, that is reported where it happens, and
   the processes past the break are still listed, reached from the other
-  end and marked so. A process unlinked from the list is not on it; the
-  pool scan that finds such processes comes next. Cross-checked against
-  Volatility 3 on the public Windows images
+  end and marked so. Memory is also scanned for process objects by their
+  pool allocations, each checked value by value through the same layout,
+  and the two are shown side by side: a process found by the scan that is
+  not on the list (it exited, or was unlinked to hide it) is reported,
+  and stale copies of listed processes are marked as copies.
+  Cross-checked against Volatility 3 on the public Windows images
   (docs/CROSSCHECK-PROCESSES-RESULTS.md).
 
 - **Windows kernel structure layouts, for the exact kernel build only**

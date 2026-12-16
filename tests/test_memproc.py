@@ -30,6 +30,10 @@ def layout_for(kernel):
         "types": {
             "_LIST_ENTRY": {"size": 16, "fields": {
                 "Flink": f(0, 8, "pointer"), "Blink": f(8, 8, "pointer")}},
+            "_POOL_HEADER": {"size": 16, "fields": {
+                "BlockSize": {"offset": 2, "size": 2, "bits": [0, 8],
+                              "type": "bitfield 0:8 of unsigned short"},
+                "PoolTag": f(4, 4, "unsigned long")}},
             "_KPROCESS": {"size": 0x438, "fields": {
                 "DirectoryTableBase": f(0x28, 8)}},
             "_EPROCESS": {"size": 0x850, "fields": {
@@ -86,6 +90,10 @@ class ActiveList(unittest.TestCase):
             put(e + 0x540, struct.pack("<Q", 4 * i))
             put(e + 0x5A8, name.encode().ljust(15, b"\0")[:15])
             put(e + 0x5F0, struct.pack("<I", i + 1))
+            # The pool allocation the object lives in: a header with the
+            # process tag just before the object headers.
+            put(e - 0x30, struct.pack("<HHI", 0, (0x30 + 0x850) // 16 + 1,
+                                      0x636F7250))
             if unlink == i:     # its own links still point at neighbours
                 put(e + 0x448, struct.pack("<QQ", head, head))
         path = os.path.join(self.tmp, "mem.lime")
@@ -93,8 +101,9 @@ class ActiveList(unittest.TestCase):
         img = ewf.open_image(path)
         self.addCleanup(getattr(img, "close", lambda: None))
         ident = memvirt.identify(img)
-        return memproc.active_processes(img, ident,
-                                        layout_for(ident["kernel"]))
+        layout = layout_for(ident["kernel"])
+        self.both = memproc.processes(img, ident, layout)
+        return memproc.active_processes(img, ident, layout)
 
     def test_intact_list(self):
         r = self.build(["System", "smss.exe", "csrss.exe", "a-very-long-name.exe"])
@@ -116,6 +125,21 @@ class ActiveList(unittest.TestCase):
         self.assertEqual([p["name"] for p in r["processes"]],
                          ["System", "csrss.exe"])
         self.assertEqual(r["findings"], [])
+        # The pool scan finds it, off the list, with no exit time.
+        both = {p["name"]: p for p in self.both["processes"]}
+        self.assertEqual(self.both["listed"], 2)
+        self.assertEqual(self.both["scanned"], 3)
+        self.assertFalse(both["hidden.exe"]["on_list"])
+        self.assertTrue(both["hidden.exe"]["in_scan"])
+        self.assertTrue(both["System"]["on_list"] and
+                        both["System"]["in_scan"])
+        self.assertTrue(any("unlinked" in f for f in self.both["findings"]))
+
+    def test_intact_list_and_scan_agree(self):
+        self.build(["System", "smss.exe"])
+        self.assertEqual(self.both["findings"], [])
+        self.assertTrue(all(p["on_list"] and p["in_scan"]
+                            for p in self.both["processes"]))
 
     def test_broken_back_link_is_reported_and_walked_round(self):
         r = self.build(["System", "a.exe", "b.exe", "c.exe"], bad_back=2)

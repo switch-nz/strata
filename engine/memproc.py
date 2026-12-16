@@ -207,3 +207,180 @@ def active_processes(phys, ident, layout, limit=MAX_PROCESSES):
                 "head." % (len(out) - forward))
     return {"processes": out, "findings": findings,
             "list_head": "0x%X" % head, "layout": layout["key"]}
+
+
+# --- the pool scan ------------------------------------------------------------
+
+# The pool tag the kernel allocates process objects under. Windows XP and
+# Server 2003 set the top bit of the last byte on object allocations
+# ("protected"), so both spellings are looked for.
+PROCESS_TAGS = (b"Proc", b"Pro\xe3")
+
+# FILETIME bounds a process's creation time can plausibly have: 1990 and
+# 2100. Not a heuristic offset, a sanity bound on a value read through the
+# layout.
+FILETIME_MIN = 0x01A8E79FE1D58000
+FILETIME_MAX = 0x0256D72C5D4F8000
+
+SCAN_CHUNK = 16 << 20
+
+
+class _PhysReader(_Reader):
+    """The same typed reads, over physical memory."""
+
+    def __init__(self, phys, layout, canonical):
+        self.phys = phys
+        self.layout = layout
+        self.ptr = layout["pointer_size"]
+        self.pfmt = "<Q" if self.ptr == 8 else "<I"
+        self._canonical = canonical
+
+    def raw(self, pa, n):
+        if self.phys.present(pa, n) != [(pa, n)]:
+            return None
+        return self.phys.read_at(pa, n)
+
+    def pointer(self, pa):
+        data = self.raw(pa, self.ptr)
+        if data is None:
+            return None
+        return self._canonical(struct.unpack(self.pfmt, data)[0])
+
+
+def _plausible(r, pa, kernel_lo):
+    """The process object at physical `pa`, if every value read through the
+    layout is one a live or exited process can have; else None."""
+    ep = r.layout["types"]["_EPROCESS"]
+    if r.raw(pa, ep["size"]) is None:
+        return None
+    name = r.raw(pa + r.offset("_EPROCESS", "ImageFileName"), 15)
+    text = name.split(b"\0", 1)[0]
+    if not text or len(text) == 15 and b"\0" not in name or \
+            any(c < 0x20 or c > 0x7E for c in text):
+        return None
+    pid = r.value(pa, "_EPROCESS", "UniqueProcessId")
+    ppid = r.value(pa, "_EPROCESS", "InheritedFromUniqueProcessId")
+    if not pid or pid % 4 or pid >= 1 << 24 or \
+            ppid is None or ppid % 4 or ppid >= 1 << 24:
+        return None
+    created = r.value(pa, "_EPROCESS", "CreateTime") or 0
+    exited = r.value(pa, "_EPROCESS", "ExitTime") or 0
+    # Only the System process (PID 4) has no creation time on some
+    # releases; the idle process (PID 0) is never a pool allocation.
+    if not created and pid != 4:
+        return None
+    if created and not FILETIME_MIN <= created <= FILETIME_MAX:
+        return None
+    if exited and (exited < created or exited > FILETIME_MAX):
+        return None
+    links = pa + r.offset("_EPROCESS", "ActiveProcessLinks")
+    for at in (links, links + r.ptr):
+        v = r.pointer(at)
+        if v is None or (v and v < kernel_lo):
+            return None
+    pcb = r.offset("_EPROCESS", "Pcb")
+    dtb = r.value(pa + pcb, "_KPROCESS", "DirectoryTableBase")
+    if not dtb or dtb & ~0xFFF > r.phys.size:
+        return None
+    return _process(r, pa)
+
+
+def pool_scan(phys, ident, layout, progress=None):
+    """Process objects found by their pool allocations in physical memory,
+    each checked value by value through the exact build's layout:
+    [{"physical", ...the process fields}]. This finds processes that are
+    no longer on the active list (exited, or unlinked to hide them)."""
+    kernel = ident.get("kernel")
+    if not kernel or not layout or layout.get("key") != kernel["symbol_key"]:
+        raise ProcessListError(
+            "The kernel's exact build and its structure layout are needed "
+            "to scan for processes.")
+    pool = layout["types"].get("_POOL_HEADER")
+    if not pool or "PoolTag" not in pool["fields"]:
+        raise ProcessListError("This build's layout has no pool header.")
+    paging = memvirt.Paging(phys, int(ident["dtb"], 16), ident["mode"])
+    r = _PhysReader(phys, layout, paging.canonical)
+    kernel_lo = memvirt.kernel_range(ident["mode"])[0]
+    unit = pool["size"]                     # pool blocks are header-sized
+    tag_at = pool["fields"]["PoolTag"]["offset"]
+    ep_size = layout["types"]["_EPROCESS"]["size"]
+    window = 0x200                          # object headers before the body
+    found = {}
+    runs = phys.runs_present()
+    total = sum(n for _, n in runs) or 1
+    done = 0
+    for start, length in runs:
+        pos = start
+        while pos < start + length:
+            n = min(SCAN_CHUNK, start + length - pos)
+            data = phys.read_at(pos, n + 4)
+            for tag in PROCESS_TAGS:
+                i = data.find(tag)
+                while 0 <= i < n:
+                    head = pos + i - tag_at
+                    if head % unit == 0:
+                        blocks = r.value(head, "_POOL_HEADER", "BlockSize")
+                        if blocks and blocks * unit >= ep_size:
+                            body = head + unit
+                            stop = min(head + blocks * unit - ep_size,
+                                       body + window)
+                            while body <= stop:
+                                p = _plausible(r, body, kernel_lo)
+                                if p:
+                                    p["physical"] = "0x%X" % body
+                                    found[body] = p
+                                    break
+                                body += unit
+                    i = data.find(tag, i + 1)
+            pos += n
+            done += n
+            if progress:
+                progress(done / total)
+    return [found[k] for k in sorted(found)]
+
+
+def processes(phys, ident, layout, progress=None):
+    """The active list and the pool scan side by side: every process from
+    either, with where it was found. A process the scan finds that is not
+    on the list is a finding to look at (it exited, or was unlinked); one
+    on the list the scan misses is reported too."""
+    listed = active_processes(phys, ident, layout)
+    scanned = pool_scan(phys, ident, layout, progress)
+    paging = memvirt.Paging(phys, int(ident["dtb"], 16), ident["mode"])
+    by_pa = {int(p["physical"], 16): p for p in scanned}
+    out = []
+    for p in listed["processes"]:
+        try:
+            pa = paging.translate(int(p["eprocess"], 16))[0]
+        except memvirt.Unavailable:
+            pa = None
+        p = dict(p, physical="0x%X" % pa if pa is not None else None,
+                 on_list=True, in_scan=pa in by_pa, copy_of_listed=False)
+        by_pa.pop(pa, None)
+        out.append(p)
+    # A process object off the list with the same PID and creation time as
+    # one on it is another copy of that process's object (memory keeps
+    # stale copies of pages), not another process.
+    same = {(p["pid"], p["created"]) for p in out}
+    for pa, p in sorted(by_pa.items()):
+        out.append(dict(p, eprocess=None, on_list=False, in_scan=True,
+                        copy_of_listed=(p["pid"], p["created"]) in same))
+    findings = list(listed["findings"])
+    gone = [p for p in out if not p["on_list"] and not p["copy_of_listed"]]
+    copies = sum(1 for p in out if p.get("copy_of_listed"))
+    if gone:
+        live = [p for p in gone if not p["exited"]]
+        findings.append(
+            "%d process objects were found in memory that are not on the "
+            "active list: %d record an exit time, %d do not. A process "
+            "with no exit time that is off the list may have been "
+            "unlinked to hide it, or its object may be a leftover of a "
+            "process whose exit was never recorded." % (
+                len(gone), len(gone) - len(live), len(live)))
+    if copies:
+        findings.append(
+            "%d more objects are copies of processes on the list (same PID "
+            "and creation time at another physical address)." % copies)
+    return {"processes": out, "findings": findings,
+            "list_head": listed["list_head"], "layout": listed["layout"],
+            "listed": len(listed["processes"]), "scanned": len(scanned)}

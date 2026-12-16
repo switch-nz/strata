@@ -4482,8 +4482,8 @@ class Handler(BaseHTTPRequestHandler):
                         s.memory_procs.get("source") != layout["source"]:
                     from . import memproc as memproc_mod
                     try:
-                        r = memproc_mod.active_processes(
-                            s.image, s.memory_ident, layout)
+                        r = memproc_mod.processes(
+                            s.image, s.memory_ident, layout, progress)
                     except memproc_mod.ProcessListError as exc:
                         return {"processes": [], "unavailable": exc.message}
                     r["source"] = layout["source"]
@@ -4493,7 +4493,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, s.start_task(
                 "memory-processes", run,
                 label="Listing processes",
-                detail="Walking the kernel's active process list with this "
+                detail="Walking the kernel's active process list and "
+                       "scanning memory for process objects, with this "
                        "build's own structure layout."))
 
         if path == "/api/memory/pdb":

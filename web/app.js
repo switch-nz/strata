@@ -1802,17 +1802,21 @@ async function showMemProcesses() {
       <td class="dt">${fmt.time(p.created)}</td>
       <td class="dt">${fmt.time(p.exited)}</td>
       <td class="num">${esc(String(p.threads ?? '—'))}</td>
-      <td class="ty2">${esc(p.eprocess)}</td>
+      <td class="ty2">${esc(txt(p.on_list && p.in_scan ? 'ui.mem.where_both'
+        : p.on_list ? 'ui.mem.where_list'
+        : p.copy_of_listed ? 'ui.mem.where_copy' : 'ui.mem.where_scan'))}</td>
+      <td class="ty2">${esc(p.eprocess || p.physical + ' (physical)')}</td>
     </tr>`).join('');
   const notes = (r.findings || []).length
     ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : '';
   dirSet(txt('ui.mem.processes'),
-         txt('ui.mem.processes_count', { count: ps.length.toLocaleString() }),
+         txt('ui.mem.processes_count', { listed: (r.listed ?? ps.length).toLocaleString(),
+                                          scanned: (r.scanned ?? 0).toLocaleString() }),
          `${notes}<table class="dv-list">
            <thead><tr><th>${txt('ui.mem.pid')}</th><th>${txt('ui.mem.ppid')}</th>
              <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.created')}</th>
              <th>${txt('ui.mem.exited')}</th><th>${txt('ui.mem.threads')}</th>
-             <th>${txt('ui.mem.object')}</th></tr></thead>
+             <th>${txt('ui.mem.where')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
            <tbody>${rows}</tbody></table>`);
 }
 

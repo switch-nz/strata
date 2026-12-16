@@ -1,5 +1,6 @@
-"""Strata's Windows process list (engine/memproc.py) against Volatility 3's
-windows.pslist, on the public memory images.
+"""Strata's Windows process list and pool scan (engine/memproc.py) against
+Volatility 3's windows.pslist and windows.psscan, on the public memory
+images.
 
     python tests/crosscheck_processes.py --images DIR --vol PYTHON
                                          [--pdb-dir DIR] [--results FILE]
@@ -50,7 +51,7 @@ def strata(path):
         if ident.get("os") != "Windows" or not ident.get("kernel"):
             return None, None
         layout = kernelsyms.lookup(ident["kernel"])
-        r = memproc.active_processes(img, ident, layout)
+        r = memproc.processes(img, ident, layout)
         return ident["kernel"]["symbol_key"], r
     finally:
         close = getattr(img, "close", None)
@@ -72,12 +73,35 @@ def vol_symbols(python, key, pdb_dir, symdir):
     return symdir
 
 
-def vol_pslist(python, path, symdir):
+def vol_run(python, path, symdir, plugin):
     out = subprocess.run(
         [python, "-c", "from volatility3.cli import main; main()",
          "--offline", "-q", "-s", symdir, "-r", "json", "-f", path,
-         "windows.pslist"], check=True, capture_output=True)
+         plugin], check=True, capture_output=True)
     return json.loads(out.stdout)
+
+
+def compare_scan(ours, theirs):
+    """Pool scan results by the physical address of the object (psscan
+    reports physical addresses in its Offset column)."""
+    s = {int(p["physical"], 16): p for p in ours if p.get("in_scan")}
+    v = {int(row["Offset(V)"]): row for row in theirs
+         if row.get("Offset(V)") is not None}
+    diffs = []
+    for pa in sorted(set(s) | set(v)):
+        if pa not in v:
+            diffs.append("scan 0x%X %s (PID %s): only Strata finds it" % (
+                pa, s[pa]["name"], s[pa]["pid"]))
+        elif pa not in s:
+            diffs.append("scan 0x%X %s (PID %s): only Volatility finds it"
+                         % (pa, v[pa].get("ImageFileName"),
+                            v[pa].get("PID")))
+        elif s[pa]["pid"] != v[pa].get("PID") or \
+                s[pa]["name"] != v[pa].get("ImageFileName"):
+            diffs.append("scan 0x%X: %s %s vs %s %s" % (
+                pa, s[pa]["pid"], s[pa]["name"], v[pa].get("PID"),
+                v[pa].get("ImageFileName")))
+    return diffs
 
 
 def seconds(t):
@@ -152,16 +176,23 @@ def main(argv=None):
         if key is None:
             print("%s: not Windows, skipped" % name)
             continue
-        vol = vol_pslist(args.vol, path,
-                         vol_symbols(args.vol, key, args.pdb_dir, symdir))
-        diffs = compare(r["processes"], vol)
-        failed |= bool(diffs) or bool(r["findings"])
+        syms = vol_symbols(args.vol, key, args.pdb_dir, symdir)
+        vol = vol_run(args.vol, path, syms, "windows.pslist")
+        vscan = vol_run(args.vol, path, syms, "windows.psscan")
+        listed = [p for p in r["processes"] if p["on_list"]]
+        diffs = compare(listed, vol)
+        sdiffs = compare_scan(r["processes"], vscan)
+        failed |= bool(diffs) or bool(sdiffs)
         rows.append({"image": name, "key": key,
-                     "strata": len(r["processes"]), "volatility": len(vol),
-                     "findings": r["findings"], "diffs": diffs})
-        print("%s (%s): Strata %d, Volatility %d processes; %d differences"
-              % (name, key, len(r["processes"]), len(vol), len(diffs)))
-        for d in diffs[:50] + r["findings"]:
+                     "strata": len(listed), "volatility": len(vol),
+                     "strata_scan": r["scanned"],
+                     "volatility_scan": len(vscan),
+                     "findings": r["findings"], "diffs": diffs + sdiffs})
+        print("%s (%s): list Strata %d / Volatility %d, scan Strata %d / "
+              "Volatility %d; %d differences" % (
+                  name, key, len(listed), len(vol), r["scanned"],
+                  len(vscan), len(diffs) + len(sdiffs)))
+        for d in (diffs + sdiffs)[:80] + r["findings"]:
             print("  " + d)
     if args.results:
         write_results(args.results, rows)
@@ -182,13 +213,14 @@ def write_results(path, rows):
         "the second) are compared. Both tools walk the same kernel list: "
         "agreement is agreement, not verification against the machine.",
         "",
-        "| image | kernel build | Strata | Volatility | differences | "
-        "list findings |",
+        "| image | kernel build | active list (Strata / Volatility) | "
+        "pool scan (Strata / Volatility) | differences | findings |",
         "|---|---|---|---|---|---|",
     ]
     for r in rows:
-        lines.append("| `%s` | `%s` | %d | %d | %d | %d |" % (
+        lines.append("| `%s` | `%s` | %d / %d | %d / %d | %d | %d |" % (
             r["image"], r["key"], r["strata"], r["volatility"],
+            r["strata_scan"], r["volatility_scan"],
             len(r["diffs"]), len(r["findings"])))
     lines.append("")
     for r in rows:
