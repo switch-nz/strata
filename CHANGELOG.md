@@ -11,6 +11,15 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.12.0**
+  ([docs/validation/0.12.0.md](docs/validation/0.12.0.md)), from
+  cross-check runs on the release tag: original HFS, HFS+ made by macOS
+  with compressed files, Apple Partition Map and the new carving rejoins
+  are in it. The 0.11.0 pack now gives the right count of hash
+  verification scenarios (129, not 130).
+
 ## [0.12.0] - 2026-12-16
 
 ### Added
