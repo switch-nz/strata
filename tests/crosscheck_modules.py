@@ -44,6 +44,8 @@ def strata(path):
             dlls[p["pid"]] = dict(memmod.process_dlls(img, ident, layout, p),
                                   name=p["name"], wow64=p.get("wow64"),
                                   parameters=memmod.process_parameters(
+                                      img, ident, layout, p),
+                                  environment=memmod.process_environment(
                                       img, ident, layout, p))
         return ident["kernel"]["symbol_key"], mods, dlls
     finally:
@@ -194,6 +196,42 @@ def compare_cmdlines(ours, theirs, explained):
     return diffs
 
 
+def compare_environments(ours, theirs, explained):
+    """Environment variables by PID, as (name, value) lists: ours from
+    process_environment(), theirs from windows.envars."""
+    diffs = []
+    v = {}
+    for row in theirs:
+        v.setdefault(row.get("PID"), []).append(
+            (row.get("Variable"), row.get("Value")))
+    for pid in sorted(set(ours) | set(v), key=lambda x: x or 0):
+        env = (ours.get(pid) or {}).get("environment") or {}
+        mine = [tuple(x) for x in env.get("variables") or []]
+        vol = v.get(pid, [])
+        if mine == vol:
+            continue
+        label = "PID %s %s environment" % (pid, (ours.get(pid) or {})
+                                           .get("name"))
+        # Volatility leaves out a variable whose name starts with "=" (the
+        # per-drive current directories) and one with an empty value.
+        shown = [x for x in mine if not x[0].startswith("=") and x[1]]
+        if shown == vol:
+            explained.append("%s: Volatility leaves out %d variables named "
+                             "with a leading \"=\" or with no value" % (
+                                 label, len(mine) - len(shown)))
+            continue
+        if not mine or not vol:
+            explained.append("%s: only %s could read it (%d variables)" % (
+                label, "Strata" if mine else "Volatility",
+                len(mine or vol)))
+            continue
+        a, b = set(shown), set(vol)
+        diffs.append("%s: %d only Strata %s, %d only Volatility %s" % (
+            label, len(a - b), sorted(a - b)[:3], len(b - a),
+            sorted(b - a)[:3]))
+    return diffs
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--images", required=True)
@@ -225,6 +263,7 @@ def main(argv=None):
             vmods = cp.vol_run(args.vol, path, syms, "windows.modules")
             vdlls = cp.vol_run(args.vol, path, syms, "windows.dlllist")
             vcmd = cp.vol_run(args.vol, path, syms, "windows.cmdline")
+            venv = cp.vol_run(args.vol, path, syms, "windows.envars")
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
@@ -237,6 +276,7 @@ def main(argv=None):
         explained = []
         diffs += compare_dlls(dlls, vdlls, explained)
         diffs += compare_cmdlines(dlls, vcmd, explained)
+        diffs += compare_environments(dlls, venv, explained)
         failed |= bool(diffs)
         findings = ["kernel modules: " + f for f in mods["findings"]]
         if explained:
@@ -279,7 +319,8 @@ def write_results(path, rows):
         "symbols converted from the same Microsoft PDB. Kernel modules are "
         "matched by the address of their loader entry, DLLs by process and "
         "base address; base, size, name and path are compared; command "
-        "lines are compared by process with `windows.cmdline`. Both tools "
+        "lines by process with `windows.cmdline`, environment variables "
+        "with `windows.envars`. Both tools "
         "walk the same lists: agreement is agreement, not verification "
         "against the machine.",
         "",

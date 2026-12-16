@@ -46,7 +46,9 @@ def mod_layout(kernel):
         "_RTL_USER_PROCESS_PARAMETERS": {"size": 0x100, "fields": {
             "CurrentDirectory": f(0x38, 0x18, "_CURDIR"),
             "ImagePathName": f(0x60, 16, "_UNICODE_STRING"),
-            "CommandLine": f(0x70, 16, "_UNICODE_STRING")}},
+            "CommandLine": f(0x70, 16, "_UNICODE_STRING"),
+            "Environment": f(0x80, 8),
+            "EnvironmentSize": f(0x88, 8, "unsigned long long")}},
         "_PEB_LDR_DATA": {"size": 0x58, "fields": {
             "InLoadOrderModuleList": f(0x10, 16, "_LIST_ENTRY")}},
     })
@@ -59,7 +61,8 @@ class Modules(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, names, bad_back=None, missing_name=None, ldr=True):
+    def build(self, names, bad_back=None, missing_name=None, ldr=True,
+              env_size=None):
         """The kernel's module list and one process's DLL list, both holding
         `names` in order. bad_back: index whose back link is wrong;
         missing_name: index whose name strings are on a page not in the
@@ -84,6 +87,14 @@ class Modules(unittest.TestCase):
                 "<HHIQ", len(data), len(data), 0, text))
             text += len(data) + 0x10
         p.write_virtual(PEB + 0x20, struct.pack("<Q", params))
+        # The environment block, on a page of its own, ended by an empty
+        # string; EnvironmentSize left 0 (as on XP) unless env_size.
+        env = "=C:=C:\\Users\0PATH=C:\\Windows\0TEMP=C:\\t\0\0"
+        env = env.encode("utf-16-le")
+        p.map(PEB + 0x3000)
+        p.write_virtual(PEB + 0x3000, env)
+        p.write_virtual(params + 0x80, struct.pack(
+            "<QQ", PEB + 0x3000, env_size or 0))
         for kind, area in (("kernel", AREA), ("dlls", AREA + 0x10000)):
             entries = [area + i * 0x100 for i in range(len(names))]
             links = [heads[kind]] + entries
@@ -169,6 +180,33 @@ class Modules(unittest.TestCase):
         r = memmod.process_parameters(self.img, self.ident, self.layout,
                                       dict(self.process, peb=None))
         self.assertIn("no PEB", r["unavailable"])
+
+    def test_environment(self):
+        want = [["=C:", "C:\\Users"], ["PATH", "C:\\Windows"],
+                ["TEMP", "C:\\t"]]
+        self.build(["a.dll"])
+        r = memmod.process_environment(self.img, self.ident, self.layout,
+                                       self.process)
+        self.assertEqual(r["variables"], want)
+        self.assertIsNone(r["note"])
+        # With the size recorded, exactly that many bytes are read.
+        self.build(["a.dll"], env_size=2 * len("=C:=C:\\Users\0"))
+        r = memmod.process_environment(self.img, self.ident, self.layout,
+                                       self.process)
+        self.assertEqual(r["variables"], want[:1])
+
+    def test_environment_block_running_off_captured_memory(self):
+        class OnePage:      # only the page at 0x1000 is captured
+            def raw(self, va, n):
+                if 0x1000 <= va and va + n <= 0x2000:
+                    return ("A=" + "x" * 2047).encode("utf-16-le")[
+                        va - 0x1000:va - 0x1000 + n]
+                return None
+        data, note = memmod._environment_block(OnePage(), 0x1000, None)
+        self.assertEqual(len(data), 0x1000)
+        self.assertIn("stops at 0x2000", note)
+        self.assertEqual(memmod.parse_environment(data[:20]),
+                         [("A", "x" * 8)])
 
     def test_process_without_peb(self):
         self.build(["a.dll"])

@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **Process environment variables in Windows memory images** (issue 64).
+  Selecting a process shows its environment variables from its own block,
+  including the per-drive current directories (names starting with "=").
+  Where the block was not all captured, Strata says where it stops.
 - **Process command lines in Windows memory images** (issue 64). Selecting
   a process shows its command line, image path and current directory, as
   the process itself recorded them, above its DLLs; where those pages were
