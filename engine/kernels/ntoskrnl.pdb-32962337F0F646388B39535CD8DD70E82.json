@@ -93,7 +93,7 @@
     },
     "ObjectTable": {
      "offset": 196,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "Pcb": {
@@ -103,7 +103,7 @@
     },
     "Peb": {
      "offset": 432,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "SeAuditProcessCreationInfo": {
@@ -318,12 +318,12 @@
    "fields": {
     "Blink": {
      "offset": 4,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "Flink": {
      "offset": 0,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     }
    },
@@ -338,12 +338,12 @@
     },
     "LeftChild": {
      "offset": 12,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "RightChild": {
      "offset": 16,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "StartingVpn": {
@@ -383,7 +383,7 @@
     },
     "Type": {
      "offset": 8,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     }
    },
@@ -413,12 +413,12 @@
     },
     "Ldr": {
      "offset": 12,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "ProcessParameters": {
      "offset": 16,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     },
     "SessionId": {
@@ -529,7 +529,7 @@
    "fields": {
     "ImageFileName": {
      "offset": 0,
-     "size": 0,
+     "size": 4,
      "type": "pointer"
     }
    },
