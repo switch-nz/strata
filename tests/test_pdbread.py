@@ -242,6 +242,27 @@ class KernelTableTests(unittest.TestCase):
             self.assertIn("_EPROCESS", layout["types"])
             self.assertIn("PsActiveProcessHead", layout["symbols"])
 
+    def test_shipped_offsets_match_the_published_ones(self):
+        """Two builds whose _EPROCESS offsets are widely published (Windows
+        XP SP2 and Windows 10 2004): an anchor outside both the PDB reader
+        and the tool it is compared with."""
+        known = {
+            "ntoskrnl.pdb/32962337F0F646388B39535CD8DD70E82":
+                (4, {"UniqueProcessId": 0x84, "ActiveProcessLinks": 0x88,
+                     "ImageFileName": 0x174, "Peb": 0x1B0}),
+            "ntkrnlmp.pdb/167FE94B5641C005AC3036212A01F8DC1":
+                (8, {"UniqueProcessId": 0x440, "ActiveProcessLinks": 0x448,
+                     "ImageFileName": 0x5A8, "Peb": 0x550}),
+        }
+        for key, (ptr, offsets) in known.items():
+            layout = kernelsyms.shipped(key)
+            self.assertIsNotNone(layout, key)
+            self.assertEqual(layout["pointer_size"], ptr)
+            fields = layout["types"]["_EPROCESS"]["fields"]
+            for name, offset in offsets.items():
+                self.assertEqual(fields[name]["offset"], offset,
+                                 (key, name))
+
 
 class _Handler(object):
     def __init__(self, session):
