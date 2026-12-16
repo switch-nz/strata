@@ -182,5 +182,40 @@ class ActiveList(unittest.TestCase):
             memproc.active_processes(img, ident, None)
 
 
+class Parents(unittest.TestCase):
+    """Parent links, with PID reuse: a process created after the child
+    that holds the child's parent PID is not its parent."""
+
+    def p(self, pid, ppid, created, **kw):
+        return dict(pid=pid, ppid=ppid, created=created, **kw)
+
+    def test_parents(self):
+        procs = [
+            self.p(4, 0, None),                          # System, no time
+            self.p(72, 4, "2025-01-01T00:00:00Z"),       # before System
+            self.p(400, 4, "2025-01-01T00:01:00Z"),
+            self.p(500, 400, "2025-01-01T00:02:00Z"),
+            # PID 600 exited; its PID now belongs to a later process.
+            self.p(700, 600, "2025-01-01T00:03:00Z"),
+            self.p(600, 400, "2025-01-01T00:04:00Z"),
+            self.p(800, 900, "2025-01-01T00:05:00Z"),    # parent gone
+            # A stale copy of 500 is never anyone's parent.
+            self.p(500, 400, "2025-01-01T00:02:00Z", copy_of_listed=True),
+            self.p(1000, 500, "2025-01-01T00:06:00Z"),
+        ]
+        memproc._link_parents(procs)
+        self.assertEqual([(q["parent"], q["parent_note"]) for q in procs], [
+            (None, None), (0, None), (0, None), (2, None),
+            (None, "pid_reused"), (2, None), (None, "absent"),
+            (None, None), (3, None)])
+
+    def test_latest_earlier_holder_of_the_pid_is_the_parent(self):
+        procs = [self.p(8, 4, "2025-01-01T00:00:00Z", exited="x"),
+                 self.p(8, 4, "2025-01-01T00:10:00Z"),
+                 self.p(12, 8, "2025-01-01T00:20:00Z")]
+        memproc._link_parents(procs)
+        self.assertEqual(procs[2]["parent"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

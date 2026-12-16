@@ -359,6 +359,41 @@ def pool_scan(phys, ident, layout, progress=None):
     return [found[k] for k in sorted(found)]
 
 
+def _link_parents(procs):
+    """Each process's parent, where one can be named: the process whose
+    PID is this one's parent PID and which was created before it. A PID is
+    reused once its process exits, so a process with that PID created
+    later is not the parent (the parent has gone), and is said so.
+    Copies of listed processes are left out. Sets "parent" (an index into
+    `procs`, or None) and "parent_note"."""
+    by_pid = {}
+    for i, p in enumerate(procs):
+        if not p.get("copy_of_listed") and p.get("pid") is not None:
+            by_pid.setdefault(p["pid"], []).append(i)
+    for i, p in enumerate(procs):
+        p["parent"] = None
+        p["parent_note"] = None
+        if p.get("copy_of_listed") or not p.get("ppid") or \
+                p.get("ppid") == p.get("pid"):
+            continue
+        cands = [j for j in by_pid.get(p["ppid"], []) if j != i]
+        if not cands:
+            p["parent_note"] = "absent"
+            continue
+        # The System process (PID 4) never exits, so its PID is never
+        # reused; its recorded creation time can be missing (XP) or later
+        # than the processes it starts (the Windows 10 Registry process).
+        older = [j for j in cands if procs[j].get("pid") == 4 or
+                 not procs[j].get("created") or not p.get("created") or
+                 procs[j]["created"] <= p["created"]]
+        if not older:
+            # Only a later process holds that PID now: it was reused.
+            p["parent_note"] = "pid_reused"
+            continue
+        # The latest one created before the child is its parent.
+        p["parent"] = max(older, key=lambda j: procs[j].get("created") or "")
+
+
 def processes(phys, ident, layout, progress=None):
     """The active list and the pool scan side by side: every process from
     either, with where it was found. A process the scan finds that is not
@@ -385,6 +420,7 @@ def processes(phys, ident, layout, progress=None):
     for pa, p in sorted(by_pa.items()):
         out.append(dict(p, eprocess=None, on_list=False, in_scan=True,
                         copy_of_listed=(p["pid"], p["created"]) in same))
+    _link_parents(out)
     findings = list(listed["findings"])
     gone = [p for p in out if not p["on_list"] and not p["copy_of_listed"]]
     copies = sum(1 for p in out if p.get("copy_of_listed"))
