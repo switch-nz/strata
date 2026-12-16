@@ -109,6 +109,25 @@ def vol_run(python, path, symdir, plugin, *extra):
     return json.loads(out.stdout)
 
 
+def vol_scan(python, path, symdir):
+    """windows.psscan rows keyed by physical offset (Offset(P)).
+
+    Before Windows 10 Volatility scans the physical layer itself, so its
+    objects already carry physical offsets; there its --physical option
+    looks that physical offset up again as a kernel address and stops at
+    a page fault. When that happens, the plain run's offsets are the
+    physical ones."""
+    try:
+        return vol_run(python, path, symdir, "windows.psscan", "--physical")
+    except ReferenceError_ as exc:
+        if "unable to read a requested page" not in str(exc):
+            raise
+    rows = vol_run(python, path, symdir, "windows.psscan")
+    for row in rows:
+        row["Offset(P)"] = row.pop("Offset(V)", None)
+    return rows
+
+
 def compare_scan(ours, theirs):
     """Pool scan results by the physical address of the object (psscan
     run with --physical names its column Offset(P))."""
@@ -210,8 +229,7 @@ def main(argv=None):
                 continue
             syms = vol_symbols(args.vol, key, args.pdb_dir, symdir)
             vol = vol_run(args.vol, path, syms, "windows.pslist")
-            vscan = vol_run(args.vol, path, syms, "windows.psscan",
-                            "--physical")
+            vscan = vol_scan(args.vol, path, syms)
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
