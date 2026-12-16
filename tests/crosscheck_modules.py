@@ -42,7 +42,7 @@ def strata(path):
         dlls = {}
         for p in procs:
             dlls[p["pid"]] = dict(memmod.process_dlls(img, ident, layout, p),
-                                  name=p["name"])
+                                  name=p["name"], wow64=p.get("wow64"))
         return ident["kernel"]["symbol_key"], mods, dlls
     finally:
         close = getattr(img, "close", None)
@@ -126,6 +126,16 @@ def compare_dlls(ours, theirs, explained):
                 diffs.append("%s %s: only Strata lists it"
                              % (label, mine[base]["name"]))
             elif base not in mine:
+                if (ours.get(pid) or {}).get("wow64") and base < 1 << 32:
+                    # Known limit: a WOW64 process's 32-bit loader list,
+                    # which Volatility reads with its own generic 32-bit
+                    # structures; Strata says it does not list it.
+                    explained.append(
+                        "%s %s: only Volatility lists it, from the 32-bit "
+                        "loader list of a WOW64 process (not read by "
+                        "Strata, which says so)" % (
+                            label, vol[base].get("Name")))
+                    continue
                 diffs.append("%s %s: only Volatility lists it"
                              % (label, vol[base].get("Name")))
             else:
@@ -190,7 +200,9 @@ def main(argv=None):
         if explained:
             findings.append("%d explained differences:" % len(explained))
             findings += ["  " + e for e in explained]
-        partial = sum(1 for d in dlls.values() if d.get("findings"))
+        partial = sum(1 for d in dlls.values()
+                      if any("not in the captured" in f
+                             for f in d.get("findings", [])))
         unavailable = sum(1 for d in dlls.values() if d.get("unavailable"))
         if partial:
             findings.append(

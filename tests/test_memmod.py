@@ -134,6 +134,13 @@ class Modules(unittest.TestCase):
         self.assertEqual(d["dlls"], [])
         self.assertIn("not in the captured memory", d["unavailable"])
 
+    def test_wow64_process_says_its_32_bit_dlls_are_not_listed(self):
+        self.build(["a.dll"])
+        r = memmod.process_dlls(self.img, self.ident, self.layout,
+                                dict(self.process, wow64=True))
+        self.assertEqual([m["name"] for m in r["dlls"]], ["a.dll"])
+        self.assertTrue(any("32-bit DLLs" in f for f in r["findings"]))
+
     def test_process_without_peb(self):
         self.build(["a.dll"])
         r = memmod.process_dlls(self.img, self.ident, self.layout,

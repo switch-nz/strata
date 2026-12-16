@@ -11,7 +11,8 @@ never captured; a process whose loader data is not in memory is listed with
 the reason, not skipped.
 
 A 32-bit process on 64-bit Windows (WOW64) has a second, 32-bit loader list
-that this does not read: its DLL list here holds the 64-bit modules only.
+that this does not read (the kernel's symbols do not define its entries):
+its DLL list here holds the 64-bit modules only, and says so.
 """
 
 from . import memproc, memvirt
@@ -123,4 +124,10 @@ def process_dlls(phys, ident, layout, process):
                 "The process's loader data (0x%X) is not in the captured "
                 "memory." % ldr}
     out, findings = _modules(r, head, "DLLs")
+    if process.get("wow64"):
+        findings.append(
+            "This is a 32-bit process on 64-bit Windows. Its 32-bit DLLs "
+            "are on a second loader list, which is not listed here: this "
+            "kernel's symbols do not define the 32-bit loader structures, "
+            "and Strata does not use offsets from anywhere else.")
     return {"dlls": out, "findings": findings}
