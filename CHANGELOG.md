@@ -13,6 +13,19 @@ records, not how the code changed.
 
 ### Added
 
+- **Windows processes in memory images** (issue 64). Selecting a Windows
+  memory image's physical memory now lists the processes on the kernel's
+  active process list: PID, parent, name, creation and exit times, thread
+  count and the address of each process object, read with the exact
+  kernel build's structure layout (nothing is read without one). Every
+  link in the list is checked both ways: where the list is cut or altered,
+  or a page of it was not captured, that is reported where it happens, and
+  the processes past the break are still listed, reached from the other
+  end and marked so. A process unlinked from the list is not on it; the
+  pool scan that finds such processes comes next. Cross-checked against
+  Volatility 3 on the public Windows images
+  (docs/CROSSCHECK-PROCESSES-RESULTS.md).
+
 - **Windows kernel structure layouts, for the exact kernel build only**
   (issue 64). Strata now ships the layouts of the kernel structures it
   will need for processes and modules (offsets, sizes and the addresses of
