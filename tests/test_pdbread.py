@@ -338,9 +338,10 @@ class ServerTests(unittest.TestCase):
                                {"path": self.pdb_file(self.guid, 6)})
         self.assertEqual(code, 400)
         self.assertIn("not the kernel in this image", body["error"])
-        code, body = self.post("/api/memory/pdb",
-                               {"path": os.path.join(self.tmp, "none")})
-        self.assertEqual(code, 400)
+        for bad in (os.path.join(self.tmp, "none"), self.tmp):
+            code, body = self.post("/api/memory/pdb", {"path": bad})
+            self.assertEqual(code, 400)
+            self.assertIn("not a file", body["error"])
         path = self.pdb_file(self.guid, 7)
         code, body = self.post("/api/memory/pdb", {"path": path})
         self.assertEqual(code, 200, body)

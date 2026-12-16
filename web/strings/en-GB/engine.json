@@ -572,5 +572,6 @@
   "server.evidence_write_refused": "Nothing was written: %s is evidence, or inside evidence (%s). Strata never writes to evidence; choose a destination outside it.",
   "ewf.memory_image": "Memory image: %s",
   "server.memory.no_kernel": "No Windows kernel has been identified in this memory image yet.",
+  "server.memory.pdb_not_file": "That path is not a file. Give the path of the .pdb file itself.",
   "server.memory.pdb_too_large": "That file is far larger than any kernel PDB, so it was not read."
 }

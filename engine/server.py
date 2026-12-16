@@ -4465,6 +4465,13 @@ class Handler(BaseHTTPRequestHandler):
             if not getattr(s.image, "memory", False) or not kernel:
                 return self._send(400, {"error": _t("server.memory.no_kernel")})
             pdb_path = body.get("path") or ""
+            # The examiner names a file on their own machine on purpose, as
+            # they do for evidence and key files. Only a regular file is
+            # read (a folder, device or pipe could hang the request), and
+            # no more than a PDB can be.
+            if not os.path.isfile(pdb_path):
+                return self._send(400, {
+                    "error": _t("server.memory.pdb_not_file")})
             try:
                 with open(pdb_path, "rb") as fh:
                     data = fh.read(kernelsyms_mod.MAX_PDB + 1)
