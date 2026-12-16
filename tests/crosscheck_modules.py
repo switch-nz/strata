@@ -236,10 +236,10 @@ def compare_environments(ours, theirs, explained):
                          "records no block size; it reads the parameters' "
                          "length)" % (len(vol), len(shown)))
             vol = shown
-        if env.get("size_recorded") and len(vol) > len(shown) and \
-                vol[:len(shown)] == shown:
-            # Volatility splits all EnvironmentSize bytes; the block ends
-            # earlier, at its empty string, and what follows is stale.
+        if len(vol) > len(shown) and vol[:len(shown)] == shown:
+            # Volatility splits a fixed number of bytes (EnvironmentSize, or
+            # on XP the parameters' length); the block ends earlier, at its
+            # empty string, and what follows is stale.
             notes.append("reads past the block's end (its empty string) "
                          "and lists %d stale fragments from the bytes "
                          "after it" % (len(vol) - len(shown)))
