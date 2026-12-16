@@ -96,8 +96,9 @@ def compare_modules(ours, theirs):
     return diffs
 
 
-def compare_dlls(ours, theirs):
-    """ours: {pid: process_dlls() result}; theirs: dlllist rows."""
+def compare_dlls(ours, theirs, explained):
+    """ours: {pid: process_dlls() result}; theirs: dlllist rows. Explained
+    differences go to `explained`, the rest are returned."""
     diffs = []
     v = {}
     for row in theirs:
@@ -113,13 +114,33 @@ def compare_dlls(ours, theirs):
         for base in sorted(set(mine) | set(vol)):
             label = "PID %s %s DLL at 0x%X" % (pid, name, base)
             if base not in vol:
+                if mine[base].get("reached") == "backward":
+                    # Explained: where a loader list breaks (a page not
+                    # captured), Strata walks the rest backward from the
+                    # head; Volatility stops at the break.
+                    explained.append(
+                        "%s %s: only Strata lists it, reached walking "
+                        "backward past a break in the list" % (
+                            label, mine[base]["name"]))
+                    continue
                 diffs.append("%s %s: only Strata lists it"
                              % (label, mine[base]["name"]))
             elif base not in mine:
                 diffs.append("%s %s: only Volatility lists it"
                              % (label, vol[base].get("Name")))
             else:
+                before = len(diffs)
                 compare_fields(label, mine[base], vol[base], diffs)
+                if mine[base].get("name") is None and \
+                        _text(vol[base].get("Name")) is None and \
+                        _text(vol[base].get("Path")) is None and \
+                        len(diffs) == before + 1 and " path " in diffs[-1]:
+                    # Explained: when a DLL's short name cannot be read,
+                    # Volatility does not read its full path either (it
+                    # assumes both are unreadable); Strata reads each.
+                    explained.append(diffs.pop() + " (Volatility leaves "
+                                     "the path out when the name is "
+                                     "unreadable)")
     return diffs
 
 
@@ -162,9 +183,13 @@ def main(argv=None):
                              type(exc).__name__, exc)]})
             continue
         diffs = compare_modules(mods["modules"], vmods)
-        diffs += compare_dlls(dlls, vdlls)
+        explained = []
+        diffs += compare_dlls(dlls, vdlls, explained)
         failed |= bool(diffs)
         findings = ["kernel modules: " + f for f in mods["findings"]]
+        if explained:
+            findings.append("%d explained differences:" % len(explained))
+            findings += ["  " + e for e in explained]
         partial = sum(1 for d in dlls.values() if d.get("findings"))
         unavailable = sum(1 for d in dlls.values() if d.get("unavailable"))
         if partial:
