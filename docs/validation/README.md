@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.11.0 (2026-12-16) | [0.11.0.md](0.11.0.md) | [0.11.0-test-data.md](0.11.0-test-data.md) |
 | 0.10.0 (2026-12-15) | [0.10.0.md](0.10.0.md) | [0.10.0-test-data.md](0.10.0-test-data.md) |
 
 ## Using a pack in your own validation
@@ -48,7 +49,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.10.0
+    git checkout v0.11.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -59,14 +60,16 @@ environment so they do not touch your system Python:
     pip install pytsk3 libewf-python libvhdi-python libqcow-python \
         libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
         libfsfat-python libfsext-python libfshfs-python libfsapfs-python \
-        libbde-python libluksde-python dissect.fve \
+        libbde-python libluksde-python libfvde-python dissect.fve \
         libregf-python python-registry regipy dissect.regf \
         libevtx-python python-evtx dissect.eventlog \
         libscca-python liblnk-python libpff-python olefile libolecf-python
     # Debian or Ubuntu, for the container, decryption and carving references:
     sudo apt-get install qemu-utils dislocker testdisk foremost scalpel
 
-`python3 tests/crosscheck.py --list` shows which references it found. AFF4
+Eric Zimmerman's tools are built from source at pinned commits by
+`sh tests/eztools_build.sh` (needs the .NET 10 SDK; they run on Linux
+too). `python3 tests/crosscheck.py --list` shows which references it found. AFF4
 needs pyaff4 in a Python 3.8 environment of its own; see
 [`../CROSSCHECK.md`](../CROSSCHECK.md#public-images). The exact install
 steps CI uses are in `.github/workflows/crosscheck-public.yml` and
@@ -82,20 +85,32 @@ Then, from the repository folder:
                                                          two real laptops, several GB
 
 A run ends with a summary per image and exits 0 only if every difference
-is in a baseline file with its reason. At 0.10.0 Strata derives Argon2id
-keys in pure Python, so the LUKS2 volumes that use it take about three
-hours between them; name images to run only some (`--public 'dftt-*'
-'bde-*'`). Strata's own unit tests run with:
+is in a baseline file with its reason. Strata derives the Argon2id keys
+of six LUKS2 volumes in a few seconds each with its native sidecar
+(`native/build.sh`), and in about three hours between them without it
+(0.10.0 always used pure Python there); name images to run only some
+(`--public 'dftt-*' 'bde-*'`).
+
+Image hash verification (from 0.11.0) is compared with libewf's
+`ewfverify` by a script of its own, which builds and damages its test
+images itself; its docstring says what it needs (apt `ewf-tools`, and a
+libewf build of 2022 or later for Ex01):
+
+    python3 tests/crosscheck_hashverify.py
+
+Strata's own unit tests, including the tests that every evidence file is
+left byte-identical and that writes onto evidence are refused, run with:
 
     python3 -m unittest discover -s tests -p "test_*.py"
     python3 tests/smoke.py
 
 ## Making the pack for a release
 
-1. Before the release is tagged, make sure the cross-check runs on its
-   commit are green: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
-   (public images and carving, full run on main) and a manual run of
-   `crosscheck-artefacts.yml`.
+1. Once the release is tagged, run the cross-checks on the tag and make
+   sure they pass: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
+   (public images and carving) and `crosscheck-artefacts.yml`, each
+   dispatched by hand on the release tag, and `tests/crosscheck_hashverify.py`
+   run by hand.
 2. Write the test data appendix from the manifests at the release commit:
    `python3 tests/validation_pack.py > docs/validation/X.Y.Z-test-data.md`.
 3. Copy the previous pack to `X.Y.Z.md` and update the release, the run

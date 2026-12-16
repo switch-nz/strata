@@ -13,6 +13,11 @@ records, not how the code changed.
 
 ### Added
 
+- **The examiner validation pack for 0.11.0**
+  ([docs/validation/0.11.0.md](docs/validation/0.11.0.md)), from
+  cross-check runs on the release tag: FileVault, Eric Zimmerman's tools
+  and image hash verification against ewfverify are new in it.
+
 - **JPEG, GIF and PDF files split across unallocated space are now
   rejoined.** Until now only PNG and ZIP files were rejoined when another
   file's data sat in the middle of them, because only their checksums
