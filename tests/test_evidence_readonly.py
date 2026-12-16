@@ -61,6 +61,7 @@ import imagebuild_fat as fat_build                               # noqa: E402
 import imagebuild_gpt as gpt_build                               # noqa: E402
 import imagebuild_hfsplus as hfs_build                           # noqa: E402
 import imagebuild_luks as luks_build                             # noqa: E402
+import imagebuild_memory as mem_build                            # noqa: E402
 import imagebuild_ntfs as ntfs_build                             # noqa: E402
 import imagebuild_qcow2 as qcow2_build                           # noqa: E402
 import imagebuild_raid as raid_build                             # noqa: E402
@@ -495,6 +496,21 @@ def build_evidence(root):
     add("BitLocker", "bitlocker/volume.bde",
         bde_build.build_bitlocker_volume()[0], secret=bde_build.PASSWORD,
         filesystems=False)
+
+    # memory images: no filesystems, physical memory only
+    mem = bytes(P[:3 * 0x100000])
+    runs = [(0x1000, 0x9E000), (0x100000, 0x200000)]
+    for name, rel, writer, kw in (
+            ("LiME memory", "memory/capture.lime", mem_build.write_lime, {}),
+            ("crash dump complete", "memory/complete.dmp",
+             mem_build.write_complete_dump, {}),
+            ("crash dump bitmap", "memory/bitmap.dmp",
+             mem_build.write_bitmap_dump, {"bits": 0x400})):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        writer(path, mem, runs, **kw)
+        items.append(Item(name, path, filesystems=False))
+    add("raw memory", "memory/capture.vmem", mem, filesystems=False)
 
     # logical evidence: a folder, one loose file, a zip
     folder = os.path.join(root, "logical", "case-folder")

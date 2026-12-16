@@ -271,6 +271,17 @@ APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their
 baseline entries); the public images cover those filesystems instead.
 
+## Memory images
+
+`tests/crosscheck_memory.py` compares Strata's memory image readers (raw,
+Windows crash dumps, LiME) with Volatility 3's physical layers: the runs of
+physical memory each places, a SHA-256 of every captured byte in address
+order, and the bytes either side of every run boundary. It uses four public
+images (Volatility's test data and a Digital Corpora M57 capture), images
+derived from them, and damaged copies. It needs `STRATA_VOL_PYTHON` naming a
+Python with `volatility3`. Results:
+[`CROSSCHECK-MEMORY-RESULTS.md`](CROSSCHECK-MEMORY-RESULTS.md).
+
 ## Image hash verification and evidence integrity
 
 `tests/crosscheck_hashverify.py` compares Strata's image verification with

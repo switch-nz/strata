@@ -5359,6 +5359,7 @@ IMAGE_EXTS = (
     ".vhdx", ".avhdx",
     ".vmdk",
     ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",
+    ".dmp", ".lime", ".mem", ".vmem",
 )
 CASE_EXTS = (".strata",)
 

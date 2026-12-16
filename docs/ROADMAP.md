@@ -210,11 +210,15 @@ the evidence.
 
 In the order each step depends on the last:
 
-- [ ] **Containers.** Raw first; then Microsoft crash dumps (`PAGEDU64` /
-      `PAGEDUMP`, which carry the physical run list in their header and are
-      easier than raw), LiME, and AFF4-imager output. Hibernation files are
-      Xpress-compressed — a decompression problem before a memory one, and the
-      same family as the LZXPRESS already written for prefetch.
+- [ ] **Containers.** Done: raw (recognised by the interrupt vector table
+      at address 0 or a `.mem` / `.vmem` extension), Microsoft crash dumps
+      (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel) and
+      LiME, each opened as its physical address space and cross-checked
+      against Volatility 3 (docs/CROSSCHECK-MEMORY-RESULTS.md). Left:
+      AFF4-imager memory output (no public sample found to check against),
+      kernel/small/triage dumps (refused today), and hibernation files, which
+      are Xpress-compressed — a decompression problem before a memory one,
+      and the same family as the LZXPRESS already written for prefetch.
 - [ ] **Physical to virtual** — find and walk the page tables per
       architecture: x64 four-level paging, PAE, and ARM64.
 - [ ] **Identify the operating system from the image itself**, not from what

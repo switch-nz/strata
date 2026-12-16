@@ -1117,5 +1117,9 @@
   "logfile.next": "Next",
   "logfile.yes": "yes",
   "logfile.no": "no",
-  "part.volume_label": "volume label “{name}”"
+  "part.volume_label": "volume label “{name}”",
+  "show_partition.memory": "Memory image",
+  "kv.captured": "Captured",
+  "kv.address_space": "Address space",
+  "kv.physical_runs": "Physical runs"
 }

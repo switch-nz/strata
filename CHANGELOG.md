@@ -20,6 +20,21 @@ records, not how the code changed.
   are in it. The 0.11.0 pack now gives the right count of hash
   verification scenarios (129, not 130).
 
+- **Memory images open as physical memory** (first step of memory
+  forensics, issue 64): Windows crash dumps (32- and 64-bit, complete and
+  bitmap dumps), LiME captures, and raw captures (recognised by the
+  interrupt vector table at address 0, or a `.mem` / `.vmem` extension).
+  The hex view and carving read physical addresses, addresses the capture
+  holds no page for read as zeros, and the inspector shows how much was
+  captured and what the dump header records (Windows build, architecture,
+  kernel page table base), labelled as the header's claims. A dump cut short
+  in copying, a bitmap or run total that disagrees with its header, and
+  bytes after the last page are reported; overlapping LiME ranges and
+  kernel, small and triage dumps are refused with the reason. Verify hashes
+  the file as stored. Cross-checked byte for byte against Volatility 3 on
+  public images (docs/CROSSCHECK-MEMORY-RESULTS.md). No processes or other
+  memory analysis yet.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added
