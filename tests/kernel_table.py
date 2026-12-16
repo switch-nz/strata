@@ -188,17 +188,38 @@ def compare(pdb, isf):
     counts["types_only_strata"] = len(ours - set(isf["user_types"]))
     counts["named_types_only"] = {"Volatility": only_vol[:40],
                                   "Strata": only_strata[:40]}
-    publics = kernelsyms.undecorated(pdb.symbols())
+    raw = pdb.symbols()
+    publics = kernelsyms.undecorated(raw)
+    # Every address a plain name could stand for: several stored names can
+    # reduce to one (setjmp and _setjmp), and the two tools pick
+    # differently among them.
+    alts = {}
+    for stored, rva in raw.items():
+        for plain in (kernelsyms.undecorated({stored: rva}),
+                      {stored.lstrip("_@\x7f"): rva}, {stored[1:]: rva}):
+            for n in plain:
+                alts.setdefault(n, set()).add(rva)
     vsyms = {n: s.get("address") for n, s in isf.get("symbols", {}).items()}
+    collisions = []
     for name in sorted(set(publics) & set(vsyms)):
         counts["symbols"] += 1
         if publics[name] != vsyms[name]:
+            if vsyms[name] in alts.get(name, ()):
+                collisions.append(name)
+                continue
             diffs.append("symbol %s: 0x%X vs 0x%X" % (
                 name, publics[name], vsyms[name] or 0))
+    only_vol = set(vsyms) - set(publics)
+    # A symbol of a kernel rearranged after linking whose code was left out
+    # of the image has no address; Strata drops it, Volatility lists it at
+    # 0.
+    at_zero = sorted(n for n in only_vol if not vsyms[n])
+    counts["symbol_collisions"] = collisions
     counts["symbols_only_strata"] = len(set(publics) - set(vsyms))
-    counts["symbols_only_volatility"] = len(set(vsyms) - set(publics))
+    counts["symbols_only_volatility"] = len(only_vol)
+    counts["symbols_volatility_at_zero"] = len(at_zero)
     counts["symbol_names_only"] = {
-        "Volatility": sorted(set(vsyms) - set(publics))[:40],
+        "Volatility": sorted(n for n in only_vol if vsyms[n])[:40],
         "Strata": sorted(set(publics) - set(vsyms))[:40]}
     return diffs, counts
 
@@ -324,10 +345,19 @@ def write_results(path, rows):
                 if names:
                     lines.append("  - named types only %s finds (first "
                                  "40): %s" % (side, ", ".join(names)))
+            if c.get("symbol_collisions"):
+                lines.append("  - names more than one stored symbol reduces "
+                             "to, where the tools picked different ones of "
+                             "them: %s" % ", ".join(c["symbol_collisions"]))
+            if c.get("symbols_volatility_at_zero"):
+                lines.append("  - %d symbols Volatility lists at address 0: "
+                             "left out of the rearranged image, so Strata "
+                             "gives them no address" %
+                             c["symbols_volatility_at_zero"])
             for side, names in sorted(c["symbol_names_only"].items()):
                 if names:
-                    lines.append("  - symbols only %s names (first 40): %s"
-                                 % (side, ", ".join(names)))
+                    lines.append("  - other symbols only %s names (first "
+                                 "40): %s" % (side, ", ".join(names)))
         for d in r.get("diffs", [])[:200]:
             lines.append("  - %s" % d)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:

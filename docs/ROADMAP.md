@@ -237,7 +237,13 @@ In the order each step depends on the last:
       public symbols and keyed to the exact kernel build; an image whose
       build is not in the table is refused unless the examiner supplies
       that build's PDB, which is read locally. No offsets derived by
-      pattern.
+      pattern. Done: the PDB reader (`engine/pdbread.py`, standard library
+      only), the table for the four public-image builds
+      (`engine/kernels/`, built and compared with Volatility 3 by the Kernel
+      symbols workflow, docs/KERNEL-TABLE-RESULTS.md) and the examiner's
+      PDB in the inspector. Left: more builds in the table (each needs only
+      its key added to tests/kernel_table.py), remembering an examiner's
+      PDB when a case is reopened.
 - [ ] **Processes** — the active list and a pool-scan cross-check, reported
       separately, since a process hidden from one but present in the other is
       a finding. Command lines, environment, handles, modules, and parent/child

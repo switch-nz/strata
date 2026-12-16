@@ -286,6 +286,15 @@ by entry for x64, PAE and 32-bit paging. It needs `STRATA_VOL_PYTHON` naming a
 Python with `volatility3`. Results:
 [`CROSSCHECK-MEMORY-RESULTS.md`](CROSSCHECK-MEMORY-RESULTS.md).
 
+`tests/kernel_table.py` builds the Windows kernel structure table
+(`engine/kernels/`) from Microsoft's public symbols and compares every
+structure, field offset, size and bit position, and every public symbol's
+address, in each kernel PDB with Volatility 3's `pdbconv`. The Kernel
+symbols workflow runs it (Microsoft's symbol storage is not reachable from
+every network), writes the table on branches and checks on main that it
+regenerates byte for byte. Results:
+[`KERNEL-TABLE-RESULTS.md`](KERNEL-TABLE-RESULTS.md).
+
 ## Image hash verification and evidence integrity
 
 `tests/crosscheck_hashverify.py` compares Strata's image verification with

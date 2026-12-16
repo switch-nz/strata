@@ -1825,9 +1825,10 @@ function memIdentRows(r) {
   const pdb = k && r.layout && !r.layout.available ? `
     <div class="notice">${esc(txt('ui.mem.layout_missing'))}</div>
     <label class="field">
-      <span>${esc(txt('ui.mem.pdb_label', { key: k.symbol_key }))}</span>
+      <span>${esc(txt('ui.mem.pdb_label'))}</span>
       <input type="text" id="mem-pdb" autocomplete="off" spellcheck="false">
     </label>
+    <p class="hint" style="overflow-wrap:anywhere">${esc(txt('ui.mem.pdb_where', { key: k.symbol_key }))}</p>
     <div class="actions">
       <button class="ghost" id="mem-pdb-browse">${txt('ui.mem.pdb_browse')}</button>
       <button id="mem-pdb-use">${txt('ui.mem.pdb_use')}</button>

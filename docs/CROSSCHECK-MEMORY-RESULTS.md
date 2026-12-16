@@ -112,5 +112,6 @@ address above 32 TiB cannot be a Windows machine's.
   page only on Windows 10 and later, where that page records it.
 - ARM64 paging, and Linux and macOS page tables, are not read. No PAE image from a real machine was found to check
   against; PAE is checked on built tables only.
-- No structure inside the kernel is read yet, so nothing here lists processes; the exact kernel build identified is
-  the key the structure tables will use.
+- No structure inside the kernel is read yet, so nothing here lists processes. The structure layouts for the kernel
+  builds identified above are generated from Microsoft's public symbols and compared with Volatility 3's PDB
+  converter separately: [`KERNEL-TABLE-RESULTS.md`](KERNEL-TABLE-RESULTS.md).

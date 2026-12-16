@@ -13,6 +13,21 @@ records, not how the code changed.
 
 ### Added
 
+- **Windows kernel structure layouts, for the exact kernel build only**
+  (issue 64). Strata now ships the layouts of the kernel structures it
+  will need for processes and modules (offsets, sizes and the addresses of
+  the kernel's lists), generated from Microsoft's public symbols for each
+  kernel build in the public test images, one file per exact build (PDB
+  name, GUID and age). The inspector says whether the kernel in a memory
+  image is one of them. For any other build you can give Strata that
+  build's PDB: it is read locally, with no download and no extra
+  software, refused unless its GUID and age are exactly the kernel's, and
+  its path and SHA-256 are recorded in the case's audit log. A structure
+  the PDB defines twice with different layouts is left out rather than
+  guessed. Every structure, field and public symbol in those PDBs was
+  compared with Volatility 3's own converter
+  (docs/KERNEL-TABLE-RESULTS.md).
+
 - **Memory images: the system they came from, found in the memory
   itself** (issue 64). For Windows, Strata now walks the page tables (x64,
   PAE and 32-bit) and identifies the exact kernel build from the kernel's
