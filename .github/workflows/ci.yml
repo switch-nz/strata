@@ -151,7 +151,13 @@ jobs:
           # runner; the loader's escape hatch proves the pure-Python
           # fallback contract stays green without them.
           STRATA_FORCE_PURE: "1"
-        run: python -m unittest discover -s tests -p "test_*.py" -v
+        shell: bash
+        run: |
+          set +e
+          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | tee unit.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" != 0 ]; then python tests/ci_annotate.py unit.log; fi
+          exit "$status"
 
   native-build:
     name: Native sidecar (${{ matrix.target }})

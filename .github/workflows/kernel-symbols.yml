@@ -17,6 +17,9 @@ on:
       - "engine/kernelsyms.py"
       - "engine/kernels/**"
       - "tests/kernel_table.py"
+      - "engine/memproc.py"
+      - "engine/memvirt.py"
+      - "tests/crosscheck_processes.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -67,7 +70,67 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Kernel table generated from Microsoft's public symbols"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
       - name: Result
         run: exit ${{ steps.build.outputs.rc }}
+
+  processes:
+    name: Process lists against Volatility
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The branch as the table job left it (it may have committed).
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference
+        run: python3 -m pip install volatility3==2.28.2
+      - uses: actions/cache@v5
+        with:
+          path: ~/strata-pdbs
+          key: kernel-pdbs-${{ hashFiles('tests/kernel_table.py') }}
+          restore-keys: kernel-pdbs-
+      - name: Download the public Windows memory images
+        run: |
+          mkdir -p ~/memimages && cd ~/memimages
+          gh_rel=https://github.com/volatilityfoundation/volatility3-test-data/releases/download/v0.0.1
+          m57=https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2009-m57-patents/ram
+          curl -sSfL "$gh_rel/win-10_19041-2025_03.dmp.gz" | gunzip > win-10_19041-2025_03.dmp
+          curl -sSfL "$gh_rel/win-xp-laptop-2005-06-25.img.gz" | gunzip > win-xp-laptop-2005-06-25.img
+          for z in jo-2009-12-11 terry-2009-12-07; do
+            curl -sSfL -o "$z.zip" "$m57/$z.winddramimage.zip"
+            unzip -q -o "$z.zip" && rm "$z.zip"
+          done
+          find . -mindepth 2 -type f -name "*.winddramimage" -exec mv -n {} . \;
+          ls -la
+      - name: Compare process lists
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_processes.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-PROCESSES-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-PROCESSES-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Process list cross-check results"
+            # The branch may have moved while the images downloaded.
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: exit ${{ steps.compare.outputs.rc }}
