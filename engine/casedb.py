@@ -518,6 +518,25 @@ def cache_dir(case_path, create=False):
         os.makedirs(d, exist_ok=True)
     return d
 
+
+def _run_schema(conn, script):
+    """Run a schema script as ONE transaction.
+
+    executescript() on its own runs every CREATE in autocommit, so a new
+    case paid one journal write and fsync per table and index: well over a
+    hundred. On Windows, where each flush can take a large fraction of a
+    second, creating a case took tens of seconds and the API tests timed
+    out. One transaction is also all-or-nothing: a schema that fails part
+    way leaves nothing half-created.
+    """
+    try:
+        conn.executescript("BEGIN;\n" + script + "\nCOMMIT;")
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+
+
 class Case:
     def __init__(self, path, name=None, examiner=None, read_only=False):
         _refuse_if_not_case(path)
@@ -548,7 +567,7 @@ class Case:
         self.db = sqlite3.connect(self.db_path, check_same_thread=False,
                                   timeout=30.0)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        _run_schema(self.db, SCHEMA)
         # Older cases kept unlocked volume keys here. A key decrypts the
         # volume, so it is never stored in the case; drop what is left.
         # secure_delete zeroes the freed pages and VACUUM rewrites the file,
@@ -702,7 +721,7 @@ class Case:
         except sqlite3.Error:
             n = 0
         self.index_db = self._connect_index()
-        self.index_db.executescript(INDEX_META_SCHEMA)
+        _run_schema(self.index_db, INDEX_META_SCHEMA)
         cached = index_layout(self.index_db)
         cached_n = 0
         if cached == PLAIN:
@@ -714,7 +733,7 @@ class Case:
                 self.index_db.execute("DROP TABLE content_index")
                 cached = None
         if cached is None:
-            self.index_db.executescript(INDEX_SCHEMA)
+            _run_schema(self.index_db, INDEX_SCHEMA)
             cached = COMPRESSED
         self.index_db.commit()
         self.index = self.index_db
@@ -840,7 +859,7 @@ class Case:
             # deleted, not recovered, so a journal would only cost time.
             conn.execute("PRAGMA journal_mode=OFF")
             conn.execute("PRAGMA synchronous=OFF")
-            conn.executescript(INDEX_SCHEMA + INDEX_META_SCHEMA)
+            _run_schema(conn, INDEX_SCHEMA + INDEX_META_SCHEMA)
             conn.execute("ATTACH DATABASE ? AS src", (_uri(source, ro=True),))
             if progress:
                 progress(0.05)
@@ -999,10 +1018,10 @@ class Case:
             n = 0
         self.index.execute("DROP TABLE IF EXISTS content_index")
         if self.index is self.db:
-            self.index.executescript(FTS_SCHEMA)
+            _run_schema(self.index, FTS_SCHEMA)
         else:
             self.index.execute("DROP TABLE IF EXISTS content_docs")
-            self.index.executescript(INDEX_SCHEMA)
+            _run_schema(self.index, INDEX_SCHEMA)
             self.index_layout = COMPRESSED
             self.index_pending = 0
         self._forget_coverage()
