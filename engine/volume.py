@@ -256,6 +256,17 @@ def _absent_fs_note(source, part):
             % part["type"])
 
 EXTENDED_TYPES = (0x05, 0x0F, 0x85)
+
+
+def _ordinary_mbr(source):
+    """True when sector 0 is an MBR listing partitions and none of them
+    is the 0xEE entry of a GPT disk's protective MBR."""
+    d = source.read_at(0, 512)
+    if len(d) < 512 or d[510:512] != b"\x55\xAA":
+        return False
+    types = [d[446 + i * 16 + 4] for i in range(4)
+             if any(d[446 + i * 16 + 8:446 + i * 16 + 16])]
+    return bool(types) and 0xEE not in types and 0 not in types
 MAX_LOGICAL = 128
 
 def parse_mbr(source, sector_size=512, findings=None):
@@ -576,7 +587,11 @@ def _gpt_partitions(blob, f, sector_size):
         })
     return parts
 
-def parse_gpt(source, sector_size=512):
+def parse_gpt(source, sector_size=512, backup_ok=True):
+    """The GPT layout. With backup_ok False (the disk's MBR is an ordinary
+    one, not the protective MBR a GPT disk carries) a GPT found only at
+    the back of the disk is not used: it is left over from earlier use of
+    the disk, and the MBR is its layout now."""
     findings = []
     used = None
     blob = None
@@ -595,6 +610,13 @@ def parse_gpt(source, sector_size=512):
         if alt > 1:
             backup, notes = _gpt_header(source, alt, sector_size)
             findings.extend(notes)
+            if backup is not None and not backup_ok and primary is None:
+                return None, [], [
+                    "A GPT header was found at the back of the disk (LBA "
+                    "%d) but none at the front, and the MBR is an ordinary "
+                    "one, not the protective MBR a GPT disk carries. The "
+                    "GPT is left over from earlier use of the disk and is "
+                    "not its layout; the MBR layout is shown." % alt]
             if backup is not None:
                 blob, notes = _gpt_entries(source, backup, sector_size)
                 findings.extend(notes)
@@ -691,7 +713,8 @@ def scan(source):
                 "logical": True,
             }],
         }
-    scheme, parts, gpt_findings = parse_gpt(source, ss)
+    scheme, parts, gpt_findings = parse_gpt(
+        source, ss, backup_ok=not _ordinary_mbr(source))
 
     if not parts:
         at_zero = identify_fs(source, 0)

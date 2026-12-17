@@ -115,3 +115,37 @@ class HfsLabel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LeftoverBackupGpt(unittest.TestCase):
+    """A disk once used as GPT, then given an ordinary MBR: only the
+    backup GPT at the back survives, and it is not the layout (M57 Jo's
+    laptop, jo-2009-12-11-001.E01, is such a disk)."""
+
+    def disk(self, mbr_type):
+        data, first, sectors, second, total, _ = layout()
+        disk = bytearray(data)
+        disk[512:1024] = b"\0" * 512                  # no primary GPT
+        if mbr_type is not None:
+            import struct
+            disk[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\0\0",
+                                        mbr_type, b"\0\0\0", first, sectors)
+        return volume.scan(Mem(bytes(disk))), first, sectors
+
+    def test_ordinary_mbr_wins(self):
+        scan, first, sectors = self.disk(0x07)
+        real = [p for p in scan["partitions"] if p.get("allocated")
+                is not False]
+        self.assertEqual([(p["slot"], p["start_sector"], p["sector_count"])
+                          for p in real], [("MBR 1", first, sectors)])
+        self.assertTrue(any("left over from earlier use" in f
+                            for f in scan["findings"]))
+
+    def test_protective_mbr_still_recovers_from_backup(self):
+        scan, _, _ = self.disk(None)
+        real = [p for p in scan["partitions"] if p.get("allocated")
+                is not False]
+        self.assertEqual([p["name"] for p in real],
+                         ["first slot", "second slot"])
+        self.assertTrue(any("recovered from the backup" in f
+                            for f in scan["findings"]))
