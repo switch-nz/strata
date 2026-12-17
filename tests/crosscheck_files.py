@@ -16,6 +16,9 @@ counted:
   Strata does not read;
 - Volatility takes a control area only if its segment's size is exactly
   its page count times 4 KiB;
+- Volatility lists some sections but writes nothing for them ("Error
+  dumping file"), and writes a file of zeros for a section with no page
+  in memory, which Strata leaves out;
 - on 32-bit Windows without PAE, Volatility moves its file offset for the
   rest of a subsection when it meets a prototype entry that points
   elsewhere, so it writes later pages at other offsets.
@@ -56,6 +59,18 @@ def strata(path):
         listed = memfiles.cached_files(img, ident, layout, procs)
         f = memfiles._Files(img, ident, layout)
         out = {}
+        # Sections the processes reach that hold no page in memory (Strata
+        # lists only sections with at least one).
+        empty = set()
+        for fo in memfiles.file_objects(img, ident, layout, procs):
+            for member, kind in memfiles.SECTIONS:
+                try:
+                    ca = f.control_area(fo, member)
+                    if ca is not None and not f.pages(ca)[0]:
+                        empty.add((ca & LOW, kind))
+                except Exception:   # left to the comparison to report
+                    continue
+        out[None] = empty
         for item in listed["files"]:
             for sec in item["sections"]:
                 got = memfiles.read_section(img, ident, layout,
@@ -142,6 +157,7 @@ def vol_dumpfiles(python, path, symdir, outdir):
                 data = fh.read()
             r["_sha256"] = hashlib.sha256(data).hexdigest()
             r["_length"] = len(data)
+            r["_zeros"] = not data.strip(b"\0")
             os.remove(full)
     return rows
 
@@ -171,6 +187,7 @@ def compare(ours, theirs, explained, x86, cas=None):
         explained.append("%d file caches (SharedCacheMap) Volatility writes "
                          "and Strata does not read" % scm)
     same = 0
+    empty = ours.pop(None, set())
     for key in sorted(set(ours) | set(v)):
         a, b = ours.get(key), v.get(key)
         fo = a["file_object"] if a else _num(b.get("FileObject")) & LOW
@@ -185,14 +202,33 @@ def compare(ours, theirs, explained, x86, cas=None):
                 diffs.append("%s (%s, %d pages): only Strata reads it"
                              % (label, a["name"], a["pages"]))
             continue
+        if a is None and _text(b.get("Result")) == "Error dumping file":
+            explained.append("%s (%s): Volatility lists it but writes "
+                             "nothing (Error dumping file); Strata finds no "
+                             "page of it in memory" % (
+                                 label, _text(b.get("FileName"))))
+            continue
+        if a is None and key in empty and b.get("_zeros"):
+            explained.append("%s (%s): no page of it is in memory; "
+                             "Volatility writes a file of zeros, Strata "
+                             "lists only sections with a page in memory"
+                             % (label, _text(b.get("FileName"))))
+            continue
         if a is None:
-            diffs.append("%s (%s): only Volatility writes it (%s)"
+            diffs.append("%s (%s): only Volatility writes it (%s, %s bytes%s)"
                          % (label, _text(b.get("FileName")),
-                            _text(b.get("Result"))))
+                            _text(b.get("Result")), b.get("_length"),
+                            ", all zeros" if b.get("_zeros") else "")
+                         + ("; Strata reaches it with no page in memory"
+                            if key in empty else ""))
             continue
         if b.get("_sha256") is None:
-            diffs.append("%s (%s): Volatility wrote no file: %s"
-                         % (label, a["name"], _text(b.get("Result"))))
+            # Volatility stops with an error part way and keeps nothing;
+            # there are no bytes of its own to compare.
+            explained.append("%s (%s, %d pages in memory): Volatility "
+                             "lists it but writes nothing (%s)"
+                             % (label, a["name"], a["pages"],
+                                _text(b.get("Result"))))
             continue
         if (a["sha256"], a["length"]) == (b.get("_sha256"), b.get("_length")):
             same += 1
