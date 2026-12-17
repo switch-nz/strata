@@ -6,6 +6,8 @@
  "pdb": "ntkrnlmp.pdb",
  "pointer_size": 4,
  "symbols": {
+  "CmpHiveListHead": 3190796,
+  "CmpMasterHive": 3190792,
   "KdDebuggerDataBlock": 978072,
   "KiProcessorBlock": 1230848,
   "MmPfnDatabase": 1230528,
@@ -37,6 +39,51 @@
     }
    },
    "size": 8
+  },
+  "_CMHIVE": {
+   "fields": {
+    "FileFullPath": {
+     "offset": 872,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "FileHandles": {
+     "offset": 744,
+     "size": 24,
+     "type": "array[6] of pointer"
+    },
+    "FileUserName": {
+     "offset": 880,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "Flags": {
+     "offset": 1472,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Hive": {
+     "offset": 0,
+     "size": 744,
+     "type": "_HHIVE"
+    },
+    "HiveList": {
+     "offset": 776,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    },
+    "HiveRootPath": {
+     "offset": 888,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "RootKcb": {
+     "offset": 1432,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 1504
   },
   "_CM_KEY_BODY": {
    "fields": {
@@ -129,6 +176,36 @@
     }
    },
    "size": 12
+  },
+  "_DUAL": {
+   "fields": {
+    "FreeDisplay": {
+     "offset": 16,
+     "size": 288,
+     "type": "array[24] of _FREE_DISPLAY"
+    },
+    "Guard": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Length": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Map": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SmallDir": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 316
   },
   "_EPROCESS": {
    "fields": {
@@ -364,6 +441,166 @@
     }
    },
    "size": 8
+  },
+  "_HBASE_BLOCK": {
+   "fields": {
+    "CheckSum": {
+     "offset": 508,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "FileName": {
+     "offset": 48,
+     "size": 64,
+     "type": "array[64] of unsigned char"
+    },
+    "Format": {
+     "offset": 32,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Length": {
+     "offset": 40,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Major": {
+     "offset": 20,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Minor": {
+     "offset": 24,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "RootCell": {
+     "offset": 36,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Sequence1": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Sequence2": {
+     "offset": 8,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Signature": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "TimeStamp": {
+     "offset": 12,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "Type": {
+     "offset": 28,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 4096
+  },
+  "_HHIVE": {
+   "fields": {
+    "BaseBlock": {
+     "offset": 36,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Cluster": {
+     "offset": 60,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "DirtyCount": {
+     "offset": 48,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Flat": {
+     "offset": 64,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "HiveFlags": {
+     "offset": 84,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "ReadOnly": {
+     "offset": 65,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "Signature": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Storage": {
+     "offset": 112,
+     "size": 632,
+     "type": "array[2] of _DUAL"
+    },
+    "Version": {
+     "offset": 108,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 744
+  },
+  "_HMAP_DIRECTORY": {
+   "fields": {
+    "Directory": {
+     "offset": 0,
+     "size": 4096,
+     "type": "array[1024] of pointer"
+    }
+   },
+   "size": 4096
+  },
+  "_HMAP_ENTRY": {
+   "fields": {
+    "BinAddress": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "BlockAddress": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "CmView": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "MemAlloc": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 16
+  },
+  "_HMAP_TABLE": {
+   "fields": {
+    "Table": {
+     "offset": 0,
+     "size": 8192,
+     "type": "array[512] of _HMAP_ENTRY"
+    }
+   },
+   "size": 8192
   },
   "_KPROCESS": {
    "fields": {
