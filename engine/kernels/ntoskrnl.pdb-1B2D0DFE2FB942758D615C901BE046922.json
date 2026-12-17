@@ -11,6 +11,7 @@
   "KdDebuggerDataBlock": 482784,
   "KiProcessorBlock": 536768,
   "MmPfnDatabase": 559976,
+  "MmProtectToValue": 500968,
   "MmSystemRangeStart": 560088,
   "NtBuildLab": 1944,
   "NtBuildNumber": 482280,
@@ -160,6 +161,31 @@
     }
    },
    "size": 16
+  },
+  "_CONTROL_AREA": {
+   "fields": {
+    "FilePointer": {
+     "offset": 36,
+     "size": 4,
+     "type": "pointer"
+    },
+    "NumberOfMappedViews": {
+     "offset": 20,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Segment": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u": {
+     "offset": 32,
+     "size": 4,
+     "type": "__unnamed"
+    }
+   },
+   "size": 48
   },
   "_CURDIR": {
    "fields": {
@@ -347,6 +373,15 @@
      "offset": 0,
      "size": 4,
      "type": "pointer"
+    },
+    "RefCnt": {
+     "bits": [
+      0,
+      3
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:3 of unsigned long"
     },
     "Value": {
      "offset": 0,
@@ -696,6 +731,158 @@
    },
    "size": 8
   },
+  "_MMSECTION_FLAGS": {
+   "fields": {
+    "BeingDeleted": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned int"
+    },
+    "File": {
+     "bits": [
+      7,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 7:1 of unsigned int"
+    },
+    "Image": {
+     "bits": [
+      5,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 5:1 of unsigned int"
+    }
+   },
+   "size": 4
+  },
+  "_MMVAD": {
+   "fields": {
+    "ControlArea": {
+     "offset": 24,
+     "size": 4,
+     "type": "pointer"
+    },
+    "FirstPrototypePte": {
+     "offset": 28,
+     "size": 4,
+     "type": "pointer"
+    },
+    "LastContiguousPte": {
+     "offset": 32,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u2": {
+     "offset": 36,
+     "size": 4,
+     "type": "__unnamed"
+    }
+   },
+   "size": 40
+  },
+  "_MMVAD_FLAGS": {
+   "fields": {
+    "CommitCharge": {
+     "bits": [
+      0,
+      19
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:19 of unsigned long"
+    },
+    "ImageMap": {
+     "bits": [
+      20,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 20:1 of unsigned long"
+    },
+    "LargePages": {
+     "bits": [
+      29,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 29:1 of unsigned long"
+    },
+    "MemCommit": {
+     "bits": [
+      30,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 30:1 of unsigned long"
+    },
+    "NoChange": {
+     "bits": [
+      22,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 22:1 of unsigned long"
+    },
+    "PhysicalMapping": {
+     "bits": [
+      19,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 19:1 of unsigned long"
+    },
+    "PrivateMemory": {
+     "bits": [
+      31,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 31:1 of unsigned long"
+    },
+    "Protection": {
+     "bits": [
+      24,
+      5
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 24:5 of unsigned long"
+    },
+    "UserPhysicalPages": {
+     "bits": [
+      21,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 21:1 of unsigned long"
+    },
+    "WriteWatch": {
+     "bits": [
+      23,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 23:1 of unsigned long"
+    }
+   },
+   "size": 4
+  },
   "_MMVAD_SHORT": {
    "fields": {
     "EndingVpn": {
@@ -705,6 +892,11 @@
     },
     "LeftChild": {
      "offset": 12,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Parent": {
+     "offset": 8,
      "size": 4,
      "type": "pointer"
     },
@@ -966,6 +1158,16 @@
     }
    },
    "size": 4
+  },
+  "_SUBSECTION": {
+   "fields": {
+    "ControlArea": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 32
   },
   "_UNICODE_STRING": {
    "fields": {

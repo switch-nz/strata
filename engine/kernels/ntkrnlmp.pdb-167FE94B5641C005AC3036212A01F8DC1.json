@@ -12,6 +12,7 @@
   "KdDebuggerDataBlock": 12585760,
   "KiProcessorBlock": 13622464,
   "MmPfnDatabase": 13616400,
+  "MmProtectToValue": 74416,
   "MmSystemRangeStart": 140296,
   "NtBuildLab": 12895040,
   "NtBuildLabEx": 12894784,
@@ -170,6 +171,31 @@
     }
    },
    "size": 32
+  },
+  "_CONTROL_AREA": {
+   "fields": {
+    "FilePointer": {
+     "offset": 64,
+     "size": 8,
+     "type": "_EX_FAST_REF"
+    },
+    "NumberOfMappedViews": {
+     "offset": 40,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "Segment": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    },
+    "u": {
+     "offset": 56,
+     "size": 4,
+     "type": "<anonymous-tag>"
+    }
+   },
+   "size": 128
   },
   "_CURDIR": {
    "fields": {
@@ -387,6 +413,15 @@
      "offset": 0,
      "size": 8,
      "type": "pointer"
+    },
+    "RefCnt": {
+     "bits": [
+      0,
+      4
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 0:4 of unsigned long long"
     },
     "Value": {
      "offset": 0,
@@ -792,6 +827,137 @@
    },
    "size": 16
   },
+  "_MMSECTION_FLAGS": {
+   "fields": {
+    "BeingDeleted": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned int"
+    },
+    "File": {
+     "bits": [
+      7,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 7:1 of unsigned int"
+    },
+    "Image": {
+     "bits": [
+      5,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 5:1 of unsigned int"
+    }
+   },
+   "size": 4
+  },
+  "_MMVAD": {
+   "fields": {
+    "Core": {
+     "offset": 0,
+     "size": 64,
+     "type": "_MMVAD_SHORT"
+    },
+    "FileObject": {
+     "offset": 128,
+     "size": 8,
+     "type": "pointer"
+    },
+    "FirstPrototypePte": {
+     "offset": 80,
+     "size": 8,
+     "type": "pointer"
+    },
+    "LastContiguousPte": {
+     "offset": 88,
+     "size": 8,
+     "type": "pointer"
+    },
+    "Subsection": {
+     "offset": 72,
+     "size": 8,
+     "type": "pointer"
+    },
+    "u2": {
+     "offset": 64,
+     "size": 4,
+     "type": "<anonymous-tag>"
+    }
+   },
+   "size": 136
+  },
+  "_MMVAD_FLAGS": {
+   "fields": {
+    "NoChange": {
+     "bits": [
+      3,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 3:1 of unsigned long"
+    },
+    "PrivateMemory": {
+     "bits": [
+      20,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 20:1 of unsigned long"
+    },
+    "Protection": {
+     "bits": [
+      7,
+      5
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 7:5 of unsigned long"
+    },
+    "VadType": {
+     "bits": [
+      4,
+      3
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 4:3 of unsigned long"
+    }
+   },
+   "size": 4
+  },
+  "_MMVAD_FLAGS1": {
+   "fields": {
+    "CommitCharge": {
+     "bits": [
+      0,
+      31
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:31 of unsigned long"
+    },
+    "MemCommit": {
+     "bits": [
+      31,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 31:1 of unsigned long"
+    }
+   },
+   "size": 4
+  },
   "_MMVAD_SHORT": {
    "fields": {
     "EndingVpn": {
@@ -803,6 +969,11 @@
      "offset": 33,
      "size": 1,
      "type": "unsigned char"
+    },
+    "NextVad": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
     },
     "StartingVpn": {
      "offset": 24,
@@ -821,6 +992,11 @@
     },
     "u": {
      "offset": 48,
+     "size": 4,
+     "type": "<anonymous-tag>"
+    },
+    "u1": {
+     "offset": 52,
      "size": 4,
      "type": "<anonymous-tag>"
     }
@@ -1187,6 +1363,16 @@
     }
    },
    "size": 8
+  },
+  "_SUBSECTION": {
+   "fields": {
+    "ControlArea": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 56
   },
   "_UNICODE_STRING": {
    "fields": {
