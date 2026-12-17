@@ -138,7 +138,10 @@ def _decompress_py(data, expected):
                     "match at output byte %d points %d bytes back, before the "
                     "start of the output" % (len(out), offset))
             src = len(out) - offset
-            for _ in range(length):
+            # Bytes past `expected` are cut off below and nothing after a
+            # copy that reaches it is read, so they are never made: a
+            # damaged length field can ask for up to 4 GiB.
+            for _ in range(min(length, expected - len(out))):
                 out.append(out[src])
                 src += 1
         pos = bits.i

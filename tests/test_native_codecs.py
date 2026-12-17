@@ -358,6 +358,20 @@ class Generators(unittest.TestCase):
             self.assertEqual(lzxpress._decompress_py(s, total), want)
 
 
+class LzxpressHugeLength(unittest.TestCase):
+    """A damaged length field can ask for a 4 GiB copy; only the bytes up to
+    the expected size are made (pure and native alike)."""
+
+    def test_four_gib_match_is_not_materialised(self):
+        acc = (97 << 9) | (256 + 15)            # literal "a", then a match
+        acc <<= 48 - 18                         # of distance 1, escaped length
+        words = b"".join(struct.pack("<H", (acc >> (16 * (2 - j))) & 0xFFFF)
+                         for j in range(3))
+        stream = b"\x99" * 256 + words + b"\xff\x00\x00\xff\xff\xff\xff"
+        self.assertEqual(lzxpress._decompress_py(stream, 10), b"a" * 10)
+        self.assertEqual(lzxpress.decompress(stream, 10), b"a" * 10)
+
+
 class SelftestVectors(unittest.TestCase):
     """The answers native/src/codecs.rs selftest() expects, from the pure
     side; a mismatch would disable the whole sidecar."""

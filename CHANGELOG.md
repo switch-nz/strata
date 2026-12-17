@@ -156,6 +156,14 @@ records, not how the code changed.
   because anything the native decoder refuses is decoded again in pure
   Python. No native module: no change in behaviour.
 
+### Fixed
+
+- **A damaged compressed prefetch file could stall the scan.** A corrupted
+  length inside an LZXpress-compressed prefetch file could ask for a copy
+  of up to 4 GiB, which Strata built byte by byte (minutes of work and
+  gigabytes of memory) before cutting it to the file's real size. Only the
+  bytes the file can hold are now produced; the decoded result is the same.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added
