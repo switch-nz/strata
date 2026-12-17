@@ -49,6 +49,7 @@ sys.path.insert(0, HERE)
 from engine import ewf, kernelsyms, memproc, memvirt, volume  # noqa: E402
 
 PAGE = 0x1000
+SAME = "same page file offset from both tools"
 # The pinned sample (SHA-256 of the files as compared).
 MEMORY_SHA256 = \
     "bcb4ae2ae0541de8622ebb9ff04b5d5774d137d7c621cdabe477cc8aabced185"
@@ -193,7 +194,7 @@ def compare(ours, theirs, pagings):
         for va in sorted(set(pages) | set(vpages)):
             a, b = pages.get(va), vpages.get(va)
             if a == b:
-                note("same page file offset from both tools")
+                note(SAME)
                 continue
             chain = entries(paging, va)
             table_out = any(paging.pagefiles.locate(e)
@@ -298,8 +299,12 @@ def write_results(path, key, ours, theirs, total, vtotal, explained, diffs,
         "## Explained differences",
         "",
     ]
-    lines += ["- %d x %s" % (n, k) for k, n in sorted(explained.items())] \
-        or ["- none"]
+    same = explained.get(SAME, 0)
+    lines[lines.index("## Explained differences")] = (
+        "Pages both tools read from the same page file offset: %d.\n\n"
+        "## Explained differences" % same)
+    lines += ["- %d x %s" % (n, k) for k, n in sorted(explained.items())
+              if k != SAME] or ["- none"]
     lines += ["", "## Per process", "",
               "| PID | Name | Strata pages |", "|---|---|---|"]
     lines += ["| %d | %s | %d |" % (pid, name, len(pages))
