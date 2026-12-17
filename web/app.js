@@ -1894,10 +1894,26 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
     <table class="dv-list"><tbody>${(ev.variables || []).map(([k, v]) =>
       `<tr><th class="nm">${esc(nul(k))}</th><td class="nm">${esc(v == null ? '' : nul(v))}</td></tr>`).join('')}
     </tbody></table></details>` : '';
+  // The process's open handles: what it had open (files, registry keys,
+  // other processes, named objects) when the memory was captured.
+  const hv = r.handles;
+  const hex = v => v == null ? '—' : '0x' + v.toString(16).toUpperCase();
+  const handles = hv ? `<details class="mem-env"><summary>${esc(txt('ui.mem.handles',
+      { n: (hv.handles || []).length.toLocaleString() }))}</summary>
+    ${hv.unavailable || (hv.findings || []).length
+      ? `<div class="notice">${[hv.unavailable, ...(hv.findings || [])].filter(Boolean).map(esc).join('<br>')}</div>` : ''}
+    <table class="dv-list"><thead><tr><th>${txt('ui.mem.handle')}</th>
+      <th>${txt('ui.mem.handle_type')}</th><th>${txt('ui.mem.handle_access')}</th>
+      <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.handle_object')}</th></tr></thead>
+    <tbody>${(hv.handles || []).map(h => `<tr${h.note ? ` title="${esc(h.note)}"` : ''}>
+      <td class="num">${esc(hex(h.handle))}</td><td class="ty2">${esc(h.type ?? '—')}</td>
+      <td class="num">${esc(hex(h.access))}</td><td class="nm">${esc(h.name ?? '')}</td>
+      <td class="ty2">${esc(h.object ?? h.header)}</td></tr>`).join('')}
+    </tbody></table></details>` : '';
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
   dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
-         `${back}${params}${env}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+         `${back}${params}${env}${handles}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           ${list.length ? memModuleTable(list) : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }

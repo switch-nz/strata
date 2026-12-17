@@ -68,7 +68,27 @@ FIELDS = {
                                      "Environment", "EnvironmentSize"],
     "_CURDIR": ["DosPath", "Handle"],
     "_OBJECT_HEADER": ["PointerCount", "HandleCount", "TypeIndex", "InfoMask",
-                       "Flags", "Body", "Type"],
+                       "Flags", "Body", "Type", "NameInfoOffset",
+                       "HandleInfoOffset", "QuotaInfoOffset"],
+    # Handles: the table entry, the object's type and its optional
+    # headers (only their sizes matter for the ones not read).
+    "_HANDLE_TABLE_ENTRY": ["Object", "ObAttributes", "GrantedAccess",
+                            "GrantedAccessBits", "ObjectPointerBits",
+                            "LowValue", "HighValue", "Value",
+                            "NextFreeTableEntry", "NextFreeHandleEntry"],
+    "_OBJECT_TYPE": ["Name", "Index", "Key"],
+    "_OBJECT_HEADER_NAME_INFO": ["Directory", "Name"],
+    "_OBJECT_HEADER_CREATOR_INFO": ["TypeList", "CreatorUniqueProcess"],
+    "_OBJECT_HEADER_HANDLE_INFO": ["HandleCountDataBase", "SingleEntry"],
+    "_OBJECT_HEADER_QUOTA_INFO": ["PagedPoolCharge"],
+    "_OBJECT_HEADER_PROCESS_INFO": ["ExclusiveProcess"],
+    "_OBJECT_HEADER_AUDIT_INFO": ["SecurityDescriptor"],
+    "_OBJECT_HEADER_PADDING_INFO": ["PaddingAmount"],
+    "_FILE_OBJECT": ["Type", "DeviceObject", "FileName"],
+    "_CM_KEY_BODY": ["Type", "KeyControlBlock"],
+    "_CM_KEY_CONTROL_BLOCK": ["ParentKcb", "NameBlock", "ExtFlags",
+                              "Flags", "Delete"],
+    "_CM_NAME_CONTROL_BLOCK": ["Compressed", "NameLength", "Name"],
     "_POOL_HEADER": ["BlockSize", "PoolType", "PoolTag", "PreviousSize",
                      "PoolIndex"],
     "_ETHREAD": ["Tcb", "Cid", "CreateTime", "ExitTime", "StartAddress",
@@ -89,7 +109,8 @@ SYMBOLS = [
     "KdDebuggerDataBlock", "MmPfnDatabase", "ObTypeIndexTable",
     "ObHeaderCookie", "PspCidTable", "KiProcessorBlock", "NtBuildLab",
     "NtBuildNumber", "NtBuildLabEx", "MmSystemRangeStart",
-    "PsLoadedModuleResource", "SeTokenObjectType",
+    "PsLoadedModuleResource", "SeTokenObjectType", "ObpInfoMaskToOffset",
+    "ObpObjectTypes", "ObpTypeObjectType",
 ]
 
 

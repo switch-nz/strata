@@ -22,6 +22,8 @@ on:
       - "tests/crosscheck_processes.py"
       - "engine/memmod.py"
       - "tests/crosscheck_modules.py"
+      - "engine/memhandle.py"
+      - "tests/crosscheck_handles.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -128,11 +130,20 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-MODULES-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Compare handles
+        id: handles
+        run: |
+          set +e
+          python3 tests/crosscheck_handles.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-HANDLES-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
           git add docs/CROSSCHECK-PROCESSES-RESULTS.md \
-            docs/CROSSCHECK-MODULES-RESULTS.md
+            docs/CROSSCHECK-MODULES-RESULTS.md \
+            docs/CROSSCHECK-HANDLES-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
@@ -147,3 +158,4 @@ jobs:
         run: |
           test "${{ steps.compare.outputs.rc }}" = 0
           test "${{ steps.modules.outputs.rc }}" = 0
+          test "${{ steps.handles.outputs.rc }}" = 0

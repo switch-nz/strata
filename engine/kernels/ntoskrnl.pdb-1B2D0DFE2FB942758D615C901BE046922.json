@@ -12,6 +12,8 @@
   "MmSystemRangeStart": 560088,
   "NtBuildLab": 1944,
   "NtBuildNumber": 482280,
+  "ObpObjectTypes": 563360,
+  "ObpTypeObjectType": 563568,
   "PsActiveProcessHead": 566104,
   "PsInitialSystemProcess": 566356,
   "PsLoadedModuleList": 541120,
@@ -34,6 +36,83 @@
     }
    },
    "size": 8
+  },
+  "_CM_KEY_BODY": {
+   "fields": {
+    "KeyControlBlock": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Type": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 68
+  },
+  "_CM_KEY_CONTROL_BLOCK": {
+   "fields": {
+    "Delete": {
+     "bits": [
+      9,
+      1
+     ],
+     "offset": 4,
+     "size": 4,
+     "type": "bitfield 9:1 of unsigned long"
+    },
+    "ExtFlags": {
+     "bits": [
+      0,
+      8
+     ],
+     "offset": 4,
+     "size": 4,
+     "type": "bitfield 0:8 of unsigned long"
+    },
+    "Flags": {
+     "bits": [
+      16,
+      16
+     ],
+     "offset": 72,
+     "size": 4,
+     "type": "bitfield 16:16 of unsigned long"
+    },
+    "NameBlock": {
+     "offset": 28,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ParentKcb": {
+     "offset": 24,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 80
+  },
+  "_CM_NAME_CONTROL_BLOCK": {
+   "fields": {
+    "Compressed": {
+     "offset": 0,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "Name": {
+     "offset": 14,
+     "size": 2,
+     "type": "array[1] of unsigned short"
+    },
+    "NameLength": {
+     "offset": 12,
+     "size": 2,
+     "type": "unsigned short"
+    }
+   },
+   "size": 16
   },
   "_CURDIR": {
    "fields": {
@@ -200,6 +279,26 @@
    },
    "size": 4
   },
+  "_FILE_OBJECT": {
+   "fields": {
+    "DeviceObject": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "FileName": {
+     "offset": 48,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "Type": {
+     "offset": 0,
+     "size": 2,
+     "type": "short"
+    }
+   },
+   "size": 112
+  },
   "_HANDLE_TABLE": {
    "fields": {
     "HandleCount": {
@@ -229,6 +328,36 @@
     }
    },
    "size": 68
+  },
+  "_HANDLE_TABLE_ENTRY": {
+   "fields": {
+    "GrantedAccess": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "NextFreeTableEntry": {
+     "offset": 4,
+     "size": 4,
+     "type": "long"
+    },
+    "ObAttributes": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Object": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Value": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 8
   },
   "_KPROCESS": {
    "fields": {
@@ -377,10 +506,25 @@
      "size": 4,
      "type": "long"
     },
+    "HandleInfoOffset": {
+     "offset": 13,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "NameInfoOffset": {
+     "offset": 12,
+     "size": 1,
+     "type": "unsigned char"
+    },
     "PointerCount": {
      "offset": 0,
      "size": 4,
      "type": "long"
+    },
+    "QuotaInfoOffset": {
+     "offset": 14,
+     "size": 1,
+     "type": "unsigned char"
     },
     "Type": {
      "offset": 8,
@@ -389,6 +533,36 @@
     }
    },
    "size": 32
+  },
+  "_OBJECT_HEADER_CREATOR_INFO": {
+   "fields": {
+    "CreatorUniqueProcess": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "TypeList": {
+     "offset": 0,
+     "size": 8,
+     "type": "_LIST_ENTRY"
+    }
+   },
+   "size": 16
+  },
+  "_OBJECT_HEADER_NAME_INFO": {
+   "fields": {
+    "Directory": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Name": {
+     "offset": 4,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 16
   },
   "_OBJECT_NAME_INFORMATION": {
    "fields": {
@@ -399,6 +573,26 @@
     }
    },
    "size": 8
+  },
+  "_OBJECT_TYPE": {
+   "fields": {
+    "Index": {
+     "offset": 76,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Key": {
+     "offset": 172,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Name": {
+     "offset": 64,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    }
+   },
+   "size": 400
   },
   "_PEB": {
    "fields": {
