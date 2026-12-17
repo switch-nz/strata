@@ -26,6 +26,8 @@ on:
       - "tests/crosscheck_handles.py"
       - "engine/memreg.py"
       - "tests/crosscheck_hives.py"
+      - "engine/memvad.py"
+      - "tests/crosscheck_regions.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -148,13 +150,22 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-HIVES-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Compare memory regions and possible injected code
+        id: regions
+        run: |
+          set +e
+          python3 tests/crosscheck_regions.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-REGIONS-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
           git add docs/CROSSCHECK-PROCESSES-RESULTS.md \
             docs/CROSSCHECK-MODULES-RESULTS.md \
             docs/CROSSCHECK-HANDLES-RESULTS.md \
-            docs/CROSSCHECK-HIVES-RESULTS.md
+            docs/CROSSCHECK-HIVES-RESULTS.md \
+            docs/CROSSCHECK-REGIONS-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
@@ -171,3 +182,4 @@ jobs:
           test "${{ steps.modules.outputs.rc }}" = 0
           test "${{ steps.handles.outputs.rc }}" = 0
           test "${{ steps.hives.outputs.rc }}" = 0
+          test "${{ steps.regions.outputs.rc }}" = 0
