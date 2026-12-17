@@ -4742,10 +4742,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error":
                                         _t("server.memory.file_gone")})
             data, have, name = got
-            out_dir = os.path.join(body.get("dir") or _default_export_dir(s),
-                                   "memory-files")
-            out_dir = os.path.abspath(os.path.expanduser(out_dir))
-            base = memfiles_mod.export_name(name, fo, kind)
+            # Always the case's own exports folder; the name is made from
+            # the file's last name part and the checked object address.
+            out_dir = os.path.abspath(os.path.join(_default_export_dir(s),
+                                                   "memory-files"))
+            base = memfiles_mod.export_name(
+                name, "0x%X" % int(fo, 16),
+                "image" if kind == "image" else "data")
             if os.name == "nt":
                 base = _windows_rel(base)
             safe = os.path.join(out_dir, base)
