@@ -119,8 +119,11 @@ def compare_handles(ours, theirs, explained):
                     "not in the captured" in f
                     for f in ours.get(pid, {}).get("findings", [])):
                 explained.append(
-                    "%s (%s): only Volatility lists it; Strata says the "
-                    "table part is not in memory" % (label, b.get("Type")))
+                    "%s (%s): only Volatility lists it; Strata does not "
+                    "read that part of the table and says why: %s"
+                    % (label, b.get("Type"),
+                       ours[pid].get("unavailable") or "a table page is "
+                       "not in the captured memory"))
             else:
                 diffs.append("%s (%s %r): only Volatility lists it"
                              % (label, b.get("Type"), b.get("Name")))
