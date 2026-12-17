@@ -124,6 +124,16 @@
      "size": 4,
      "type": "bitfield 16:16 of unsigned long"
     },
+    "KeyCell": {
+     "offset": 40,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "KeyHive": {
+     "offset": 32,
+     "size": 8,
+     "type": "pointer"
+    },
     "NameBlock": {
      "offset": 80,
      "size": 8,
