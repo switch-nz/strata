@@ -46,7 +46,7 @@ __all__ = ["available", "NativeError", "argon2_derive", "aes_xts_decrypt",
            "aes_cbc_decrypt", "marvin32", "fuzzy_hash", "lznt1_decompress",
            "lzxpress_decompress", "lzvn_decode", "lzfse_decode",
            "snappy_decompress", "lz4_block_decompress", "crc32c",
-           "fletcher64"]
+           "fletcher64", "aes_schedule_candidates"]
 
 _LIBRARY_NAME = {
     "Linux": "libstrata_native.so",
@@ -195,6 +195,11 @@ def _bind(lib):
     lib.strata_fletcher64.argtypes = [ctypes.c_char_p, usize,
                                       ctypes.POINTER(u64)]
     lib.strata_fletcher64.restype = i32
+
+    lib.strata_aes_schedule_candidates.argtypes = [
+        ctypes.c_char_p, usize,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
+    lib.strata_aes_schedule_candidates.restype = i32
     return lib
 
 
@@ -388,6 +393,26 @@ def fletcher64(data):
     if rc != _OK:
         raise NativeError(_code_name(rc))
     return out.value
+
+
+def aes_schedule_candidates(chunk):
+    """engine.memkeys._candidates via the sidecar (the sorted offsets where
+    an AES key schedule may start); raises NativeError."""
+    lib = _require()
+    chunk = bytes(chunk)
+    ptr = ctypes.c_void_p()
+    n = ctypes.c_size_t(0)
+    rc = lib.strata_aes_schedule_candidates(chunk, len(chunk),
+                                            ctypes.byref(ptr), ctypes.byref(n))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    if not ptr.value:
+        return []
+    try:
+        raw = ctypes.string_at(ptr.value, n.value)
+    finally:
+        lib.strata_free(ptr, n)
+    return list(struct.unpack("<%dQ" % (len(raw) // 8), raw))
 
 
 def _code_name(rc):

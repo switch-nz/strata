@@ -18,6 +18,7 @@
 //! is the referee.  CBC and Argon2 use the crates directly.
 
 mod codecs;
+mod memscan;
 
 use aes::cipher::consts::U16;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, BlockSizeUser, KeyInit};
@@ -555,7 +556,7 @@ pub extern "C" fn strata_fuzzy_hash(
 /// tests/test_native_crypto.py, not at load time.
 #[no_mangle]
 pub extern "C" fn strata_selftest() -> i32 {
-    if !codecs::selftest() {
+    if !codecs::selftest() || !memscan::selftest() {
         return STRATA_ERR_SELFTEST;
     }
     // RFC 9106 5.3, Argon2id: pwd 32x01, salt 16x02, secret 8x03, ad 12x04,

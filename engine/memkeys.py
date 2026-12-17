@@ -21,6 +21,7 @@ import hashlib
 import re
 import struct
 
+from . import native
 from .crypto import aes
 
 CHUNK = 1 << 20
@@ -67,6 +68,17 @@ def check_schedule(data, size):
 
 
 def _candidates(chunk):
+    """Offsets where a schedule may start (see `_candidates_py`, the
+    reference); the native sidecar's scan when it is loaded."""
+    if native.available():
+        try:
+            return native.aes_schedule_candidates(chunk)
+        except native.NativeError:
+            pass
+    return _candidates_py(chunk)
+
+
+def _candidates_py(chunk):
     """Offsets in `chunk` where a schedule may start: the XOR relations of
     a 128-bit schedule (w[i] = w[i-4] ^ w[i-1]) or a 256-bit one
     (w[i] = w[i-8] ^ w[i-1]) hold over ten round keys."""
