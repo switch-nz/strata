@@ -574,6 +574,8 @@
   "server.unlock.not_a_valid_wipekey": "That file doesn't decrypt as this volume's EncryptedRoot.plist.wipekey.",
   "server.evidence_write_refused": "Nothing was written: %s is evidence, or inside evidence (%s). Strata never writes to evidence; choose a destination outside it.",
   "ewf.memory_image": "Memory image: %s",
+  "server.memory.file_bad": "Name a file object (as 0x followed by its address) and a section: data or image.",
+  "server.memory.file_gone": "That file section has no pages in this memory image, or its kernel records did not check out.",
   "server.memory.hive_unreadable": "This hive's header (its base block) was not in the captured memory and the kernel holds no record of its root key, so its keys cannot be read from this memory image.",
   "server.memory.not_listed": "That process is not on the kernel's active process list, so its loader data can't be read from its own address space.",
   "server.memory.no_kernel": "No Windows kernel has been identified in this memory image yet.",

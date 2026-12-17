@@ -12,6 +12,7 @@ records, not how the code changed.
 ## [Unreleased]
 
 ### Added
+- Memory images: **Files in memory** lists the files that processes held open or had mapped, with how many pages of each file (as data, and as a loaded program) were in memory, read through the kernel's own records for that exact Windows build. Any of them can be exported to the case's exports folder: pages that were not in memory are zeros, and a note beside the file lists the byte ranges that came from memory. The file manager's own cache is not read yet.
 
 - **Encryption keys found in memory images** (issue 64). The memory view
   can search all captured memory for AES keys (found by their key
