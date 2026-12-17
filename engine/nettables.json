@@ -1,0 +1,221 @@
+{
+ "about": "Offsets of tcpip.sys's network structures, one entry per exact tcpip.sys build (PDB name/GUID+age). Microsoft's public symbols for tcpip.sys carry no types, so these are not from Microsoft's symbols: each entry was checked against memory from a machine running that build (checked_on), and every object read is checked against the image's own process objects. See engine/memnet.py.",
+ "builds": {
+  "tcpip.pdb/1DA04CE5A22E437B9654C5B57B234E3D2": {
+   "checked_on": "terry-2009-12-07.winddramimage (Digital Corpora M57-Patents)",
+   "label": "Windows Vista SP2 (build 6002) x86, tcpip.sys 6.0.6002",
+   "mode": "x86",
+   "not_read": "TCP connections (TcpE): their local address could not be confirmed on the sample and no reference reads them on this build, so only listening TCP sockets and UDP sockets are read.",
+   "pointer_size": 4,
+   "pool_tag_offset": 4,
+   "pool_unit": 8,
+   "types": {
+    "_INETAF": {
+     "fields": {
+      "AddressFamily": {
+       "offset": 12,
+       "size": 2
+      }
+     },
+     "size": 14
+    },
+    "_LOCAL_ADDRESS": {
+     "deref": 2,
+     "fields": {
+      "pData": {
+       "offset": 12,
+       "size": 4
+      }
+     },
+     "size": 16
+    },
+    "_TCP_LISTENER": {
+     "fields": {
+      "CreateTime": {
+       "offset": 32,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 56,
+       "size": 4
+      },
+      "LocalAddr": {
+       "offset": 52,
+       "size": 4
+      },
+      "Owner": {
+       "offset": 24,
+       "size": 4
+      },
+      "Port": {
+       "offset": 62,
+       "size": 2
+      }
+     },
+     "size": 64
+    },
+    "_UDP_ENDPOINT": {
+     "fields": {
+      "CreateTime": {
+       "offset": 48,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 20,
+       "size": 4
+      },
+      "LocalAddr": {
+       "offset": 56,
+       "size": 4
+      },
+      "Owner": {
+       "offset": 24,
+       "size": 4
+      },
+      "Port": {
+       "offset": 72,
+       "size": 2
+      }
+     },
+     "size": 74
+    }
+   }
+  },
+  "tcpip.pdb/822833E2F09280241D136E5E1F0877841": {
+   "checked_on": "win-10_19041-2025_03.dmp (Volatility 3 test data)",
+   "label": "Windows 10 2004 (build 19041) x64, tcpip.sys 10.0.19041",
+   "mode": "x64",
+   "pointer_size": 8,
+   "pool_tag_offset": 4,
+   "pool_unit": 16,
+   "types": {
+    "_ADDRINFO": {
+     "fields": {
+      "Local": {
+       "offset": 0,
+       "size": 8
+      },
+      "Remote": {
+       "offset": 16,
+       "size": 8
+      }
+     },
+     "size": 24
+    },
+    "_INETAF": {
+     "fields": {
+      "AddressFamily": {
+       "offset": 24,
+       "size": 2
+      }
+     },
+     "size": 26
+    },
+    "_LOCAL_ADDRESS": {
+     "deref": 2,
+     "fields": {
+      "pData": {
+       "offset": 16,
+       "size": 8
+      }
+     },
+     "size": 24
+    },
+    "_LOCAL_ADDRESS_WIN10_UDP": {
+     "deref": 1,
+     "fields": {
+      "pData": {
+       "offset": 0,
+       "size": 8
+      }
+     },
+     "size": 8
+    },
+    "_TCP_ENDPOINT": {
+     "fields": {
+      "AddrInfo": {
+       "offset": 24,
+       "size": 8
+      },
+      "CreateTime": {
+       "offset": 744,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 16,
+       "size": 8
+      },
+      "LocalPort": {
+       "offset": 112,
+       "size": 2
+      },
+      "Owner": {
+       "offset": 728,
+       "size": 8
+      },
+      "RemotePort": {
+       "offset": 114,
+       "size": 2
+      },
+      "State": {
+       "offset": 108,
+       "size": 4
+      }
+     },
+     "size": 752
+    },
+    "_TCP_LISTENER": {
+     "fields": {
+      "CreateTime": {
+       "offset": 64,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 40,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 96,
+       "size": 8
+      },
+      "Owner": {
+       "offset": 48,
+       "size": 8
+      },
+      "Port": {
+       "offset": 114,
+       "size": 2
+      }
+     },
+     "size": 116
+    },
+    "_UDP_ENDPOINT": {
+     "fields": {
+      "CreateTime": {
+       "offset": 88,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 32,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 168,
+       "size": 8
+      },
+      "Owner": {
+       "offset": 40,
+       "size": 8
+      },
+      "Port": {
+       "offset": 160,
+       "size": 2
+      }
+     },
+     "local_address": "_LOCAL_ADDRESS_WIN10_UDP",
+     "size": 176
+    }
+   }
+  }
+ }
+}
