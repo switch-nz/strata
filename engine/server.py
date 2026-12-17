@@ -896,6 +896,7 @@ class Session:
             return None
         h = registry_mod.Hive(out["data"], "memory hive " + cmhive,
                               root_offset=out["root_cell"],
+                              root_source=out.get("root_source"),
                               missing=out["missing"],
                               volatile=out["volatile"],
                               volatile_missing=out["volatile_missing"])

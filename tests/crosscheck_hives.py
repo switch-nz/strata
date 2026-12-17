@@ -56,8 +56,9 @@ def strata(path):
             if not h.get("signature_ok"):
                 continue
             recurse = h["cmhive"] in whole
-            keys[h["cmhive"]] = (recurse, strata_keys(
-                img, ident, layout, h["cmhive"], recurse))
+            rows, unread = strata_keys(img, ident, layout, h["cmhive"],
+                                       recurse)
+            keys[h["cmhive"]] = (recurse, rows, unread)
         return ident["kernel"]["symbol_key"], hl, keys
     finally:
         close = getattr(img, "close", None)
@@ -66,15 +67,19 @@ def strata(path):
 
 
 def strata_keys(img, ident, layout, cmhive, recurse):
-    """{(path, "key"|"value", name): detail} for one hive, as the
-    registry viewer reads it (engine/registry.py over memreg.read_hive)."""
+    """({(path, "key"|"value", name): detail}, why_unread) for one hive,
+    as the registry viewer reads it (engine/registry.py over
+    memreg.read_hive); why_unread is None when its root key was read."""
     out = memreg.read_hive(img, ident, layout, cmhive)
     hive = registry.Hive(out["data"], cmhive, root_offset=out["root_cell"],
+                         root_source=out.get("root_source"),
                          missing=out["missing"], volatile=out["volatile"],
                          volatile_missing=out["volatile_missing"])
     rows = {}
     if not hive.valid:
-        return rows
+        return rows, ("its base block and the page holding its root key "
+                      "were not captured" if out["root_cell"] is None
+                      else "it is not a hive")
     seen = set()
 
     def walk(key, path):
@@ -90,9 +95,10 @@ def strata_keys(img, ident, layout, cmhive, recurse):
                                                 v.get("unread"))
 
     root = hive.root()
-    if root:
-        walk(root, "")
-    return rows
+    if not root:
+        return rows, "its root key cell could not be read"
+    walk(root, "")
+    return rows, None
 
 
 def vol_keys(rows, hive_names):
@@ -111,13 +117,31 @@ def vol_keys(rows, hive_names):
         hive = "0x%X" % at
         full = hive_names.get(at & LOW)
         path = r.get("Key") or ""
-        if full is not None and path.startswith(full):
+        if full and path.startswith(full):
             path = path[len(full):].lstrip("\\")
+        elif not full and path.startswith(NONAME):
+            # A hive with no file name: Volatility puts this in its place.
+            path = path[len(NONAME):].lstrip("\\")
         name = r.get("Name")
         kind = "key" if r.get("Type") == "Key" else "value"
         out[(hive, path, kind, name)] = (r.get("Type"), r.get("Data"),
                                          r.get("Last Write Time"))
     return out
+
+
+NONAME = "[NONAME]"
+
+
+def _nul(text):
+    """A name as Volatility shows it: cut at the first NUL."""
+    return text.split("\0", 1)[0] if isinstance(text, str) else text
+
+
+def _vol_string(data):
+    """Volatility writes string data in double quotes."""
+    if isinstance(data, str) and len(data) >= 2 and data[0] == data[-1] == '"':
+        return data[1:-1]
+    return data
 
 
 def _int(v):
@@ -129,18 +153,44 @@ def _int(v):
 
 
 def compare_keys(ours, theirs, explained):
-    """ours: {cmhive: (whole, rows)}; theirs: vol_keys(). Key names,
-    value names and value types are compared, and simple value data."""
+    """ours: {cmhive: (whole, rows, why_unread)}; theirs: vol_keys(). Key
+    names, value names and value types are compared, and simple value
+    data. Known differences in how the two tools show the same thing go
+    to `explained`."""
     diffs = []
     mine = {}
-    for cm, (whole, rows) in ours.items():
+    unread = {}
+    nul_names = 0
+    for cm, (whole, rows, why) in ours.items():
         low = "0x%X" % (int(cm, 16) & LOW)
+        if why:
+            unread[low] = why
         for (path, kind, name), detail in rows.items():
             if not whole and path:
                 continue
-            mine[(low, path, kind, name)] = detail
+            # Strata keeps a name's bytes after a NUL (shown as a mark);
+            # Volatility stops at the NUL.
+            shown = ("\\".join(_nul(p) for p in path.split("\\")),
+                     _nul(name))
+            if shown != (path, name):
+                nul_names += 1
+            mine[(low, shown[0], kind, shown[1])] = detail
+    if nul_names:
+        explained.append(
+            "%d keys or values have a name with a NUL inside it (or sit "
+            "under one); Strata keeps the characters after the NUL, "
+            "Volatility stops at it; compared up to the NUL" % nul_names)
     theirs = {("0x%X" % (int(k[0], 16) & LOW),) + k[1:]: v
               for k, v in theirs.items()}
+    for low, why in sorted(unread.items()):
+        n = sum(1 for k in theirs if k[0] == low)
+        if n:
+            explained.append(
+                "hive %s: Strata reads none of its keys because %s; "
+                "Volatility lists %d entries from it (it assumes the root "
+                "key is the cell at offset 0x20)" % (low, why, n))
+            theirs = {k: v for k, v in theirs.items() if k[0] != low}
+    unknown_types = 0
     only_s = only_v = 0
     for key in sorted(set(mine) | set(theirs), key=str):
         a, b = mine.get(key), theirs.get(key)
@@ -161,7 +211,12 @@ def compare_keys(ours, theirs, explained):
                              % (label, a, b[2]))
         if kind == "value":
             vtype, data, unread = a
-            if vtype != b[0]:
+            if vtype != b[0] and b[0] == "REG_UNKNOWN" and \
+                    str(vtype).startswith("0x"):
+                # A type number with no name (the SAM keeps account RIDs
+                # there): Strata shows the number, Volatility a word.
+                unknown_types += 1
+            elif vtype != b[0]:
                 diffs.append("%s: type Strata %s / Volatility %s"
                              % (label, vtype, b[0]))
             elif vtype in ("REG_DWORD", "REG_QWORD") and not unread and \
@@ -170,9 +225,13 @@ def compare_keys(ours, theirs, explained):
                              % (label, data, b[1]))
             elif vtype in ("REG_SZ", "REG_EXPAND_SZ") and not unread and \
                     isinstance(b[1], str) and \
-                    data != b[1].split("\0", 1)[0]:
+                    data != _vol_string(b[1]).split("\0", 1)[0]:
                 diffs.append("%s: data Strata %r / Volatility %r"
                              % (label, data, b[1]))
+    if unknown_types:
+        explained.append(
+            "%d values have a type number with no name; Strata shows the "
+            "number, Volatility shows REG_UNKNOWN" % unknown_types)
     return diffs
 
 
@@ -232,7 +291,7 @@ def main(argv=None):
                      r.get("FileFullPath") for r in theirs}
             vrows = cp.vol_run(args.vol, path, syms,
                                "windows.registry.printkey")
-            for cm, (whole, _rows) in our_keys.items():
+            for cm, (whole, _rows, _why) in our_keys.items():
                 if whole:
                     vrows += cp.vol_run(args.vol, path, syms,
                                         "windows.registry.printkey",
@@ -254,7 +313,7 @@ def main(argv=None):
         except Exception as exc:    # recorded in the results, then failed
             diffs.append("keys could not be compared: %s: %s"
                          % (type(exc).__name__, exc))
-        nkeys = sum(len(r) for _w, r in our_keys.values())
+        nkeys = sum(len(r) for _w, r, _y in our_keys.values())
         failed |= bool(diffs)
         findings = list(ours["findings"])
         if explained:
@@ -263,7 +322,8 @@ def main(argv=None):
         rows.append({"image": name, "key": key,
                      "counts": (len(ours["hives"]), len(theirs)),
                      "entries": (nkeys, len(their_keys)),
-                     "whole": [cm for cm, (w, _r) in our_keys.items() if w],
+                     "whole": [cm for cm, (w, _r, _y) in our_keys.items()
+                               if w],
                      "findings": findings, "diffs": diffs,
                      "hives": ours["hives"]})
         print("%s (%s): hives Strata %d / Volatility %d; keys and values "

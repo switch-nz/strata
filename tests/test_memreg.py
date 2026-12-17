@@ -263,3 +263,38 @@ class HiveFromMemory(unittest.TestCase):
         plain = registry.Hive(h.data, "file", root_offset=0x20)
         self.assertEqual([k["name"] for k in plain.subkeys(plain.root())],
                          ["A", "B"])
+
+
+class RootByFlag(unittest.TestCase):
+    """memreg.root_keys: the hive's root key found by its KEY_HIVE_ENTRY
+    flag when neither the base block nor the kernel gives it."""
+
+    def bins(self, root_flag=0x24, second=False):
+        page = bytearray(0x1000)
+        page[:4] = b"hbin"
+        struct.pack_into("<II", page, 4, 0, 0x1000)
+        root = bytearray(nk("ROOT"))
+        struct.pack_into("<H", root, 6, root_flag)
+        page[0x20:0x20 + len(root)] = root
+        at = 0x20 + len(root)
+        child = bytearray(nk("A"))
+        if second:
+            struct.pack_into("<H", child, 6, 0x24)
+        page[at:at + len(child)] = child
+        at += len(child)
+        struct.pack_into("<i", page, at, 0x1000 - at)      # free rest
+        return bytes(0x1000) + bytes(page), at
+
+    def test_one_flagged_key_is_the_root(self):
+        data, _ = self.bins()
+        self.assertEqual(memreg.root_keys(data), [0x20])
+
+    def test_none_or_two_flagged_give_no_single_root(self):
+        data, _ = self.bins(root_flag=0x20)
+        self.assertEqual(memreg.root_keys(data), [])
+        data, _ = self.bins(second=True)
+        self.assertEqual(len(memreg.root_keys(data)), 2)
+
+    def test_missing_page_is_skipped(self):
+        data, _ = self.bins()
+        self.assertEqual(memreg.root_keys(data, missing=[0]), [])

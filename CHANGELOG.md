@@ -19,7 +19,10 @@ records, not how the code changed.
   only in memory (such as CurrentControlSet). Keys and values on pages that
   were not captured are left out and the viewer says how many pages are
   missing; a value whose data was not captured is marked as not readable,
-  never shown as empty.
+  never shown as empty. When a hive's file header was not captured and the
+  kernel does not record its root key (as on Windows 10), the root key is
+  taken from the hive itself: the one key marked as the root, and only if
+  exactly one is; the viewer says so.
 - **Registry hives in Windows memory images** (issue 64). The Processes
   view has a Registry hives list: every hive the kernel had loaded, with
   its path, when it was last written and how much of it was in the

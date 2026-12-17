@@ -39,7 +39,7 @@ def _name(raw, compressed):
 class Hive:
 
     def __init__(self, data, name="", root_offset=None, missing=None,
-                 volatile=None, volatile_missing=None):
+                 volatile=None, volatile_missing=None, root_source=None):
         """`missing`: offsets (relative to the first bin, as cell offsets
         are) of 4 KB pages whose bytes are not known, as for a hive read
         from a memory image; a cell touching one is not read. With
@@ -65,7 +65,10 @@ class Hive:
             self.embedded_name = None
             self.findings.append(
                 "The hive's base block (its file header) was not captured; "
-                "its keys are read from the root key the kernel records.")
+                "its keys are read from the root key %s." % (
+                    "found by its root-key flag (the only key in the "
+                    "captured hive marked as the root)"
+                    if root_source == "flag" else "the kernel records"))
             return
         if not self.valid:
             return
