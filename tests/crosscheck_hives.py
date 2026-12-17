@@ -144,6 +144,22 @@ def _vol_string(data):
     return data
 
 
+def _hexdump_string(text):
+    """The text up to the first NUL of a value Volatility shows as a hex
+    dump (lines of up to 16 hex bytes, then the characters), or None."""
+    if not isinstance(text, str) or not text.startswith("\n"):
+        return None
+    raw = bytearray()
+    try:
+        for line in text.strip("\n").split("\n"):
+            raw += bytes.fromhex(line[:48])
+    except ValueError:
+        return None
+    if not raw:
+        return None
+    return raw.decode("utf-16-le", "replace").split("\0", 1)[0]
+
+
 def _int(v):
     """A number as Volatility writes it, or None if it is not one."""
     try:
@@ -190,7 +206,7 @@ def compare_keys(ours, theirs, explained):
                 "Volatility lists %d entries from it (it assumes the root "
                 "key is the cell at offset 0x20)" % (low, why, n))
             theirs = {k: v for k, v in theirs.items() if k[0] != low}
-    unknown_types = 0
+    unknown_types = hex_strings = 0
     only_s = only_v = 0
     for key in sorted(set(mine) | set(theirs), key=str):
         a, b = mine.get(key), theirs.get(key)
@@ -224,10 +240,22 @@ def compare_keys(ours, theirs, explained):
                 diffs.append("%s: data Strata %r / Volatility %r"
                              % (label, data, b[1]))
             elif vtype in ("REG_SZ", "REG_EXPAND_SZ") and not unread and \
+                    isinstance(b[1], str) and _hexdump_string(
+                        _vol_string(b[1])) == data:
+                # A string value holding binary data (NULs inside):
+                # Volatility shows its bytes, Strata the text up to the
+                # first NUL; the same bytes either way.
+                hex_strings += 1
+            elif vtype in ("REG_SZ", "REG_EXPAND_SZ") and not unread and \
                     isinstance(b[1], str) and \
                     data != _vol_string(b[1]).split("\0", 1)[0]:
                 diffs.append("%s: data Strata %r / Volatility %r"
                              % (label, data, b[1]))
+    if hex_strings:
+        explained.append(
+            "%d string values hold binary data (a NUL before the end); "
+            "Volatility shows the bytes in hex, Strata the text up to the "
+            "first NUL; the bytes agree" % hex_strings)
     if unknown_types:
         explained.append(
             "%d values have a type number with no name; Strata shows the "
