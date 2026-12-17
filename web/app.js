@@ -1840,6 +1840,7 @@ async function showMemProcesses() {
            <button class="ghost" id="mem-show-hives">${esc(txt('ui.mem.hives'))}</button>
            <button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
            <button class="ghost" id="mem-show-files">${esc(txt('ui.mem.files'))}</button>
+           <button class="ghost" id="mem-show-network">${esc(txt('ui.mem.network'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
@@ -1852,6 +1853,7 @@ async function showMemProcesses() {
   $('#mem-show-hives')?.addEventListener('click', () => showMemHives());
   $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
   $('#mem-show-files')?.addEventListener('click', () => showMemFiles());
+  $('#mem-show-network')?.addEventListener('click', () => showMemNetwork());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
@@ -2024,6 +2026,46 @@ async function showMemKeys() {
             <th>${txt('ui.mem.key_offset')}</th><th>${txt('ui.mem.key_order')}</th>
             <th>${txt('ui.mem.key_fingerprint')}</th></tr></thead>
           <tbody>${rows}</tbody></table>` : `<p class="empty">${esc(txt('ui.mem.keys_none'))}</p>`}`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+}
+
+// TCP connections and TCP/UDP sockets. tcpip.sys's structures are not in
+// Microsoft's public symbols, so they are read with Strata's own table for
+// the exact tcpip.sys build, and the view says so.
+async function showMemNetwork() {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.network');
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.network_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post('memory/network', {});
+  const r = await awaitTask(t, txt('ui.mem.network_reading'));
+  if (pvToken !== token || !r) return;
+  const cs = r.connections || [];
+  const notes = [...(r.findings || [])];
+  if (r.unavailable) notes.push(r.unavailable);
+  const end = (a, p) => a == null && p == null ? '—'
+    : `${esc(a ?? '?')}${p != null ? ':' + p : ''}`;
+  const rows = cs.map(c => `<tr${c.freed ? ` title="${esc(txt('ui.mem.net_freed'))}"` : ''}>
+      <td class="ty2">${esc(c.protocol)}${c.freed ? ' ✝' : ''}</td>
+      <td class="nm">${end(c.local_address, c.local_port)}</td>
+      <td class="nm">${end(c.remote_address, c.remote_port)}</td>
+      <td class="ty2">${esc(c.state || '')}</td>
+      <td class="num">${esc(String(c.pid ?? ''))}</td>
+      <td class="nm">${esc(c.process || '')}</td>
+      <td class="dt">${fmt.time(c.created)}</td>
+      <td class="ty2">${esc(c.physical)}</td></tr>`).join('');
+  const build = r.tcpip?.key ? `<p class="hint">tcpip.sys: <code>${esc(r.tcpip.key)}</code></p>` : '';
+  dirSet(title, txt('ui.mem.network_count', { n: cs.length.toLocaleString() }),
+         `${back}${r.label ? `<div class="notice">${esc(r.label)}</div>` : ''}${build}
+          ${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+          ${cs.length ? `<table class="dv-list"><thead><tr><th>${txt('ui.mem.net_proto')}</th>
+            <th>${txt('ui.mem.net_local')}</th><th>${txt('ui.mem.net_remote')}</th>
+            <th>${txt('ui.mem.net_state')}</th><th>${txt('ui.mem.pid')}</th>
+            <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.created')}</th>
+            <th>${txt('ui.mem.object')}</th></tr></thead>
+          <tbody>${rows}</tbody></table>` : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }
 

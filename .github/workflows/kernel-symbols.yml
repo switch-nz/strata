@@ -30,6 +30,9 @@ on:
       - "tests/crosscheck_regions.py"
       - "engine/memfiles.py"
       - "tests/crosscheck_files.py"
+      - "engine/memnet.py"
+      - "engine/nettables.json"
+      - "tests/crosscheck_network.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -168,6 +171,14 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-FILES-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Compare network connections
+        id: network
+        run: |
+          set +e
+          python3 tests/crosscheck_network.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-NETWORK-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
@@ -176,7 +187,8 @@ jobs:
             docs/CROSSCHECK-HANDLES-RESULTS.md \
             docs/CROSSCHECK-HIVES-RESULTS.md \
             docs/CROSSCHECK-REGIONS-RESULTS.md \
-            docs/CROSSCHECK-FILES-RESULTS.md
+            docs/CROSSCHECK-FILES-RESULTS.md \
+            docs/CROSSCHECK-NETWORK-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
@@ -195,3 +207,4 @@ jobs:
           test "${{ steps.hives.outputs.rc }}" = 0
           test "${{ steps.regions.outputs.rc }}" = 0
           test "${{ steps.files.outputs.rc }}" = 0
+          test "${{ steps.network.outputs.rc }}" = 0
