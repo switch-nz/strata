@@ -537,6 +537,9 @@ class Session:
         self.lock = threading.Lock()
         self.fs_lock = threading.Lock()
         self._timeline_tmp = None
+        # AES keys found in this case's memory images: held here for the
+        # session only, never written to the case, its log or an export.
+        self.memory_keys = []
 
     @property
     def current(self):
@@ -649,6 +652,7 @@ class Session:
             except Exception:
                 pass
         _refuse_evidence_write(self, case_path)
+        self.memory_keys = []
         self.case = Case(case_path, name=name, examiner=examiner)
         try:
             self.sweep_cache()
@@ -689,6 +693,7 @@ class Session:
         except Exception:
             pass
         self.case = None
+        self.memory_keys = []
         self._drop_items()
         self.active_id = None
         self.tasks = {}
@@ -2138,6 +2143,9 @@ class Handler(BaseHTTPRequestHandler):
             info["encrypted"] = True
             info["part"] = part
             info["unlocked"] = part in s.unlocked
+            if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
+                # Keys found in the case's memory images this session.
+                info["memory_keys"] = len(s.memory_keys)
             return self._send(200, info)
 
         if path == "/api/index/status":
@@ -4437,6 +4445,53 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(400, {
                             "error": _t("server.unlock.not_a_valid_bek_file")})
 
+            if body.get("memory_keys"):
+                kind = ("bitlocker" if is_bde else
+                        "luks" if isinstance(v, luks_mod.Luks) else None)
+                if kind is None:
+                    return self._send(400, {
+                        "error": _t("server.unlock.memory_keys_kind")})
+                if not s.memory_keys:
+                    return self._send(400, {
+                        "error": _t("server.unlock.memory_keys_none")})
+
+                def run_keys(progress):
+                    from . import memkeys as memkeys_mod
+                    used = memkeys_mod.try_keys(v, kind, s.memory_keys,
+                                                progress=progress)
+                    if not used:
+                        s.case.log("volume.unlock.failed", {
+                            "part": part, "method": "keys found in memory",
+                            "tried": len(s.memory_keys)})
+                        return {"unlocked": False, "part": part,
+                                "reason": _t("server.unlock.memory_keys_failed")
+                                % len(s.memory_keys)}
+                    s.unlocked[part] = v
+                    s.fs_cache.pop(part, None)
+                    s.reader_cache.pop(part, None)
+                    if REGISTRY is not None and s.current is not None:
+                        REGISTRY.drop_shared("fs", s.current.path, part)
+                    s._structures = None
+                    where = "; ".join(
+                        "%s at physical 0x%X (key %s)" % (
+                            u["source"], u["offset"], u["fingerprint"])
+                        for u in used)
+                    info = {}
+                    try:
+                        info = v.info() or {}
+                    except Exception:
+                        pass
+                    s.case.log("volume.unlock", {
+                        "part": part, "method": "key found in memory: " + where,
+                        "encryption": info.get("encryption")
+                        or info.get("method"), "verified": True})
+                    return {"unlocked": True, "part": part,
+                            "protector": "key found in memory", "from": where}
+
+                return self._send(200, s.start_task(
+                    "unlock", run_keys, label="Trying keys found in memory",
+                    detail="Each key is checked by the volume's own test."))
+
             has_free = is_bde and any(
                 p.usable and p.kind == "none" for p in v.protectors)
             if not secret and not bek_key and not has_free:
@@ -4633,6 +4688,39 @@ class Handler(BaseHTTPRequestHandler):
                 "memory-hives", run, label="Listing registry hives",
                 detail="Walking the kernel's hive list with this build's "
                        "structure layout."))
+
+        if path == "/api/memory/keys":
+            # AES keys whose schedules are in this memory image, kept in the
+            # session to try on the case's encrypted volumes.
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+            cur = s.current
+            image, label, evid = s.image, cur.label, s.evidence_id
+
+            def run(progress):
+                from . import memkeys as memkeys_mod
+                found = memkeys_mod.find_keys(image, progress=progress)
+                kept = [k for k in s.memory_keys
+                        if k.get("evidence_id") != evid]
+                for k in found:
+                    k["evidence_id"] = evid
+                    k["source"] = label
+                    k["fingerprint"] = memkeys_mod.fingerprint(k["key"])
+                s.memory_keys = kept + found
+                s.case.log("memory.keys.found", {
+                    "evidence_id": evid, "count": len(found),
+                    "fingerprints": [k["fingerprint"] for k in found][:256]})
+                return {"keys": [{"bits": k["bits"],
+                                  "offset": "0x%X" % k["offset"],
+                                  "byte_order": k["byte_order"],
+                                  "fingerprint": k["fingerprint"]}
+                                 for k in found],
+                        "held": len(s.memory_keys)}
+
+            return self._send(200, s.start_task(
+                "memory-keys", run, label="Looking for encryption keys",
+                detail="Searching all captured memory for AES key "
+                       "schedules. Keys stay in this session only."))
 
         if path == "/api/memory/pdb":
             # The examiner's copy of the kernel's own PDB, for a build that

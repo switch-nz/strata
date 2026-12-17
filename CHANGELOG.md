@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **Encryption keys found in memory images** (issue 64). The memory view
+  can search all captured memory for AES keys (found by their key
+  schedules, nothing assumed about the operating system). A locked
+  BitLocker or LUKS volume in the same case then offers to try them, and
+  unlocks only if the volume's own check accepts one, including BitLocker
+  volumes protected by a TPM alone. The keys are held for the session only
+  and never written to the case; the log records a short fingerprint and
+  where in memory the key was found.
 - **Memory regions and possible injected code in Windows memory images**
   (issue 64). A process's view now lists its memory regions as the kernel
   records them: start and end, protection, private or mapped, committed
