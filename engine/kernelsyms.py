@@ -89,6 +89,20 @@ FIELDS = {
     "_CM_KEY_CONTROL_BLOCK": ["ParentKcb", "NameBlock", "ExtFlags",
                               "Flags", "Delete"],
     "_CM_NAME_CONTROL_BLOCK": ["Compressed", "NameLength", "Name"],
+    # Registry hives in memory: the kernel's hive list, each hive's names,
+    # its base block and the cell map from cell index to memory.
+    "_CMHIVE": ["Hive", "HiveList", "FileFullPath", "FileUserName",
+                "HiveRootPath", "Flags", "FileHandles", "RootKcb"],
+    "_HHIVE": ["Signature", "BaseBlock", "Storage", "Flat", "ReadOnly",
+               "HiveFlags", "Version", "DirtyCount", "Cluster"],
+    "_HBASE_BLOCK": ["Signature", "Sequence1", "Sequence2", "TimeStamp",
+                     "Major", "Minor", "Type", "Format", "RootCell",
+                     "Length", "FileName", "CheckSum"],
+    "_DUAL": ["Length", "Map", "SmallDir", "Guard", "FreeDisplay"],
+    "_HMAP_DIRECTORY": ["Directory"],
+    "_HMAP_TABLE": ["Table"],
+    "_HMAP_ENTRY": ["BlockAddress", "BinAddress", "PermanentBinAddress",
+                    "BlockOffset", "MemAlloc", "CmView"],
     "_POOL_HEADER": ["BlockSize", "PoolType", "PoolTag", "PreviousSize",
                      "PoolIndex"],
     "_ETHREAD": ["Tcb", "Cid", "CreateTime", "ExitTime", "StartAddress",
@@ -110,7 +124,8 @@ SYMBOLS = [
     "ObHeaderCookie", "PspCidTable", "KiProcessorBlock", "NtBuildLab",
     "NtBuildNumber", "NtBuildLabEx", "MmSystemRangeStart",
     "PsLoadedModuleResource", "SeTokenObjectType", "ObpInfoMaskToOffset",
-    "ObpObjectTypes", "ObpTypeObjectType",
+    "ObpObjectTypes", "ObpTypeObjectType", "CmpHiveListHead",
+    "CmpMasterHive", "CmpRegistryProcess",
 ]
 
 

@@ -1,0 +1,175 @@
+"""Registry hives in memory (engine/memreg.py) on Windows-like memory built
+entry by entry: the kernel's hive list, names, base block, the cell map in
+both of its forms (block address, and bin address plus offset), a hive
+page that was not captured, and an object on the list that is not a
+hive."""
+
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from engine import ewf, memreg, memvirt  # noqa: E402
+import imagebuild_memory as build  # noqa: E402
+from test_memmod import mod_layout  # noqa: E402
+
+HIVES_RVA = 0x5A00
+AREA = 0xFFFF800000800000     # hive objects, one per 0x1000
+MAPS = 0xFFFF800000900000     # directories and tables
+BINS = 0xFFFF800000A00000     # the hives' 4 KB blocks
+STRS = 0xFFFF800000B00000     # names
+
+
+def hive_layout(kernel, bin_style=False):
+    layout = mod_layout(kernel)
+    f = lambda off, size, typ="pointer": {  # noqa: E731
+        "offset": off, "size": size, "type": typ}
+    layout["symbols"]["CmpHiveListHead"] = HIVES_RVA
+    entry = {"PermanentBinAddress": f(0x8, 8), "BlockOffset": f(0x10, 4)} \
+        if bin_style else {"BlockAddress": f(0, 8)}
+    layout["types"].update({
+        "_CMHIVE": {"size": 0x600, "fields": {
+            "Hive": f(0, 0x200, "_HHIVE"),
+            "HiveList": f(0x300, 16, "_LIST_ENTRY"),
+            "FileFullPath": f(0x320, 16, "_UNICODE_STRING"),
+            "FileUserName": f(0x330, 16, "_UNICODE_STRING"),
+            "HiveRootPath": f(0x340, 16, "_UNICODE_STRING")}},
+        "_HHIVE": {"size": 0x200, "fields": {
+            "Signature": f(0, 4, "unsigned long"),
+            "BaseBlock": f(0x10, 8),
+            "Storage": f(0x100, 0x80, "array[2] of _DUAL")}},
+        "_DUAL": {"size": 0x40, "fields": {
+            "Length": f(0, 4, "unsigned long"), "Map": f(8, 8)}},
+        "_HMAP_DIRECTORY": {"size": 0x2000, "fields": {
+            "Directory": f(0, 0x2000, "array[1024] of pointer")}},
+        "_HMAP_TABLE": {"size": 0x4000, "fields": {
+            "Table": f(0, 0x4000, "array[512] of _HMAP_ENTRY")}},
+        "_HMAP_ENTRY": {"size": 0x20, "fields": entry},
+        "_HBASE_BLOCK": {"size": 0x1000, "fields": {
+            "Signature": f(0, 4, "unsigned long"),
+            "Sequence1": f(4, 4, "unsigned long"),
+            "Sequence2": f(8, 4, "unsigned long"),
+            "TimeStamp": f(0xC, 8, "_LARGE_INTEGER"),
+            "Length": f(0x28, 4, "unsigned long"),
+            "FileName": f(0x30, 64, "array[32] of wchar")}},
+    })
+    return layout
+
+
+def ustr(p, at, text, where):
+    data = text.encode("utf-16-le")
+    p.write_virtual(where, data)
+    p.write_virtual(at, struct.pack("<HHIQ", len(data), len(data), 0,
+                                    where))
+
+
+class Hives(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def build(self, bin_style=False):
+        p, kbase, _ = build.windows_like("x64")
+        for i in range(4):
+            p.map(AREA + i * 0x1000)
+        for i in range(8):
+            p.map(MAPS + i * 0x1000)
+        for i in range(6):
+            p.map(BINS + i * 0x1000)
+        p.map(STRS)
+        head = kbase + HIVES_RVA
+        hives = [AREA + i * 0x1000 for i in range(3)]
+        links = [head] + [h + 0x300 for h in hives]
+        for n, at in enumerate(links):
+            p.write_virtual(at, struct.pack(
+                "<QQ", links[(n + 1) % len(links)], links[n - 1]))
+        # Hive 0: a file-backed hive of three 4 KB blocks, the middle one
+        # not captured; its base block in memory.
+        h = hives[0]
+        p.write_virtual(h, struct.pack("<I", memreg.HIVE_SIGNATURE))
+        ustr(p, h + 0x320, "\\REGISTRY\\MACHINE\\SYSTEM", STRS)
+        bb = BINS + 0x4000
+        p.write_virtual(h + 0x10, struct.pack("<Q", bb))
+        p.write_virtual(bb, b"regf" + struct.pack("<IIQ", 5, 5,
+                                                  0x01D2D2E5F0000000))
+        p.write_virtual(bb + 0x28, struct.pack("<I", 0x3000))
+        p.write_virtual(bb + 0x30, "SYSTEM".encode("utf-16-le"))
+        dual = h + 0x100
+        directory, table = MAPS, MAPS + 0x2000
+        p.write_virtual(dual, struct.pack("<IIQ", 0x3000, 0, directory))
+        p.write_virtual(directory, struct.pack("<Q", table))
+        blocks = [BINS, 0xFFFF800000F00000, BINS + 0x1000]
+        for i, at in enumerate(blocks):
+            if bin_style:
+                # The bin's address (low bits are flags) plus the offset
+                # of this block within the bin.
+                p.write_virtual(table + i * 0x20 + 8, struct.pack(
+                    "<QI", (at & ~0xFFF) | 0x3, 0))
+            else:
+                p.write_virtual(table + i * 0x20, struct.pack("<Q", at))
+        p.write_virtual(BINS, b"hbin" + bytes(0xFFC))
+        p.write_virtual(BINS + 0x1000, b"B" * 0x1000)
+        # Hive 1: named only by its user path, nothing stable.
+        h = hives[1]
+        p.write_virtual(h, struct.pack("<I", memreg.HIVE_SIGNATURE))
+        ustr(p, h + 0x330, "\\??\\C:\\Users\\a\\ntuser.dat", STRS + 0x100)
+        # Hive 2: on the list but not a hive.
+        path = os.path.join(self.tmp, "mem.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        self.addCleanup(getattr(img, "close", lambda: None))
+        self.img = img
+        self.ident = memvirt.identify(img)
+        self.layout = hive_layout(self.ident["kernel"], bin_style)
+        return memreg.hive_list(img, self.ident, self.layout)
+
+    def test_hive_list(self):
+        for bin_style in (False, True):
+            r = self.build(bin_style)
+            hs = r["hives"]
+            self.assertEqual([h["name"] for h in hs],
+                             ["\\REGISTRY\\MACHINE\\SYSTEM",
+                              "\\??\\C:\\Users\\a\\ntuser.dat", None])
+            self.assertEqual([h["signature_ok"] for h in hs],
+                             [True, True, False])
+            self.assertTrue(any("does not carry the hive signature" in f
+                                for f in r["findings"]))
+            h = hs[0]
+            self.assertEqual(h["stable_size"], 0x3000)
+            self.assertEqual((h["pages_present"], h["pages_total"]), (2, 3))
+            bb = h["base_block"]
+            self.assertTrue(bb["signature_ok"])
+            self.assertEqual(bb["file_name"], "SYSTEM")
+            self.assertEqual((bb["seq1"], bb["seq2"]), (5, 5))
+            self.assertTrue(bb["written"].startswith("2017-"))
+
+    def test_read_hive_leaves_missing_pages_as_zeros(self):
+        for bin_style in (False, True):
+            r = self.build(bin_style)
+            out = memreg.read_hive(self.img, self.ident, self.layout,
+                                   r["hives"][0]["cmhive"])
+            data = out["data"]
+            self.assertEqual(len(data), 0x4000)
+            self.assertEqual(data[:4], b"regf")
+            self.assertEqual(data[0x1000:0x1004], b"hbin")
+            self.assertEqual(data[0x2000:0x3000], bytes(0x1000))
+            self.assertEqual(data[0x3000:0x4000], b"B" * 0x1000)
+            self.assertEqual(out["missing"], [0x1000])
+            self.assertTrue(out["base_block_from_memory"])
+
+    def test_not_a_hive_is_refused(self):
+        r = self.build()
+        with self.assertRaises(Exception):
+            memreg.read_hive(self.img, self.ident, self.layout,
+                             r["hives"][2]["cmhive"])
+
+
+if __name__ == "__main__":
+    unittest.main()

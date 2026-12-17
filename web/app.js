@@ -1837,6 +1837,7 @@ async function showMemProcesses() {
          txt('ui.mem.processes_count', { listed: (r.listed ?? ps.length).toLocaleString(),
                                           scanned: (r.scanned ?? 0).toLocaleString() }),
          `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
+           <button class="ghost" id="mem-show-hives">${esc(txt('ui.mem.hives'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
@@ -1846,6 +1847,7 @@ async function showMemProcesses() {
              <th>${txt('ui.mem.where')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
            <tbody>${rows}</tbody></table>`);
   $('#mem-show-modules')?.addEventListener('click', () => showMemModules());
+  $('#mem-show-hives')?.addEventListener('click', () => showMemHives());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
@@ -1915,6 +1917,43 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
   dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
          `${back}${params}${env}${handles}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           ${list.length ? memModuleTable(list) : ''}`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+}
+
+// The registry hives the kernel had loaded, with how much of each one's
+// stable (on-disk) part was in the captured memory.
+async function showMemHives() {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.hives');
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.hives_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post('memory/hives', {});
+  const r = await awaitTask(t, txt('ui.mem.hives_reading'));
+  if (pvToken !== token || !r) return;
+  const hs = r.hives || [];
+  const notes = [...(r.findings || [])];
+  if (r.unavailable) notes.push(r.unavailable);
+  // Where the hives' contents were read: newer Windows maps them in the
+  // Registry process, not the kernel.
+  const where = r.registry_pid != null
+    ? `<p class="hint">${esc(txt('ui.mem.hives_in_registry', { pid: r.registry_pid }))}</p>` : '';
+  const kib = n => n == null ? '—' : Math.round(n / 1024).toLocaleString() + ' KiB';
+  const rows = hs.map(h => `
+    <tr${h.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
+      <td class="nm">${esc(h.name ?? txt('ui.mem.hive_unnamed'))}${h.reached === 'backward' ? ' ↺' : ''}</td>
+      <td class="dt">${fmt.time(h.base_block?.written)}</td>
+      <td class="num">${kib(h.stable_size)}</td>
+      <td class="num">${h.pages_total ? esc(txt('ui.mem.hive_pages', { present: h.pages_present.toLocaleString(), total: h.pages_total.toLocaleString() })) : '—'}</td>
+      <td class="ty2">${esc(h.cmhive)}</td>
+    </tr>`).join('');
+  dirSet(title, txt('ui.mem.hives_count', { n: hs.length.toLocaleString() }),
+         `${back}${where}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+          <table class="dv-list"><thead><tr><th>${txt('ui.mem.name')}</th>
+            <th>${txt('ui.mem.hive_written')}</th><th>${txt('ui.mem.size')}</th>
+            <th>${txt('ui.mem.hive_in_memory')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
+          <tbody>${rows}</tbody></table>`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }
 
