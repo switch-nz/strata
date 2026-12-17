@@ -227,6 +227,21 @@
    },
    "size": 24
   },
+  "_DEVICE_OBJECT": {
+   "fields": {
+    "DeviceType": {
+     "offset": 72,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "DriverObject": {
+     "offset": 8,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 336
+  },
   "_DUAL": {
    "fields": {
     "FreeDisplay": {
