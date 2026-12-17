@@ -241,22 +241,41 @@ In the order each step depends on the last:
       only), the table for the four public-image builds
       (`engine/kernels/`, built and compared with Volatility 3 by the Kernel
       symbols workflow, docs/KERNEL-TABLE-RESULTS.md) and the examiner's
-      PDB in the inspector. Left: more builds in the table (each needs only
-      its key added to tests/kernel_table.py), remembering an examiner's
-      PDB when a case is reopened.
-- [ ] **Processes** — the active list and a pool-scan cross-check, reported
+      PDB in the inspector, kept in the case so reopening does not ask for
+      it again. Left: more builds in the table (each needs only its key
+      added to tests/kernel_table.py).
+- [x] **Processes** — the active list and a pool-scan cross-check, reported
       separately, since a process hidden from one but present in the other is
       a finding. Command lines, environment, handles, modules, and parent/child
-      with the caveat that PIDs are reused.
-- [ ] **Injected and unbacked code** — executable regions with no file behind
+      with the caveat that PIDs are reused. Done for Windows, each list
+      compared with Volatility 3 on the public images
+      (docs/CROSSCHECK-PROCESSES-RESULTS.md, -MODULES-, -HANDLES-). Left:
+      the 32-bit DLLs of a 32-bit process on 64-bit Windows, parked until
+      an image whose 32-bit ntdll build can be identified is available.
+- [x] **Injected and unbacked code** — executable regions with no file behind
       them, and permissions that disagree with the on-disk image. Reported as
-      observed, not as a verdict.
-- [ ] **Network** — sockets and connections, live and residual.
-- [ ] **Registry in memory** — mapped hives, which can differ from disk.
-- [ ] **Keys and secrets** — BitLocker FVEK and LUKS master keys, under the
+      observed, not as a verdict. Done for Windows: memory regions from the
+      VAD tree, with writable-and-executable or written executable regions
+      listed as possible injected code (docs/CROSSCHECK-REGIONS-RESULTS.md).
+- [x] **Network** — sockets and connections, live and residual. Done for
+      Windows 10 build 19041 (and Vista SP2 listeners and UDP sockets) from
+      a table keyed to the exact tcpip.sys build, labelled in the view
+      because those structures are not in Microsoft's public symbols
+      (docs/CROSSCHECK-NETWORK-RESULTS.md). Left: Vista TCP connections,
+      other builds, Windows XP.
+- [x] **Registry in memory** — mapped hives, which can differ from disk.
+      Done: the hive list and browsing a hive from memory, including the
+      keys Windows keeps only in memory (docs/CROSSCHECK-HIVES-RESULTS.md).
+- [x] **Keys and secrets** — BitLocker FVEK and LUKS master keys, under the
       same rule as today: session-lifetime only, never written to the case.
+      Done: AES keys found by their key schedules and tried on locked
+      volumes in the case. Checked on synthetic volumes only; no public
+      memory image with a matching encrypted disk was found.
 - [ ] **Files cached in memory**, and the page file examined together with the
-      image it came from.
+      image it came from. Done: files held open or mapped, read through
+      their prototype page tables and exportable with a note of the ranges
+      that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). Left: the
+      file manager's cache (SharedCacheMap) and the page file.
 - [ ] **Presentation** — processes as roots, modules, handles and regions
       beneath; the hex view and core sample over physical offsets.
 
@@ -271,15 +290,15 @@ Agreeing with another tool is agreement, not verification.
 - [ ] Image similarity (perceptual hashing) -- needs pixel-level image
       decoding this codebase does not otherwise have a reason to carry, so
       it is scoped separately from fuzzy hashing (done).
-- [ ] Carving across fragments, what is left: an unallocated gap for
-      types without checksums to confirm the split (JPEG, GIF, PDF and the
-      rest need a structural validator); two breaks inside one PNG chunk or
+- [ ] Carving across fragments, what is left: two breaks inside one PNG chunk or
       one ZIP member; a break inside a ZIP's central directory; a gap that
       holds another file of the same type (the header search stops there).
       Done: footer-terminated types split around every allocated extent
       between header and footer (up to 8 fragments), and PNG and ZIP
       rejoined across up to 7 unallocated gaps, each found by which split
-      makes their CRCs agree.
+      makes their CRCs agree; JPEG, GIF and PDF rejoined across an
+      unallocated gap by structural validators (a JPEG rejoin is marked
+      for the examiner to check, as a decode can succeed on a wrong split).
 - [ ] A map view for GPS coordinates.
 
 ---
@@ -321,10 +340,16 @@ Agreeing with another tool is agreement, not verification.
 - **Independent validation.** `tests/crosscheck.py` compares containers,
   MBR and GPT, and six filesystems against the libyal libraries and The
   Sleuth Kit, on the synthetic corpus and on 28 published test images (see
-  `docs/CROSSCHECK.md` and `docs/CROSSCHECK-RESULTS.md`). Still open: the
-  three Strata faults that run found, large Windows system disks, real
-  decmpfs/hard-link HFS+ and FileVault samples, and references for
-  encryption and artefacts.
-- **Fuzz corpus growth.** The saved corpus is small; a standing fuzz job with
-  coverage feedback would find the next #15 before a user does.
+  `docs/CROSSCHECK.md` and `docs/CROSSCHECK-RESULTS.md`). Since then
+  encryption, AFF4, carving, mail, artefacts (including Eric Zimmerman's
+  tools), two real laptop disks, image hash verification and memory images
+  have their own cross-checks, and the per-release examiner validation
+  packs in `docs/validation/` record the runs. Still open: Fusion Drive and
+  T2 FileVault, a memory image paired with its encrypted disk, and a
+  memory image from a machine whose state is known independently.
+  Agreement between tools is not proof: nobody independent of the project
+  has reviewed these results.
+- **Fuzz corpus growth.** The corpus is kept between CI runs and grows with
+  coverage feedback (`tests/fuzz.py --corpus`); what is left is a person
+  to triage what it finds.
 
