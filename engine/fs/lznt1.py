@@ -1,3 +1,5 @@
+from .. import native
+
 CHUNK_SIZE = 4096
 SIGNATURE = 0x3000
 
@@ -38,6 +40,17 @@ def decompress_chunk(body):
     return bytes(out)
 
 def decompress(data, expected_size=None):
+    """The bytes an LZNT1 stream decodes to (padded or cut to
+    `expected_size` when given). Uses the native sidecar when it is loaded;
+    `_decompress_py` is the reference it is tested against."""
+    if native.available() and (expected_size is None or expected_size >= 0):
+        try:
+            return native.lznt1_decompress(data, expected_size)
+        except native.NativeError:
+            pass
+    return _decompress_py(data, expected_size)
+
+def _decompress_py(data, expected_size=None):
     out = bytearray()
     i = 0
     n = len(data)

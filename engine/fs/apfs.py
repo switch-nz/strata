@@ -2,6 +2,7 @@ from .streams import UnsupportedStream
 from .ranges import read_runs
 from . import apfskeys
 from .. import decmpfs
+from .. import native
 from .. import xattr as xattr_mod
 from ..text import t as _t
 from ..crypto import aes
@@ -33,6 +34,17 @@ DECMPFS_XATTR = "com.apple.decmpfs"
 RESOURCE_FORK_XATTR = "com.apple.ResourceFork"
 
 def fletcher64(data):
+    """The APFS object checksum of a block (its first 8 bytes, the stored
+    checksum, skipped). Native when the sidecar is loaded; `_fletcher64_py`
+    is the reference."""
+    if native.available():
+        try:
+            return native.fletcher64(data)
+        except native.NativeError:
+            pass
+    return _fletcher64_py(data)
+
+def _fletcher64_py(data):
     body = data[8:]
     if len(body) % 4:
         body = body + b"\x00" * (4 - len(body) % 4)

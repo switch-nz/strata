@@ -1,3 +1,5 @@
+from . import native
+
 CHUNK = 65536
 MAX_CODE_BITS = 15
 TABLE_BITS = MAX_CODE_BITS
@@ -85,6 +87,18 @@ def _build_table(data, pos):
     return table
 
 def decompress(data, expected):
+    """`expected` bytes decoded from an LZXpress Huffman stream; raises
+    CorruptStream. Uses the native sidecar when it is loaded (a stream it
+    refuses is decoded again here, so the error is this module's own);
+    `_decompress_py` is the reference it is tested against."""
+    if native.available() and expected > 0:
+        try:
+            return native.lzxpress_decompress(data, expected)
+        except native.NativeError:
+            pass
+    return _decompress_py(data, expected)
+
+def _decompress_py(data, expected):
     if expected <= 0:
         return b""
     out = bytearray()

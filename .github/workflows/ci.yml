@@ -248,9 +248,10 @@ jobs:
           PY
       - name: Run the unit tests with the sidecar loaded
         # The unittest job above forces the pure-Python path, so this is
-        # where the native-vs-pure parity tests (tests/test_native_crypto.py)
-        # and every caller of AES, Argon2, Marvin32 and fuzzy hashing run
-        # against the real built library. Placed where build.sh puts it, and
+        # where the native-vs-pure parity tests (tests/test_native_crypto.py,
+        # tests/test_native_codecs.py) and every caller of AES, Argon2,
+        # Marvin32, fuzzy hashing, the decompression codecs and the
+        # CRC-32C / Fletcher-64 checksums run against the real built library. Placed where build.sh puts it, and
         # the loader must actually pick it up: a silent fall back to pure
         # Python would skip the parity tests and still pass.
         if: matrix.native_runner

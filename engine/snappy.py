@@ -12,6 +12,9 @@ a length past the end of the input, or output beyond `limit` -- rather than
 returning a guess."""
 
 
+from . import native
+
+
 class CorruptStream(ValueError):
     pass
 
@@ -33,7 +36,18 @@ def _copy_match(out, offset, length):
 
 def snappy_decompress(data, limit):
     """The bytes of one raw (unframed) Snappy block. `limit` is the most
-    output accepted."""
+    output accepted. Uses the native sidecar when it is loaded; a block it
+    refuses is decoded again in pure Python, so the error raised is this
+    module's own."""
+    if native.available() and limit >= 0:
+        try:
+            return native.snappy_decompress(data, limit)
+        except native.NativeError:
+            pass
+    return _snappy_decompress_py(data, limit)
+
+
+def _snappy_decompress_py(data, limit):
     data = bytes(data)
     n = len(data)
     pos = 0
@@ -100,7 +114,16 @@ def snappy_decompress(data, limit):
 
 def lz4_block_decompress(data, limit):
     """The bytes of one LZ4 block (no frame header). `limit` is the most
-    output accepted."""
+    output accepted. Native when loaded, as snappy_decompress."""
+    if native.available() and limit >= 0:
+        try:
+            return native.lz4_block_decompress(data, limit)
+        except native.NativeError:
+            pass
+    return _lz4_block_decompress_py(data, limit)
+
+
+def _lz4_block_decompress_py(data, limit):
     data = bytes(data)
     n = len(data)
     pos = 0

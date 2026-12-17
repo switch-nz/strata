@@ -219,8 +219,10 @@ Preferences are kept per examiner beside the application, never in a case.
 Set `STRATA_CONFIG_DIR` to put them somewhere else.
 
 An optional native module speeds up encrypted-volume unlocking and reading,
-validating a dirty registry hive's transaction log, and the fuzzy hash
-computed when bulk-hashing files. It ships as a separate per-release
+validating a dirty registry hive's transaction log, the fuzzy hash
+computed when bulk-hashing files, reading compressed data (NTFS compressed
+files, compressed prefetch, Apple compressed files and disk images, AFF4
+Snappy/LZ4 chunks) and the block checksums on APFS and VHDX. It ships as a separate per-release
 download (`strata-native-<version>.zip`); extract it into the Strata folder
 and it is picked up automatically. No examiner needs a Rust toolchain to
 use it — only to build it from source, which is optional and only for

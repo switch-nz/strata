@@ -142,6 +142,20 @@ records, not how the code changed.
   public images (docs/CROSSCHECK-MEMORY-RESULTS.md). No processes or other
   memory analysis yet.
 
+### Changed
+
+- **Compressed data reads much faster when the optional native module is
+  installed.** NTFS compressed files (LZNT1), compressed prefetch files
+  (LZXpress Huffman), Apple compressed files and disk images (LZVN and
+  LZFSE), and AFF4 images with Snappy or LZ4 chunks are now decompressed by
+  the native sidecar, as are the CRC-32C checks on VHDX metadata and the
+  Fletcher-64 checks on every APFS block. Measured 20x to 140x faster than
+  pure Python (tests/bench_native.py), with byte-identical output, checked
+  against the pure-Python decoders on generated and deliberately damaged
+  data. Damaged data is still reported with the same wording as before,
+  because anything the native decoder refuses is decoded again in pure
+  Python. No native module: no change in behaviour.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added

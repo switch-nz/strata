@@ -12,6 +12,15 @@ the exact operations the pure-Python modules implement, so
 ``engine.fuzzyhash`` can swap implementations behind their existing
 signatures.
 
+The decompression codecs (LZNT1, LZXpress Huffman, LZVN, LZFSE, Snappy, LZ4)
+and the CRC-32C / Fletcher-64 block checksums follow the same pattern:
+``engine/fs/lznt1.py``, ``engine/lzxpress.py``, ``engine/decmpfs.py``,
+``engine/lzfse.py``, ``engine/snappy.py``, ``engine/vhdx.py`` and
+``engine/fs/apfs.py`` call the sidecar when it is loaded.  When a decoder
+refuses a stream (``NativeError``), those modules run their pure-Python
+decoder on the same bytes, so the exception an examiner sees, and its
+wording, is always the pure-Python one.
+
 Contract (mirrors the plan's "API parity rule"):
 
 * ``available()`` is True only when a library was found, loaded, and its
@@ -34,7 +43,10 @@ import platform
 import struct
 
 __all__ = ["available", "NativeError", "argon2_derive", "aes_xts_decrypt",
-           "aes_cbc_decrypt", "marvin32", "fuzzy_hash"]
+           "aes_cbc_decrypt", "marvin32", "fuzzy_hash", "lznt1_decompress",
+           "lzxpress_decompress", "lzvn_decode", "lzfse_decode",
+           "snappy_decompress", "lz4_block_decompress", "crc32c",
+           "fletcher64"]
 
 _LIBRARY_NAME = {
     "Linux": "libstrata_native.so",
@@ -66,6 +78,7 @@ _ERR_OOM = 1
 _ERR_PARAMS = 2
 _ERR_SELFTEST = 3
 _ERR_GENERIC = 4
+_ERR_DATA = 5
 
 _PARAM_CODES = {_ERR_PARAMS, _ERR_SELFTEST}
 
@@ -163,6 +176,25 @@ def _bind(lib):
         ctypes.POINTER(usize),     # out: bytes written
     ]
     lib.strata_fuzzy_hash.restype = i32
+
+    # Decoders: (data, data_len, one u64 parameter, &out_ptr, &out_len).
+    # The output buffer belongs to the library until strata_free.
+    for name in ("strata_lznt1_decompress", "strata_lzxpress_decompress",
+                 "strata_lzvn_decode", "strata_lzfse_decode",
+                 "strata_snappy_decompress", "strata_lz4_block_decompress"):
+        fn = getattr(lib, name)
+        fn.argtypes = [ctypes.c_char_p, usize, u64,
+                       ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
+        fn.restype = i32
+    lib.strata_free.argtypes = [ctypes.c_void_p, usize]
+    lib.strata_free.restype = None
+
+    lib.strata_crc32c.argtypes = [ctypes.c_char_p, usize, ctypes.c_uint32,
+                                  ctypes.POINTER(ctypes.c_uint32)]
+    lib.strata_crc32c.restype = i32
+    lib.strata_fletcher64.argtypes = [ctypes.c_char_p, usize,
+                                      ctypes.POINTER(u64)]
+    lib.strata_fletcher64.restype = i32
     return lib
 
 
@@ -276,6 +308,88 @@ def aes_cbc_decrypt(key, iv, data):
     return out.raw
 
 
+_U64_MAX = (1 << 64) - 1
+
+
+def _decode(fn, data, param):
+    """Run one sidecar decoder; the decoded bytes, or NativeError (a refused
+    stream included, which the caller re-runs in pure Python)."""
+    if not 0 <= param <= _U64_MAX:
+        raise NativeError(_code_name(_ERR_PARAMS))
+    data = bytes(data)
+    ptr = ctypes.c_void_p()
+    n = ctypes.c_size_t(0)
+    rc = fn(data, len(data), param, ctypes.byref(ptr), ctypes.byref(n))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    if not ptr.value:
+        return b""
+    try:
+        return ctypes.string_at(ptr.value, n.value)
+    finally:
+        _State.lib.strata_free(ptr, n)
+
+
+def lznt1_decompress(data, expected_size=None):
+    """engine.fs.lznt1.decompress via the sidecar; raises NativeError."""
+    lib = _require()
+    if expected_size is None:
+        expected_size = _U64_MAX            # the library's "no size"
+    elif expected_size >= _U64_MAX:
+        raise NativeError(_code_name(_ERR_PARAMS))
+    return _decode(lib.strata_lznt1_decompress, data, expected_size)
+
+
+def lzxpress_decompress(data, expected):
+    """engine.lzxpress.decompress via the sidecar; raises NativeError."""
+    return _decode(_require().strata_lzxpress_decompress, data, expected)
+
+
+def lzvn_decode(src, out_size):
+    """engine.decmpfs.lzvn_decode via the sidecar; raises NativeError."""
+    return _decode(_require().strata_lzvn_decode, src, out_size)
+
+
+def lzfse_decode(data, max_size):
+    """engine.lzfse.decode via the sidecar; raises NativeError."""
+    return _decode(_require().strata_lzfse_decode, data, max_size)
+
+
+def snappy_decompress(data, limit):
+    """engine.snappy.snappy_decompress via the sidecar; raises NativeError."""
+    return _decode(_require().strata_snappy_decompress, data, limit)
+
+
+def lz4_block_decompress(data, limit):
+    """engine.snappy.lz4_block_decompress via the sidecar; raises
+    NativeError."""
+    return _decode(_require().strata_lz4_block_decompress, data, limit)
+
+
+def crc32c(data, crc=0):
+    """engine.vhdx.crc32c via the sidecar; raises NativeError."""
+    lib = _require()
+    if not 0 <= crc <= 0xFFFFFFFF:
+        raise NativeError(_code_name(_ERR_PARAMS))
+    data = bytes(data)
+    out = ctypes.c_uint32(0)
+    rc = lib.strata_crc32c(data, len(data), crc, ctypes.byref(out))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    return out.value
+
+
+def fletcher64(data):
+    """engine.fs.apfs.fletcher64 via the sidecar; raises NativeError."""
+    lib = _require()
+    data = bytes(data)
+    out = ctypes.c_uint64(0)
+    rc = lib.strata_fletcher64(data, len(data), ctypes.byref(out))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    return out.value
+
+
 def _code_name(rc):
     if rc == _ERR_OOM:
         return "out of memory"
@@ -283,6 +397,8 @@ def _code_name(rc):
         return "bad parameters"
     if rc == _ERR_SELFTEST:
         return "self-test failed"
+    if rc == _ERR_DATA:
+        return "input does not decode"
     return "generic failure (code %d)" % (rc,)
 
 
