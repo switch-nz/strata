@@ -11,10 +11,27 @@ records, not how the code changed.
 
 ## [Unreleased]
 
-### Added
-- Memory images: **Network** lists TCP connections and TCP and UDP sockets with their addresses, ports, state, owning process and creation time. Microsoft's public symbols for tcpip.sys carry no structure layouts, so Strata reads them with its own offsets for each exact tcpip.sys build, checked against memory from a machine running that build, and the view says so. Every connection must belong to a process found in the image. Builds not in Strata's table (including Windows XP's) are not read. For the Windows Vista build only listening TCP sockets and UDP sockets are read: its connections' local addresses could not be confirmed.
-- Memory images: **Files in memory** lists the files that processes held open or had mapped, with how many pages of each file (as data, and as a loaded program) were in memory, read through the kernel's own records for that exact Windows build. Any of them can be exported to the case's exports folder: pages that were not in memory are zeros, and a note beside the file lists the byte ranges that came from memory. The file manager's own cache is not read yet.
+## [0.13.0] - 2026-12-17
 
+### Added
+
+- **Network connections in Windows memory images** (issue 64). Lists TCP
+  connections and TCP and UDP sockets with their addresses, ports, state,
+  owning process and creation time. Microsoft's public symbols for
+  tcpip.sys carry no structure layouts, so Strata reads them with its own
+  offsets for each exact tcpip.sys build, checked against memory from a
+  machine running that build, and the view says so. Every connection must
+  belong to a process found in the image. Builds not in Strata's table
+  (including Windows XP's) are not read. For the Windows Vista build only
+  listening TCP sockets and UDP sockets are read: its connections' local
+  addresses could not be confirmed.
+- **Files cached in Windows memory images** (issue 64). Lists the files
+  that processes held open or had mapped, with how many pages of each file
+  (as data, and as a loaded program) were in memory, read through the
+  kernel's own records for that exact Windows build. Any of them can be
+  exported to the case's exports folder: pages that were not in memory are
+  zeros, and a note beside the file lists the byte ranges that came from
+  memory. The file manager's own cache is not read yet.
 - **Encryption keys found in memory images** (issue 64). The memory view
   can search all captured memory for AES keys (found by their key
   schedules, nothing assumed about the operating system). A locked
@@ -1977,7 +1994,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/switch-nz/strata/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/switch-nz/strata/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/switch-nz/strata/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/switch-nz/strata/compare/v0.9.1...v0.10.0
