@@ -103,7 +103,52 @@ def main():
     cases.append(("Fletcher-64 (APFS), 4 KiB block", apfs._fletcher64_py,
                   native.fletcher64, (block,), len(block)))
 
-    print("%-34s %10s %12s %12s %9s" % ("", "output", "pure", "native",
+    # Memory-image key search over 16 MiB of random bytes (the worst case:
+    # memory full of compressed or encrypted pages).
+    from engine import memkeys
+
+    class _Mem(object):
+        def __init__(self, b):
+            self.b, self.size = b, len(b)
+
+        def read_at(self, off, n):
+            return self.b[off:off + n]
+    mem = _Mem(bytes(rng.getrandbits(8) for _ in range(16 << 20)))
+
+    def keys_pure(m):
+        saved = memkeys._candidates
+        memkeys._candidates = memkeys._candidates_py
+        try:
+            return memkeys.find_keys(m)
+        finally:
+            memkeys._candidates = saved
+    cases.append(("AES key search, 16 MiB memory", keys_pure,
+                  memkeys.find_keys, (mem,), mem.size))
+
+    # Event log: synthetic records (no third-party sample needed); 20
+    # chunks of 40 events with EventData.
+    import imagebuild_evtx as build
+    from engine import evtx
+    group = [build.event(4624 + i, "Microsoft-Windows-Security-Auditing",
+                         "2024-03-01T10:%02d:00.000Z" % i,
+                         data={"TargetUserName": "user%d" % i,
+                               "IpAddress": "10.0.0.%d" % i,
+                               "LogonType": "3"})
+             for i in range(40)]
+    log = build.build_log_chunks([group] * 20)
+
+    def evtx_pure(data):
+        saved = evtx._spans
+        evtx._spans = lambda c, f: ((rp, n, None)
+                                    for rp, n in evtx._record_spans(c, f))
+        try:
+            return evtx.parse(data)
+        finally:
+            evtx._spans = saved
+    cases.append(("EVTX parse, 800 records", evtx_pure, evtx.parse,
+                  (log,), len(log)))
+
+    print("%-34s %10s %12s %12s %9s" % ("", "input", "pure", "native",
                                         "speed-up"))
     for name, py, nat, args, size in cases:
         if py(*args) != nat(*args):

@@ -3,6 +3,7 @@ import struct
 import uuid
 
 from . import eventids
+from . import native
 
 FILE_MAGIC = b"ElfFile\x00"
 CHUNK_MAGIC = b"ElfChnk\x00"
@@ -438,32 +439,41 @@ def _put(out, key, value):
         i += 1
     out["%s#%d" % (key, i)] = value
 
-def _summarise(flat):
-    def pick(*keys):
-        for k in keys:
+# The summary fields, each the first flattened field whose name ends so.
+# native/src/evtx.rs picks the same ones (SUMMARY_SUFFIXES); keep in step.
+SUMMARY_KEYS = (
+    ("event_id", "System/EventID"),
+    ("level", "System/Level"),
+    ("provider", "Provider@Name"),
+    ("channel", "System/Channel"),
+    ("computer", "System/Computer"),
+    ("security_sid", "Security@UserID"),
+    ("created", "TimeCreated@SystemTime"),
+    ("task", "System/Task"),
+    ("opcode", "System/Opcode"),
+    ("process_id", "Execution@ProcessID"),
+)
+
+def _summarise(flat, picked=None):
+    """The record's summary fields. `picked` is the value for each of
+    SUMMARY_KEYS when the native sidecar has already found them."""
+    if picked is None:
+        def pick(k):
             for f, v in flat.items():
                 if f.endswith(k):
                     return v
-        return None
-
-    level = pick("System/Level")
+            return None
+        picked = [pick(suffix) for _name, suffix in SUMMARY_KEYS]
+    out = dict(zip([name for name, _suffix in SUMMARY_KEYS], picked))
+    level = out["level"]
     if isinstance(level, str):
         try:
             level = int(level.strip())
         except ValueError:
             pass            # not a number: shown as written
-    return {
-        "event_id": pick("System/EventID"),
-        "level": LEVELS.get(level, level) if isinstance(level, int) else level,
-        "provider": pick("Provider@Name"),
-        "channel": pick("System/Channel"),
-        "computer": pick("System/Computer"),
-        "security_sid": pick("Security@UserID"),
-        "created": pick("TimeCreated@SystemTime"),
-        "task": pick("System/Task"),
-        "opcode": pick("System/Opcode"),
-        "process_id": pick("Execution@ProcessID"),
-    }
+    out["level"] = LEVELS.get(level, level) if isinstance(level, int) \
+        else level
+    return out
 
 def count_records(data):
     if len(data) < HEADER_SIZE or data[:8] != FILE_MAGIC:
@@ -574,17 +584,53 @@ def _record_spans(cdata, findings):
             break
         rp = nxt
 
-def _decode_record(chunk, cdata, rp, size, findings, keep_fields=True):
+def _spans(cdata, findings):
+    """(offset, size, decoded) for each record of a chunk, as
+    _record_spans finds them. With the native sidecar loaded, `decoded` is
+    its decoding of the record ((flattened fields, unsupported) or None
+    for a record it leaves to Python, see native/src/evtx.rs); without it,
+    None. The findings _record_spans makes land in `findings` in the same
+    order, between the same records, as when it runs alongside decoding."""
+    if not native.available():
+        for rp, size in _record_spans(cdata, findings):
+            yield rp, size, None
+        return
+    held, spans = [], []
+    for rp, size in _record_spans(cdata, held):
+        spans.append((rp, size, len(held)))
+    try:
+        decoded = native.evtx_decode_chunk(
+            cdata, [(rp, size) for rp, size, _ in spans])
+    except native.NativeError:
+        decoded = [None] * len(spans)
+    flushed = 0
+    for (rp, size, mark), pre in zip(spans, decoded):
+        findings.extend(held[flushed:mark])
+        flushed = mark
+        yield rp, size, pre
+    findings.extend(held[flushed:])
+
+def _decode_record(chunk, cdata, rp, size, findings, keep_fields=True,
+                   pre=None):
     """One record as a dict. `keep_fields` keeps every flattened field, a
-    few KB a record; a summary of a whole log has no use for them."""
+    few KB a record; a summary of a whole log has no use for them. `pre`
+    is the native sidecar's decoding of the record (see _spans), used in
+    place of _parse_fragment and _flatten when given."""
     rec_id, = struct.unpack_from("<Q", cdata, rp + 8)
     written, = struct.unpack_from("<Q", cdata, rp + 16)
-    payload = cdata[rp + 24: rp + size - 4]
-    try:
-        el, _ = _parse_fragment(chunk, payload, 0, [], data_offset=rp + 24)
-    except Exception as exc:
-        el = None
-        findings.append("Record %d: %s" % (rec_id, exc))
+    picked = None
+    if pre is not None:
+        flat, unsupported, picked = pre
+    else:
+        payload = cdata[rp + 24: rp + size - 4]
+        try:
+            el, _ = _parse_fragment(chunk, payload, 0, [],
+                                    data_offset=rp + 24)
+        except Exception as exc:
+            el = None
+            findings.append("Record %d: %s" % (rec_id, exc))
+        flat = None if el is None else _flatten(el)
+        unsupported = None if el is None else el.get("_unsupported")
     rec = {"record_id": rec_id, "written_at": filetime(written)}
     copy, = struct.unpack_from("<I", cdata, rp + size - 4)
     if copy != size:
@@ -599,17 +645,16 @@ def _decode_record(chunk, cdata, rp, size, findings, keep_fields=True):
             % (copy, size))
         findings.append("Record %d is potentially damaged: its two size "
                         "fields differ (%d and %d)." % (rec_id, size, copy))
-    if el is None:
+    if flat is None:
         rec["unsupported"] = "binary XML could not be decoded"
     else:
-        flat = _flatten(el)
-        rec.update(_summarise(flat))
+        rec.update(_summarise(flat, picked))
         rec["description"] = eventids.describe(
             rec.get("provider"), rec.get("event_id"), flat)
         if keep_fields:
             rec["fields"] = flat
-        if el.get("_unsupported"):
-            rec["unsupported"] = ", ".join(el["_unsupported"])
+        if unsupported:
+            rec["unsupported"] = ", ".join(unsupported)
     return rec
 
 def parse(data, max_records=None, progress=None, offset=0):
@@ -638,12 +683,13 @@ def parse(data, max_records=None, progress=None, offset=0):
             gap = []
         out["chunks"] += 1
         chunk = _Chunk(cdata, pos)
-        for rp, size in _record_spans(cdata, out["findings"]):
+        for rp, size, pre in _spans(cdata, out["findings"]):
             if skipped < offset:
                 skipped += 1
                 continue
             out["records"].append(
-                _decode_record(chunk, cdata, rp, size, out["findings"]))
+                _decode_record(chunk, cdata, rp, size, out["findings"],
+                               pre=pre))
             seen_records += 1
             if max_records and seen_records >= max_records:
                 out["more"] = True
@@ -696,9 +742,9 @@ class LogScan:
                 gap = []
             self.chunks += 1
             chunk = _Chunk(cdata, self.position)
-            for rp, size in _record_spans(cdata, self.findings):
+            for rp, size, pre in _spans(cdata, self.findings):
                 yield _decode_record(chunk, cdata, rp, size, self.findings,
-                                     keep_fields=False)
+                                     keep_fields=False, pre=pre)
             self.position += CHUNK_SIZE
 
 class _Bytes:

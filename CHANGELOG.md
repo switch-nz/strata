@@ -144,6 +144,15 @@ records, not how the code changed.
 
 ### Changed
 
+- **Event logs and the memory key search are faster when the optional
+  native module is installed.** Reading a Windows event log (the log view
+  and the event-log sweep) is about 5x faster, and searching a memory
+  image for encryption keys goes from about 40 seconds to about 1 second
+  per GB. The results are the same as before, checked against the
+  pure-Python code on public and synthetic logs and on deliberately
+  damaged ones; a record the native code cannot decode exactly as Strata's
+  own code would is decoded the usual way. No native module: no change in
+  behaviour.
 - **Compressed data reads much faster when the optional native module is
   installed.** NTFS compressed files (LZNT1), compressed prefetch files
   (LZXpress Huffman), Apple compressed files and disk images (LZVN and

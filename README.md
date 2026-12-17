@@ -222,7 +222,8 @@ An optional native module speeds up encrypted-volume unlocking and reading,
 validating a dirty registry hive's transaction log, the fuzzy hash
 computed when bulk-hashing files, reading compressed data (NTFS compressed
 files, compressed prefetch, Apple compressed files and disk images, AFF4
-Snappy/LZ4 chunks) and the block checksums on APFS and VHDX. It ships as a separate per-release
+Snappy/LZ4 chunks), the block checksums on APFS and VHDX, reading Windows
+event logs, and searching memory images for encryption keys. It ships as a separate per-release
 download (`strata-native-<version>.zip`); extract it into the Strata folder
 and it is picked up automatically. No examiner needs a Rust toolchain to
 use it — only to build it from source, which is optional and only for
