@@ -19,6 +19,8 @@ counted:
 - Volatility lists some sections but writes nothing for them ("Error
   dumping file"), and writes a file of zeros for a section with no page
   in memory, which Strata leaves out;
+- Volatility reads a private region's short VAD as if it had a mapped-file
+  field, which can lead it to a file no process maps;
 - on 32-bit Windows without PAE, Volatility moves its file offset for the
   rest of a subsection when it meets a prototype entry that points
   elsewhere, so it writes later pages at other offsets.
@@ -40,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, kernelsyms, memfiles, memproc, memvirt  # noqa: E402
+from engine import ewf, kernelsyms, memfiles, memproc, memvad, memvirt  # noqa: E402,E501
 import crosscheck_memory  # noqa: E402
 import crosscheck_processes as cp  # noqa: E402
 from crosscheck_modules import LOW, _num, _text  # noqa: E402
@@ -71,6 +73,26 @@ def strata(path):
                 except Exception:   # left to the comparison to report
                     continue
         out[None] = empty
+        # Control areas Volatility reaches by reading a private (short)
+        # VAD as if it had a Subsection field: bytes past the short VAD.
+        misread = set()
+        r = f.r
+        try:
+            sub_at = r.offset("_MMVAD", "Subsection")
+            ca_at = r.offset("_SUBSECTION", "ControlArea")
+        except Exception:
+            sub_at = None
+        for p in procs if sub_at is not None else ():
+            for g in memvad.process_regions(img, ident, layout,
+                                            p)["regions"]:
+                if not g["private"]:
+                    continue
+                sub = r.pointer(int(g["vad"], 16) + sub_at)
+                ca = r.pointer(f.paging.canonical(sub) + ca_at) \
+                    if sub else None
+                if ca:
+                    misread.add(f.paging.canonical(ca) & LOW)
+        out["misread"] = misread
         for item in listed["files"]:
             for sec in item["sections"]:
                 got = memfiles.read_section(img, ident, layout,
@@ -188,6 +210,7 @@ def compare(ours, theirs, explained, x86, cas=None):
                          "and Strata does not read" % scm)
     same = 0
     empty = ours.pop(None, set())
+    misread = ours.pop("misread", set())
     for key in sorted(set(ours) | set(v)):
         a, b = ours.get(key), v.get(key)
         fo = a["file_object"] if a else _num(b.get("FileObject")) & LOW
@@ -213,6 +236,13 @@ def compare(ours, theirs, explained, x86, cas=None):
                              "Volatility writes a file of zeros, Strata "
                              "lists only sections with a page in memory"
                              % (label, _text(b.get("FileName"))))
+            continue
+        if a is None and key[0] in misread:
+            explained.append("%s (%s): Volatility reaches it by reading a "
+                             "private region's short VAD as if it had a "
+                             "mapped-file field (bytes past its end); no "
+                             "process maps or holds this file" % (
+                                 label, _text(b.get("FileName"))))
             continue
         if a is None:
             diffs.append("%s (%s): only Volatility writes it (%s, %s bytes%s)"
