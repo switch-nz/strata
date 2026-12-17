@@ -12,8 +12,11 @@ the exact operations the pure-Python modules implement, so
 ``engine.fuzzyhash`` can swap implementations behind their existing
 signatures.
 
-The decompression codecs (LZNT1, LZXpress Huffman, LZVN, LZFSE, Snappy, LZ4)
-and the CRC-32C / Fletcher-64 block checksums follow the same pattern:
+The memory-image AES key-schedule scan (``engine/memkeys.py``) and event-log
+record decoding (``engine/evtx.py``; a record the sidecar cannot decode
+exactly as Python would is handed back and decoded in Python) follow the
+same pattern, as do the decompression codecs (LZNT1, LZXpress Huffman,
+LZVN, LZFSE, Snappy, LZ4) and the CRC-32C / Fletcher-64 block checksums:
 ``engine/fs/lznt1.py``, ``engine/lzxpress.py``, ``engine/decmpfs.py``,
 ``engine/lzfse.py``, ``engine/snappy.py``, ``engine/vhdx.py`` and
 ``engine/fs/apfs.py`` call the sidecar when it is loaded.  When a decoder
@@ -38,6 +41,7 @@ in the repo; change them together.
 """
 
 import ctypes
+import json
 import os
 import platform
 import struct
@@ -46,7 +50,7 @@ __all__ = ["available", "NativeError", "argon2_derive", "aes_xts_decrypt",
            "aes_cbc_decrypt", "marvin32", "fuzzy_hash", "lznt1_decompress",
            "lzxpress_decompress", "lzvn_decode", "lzfse_decode",
            "snappy_decompress", "lz4_block_decompress", "crc32c",
-           "fletcher64", "aes_schedule_candidates"]
+           "fletcher64", "aes_schedule_candidates", "evtx_decode_chunk"]
 
 _LIBRARY_NAME = {
     "Linux": "libstrata_native.so",
@@ -200,6 +204,11 @@ def _bind(lib):
         ctypes.c_char_p, usize,
         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
     lib.strata_aes_schedule_candidates.restype = i32
+
+    lib.strata_evtx_decode_chunk.argtypes = [
+        ctypes.c_char_p, usize, ctypes.c_char_p, usize,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
+    lib.strata_evtx_decode_chunk.restype = i32
     return lib
 
 
@@ -413,6 +422,29 @@ def aes_schedule_candidates(chunk):
     finally:
         lib.strata_free(ptr, n)
     return list(struct.unpack("<%dQ" % (len(raw) // 8), raw))
+
+
+def evtx_decode_chunk(cdata, spans):
+    """The records at `spans` [(offset, size)] of one event-log chunk,
+    decoded natively: one entry per span, None (decode it in Python) or
+    [flattened fields or None, sorted unsupported list or None, summary
+    values in evtx.SUMMARY_KEYS order or None]. See native/src/evtx.rs.
+    Raises NativeError."""
+    lib = _require()
+    cdata = bytes(cdata)
+    packed = struct.pack("<%dI" % (2 * len(spans)),
+                         *[v for span in spans for v in span])
+    ptr = ctypes.c_void_p()
+    n = ctypes.c_size_t(0)
+    rc = lib.strata_evtx_decode_chunk(cdata, len(cdata), packed, len(spans),
+                                      ctypes.byref(ptr), ctypes.byref(n))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    try:
+        raw = ctypes.string_at(ptr.value, n.value)
+    finally:
+        lib.strata_free(ptr, n)
+    return json.loads(raw.decode("utf-8"))
 
 
 def _code_name(rc):
