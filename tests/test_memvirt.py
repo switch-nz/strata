@@ -214,6 +214,10 @@ class PageFile(unittest.TestCase):
         index = (va >> 12) & ((1 << p.LEVELS[mode][last][1]) - 1)
         struct.pack_into(p.fmt, table, index * p.width,
                          self.entry(mode, 1, 0x77))
+        # The next entry names a page in memory: Windows never pages out
+        # such a table, so the page file no longer holds it there.
+        struct.pack_into(p.fmt, table, (index + 1) * p.width,
+                         p.dtb | 0x63)
         far = b"page file one" * 300
         far = far[:PAGE]
         files = {0: FakePageFile({at: leaf}),
@@ -250,6 +254,11 @@ class PageFile(unittest.TestCase):
                              (("pagefile", 1, 0x77000), "pagefile"))
             self.assertEqual(list(walked.values()),
                              [(("pagefile", 2, 0x55000), "pagefile")])
+            with self.assertRaises(memvirt.Unavailable) as cm:
+                paging.translate(va + PAGE)
+            self.assertEqual(cm.exception.reason,
+                             memvirt.STALE_PAGEFILE_TABLE)
+            self.assertEqual(paging.stale_pagefile_entries, 1)
             # A read across resident and paged-out pages joins them.
             data, missing = paging.read(user + PAGE, 2 * PAGE)
             self.assertEqual(missing, [])

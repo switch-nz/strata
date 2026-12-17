@@ -152,6 +152,12 @@ def strata(memory, pagefile):
                 pages[va + off] = pa[2] + off
         procs[p["pid"]] = (p["name"], pages)
         pagings[p["pid"]] = paging
+    stale = sum(pg.stale_pagefile_entries for pg in pagings.values())
+    if stale:
+        print("%d entries in page tables read from the page file name a "
+              "page in memory: those tables are no longer in the page "
+              "file (it is from later), and nothing under them is read"
+              % stale)
     return ident["kernel"]["symbol_key"], procs, pagings
 
 

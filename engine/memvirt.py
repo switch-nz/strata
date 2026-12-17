@@ -124,6 +124,17 @@ def software_pte_reason(entry, mode):
     return "not resident (demand zero or not yet committed)"
 
 
+# Windows writes a page table to the page file only when none of its
+# entries names a page in memory (valid or transition), so a table read
+# from the page file that has one is not that table any more: the page
+# file was taken later (as from a disk imaged after the memory) and the
+# slot has been reused. Nothing under it is read.
+STALE_PAGEFILE_TABLE = ("its page table was in the page file, but what the "
+                        "page file holds there now is not that table (it "
+                        "names a page in memory); the page file is from "
+                        "later than this memory")
+
+
 def attach_pagefiles(phys, pagefiles):
     """Read pages that went to the page file from these (a PageFiles, or
     None to stop) for every address space over this memory image."""
@@ -147,6 +158,9 @@ class Paging:
         self.pagefiles = pagefiles if pagefiles and \
             not pagefiles.why_not else None
         self._tables = OrderedDict()
+        # Entries naming a page in memory found in page tables read from
+        # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
+        self.stale_pagefile_entries = 0
         if mode == X64:
             self.width, self.fmt = 8, "<Q"
             # (shift, index bits, large page allowed)
@@ -232,6 +246,9 @@ class Paging:
                                        index * self.width)[0]
             nxt = self._next(entry)
             last = depth == len(self.levels) - 1
+            if nxt is not None and isinstance(base, tuple):
+                raise Unavailable(self.canonical(va), STALE_PAGEFILE_TABLE,
+                                  entry)
             if nxt is None:
                 # PAE's four top entries are always present; any other
                 # entry can name a page (or page table) in the page file.
@@ -244,12 +261,11 @@ class Paging:
                         return ("pagefile", where[0], where[1] |
                                 (va & 0xFFF)), PAGE, "pagefile"
                     base = ("pagefile", where[0], where[1])
-                    state = "pagefile"
                     continue
                 raise Unavailable(self.canonical(va),
                                   software_pte_reason(entry, self.mode),
                                   entry)
-            if nxt[1] == "transition" and state != "pagefile":
+            if nxt[1] == "transition":
                 state = "transition"
             if not last and large_ok and entry & VALID and entry & PS:
                 size = 1 << shift
@@ -368,6 +384,9 @@ class Paging:
                 continue
             nxt = self._next(entry)
             va = prefix + (index << shift)
+            if nxt is not None and isinstance(base, tuple):
+                self.stale_pagefile_entries += 1
+                continue
             if nxt is None:
                 where = self.pagefiles.locate(entry) \
                     if self.pagefiles and (depth or self.mode != PAE) \
@@ -375,17 +394,15 @@ class Paging:
                 if where is None or \
                         self.pagefiles.files.get(where[0]) is None:
                     continue
-                base = ("pagefile", where[0], where[1])
+                where = ("pagefile", where[0], where[1])
                 if depth == len(self.levels) - 1:
                     if lo <= va < hi:
-                        yield va, base, span, "pagefile"
+                        yield va, where, span, "pagefile"
                     continue
-                for r in self._walk(base, depth + 1, va, lo, hi,
-                                    "pagefile"):
+                for r in self._walk(where, depth + 1, va, lo, hi, state):
                     yield r
                 continue
-            st = "transition" if nxt[1] == "transition" and \
-                state != "pagefile" else state
+            st = "transition" if nxt[1] == "transition" else state
             final = depth == len(self.levels) - 1
             if not final and large_ok and entry & VALID and entry & PS:
                 frame = entry & self.valid_mask & ~(span - 1)
