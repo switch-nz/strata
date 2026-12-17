@@ -60,7 +60,7 @@ def strata(path):
                                             item["file_object"], sec["kind"])
                 if got is None:
                     continue
-                data, _have = got
+                data, _have, _name = got
                 ca = int(sec["control_area"], 16)
                 seg = f.r.paging.canonical(
                     f.r.value(ca, "_CONTROL_AREA", "Segment"))
