@@ -174,6 +174,16 @@
      "size": 4,
      "type": "unsigned long"
     },
+    "NumberOfSectionReferences": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "NumberOfUserReferences": {
+     "offset": 28,
+     "size": 4,
+     "type": "unsigned long"
+    },
     "Segment": {
      "offset": 0,
      "size": 4,
@@ -201,6 +211,21 @@
     }
    },
    "size": 12
+  },
+  "_DEVICE_OBJECT": {
+   "fields": {
+    "DeviceType": {
+     "offset": 44,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "DriverObject": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 184
   },
   "_DUAL": {
    "fields": {
@@ -402,6 +427,21 @@
      "offset": 48,
      "size": 8,
      "type": "_UNICODE_STRING"
+    },
+    "Flags": {
+     "offset": 44,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "FsContext": {
+     "offset": 12,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SectionObjectPointer": {
+     "offset": 20,
+     "size": 4,
+     "type": "pointer"
     },
     "Type": {
      "offset": 0,
@@ -759,6 +799,47 @@
      "offset": 0,
      "size": 4,
      "type": "bitfield 5:1 of unsigned int"
+    }
+   },
+   "size": 4
+  },
+  "_MMSUBSECTION_FLAGS": {
+   "fields": {
+    "GlobalMemory": {
+     "bits": [
+      3,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 3:1 of unsigned int"
+    },
+    "SectorEndOffset": {
+     "bits": [
+      20,
+      12
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 20:12 of unsigned int"
+    },
+    "StartingSector4132": {
+     "bits": [
+      10,
+      10
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 10:10 of unsigned int"
+    },
+    "SubsectionStatic": {
+     "bits": [
+      2,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 2:1 of unsigned int"
     }
    },
    "size": 4
@@ -1149,6 +1230,61 @@
    },
    "size": 656
   },
+  "_SECTION_OBJECT_POINTERS": {
+   "fields": {
+    "DataSectionObject": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ImageSectionObject": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SharedCacheMap": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 12
+  },
+  "_SEGMENT": {
+   "fields": {
+    "ControlArea": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "NonExtendedPtes": {
+     "offset": 8,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PrototypePte": {
+     "offset": 52,
+     "size": 4,
+     "type": "pointer"
+    },
+    "SizeOfSegment": {
+     "offset": 16,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "ThePtes": {
+     "offset": 56,
+     "size": 4,
+     "type": "array[1] of _MMPTE"
+    },
+    "TotalNumberOfPtes": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 64
+  },
   "_SE_AUDIT_PROCESS_CREATION_INFO": {
    "fields": {
     "ImageFileName": {
@@ -1165,6 +1301,36 @@
      "offset": 0,
      "size": 4,
      "type": "pointer"
+    },
+    "NextSubsection": {
+     "offset": 28,
+     "size": 4,
+     "type": "pointer"
+    },
+    "NumberOfFullSectors": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PtesInSubsection": {
+     "offset": 24,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "StartingSector": {
+     "offset": 8,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "SubsectionBase": {
+     "offset": 16,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u": {
+     "offset": 4,
+     "size": 4,
+     "type": "__unnamed"
     }
    },
    "size": 32

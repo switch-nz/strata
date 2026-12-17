@@ -4689,6 +4689,101 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Walking the kernel's hive list with this build's "
                        "structure layout."))
 
+        if path == "/api/memory/files":
+            # Files the processes hold open or have mapped, with how many
+            # of each section's pages were in memory.
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+
+            def run(progress):
+                if s.memory_ident is None:
+                    from . import memvirt as memvirt_mod
+                    s.memory_ident = memvirt_mod.identify(s.image)
+                _find_memory_layout(s, s.case)
+                layout = s.memory_layout
+                if not isinstance(layout, dict):
+                    return {"unavailable": _t("server.memory.no_layout")}
+                from . import memfiles as memfiles_mod
+                from . import memproc as memproc_mod
+                try:
+                    listed = memproc_mod.active_processes(
+                        s.image, s.memory_ident, layout)
+                    return memfiles_mod.cached_files(
+                        s.image, s.memory_ident, layout,
+                        listed["processes"], progress)
+                except memproc_mod.ProcessListError as exc:
+                    return {"unavailable": exc.message}
+
+            return self._send(200, s.start_task(
+                "memory-files", run, label="Listing files cached in memory",
+                detail="Following each process's open files and mapped "
+                       "regions to the file's pages in memory."))
+
+        if path == "/api/memory/files/export":
+            # One section of a file cached in memory, written to the case's
+            # exports folder with zeros where a page was not in memory and
+            # a note beside it listing the parts that were.
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+            layout = s.memory_layout
+            if s.memory_ident is None or not isinstance(layout, dict):
+                return self._send(400, {"error":
+                                        _t("server.memory.no_layout")})
+            fo = str(body.get("file_object") or "")
+            kind = body.get("kind")
+            if kind not in ("data", "image") or \
+                    not re.match(r"^0x[0-9A-Fa-f]{1,16}$", fo):
+                return self._send(400, {"error":
+                                        _t("server.memory.file_bad")})
+            from . import memfiles as memfiles_mod
+            got = memfiles_mod.read_section(s.image, s.memory_ident, layout,
+                                            fo, kind)
+            if got is None:
+                return self._send(404, {"error":
+                                        _t("server.memory.file_gone")})
+            data, have, name = got
+            # Always the case's own exports folder; the name is made from
+            # the file's last name part and the checked object address.
+            out_dir = os.path.abspath(os.path.join(_default_export_dir(s),
+                                                   "memory-files"))
+            base = memfiles_mod.export_name(
+                name, "0x%X" % int(fo, 16),
+                "image" if kind == "image" else "data")
+            if os.name == "nt":
+                base = _windows_rel(base)
+            safe = os.path.join(out_dir, base)
+            note = safe + ".in-memory.txt"
+            for target in (safe, note, os.path.join(out_dir,
+                                                    "manifest.csv")):
+                _refuse_evidence_write(s, target)
+            os.makedirs(out_dir, exist_ok=True)
+            with open(safe, "wb") as f:
+                f.write(data)
+            with open(note, "w", encoding="utf-8") as f:
+                f.write(memfiles_mod.coverage_note(name, fo, kind, len(data),
+                                                   have, s.current.label))
+            digest = hashlib.sha256(data).hexdigest()
+            in_mem = sum(n for _, n in have)
+            s.case.log("export.memory_file", {
+                "evidence_id": s.evidence_id, "file_object": fo,
+                "kind": kind, "name": name, "dest": safe,
+                "bytes": len(data), "bytes_in_memory": in_mem,
+                "sha256": digest})
+            rec = {"source": "%s (%s section, file object %s, from memory)"
+                             % (name, kind, fo),
+                   "exported_to": os.path.relpath(safe, out_dir),
+                   "bytes": len(data),
+                   "md5": hashlib.md5(data).hexdigest(),
+                   "sha1": hashlib.sha1(data).hexdigest(),
+                   "sha256": digest, "deleted": False, "modified": None,
+                   "exported_at": casedb_mod.utcnow(),
+                   "examiner": s.case.examiner, "snapshot": ""}
+            _append_manifest(out_dir, rec, s)
+            return self._send(200, {"path": safe, "note": note,
+                                    "bytes": len(data),
+                                    "bytes_in_memory": in_mem,
+                                    "sha256": digest})
+
         if path == "/api/memory/keys":
             # AES keys whose schedules are in this memory image, kept in the
             # session to try on the case's encrypted volumes.

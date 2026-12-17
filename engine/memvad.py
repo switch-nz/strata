@@ -190,23 +190,24 @@ class _Tree:
         return None
 
     def file(self, vad):
-        """The mapped file's name, or None: the section's control area,
-        its file object (checked to be one), the file object's name."""
+        """(the mapped file's name, its file object's address), or (None,
+        None): the section's control area, its file object (checked to be
+        one), the file object's name."""
         r = self.r
         ca = self.control_area(vad)
         if not ca:
-            return None
+            return None, None
         ca = r.paging.canonical(ca)
         fo = r.value(ca, "_CONTROL_AREA", "FilePointer")
         if not fo:
-            return None
+            return None, None
         f = r.field("_CONTROL_AREA", "FilePointer")
         if f and f["type"] == "_EX_FAST_REF":
             fo &= self.ref_mask
         fo = r.paging.canonical(fo)
         if self.objects.type_name(self.objects.header_of(fo)) != "File":
-            return None
-        return _string(r, fo + r.offset("_FILE_OBJECT", "FileName"))
+            return None, None
+        return _string(r, fo + r.offset("_FILE_OBJECT", "FileName")), fo
 
 
 def _why_suspicious(paging, value, private, start, end):
@@ -292,8 +293,10 @@ def process_regions(phys, ident, layout, process):
             "private": None if private is None else bool(private),
             "vad_type": fl["VadType"],
             "commit": fl["CommitCharge"],
-            "file": None if private else tree.file(vad),
         }
+        name, fo = (None, None) if private else tree.file(vad)
+        reg["file"] = name
+        reg["file_object"] = None if fo is None else "0x%X" % fo
         regions.append(reg)
         reason, dirty = _why_suspicious(paging, value, private, start, end)
         if reason is None:

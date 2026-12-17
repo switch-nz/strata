@@ -1839,6 +1839,7 @@ async function showMemProcesses() {
          `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
            <button class="ghost" id="mem-show-hives">${esc(txt('ui.mem.hives'))}</button>
            <button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
+           <button class="ghost" id="mem-show-files">${esc(txt('ui.mem.files'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
@@ -1850,6 +1851,7 @@ async function showMemProcesses() {
   $('#mem-show-modules')?.addEventListener('click', () => showMemModules());
   $('#mem-show-hives')?.addEventListener('click', () => showMemHives());
   $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
+  $('#mem-show-files')?.addEventListener('click', () => showMemFiles());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
@@ -2023,6 +2025,50 @@ async function showMemKeys() {
             <th>${txt('ui.mem.key_fingerprint')}</th></tr></thead>
           <tbody>${rows}</tbody></table>` : `<p class="empty">${esc(txt('ui.mem.keys_none'))}</p>`}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+}
+
+// Files the processes held open or had mapped, with how many of each
+// section's pages were in memory. A section exports to the case's
+// exports folder with zeros for the pages that were not.
+async function showMemFiles() {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.files');
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.files_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post('memory/files', {});
+  const r = await awaitTask(t, txt('ui.mem.files_reading'));
+  if (pvToken !== token || !r) return;
+  const fs = r.files || [];
+  const notes = [...(r.findings || [])];
+  if (r.unavailable) notes.push(r.unavailable);
+  const kib = n => n == null ? '—' : Math.round(n / 1024).toLocaleString() + ' KiB';
+  const rows = fs.flatMap(f => f.sections.map(x => `
+    <tr title="${esc(f.reached.join('\n'))}">
+      <td class="nm">${esc(f.name || '—')}</td>
+      <td class="ty2">${esc(txt(x.kind === 'image' ? 'ui.mem.file_image' : 'ui.mem.file_data'))}</td>
+      <td class="num">${kib(x.size)}</td>
+      <td class="num">${esc(txt('ui.mem.file_pages', { present: x.pages_in_memory.toLocaleString(), not: x.pages_not.toLocaleString() }))}</td>
+      <td class="ty2">${esc(f.file_object)}</td>
+      <td><button class="ghost mem-file-export" data-fo="${esc(f.file_object)}" data-kind="${esc(x.kind)}">${esc(txt('ui.mem.file_export'))}</button></td>
+    </tr>`)).join('');
+  dirSet(title, txt('ui.mem.files_count', { n: fs.length.toLocaleString() }),
+         `${back}${notes.length ? `<div class="notice">${notes.map(esc).join('<br>')}</div>` : ''}
+          <table class="dv-list"><thead><tr><th>${txt('ui.mem.name')}</th>
+            <th>${txt('ui.mem.file_section')}</th><th>${txt('ui.mem.size')}</th>
+            <th>${txt('ui.mem.file_in_memory')}</th><th>${txt('ui.mem.object')}</th><th></th></tr></thead>
+          <tbody>${rows}</tbody></table>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  document.querySelectorAll('button.mem-file-export').forEach(b => {
+    b.addEventListener('click', async () => {
+      const x = await api.post('memory/files/export',
+                               { file_object: b.dataset.fo, kind: b.dataset.kind })
+        .catch(() => ({ error: txt('messages.engine_did_answer') }));
+      if (x.error) return toast(x.error);
+      toast(txt('ui.mem.file_exported', { path: x.path }));
+    });
+  });
 }
 
 function showMemModules() {
