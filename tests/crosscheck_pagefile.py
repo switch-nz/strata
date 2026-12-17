@@ -14,6 +14,9 @@ Known differences are explained, not counted:
 - Volatility reads a page file entry only when bit 7 is set. In a page
   file entry that bit is part of the page's protection, so pages whose
   protection leaves it clear (read-only, execute-read) are left out.
+- Volatility takes a page table that is in transition (on the standby
+  list, still in memory) as a large page when its entry keeps bit 7 set,
+  as it does for transition tables in general.
 - Volatility takes a page table that is itself in the page file as one
   large page at an offset of its own making (the entry's page number
   shifted as for a large page); Strata reads the table from the page file
@@ -190,6 +193,7 @@ def compare(ours, theirs, pagings):
         for va in sorted(set(pages) | set(vpages)):
             a, b = pages.get(va), vpages.get(va)
             if a == b:
+                note("same page file offset from both tools")
                 continue
             chain = entries(paging, va)
             table_out = any(paging.pagefiles.locate(e)
@@ -197,6 +201,15 @@ def compare(ours, theirs, pagings):
             if table_out:
                 note("page table in the page file (Volatility reads the "
                      "table's entry as a large page)")
+                continue
+            # A page table in transition (on the standby list) whose
+            # entry keeps bit 7 set: Volatility takes bit 7 as the
+            # large-page bit there and maps a large page from the
+            # table's frame (see docs/CROSSCHECK-MEMORY-RESULTS.md).
+            if any(e & 1 == 0 and e & 0x800 and not e & 0x400 and e & 0x80
+                   for e in chain[:-1]):
+                note("page table in transition with bit 7 set (Volatility "
+                     "reads it as a large page)")
                 continue
             leaf = chain[-1] if chain else 0
             if a is not None and b is None and not leaf & 0x80:
