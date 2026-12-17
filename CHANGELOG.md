@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **Memory regions and possible injected code in Windows memory images**
+  (issue 64). A process's view now lists its memory regions as the kernel
+  records them: start and end, protection, private or mapped, committed
+  pages and the mapped file. Regions reserved as both writable and
+  executable that hold something are listed separately as possible
+  injected code, with their first bytes and whether they start with an
+  executable header. Such regions are a lead to examine, not a verdict:
+  script engines and .NET make them too.
 - **Browse registry hives from Windows memory images** (issue 64).
   Selecting a hive in the Registry hives list opens it in the registry
   viewer, read from the captured memory, including the keys Windows keeps
