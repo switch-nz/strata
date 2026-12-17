@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **Registry hives in Windows memory images** (issue 64). The Processes
+  view has a Registry hives list: every hive the kernel had loaded, with
+  its path, when it was last written and how much of it was in the
+  captured memory.
 - **Open handles in Windows memory images** (issue 64). Selecting a
   process shows the handles it held: each one's type, granted access and
   what it refers to (a file with its device, a registry key's full path,

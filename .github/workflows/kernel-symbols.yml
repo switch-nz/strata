@@ -24,6 +24,8 @@ on:
       - "tests/crosscheck_modules.py"
       - "engine/memhandle.py"
       - "tests/crosscheck_handles.py"
+      - "engine/memreg.py"
+      - "tests/crosscheck_hives.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -73,7 +75,7 @@ jobs:
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Kernel table generated from Microsoft's public symbols"
+            git commit -m "Kernel table generated from Microsoft's public symbols [skip ci]"
             git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
@@ -138,18 +140,27 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-HANDLES-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Compare registry hives
+        id: hives
+        run: |
+          set +e
+          python3 tests/crosscheck_hives.py --images ~/memimages \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-HIVES-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
           git add docs/CROSSCHECK-PROCESSES-RESULTS.md \
             docs/CROSSCHECK-MODULES-RESULTS.md \
-            docs/CROSSCHECK-HANDLES-RESULTS.md
+            docs/CROSSCHECK-HANDLES-RESULTS.md \
+            docs/CROSSCHECK-HIVES-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Process and module cross-check results"
+            git commit -m "Process and module cross-check results [skip ci]"
             # The branch may have moved while the images downloaded.
             git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
@@ -159,3 +170,4 @@ jobs:
           test "${{ steps.compare.outputs.rc }}" = 0
           test "${{ steps.modules.outputs.rc }}" = 0
           test "${{ steps.handles.outputs.rc }}" = 0
+          test "${{ steps.hives.outputs.rc }}" = 0
