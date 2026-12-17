@@ -110,6 +110,31 @@ def _table(header, rows):
     return out
 
 
+# Where each public memory image comes from (the Kernel symbols workflow
+# downloads them the same way). Hashes are pinned in crosscheck_memory.PUBLIC.
+_VOL_DATA = ("https://github.com/volatilityfoundation/volatility3-test-data/"
+             "releases/download/v0.0.1/")
+_M57_RAM = ("https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/"
+            "2009-m57-patents/ram/")
+MEMORY_SOURCES = {
+    "win-10_19041-2025_03.dmp": (
+        _VOL_DATA + "win-10_19041-2025_03.dmp.gz", "gunzip",
+        "64-bit bitmap crash dump, Windows 10 build 19041"),
+    "win-xp-laptop-2005-06-25.img": (
+        _VOL_DATA + "win-xp-laptop-2005-06-25.img.gz", "gunzip",
+        "raw memory, Windows XP"),
+    "linux-sample-1.bin": (
+        _VOL_DATA + "linux-sample-1.bin.gz", "gunzip",
+        "raw memory, Linux (container layer only)"),
+    "jo-2009-12-11.winddramimage": (
+        _M57_RAM + "jo-2009-12-11.winddramimage.zip", "unzip",
+        "32-bit complete crash dump, Windows XP"),
+    "terry-2009-12-07.winddramimage": (
+        _M57_RAM + "terry-2009-12-07.winddramimage.zip", "unzip",
+        "32-bit complete crash dump, Windows Vista SP2"),
+}
+
+
 def render():
     from engine import version
     public = _load(PUBLIC)
@@ -197,6 +222,25 @@ def render():
                       [("`%s`" % p, "`%s`" % h)
                        for p, h in sorted(s["files"].items())])
         out += ["", "</details>"]
+
+    import crosscheck_memory
+    mem = crosscheck_memory.PUBLIC
+    out += [
+        "",
+        "## Memory images (memory cross-checks)",
+        "",
+        "%d images. `tests/crosscheck_memory.py` refuses any whose sha256" % len(mem),
+        "differs from the value listed here; the process, module, handle,",
+        "hive, region, file and network cross-checks read the same files",
+        "(downloaded by `.github/workflows/kernel-symbols.yml`).",
+        "",
+    ]
+    out += _table(["Image", "Download", "Then", "What it is", "sha256 of the image"],
+                  [("`%s`" % name, "[%s](%s)" % (MEMORY_SOURCES[name][0].rsplit("/", 1)[1],
+                                                 MEMORY_SOURCES[name][0]),
+                    MEMORY_SOURCES[name][1], MEMORY_SOURCES[name][2],
+                    "`%s`" % digest)
+                   for name, digest in mem.items()])
     out.append("")
     return "\n".join(out)
 

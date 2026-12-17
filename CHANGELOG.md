@@ -11,6 +11,16 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.13.0**
+  ([docs/validation/0.13.0.md](docs/validation/0.13.0.md)), from
+  cross-check runs on the release tag. New in it: memory images compared
+  with Volatility 3 (containers, kernel layouts, processes, modules,
+  handles, hives, regions, files and network connections), the native
+  sidecar compared with Strata's own code, and the public memory images
+  with their hashes in the test data appendix.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added

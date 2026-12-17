@@ -24,6 +24,11 @@ class TestValidationPack(unittest.TestCase):
                 self.assertIn(src["commit"], text)
                 for digest in src["files"].values():
                     self.assertIn(digest, text)
+        import crosscheck_memory
+        for name, digest in crosscheck_memory.PUBLIC.items():
+            self.assertIn(name, text)
+            self.assertIn(digest, text)
+            self.assertIn(name, validation_pack.MEMORY_SOURCES)
 
     def test_check_mode(self):
         import tempfile

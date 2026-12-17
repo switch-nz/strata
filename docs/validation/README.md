@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.13.0 (2026-12-17) | [0.13.0.md](0.13.0.md) | [0.13.0-test-data.md](0.13.0-test-data.md) |
 | 0.12.0 (2026-12-16) | [0.12.0.md](0.12.0.md) | [0.12.0-test-data.md](0.12.0-test-data.md) |
 | 0.11.0 (2026-12-16) | [0.11.0.md](0.11.0.md) | [0.11.0-test-data.md](0.11.0-test-data.md) |
 | 0.10.0 (2026-12-15) | [0.10.0.md](0.10.0.md) | [0.10.0-test-data.md](0.10.0-test-data.md) |
@@ -50,7 +51,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.12.0      (or the tag of the release you use)
+    git checkout v0.13.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -100,6 +101,20 @@ libewf build of 2022 or later for Ex01):
 
     python3 tests/crosscheck_hashverify.py
 
+Memory images (from 0.13.0) are compared with Volatility 3. Install it
+in a virtual environment of its own and download the public memory images
+listed in the test data appendix into one folder (decompressed):
+
+    python3 -m venv ~/strata-vol && ~/strata-vol/bin/pip install volatility3==2.28.2
+    export STRATA_VOL_PYTHON=~/strata-vol/bin/python
+    python3 tests/crosscheck_memory.py --images DIR      containers, page tables, kernel build
+
+The process, module, handle, hive, region, file and network checks
+(`tests/crosscheck_processes.py` and its siblings) and the kernel layout
+table (`tests/kernel_table.py`) also need Microsoft's public symbol files
+for each image's kernel, which they download from Microsoft's symbol
+server; the exact steps are in `.github/workflows/kernel-symbols.yml`.
+
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:
 
@@ -110,9 +125,10 @@ left byte-identical and that writes onto evidence are refused, run with:
 
 1. Once the release is tagged, run the cross-checks on the tag and make
    sure they pass: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
-   (public images and carving) and `crosscheck-artefacts.yml`, each
-   dispatched by hand on the release tag, and `tests/crosscheck_hashverify.py`
-   run by hand.
+   (public images and carving), `crosscheck-artefacts.yml` and
+   `kernel-symbols.yml` (memory), each dispatched by hand on the release
+   tag, and `tests/crosscheck_hashverify.py` and
+   `tests/crosscheck_memory.py` run by hand.
 2. Write the test data appendix from the manifests at the release commit:
    `python3 tests/validation_pack.py > docs/validation/X.Y.Z-test-data.md`.
 3. Copy the previous pack to `X.Y.Z.md` and update the release, the run
