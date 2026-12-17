@@ -124,10 +124,19 @@ class Regions(unittest.TestCase):
         code, empty, far = USER, USER + 0x10000, USER + 0x20000
         for va in (code, code + 0x1000, empty, far):
             p.map(va)
+        # Two executable, not writable regions holding code: one whose
+        # page was written (dirty), one clean.
+        written, clean = USER + 0x30000, USER + 0x40000
+        p.map(written, flags=0x63)
+        p.map(clean, flags=0x23)
+        p.write_virtual(written, b"\x90" * 16)
+        p.write_virtual(clean, b"\x90" * 16)
         p.write_virtual(code, b"MZ\x90\x00" + b"\xcc" * 60)
         p.write_virtual(far, b"\xe8\x00\x00\x00\x00")
         a = vad(1, USER - 0x100000, 16, 1, 0, 0, b"Vad ")
-        d = vad(4, far, 1, 6, 1, 1, b"VadS")
+        f = vad(6, clean, 1, 3, 1, 1, b"VadS")
+        e = vad(5, written, 1, 3, 1, 1, b"VadS", right=f)
+        d = vad(4, far, 1, 6, 1, 1, b"VadS", right=e)
         c = vad(3, empty, 1, 6, 1, 1, b"VadS",
                 right=0xFFFF800000990000 if lost_branch else d)
         b = vad(2, code, 2, 6, 1, 2, b"VadS", left=a, right=c)
@@ -156,13 +165,20 @@ class Regions(unittest.TestCase):
             ("0x%X" % (USER + 0x10000), "0x%X" % (USER + 0x10FFF),
              "PAGE_EXECUTE_READWRITE", True, 1, "VadS", None),
             ("0x%X" % (USER + 0x20000), "0x%X" % (USER + 0x20FFF),
-             "PAGE_EXECUTE_READWRITE", True, 1, "VadS", None)])
+             "PAGE_EXECUTE_READWRITE", True, 1, "VadS", None),
+            ("0x%X" % (USER + 0x30000), "0x%X" % (USER + 0x30FFF),
+             "PAGE_EXECUTE_READ", True, 1, "VadS", None),
+            ("0x%X" % (USER + 0x40000), "0x%X" % (USER + 0x40FFF),
+             "PAGE_EXECUTE_READ", True, 1, "VadS", None)])
 
     def test_injected_code_needs_content(self):
         r = self.build()
         sus = r["suspicious"]
-        self.assertEqual([g["start"] for g in sus],
-                         ["0x%X" % USER, "0x%X" % (USER + 0x20000)])
+        self.assertEqual([(g["start"], g["reason"]) for g in sus],
+                         [("0x%X" % USER, "writable"),
+                          ("0x%X" % (USER + 0x20000), "writable"),
+                          ("0x%X" % (USER + 0x30000), "written")])
+        self.assertEqual(sus[2]["written_page"], "0x%X" % (USER + 0x30000))
         self.assertTrue(sus[0]["mz"])
         self.assertTrue(sus[0]["bytes"].startswith("4d5a9000"))
         self.assertFalse(sus[1]["mz"])

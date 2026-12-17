@@ -1927,7 +1927,7 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
       <th>${txt('ui.mem.region_kind')}</th><th>${txt('ui.mem.injected_bytes')}</th></tr></thead>
     <tbody>${sus.map(g => `<tr>
       <td class="num">${esc(g.start)}</td><td class="num">${esc(g.end)}</td>
-      <td class="ty2">${esc(xs(g.protection))}</td>
+      <td class="ty2">${esc(xs(g.protection))}${g.reason === 'written' ? `<br>${esc(txt('ui.mem.injected_written', { page: g.written_page }))}` : ''}</td>
       <td class="ty2">${esc(txt(g.private ? 'ui.mem.region_private' : 'ui.mem.region_mapped'))}</td>
       <td class="nm"><code>${esc((g.bytes || '').replace(/(..)/g, '$1 ').trim() || '—')}</code>${g.mz ? `<br>${esc(txt('ui.mem.injected_mz'))}` : ''}${g.checked_whole === false ? `<br>${esc(txt('ui.mem.injected_partly'))}` : ''}</td></tr>`).join('')}
     </tbody></table>` : ''}</details>` : '';

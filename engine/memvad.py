@@ -12,10 +12,12 @@ kernel's own MmProtectToValue table, read from memory here), whether it
 is private memory, and for a mapped file the section's control area and
 file object.
 
-A region is listed as possible injected code when the protection it was
-reserved with allows both writing and running code and it holds
-something (a captured page that is not all zeros): private memory, or
-mapped memory that is not copy-on-write. That is where code that a
+A region is listed as possible injected code when it holds something (a
+captured page that is not all zeros) and either the protection it was
+reserved with allows both writing and running code (private memory, or
+mapped memory that is not copy-on-write), or it may run code but not be
+written and one of its pages was written all the same (the page's dirty
+bit), which is how code written in from another process shows. That is where code that a
 loader did not put is usually found; it is a lead, not a verdict (JIT
 compilers make such regions too). Nothing here guesses: a VAD that is
 not in the captured memory ends that branch of the tree, and the count of
@@ -207,6 +209,25 @@ class _Tree:
         return _string(r, fo + r.offset("_FILE_OBJECT", "FileName"))
 
 
+def _why_suspicious(paging, value, private, start, end):
+    """("writable", None) for a region reserved writable and executable
+    (EXECUTE_READWRITE; for private memory EXECUTE_WRITECOPY too);
+    ("written", page) for one reserved executable but not writable whose
+    page was written all the same (the page entry's dirty bit: how code
+    put there through another process's write access shows); else
+    (None, None)."""
+    if value is None:
+        return None, None
+    if value & 0x40 or (private and value & 0x80):
+        return "writable", None
+    if value & 0x30 and not value & 0xCC:
+        pages = (end + 1 - start) // PAGE
+        for i in range(min(pages, MAX_CHECK_PAGES)):
+            if paging.dirty(start + i * PAGE):
+                return "written", start + i * PAGE
+    return None, None
+
+
 def _has_content(r, start, end):
     """(True if a captured page of the region is not all zeros, True if
     every page was checked)."""
@@ -231,9 +252,14 @@ def process_regions(phys, ident, layout, process):
     if not process.get("eprocess") or not process.get("dtb"):
         return dict(empty, unavailable="The process object or its page "
                     "tables are not known.")
+    # The VADs are kernel memory, read through the kernel's own tables
+    # (an exiting process's may no longer map them); the regions' pages
+    # through the process's.
+    kr = memproc._Reader(memvirt.Paging(phys, int(ident["dtb"], 16),
+                                        ident["mode"]), layout)
     paging = memvirt.Paging(phys, int(process["dtb"], 16), ident["mode"])
     r = memproc._Reader(paging, layout)
-    tree = _Tree(r, kernel, layout)
+    tree = _Tree(kr, kernel, layout)
     ep = int(process["eprocess"], 16)
     root = tree.root(ep)
     if root is None:
@@ -269,18 +295,17 @@ def process_regions(phys, ident, layout, process):
             "file": None if private else tree.file(vad),
         }
         regions.append(reg)
-        if value is None or not value & 0x40 and not value & 0x80:
-            continue
-        # Writable and executable (EXECUTE_READWRITE, or for private
-        # memory EXECUTE_WRITECOPY too).
-        if not private and not value & 0x40:
+        reason, dirty = _why_suspicious(paging, value, private, start, end)
+        if reason is None:
             continue
         content, whole = _has_content(r, start, end)
         if not content:
             continue
         head = r.raw(start, PREVIEW)
-        suspicious.append(dict(reg, bytes=None if head is None
-                               else head.hex(),
+        suspicious.append(dict(reg, reason=reason,
+                               written_page=None if dirty is None
+                               else "0x%X" % dirty,
+                               bytes=None if head is None else head.hex(),
                                mz=None if head is None
                                else head[:2] == b"MZ",
                                checked_whole=whole))

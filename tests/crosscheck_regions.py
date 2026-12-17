@@ -14,7 +14,12 @@ explained, not counted:
 - Volatility writes "N/A" where there is no file, "" where there is no
   protection;
 - Volatility takes a private region for injected code only if its pool
-  tag is "VadS" (Strata does not use the tag for that).
+  tag is "VadS" (Strata does not use the tag for that);
+- Volatility reads the mapped-file fields of private regions too, past
+  the end of their short VAD;
+- for an executable, not writable region, Volatility takes bit 6 of a page
+  entry as the dirty bit even when the entry is not valid (Windows keeps
+  the page's protection there); Strata reads it only in valid entries.
 
     python tests/crosscheck_regions.py --images DIR --vol PYTHON \\
         [--pdb-dir DIR] [--results docs/CROSSCHECK-REGIONS-RESULTS.md]
@@ -38,21 +43,49 @@ from crosscheck_modules import _num, _text  # noqa: E402
 def strata(path):
     img = ewf.open_image(path)
     try:
-        ident = memvirt.identify(img)
-        if ident.get("os") != "Windows" or not ident.get("kernel"):
-            return None, None
-        layout = kernelsyms.lookup(ident["kernel"])
-        procs = memproc.active_processes(img, ident, layout)["processes"]
-        out = {}
-        for p in procs:
-            out[p["pid"]] = dict(
-                memvad.process_regions(img, ident, layout, p),
-                name=p["name"])
-        return ident["kernel"]["symbol_key"], out
+        return _strata(img)
     finally:
         close = getattr(img, "close", None)
         if close:
             close()
+
+
+def _vol_dirty(paging, start, end):
+    """Whether Volatility's dirty-page test finds a "dirty" page in an
+    executable, not writable region: it takes bit 6 of the last entry
+    whether or not that entry is valid, and stops at the first page a
+    table on the way to is not valid."""
+    for va in range(start, end, memvad.PAGE):
+        entry = paging.leaf_entry(va)
+        if entry is None:
+            return False
+        if entry & 0x40:
+            return True
+    return False
+
+
+def _strata(img):
+    ident = memvirt.identify(img)
+    if ident.get("os") != "Windows" or not ident.get("kernel"):
+        return None, None
+    layout = kernelsyms.lookup(ident["kernel"])
+    procs = memproc.active_processes(img, ident, layout)["processes"]
+    out = {}
+    for p in procs:
+        out[p["pid"]] = dict(
+            memvad.process_regions(img, ident, layout, p),
+            name=p["name"])
+        if not p.get("dtb"):
+            continue
+        paging = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"])
+        # Executable, not writable regions Volatility's own test calls
+        # written (to explain them).
+        out[p["pid"]]["_vol_dirty"] = {
+            int(g["start"], 16) for g in out[p["pid"]]["regions"]
+            if g["protection"] in ("PAGE_EXECUTE", "PAGE_EXECUTE_READ")
+            and _vol_dirty(paging, int(g["start"], 16),
+                           int(g["end"], 16))}
+    return ident["kernel"]["symbol_key"], out
 
 
 def flat(rows):
@@ -76,6 +109,7 @@ def compare_regions(ours, theirs, explained):
     for pid, r in ours.items():
         for g in r.get("regions", []):
             s[(pid, int(g["start"], 16))] = g
+    private_files = []
     for key in sorted(set(s) | set(v), key=lambda k: (k[0] or 0, k[1] or 0)):
         pid, start = key
         a, b = s.get(key), v.get(key)
@@ -83,6 +117,11 @@ def compare_regions(ours, theirs, explained):
         if b is None:
             diffs.append("%s: only Strata lists it" % label)
             continue
+        if a["private"] and _file(b.get("File")):
+            # Volatility reads the mapped-file fields of every region; a
+            # private region's VAD is the short form, so what it reads is
+            # whatever memory follows it.
+            private_files.append(label)
         if a is None:
             why = ours.get(pid, {}).get("unavailable") or (
                 "; ".join(f for f in ours.get(pid, {}).get("findings", [])
@@ -102,12 +141,19 @@ def compare_regions(ours, theirs, explained):
             ("private", a["private"],
              None if b.get("PrivateMemory") is None
              else bool(_num(b.get("PrivateMemory")))),
-            ("file", a["file"], _file(b.get("File"))),
+            ("file", a["file"], None if a["private"]
+             else _file(b.get("File"))),
         )
         for what, mine, its in checks:
             if mine != its:
                 diffs.append("%s: %s Strata %r / Volatility %r"
                              % (label, what, mine, its))
+    if private_files:
+        explained.append(
+            "%d private regions where Volatility shows a file name (%s): "
+            "a private region maps no file; Volatility reads the file "
+            "fields of the longer VAD form past the end of the short one"
+            % (len(private_files), ", ".join(private_files[:20])))
     return diffs
 
 
@@ -134,8 +180,16 @@ def compare_injected(ours, theirs, explained):
                              "injected code" % (label, a["protection"]))
             continue
         if a is None:
-            diffs.append("%s (%s): only Volatility calls it possible "
-                         "injected code" % (label, b.get("Protection")))
+            if start in ours.get(pid, {}).get("_vol_dirty", ()):
+                explained.append(
+                    "%s (%s): only Volatility calls it possible injected "
+                    "code; it takes bit 6 of a page entry that is not "
+                    "valid as the dirty bit, where Windows keeps the page's "
+                    "protection; no valid page of it is dirty"
+                    % (label, b.get("Protection")))
+            else:
+                diffs.append("%s (%s): only Volatility calls it possible "
+                             "injected code" % (label, b.get("Protection")))
             continue
         if int(a["end"], 16) != _num(b.get("End VPN")):
             diffs.append("%s: end Strata %s / Volatility %s"
