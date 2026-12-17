@@ -115,7 +115,24 @@ FIELDS = {
     "_RTL_BALANCED_NODE": ["Left", "Right", "ParentValue"],
     "_MMVAD_SHORT": ["VadNode", "StartingVpn", "EndingVpn",
                      "StartingVpnHigh", "EndingVpnHigh", "u", "LeftChild",
-                     "RightChild"],
+                     "RightChild", "u1", "Parent", "NextVad"],
+    # A process's memory regions (its VAD tree): the tree root on each
+    # version, each region's flags, and for a mapped file the section's
+    # control area and its file.
+    "_MM_AVL_TABLE": ["BalancedRoot", "NumberGenericTableElements"],
+    "_MMADDRESS_NODE": ["u1", "LeftChild", "RightChild", "StartingVpn",
+                        "EndingVpn"],
+    "_MMVAD_FLAGS": ["VadType", "Protection", "PrivateMemory", "ImageMap",
+                     "MemCommit", "CommitCharge", "NoChange",
+                     "PhysicalMapping", "LargePages", "WriteWatch",
+                     "UserPhysicalPages"],
+    "_MMVAD_FLAGS1": ["CommitCharge", "MemCommit"],
+    "_MMVAD": ["Core", "ControlArea", "Subsection", "FirstPrototypePte",
+               "LastContiguousPte", "u2", "FileObject", "MappedSubsection"],
+    "_SUBSECTION": ["ControlArea"],
+    "_CONTROL_AREA": ["Segment", "FilePointer", "u", "NumberOfMappedViews"],
+    "_MMSECTION_FLAGS": ["Image", "File", "BeingDeleted"],
+    "_EX_FAST_REF": ["Object", "Value", "RefCnt"],
 }
 
 SYMBOLS = [
@@ -125,7 +142,7 @@ SYMBOLS = [
     "NtBuildNumber", "NtBuildLabEx", "MmSystemRangeStart",
     "PsLoadedModuleResource", "SeTokenObjectType", "ObpInfoMaskToOffset",
     "ObpObjectTypes", "ObpTypeObjectType", "CmpHiveListHead",
-    "CmpMasterHive", "CmpRegistryProcess",
+    "CmpMasterHive", "CmpRegistryProcess", "MmProtectToValue",
 ]
 
 
