@@ -21,6 +21,17 @@ records, not how the code changed.
   sidecar compared with Strata's own code, and the public memory images
   with their hashes in the test data appendix.
 
+### Fixed
+
+- **A disk with an ordinary MBR and a leftover GPT at its back now shows
+  its MBR partitions.** A disk once set up as GPT and later given an
+  ordinary MBR can keep the old backup GPT in its last sectors. Strata
+  used that backup GPT as the layout, so the real partitions (on the M57
+  Patents image of Jo's laptop, the whole NTFS system volume) were not
+  shown. A GPT found only at the back is now used only when sector 0 is
+  the protective MBR a GPT disk carries; otherwise the MBR layout is shown
+  with a note about the leftover GPT. Present in 0.13.0 and earlier.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added
