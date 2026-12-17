@@ -89,6 +89,7 @@ FIELDS = {
     # Files cached in memory: a file object's sections, their segments
     # and subsections, whose prototype page entries say which pages of
     # the file are in memory.
+    "_DEVICE_OBJECT": ["DeviceType", "DriverObject"],
     "_SECTION_OBJECT_POINTERS": ["DataSectionObject", "SharedCacheMap",
                                  "ImageSectionObject"],
     "_SEGMENT": ["ControlArea", "TotalNumberOfPtes", "SizeOfSegment",
