@@ -107,8 +107,9 @@ def vol_keys(rows, hive_names):
                 yield c
 
     for r in flat(rows):
-        hive = "0x%X" % (_num(r.get("Hive Offset")) or 0)
-        full = hive_names.get(_num(r.get("Hive Offset")) & LOW)
+        at = _int(r.get("Hive Offset")) or 0
+        hive = "0x%X" % at
+        full = hive_names.get(at & LOW)
         path = r.get("Key") or ""
         if full is not None and path.startswith(full):
             path = path[len(full):].lstrip("\\")
@@ -117,6 +118,14 @@ def vol_keys(rows, hive_names):
         out[(hive, path, kind, name)] = (r.get("Type"), r.get("Data"),
                                          r.get("Last Write Time"))
     return out
+
+
+def _int(v):
+    """A number as Volatility writes it, or None if it is not one."""
+    try:
+        return _num(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def compare_keys(ours, theirs, explained):
@@ -156,7 +165,7 @@ def compare_keys(ours, theirs, explained):
                 diffs.append("%s: type Strata %s / Volatility %s"
                              % (label, vtype, b[0]))
             elif vtype in ("REG_DWORD", "REG_QWORD") and not unread and \
-                    _num(b[1]) is not None and data != _num(b[1]):
+                    _int(b[1]) is not None and data != _int(b[1]):
                 diffs.append("%s: data Strata %r / Volatility %r"
                              % (label, data, b[1]))
             elif vtype in ("REG_SZ", "REG_EXPAND_SZ") and not unread and \
@@ -219,8 +228,8 @@ def main(argv=None):
             syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
             theirs = cp.vol_run(args.vol, path, syms,
                                 "windows.registry.hivelist")
-            names = {_num(r.get("Offset")) & LOW: r.get("FileFullPath")
-                     for r in theirs}
+            names = {(_int(r.get("Offset")) or 0) & LOW:
+                     r.get("FileFullPath") for r in theirs}
             vrows = cp.vol_run(args.vol, path, syms,
                                "windows.registry.printkey")
             for cm, (whole, _rows) in our_keys.items():
@@ -240,7 +249,11 @@ def main(argv=None):
             continue
         explained = []
         diffs = compare_hives(ours["hives"], theirs, explained)
-        diffs += compare_keys(our_keys, their_keys, explained)
+        try:
+            diffs += compare_keys(our_keys, their_keys, explained)
+        except Exception as exc:    # recorded in the results, then failed
+            diffs.append("keys could not be compared: %s: %s"
+                         % (type(exc).__name__, exc))
         nkeys = sum(len(r) for _w, r in our_keys.values())
         failed |= bool(diffs)
         findings = list(ours["findings"])
@@ -257,6 +270,8 @@ def main(argv=None):
               "Strata %d / Volatility %d; %d differences"
               % (name, key, len(ours["hives"]), len(theirs), nkeys,
                  len(their_keys), len(diffs)))
+        if vrows:
+            print("  first Volatility printkey row: %r" % (vrows[0],))
         for d in diffs[:200] + findings:
             print("  " + d)
         for h in ours["hives"]:

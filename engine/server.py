@@ -1896,7 +1896,10 @@ class Handler(BaseHTTPRequestHandler):
             entry = json.loads(self._q("entry", "{}"))
             hive = s.hive(off, entry)
             if hive is None:
-                return self._send(400, {"error": _t("server.registry.registry_hive")})
+                return self._send(400, {"error": _t(
+                    "server.memory.hive_unreadable"
+                    if entry.get("memory_hive") else
+                    "server.registry.registry_hive")})
             keypath = self._q("key", "")
             k = hive.open_path(keypath)
             if not k:
