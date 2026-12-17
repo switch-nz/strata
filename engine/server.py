@@ -4689,6 +4689,33 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Walking the kernel's hive list with this build's "
                        "structure layout."))
 
+        if path == "/api/memory/network":
+            # TCP connections and TCP/UDP sockets, read with Strata's own
+            # table for the exact tcpip.sys build (not Microsoft symbols).
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+
+            def run(progress):
+                if s.memory_ident is None:
+                    from . import memvirt as memvirt_mod
+                    s.memory_ident = memvirt_mod.identify(s.image)
+                _find_memory_layout(s, s.case)
+                layout = s.memory_layout
+                if not isinstance(layout, dict):
+                    return {"unavailable": _t("server.memory.no_layout")}
+                from . import memnet as memnet_mod
+                from . import memproc as memproc_mod
+                try:
+                    return memnet_mod.connections(
+                        s.image, s.memory_ident, layout, progress=progress)
+                except memproc_mod.ProcessListError as exc:
+                    return {"unavailable": exc.message}
+
+            return self._send(200, s.start_task(
+                "memory-network", run, label="Listing network connections",
+                detail="Scanning memory for TCP and UDP objects and "
+                       "checking each one's owner against the processes."))
+
         if path == "/api/memory/files":
             # Files the processes hold open or have mapped, with how many
             # of each section's pages were in memory.

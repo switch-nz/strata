@@ -15,6 +15,16 @@ records, not how the code changed.
 
 ### Added
 
+- **Network connections in Windows memory images** (issue 64). Lists TCP
+  connections and TCP and UDP sockets with their addresses, ports, state,
+  owning process and creation time. Microsoft's public symbols for
+  tcpip.sys carry no structure layouts, so Strata reads them with its own
+  offsets for each exact tcpip.sys build, checked against memory from a
+  machine running that build, and the view says so. Every connection must
+  belong to a process found in the image. Builds not in Strata's table
+  (including Windows XP's) are not read. For the Windows Vista build only
+  listening TCP sockets and UDP sockets are read: its connections' local
+  addresses could not be confirmed.
 - **Files cached in Windows memory images** (issue 64). Lists the files
   that processes held open or had mapped, with how many pages of each file
   (as data, and as a loaded program) were in memory, read through the
