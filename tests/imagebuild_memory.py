@@ -300,3 +300,115 @@ def windows_like(mode):
     # The GUID as the symbol server spells it: the first three fields are
     # little-endian in the record.
     return p, kbase, {"guid": "33221100554477668899AABBCCDDEEFF", "age": 7}
+
+
+# --- Windows XP hibernation files --------------------------------------------
+
+def xpress_plain(data):
+    """Plain LZ77 Xpress ([MS-XCA] 2.4), greedy matches through a 3-byte
+    hash: enough for tests to give the reader real matches, long lengths
+    and shared length nibbles."""
+    out = bytearray()
+    flag_at, count, flags = None, 0, 0
+    half = None
+    heads = {}
+    i, n = 0, len(data)
+
+    def item(bit):
+        nonlocal flag_at, count, flags
+        if count == 0:
+            if flag_at is not None:
+                struct.pack_into("<I", out, flag_at, flags)
+            flag_at = len(out)
+            out.extend(b"\0\0\0\0")
+            count, flags = 32, 0
+        count -= 1
+        if bit:
+            flags |= 1 << count
+
+    while i < n:
+        best = 0
+        cand = heads.get(data[i:i + 3]) if i + 3 <= n else None
+        if cand is not None and i - cand <= 8192:
+            k = 0
+            while i + k < n and k < 0xFFFF and data[cand + k] == data[i + k]:
+                k += 1
+            best = k
+        if i + 3 <= n:
+            heads[data[i:i + 3]] = i
+        if best < 3:
+            item(0)
+            out.append(data[i])
+            i += 1
+            continue
+        item(1)
+        length = best - 3
+        word = (i - cand - 1) << 3
+        if length < 7:
+            out += struct.pack("<H", word | length)
+        else:
+            out += struct.pack("<H", word | 7)
+            rest = length - 7
+            nib = min(rest, 15)
+            if half is None:
+                half = len(out)
+                out.append(nib)
+            else:
+                out[half] |= nib << 4
+                half = None
+            if rest >= 15:
+                rest -= 15
+                if rest < 255:
+                    out.append(rest)
+                else:
+                    out.append(255)
+                    out += struct.pack("<H", length)
+        for j in range(i + 1, min(i + best, n - 2)):
+            heads[data[j:j + 3]] = j
+        i += best
+    if flag_at is not None:
+        flags |= (1 << count) - 1       # unused bits set, as Windows does
+        struct.pack_into("<I", out, flag_at, flags)
+    return bytes(out)
+
+
+def write_hiberfil(path, memory, ranges, zero_header=False,
+                   ranges_per_table=2, raw_blocks=(), first_table=1):
+    """A Windows XP x86 hibernation file: header page (or zeros, as after
+    resume), then tables of page ranges each followed by its pages in
+    Xpress blocks of up to 16 pages. Blocks numbered in `raw_blocks` are
+    stored uncompressed, as Windows does when compression gains nothing."""
+    read = _reader(memory)
+    pages = [[(at // PAGE, (at + n) // PAGE)] for at, n in ranges]
+    groups = [sum(pages[k:k + ranges_per_table], [])
+              for k in range(0, len(pages), ranges_per_table)]
+    out = bytearray(PAGE * first_table)
+    if not zero_header:
+        out[0:4] = b"hibr"
+        struct.pack_into("<I", out, 0x14, PAGE)
+        struct.pack_into("<Q", out, 0x20, 128930000000000000)
+        struct.pack_into("<I", out, 0x54, sum(n for _, n in ranges) // PAGE)
+        struct.pack_into("<I", out, 0x58, first_table)
+    block_no = 0
+    for g, group in enumerate(groups):
+        table_at = len(out)
+        table = bytearray(PAGE)
+        struct.pack_into("<I", table, 0xC, len(group))
+        for k, (s, e) in enumerate(group, 1):
+            struct.pack_into("<II", table, k * 20 + 8, s, e)
+        out += table
+        pns = [p for s, e in group for p in range(s, e)]
+        for b in range(0, len(pns), 16):
+            chunk = b"".join(read(p * PAGE, PAGE) for p in pns[b:b + 16])
+            body = chunk if block_no in raw_blocks else xpress_plain(chunk)
+            hdr = bytearray(0x20)
+            hdr[:8] = b"\x81\x81xpress"
+            hdr[8] = len(chunk) // PAGE - 1
+            struct.pack_into("<I", hdr, 9, (len(body) - 1) << 2)
+            out += hdr + body + b"\0" * (-len(body) % 8)
+            block_no += 1
+        out += b"\0" * (-len(out) % PAGE)
+        if g + 1 < len(groups):
+            struct.pack_into("<I", out, table_at + 4, len(out) // PAGE)
+    with open(path, "wb") as fh:
+        fh.write(out)

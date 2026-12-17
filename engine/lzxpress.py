@@ -149,3 +149,76 @@ def _decompress_py(data, expected):
 
 def available():
     return "python"
+
+
+def decompress_plain(data, expected):
+    """Plain LZ77 Xpress ([MS-XCA] 2.4), the compression of Windows XP to
+    7 hibernation files: up to `expected` bytes. CorruptStream if a match
+    reaches before the start of the output."""
+    out = bytearray()
+    i, n = 0, len(data)
+    flags = 0
+    count = 0
+    half = None
+    while len(out) < expected:
+        if count == 0:
+            if i + 4 > n:
+                break
+            flags = data[i] | data[i + 1] << 8 | data[i + 2] << 16 | \
+                data[i + 3] << 24
+            i += 4
+            count = 32
+        count -= 1
+        if not flags & (1 << count):
+            if i >= n:
+                break
+            out.append(data[i])
+            i += 1
+            continue
+        if i + 2 > n:
+            break
+        word = data[i] | data[i + 1] << 8
+        i += 2
+        length = word & 7
+        offset = (word >> 3) + 1
+        if length == 7:
+            if half is None:
+                if i >= n:
+                    raise CorruptStream("stream ends inside a length")
+                length = data[i] & 0xF
+                half = i
+                i += 1
+            else:
+                length = data[half] >> 4
+                half = None
+            if length == 15:
+                if i >= n:
+                    raise CorruptStream("stream ends inside a length")
+                length = data[i]
+                i += 1
+                if length == 255:
+                    if i + 2 > n:
+                        raise CorruptStream("stream ends inside a length")
+                    length = data[i] | data[i + 1] << 8
+                    i += 2
+                    if length == 0:
+                        if i + 4 > n:
+                            raise CorruptStream("stream ends inside a "
+                                                "length")
+                        length = int.from_bytes(data[i:i + 4], "little")
+                        i += 4
+                    if length < 22:
+                        raise CorruptStream("length too short at %d" % i)
+                    length -= 22
+                length += 15
+            length += 7
+        length += 3
+        if offset > len(out):
+            raise CorruptStream("match reaches before the output at %d" % i)
+        start = len(out) - offset
+        if offset >= length:
+            out += out[start:start + length]
+        else:
+            for k in range(length):
+                out.append(out[start + k])
+    return bytes(out[:expected])

@@ -580,6 +580,7 @@
   "server.memory.not_listed": "That process is not on the kernel's active process list, so its loader data can't be read from its own address space.",
   "server.memory.no_kernel": "No Windows kernel has been identified in this memory image yet.",
   "server.memory.no_layout": "This kernel's structure layout is not available, so its processes and modules can't be read. Give Strata this build's PDB in the inspector.",
+  "server.memory.pagefile_bad": "Choose page files from the list this case offers, each with its own number (0 to 15).",
   "server.memory.pdb_not_file": "That path is not a file. Give the path of the .pdb file itself.",
   "server.memory.pdb_too_large": "That file is far larger than any kernel PDB, so it was not read."
 }

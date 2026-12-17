@@ -1342,7 +1342,8 @@ def open_image(path):
             # path again; each seeks before every read.
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
                                 head, tail)
-        if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head):
+        if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head) \
+                or mem_mod.is_hiberfil(path, head):
             try:
                 return mem_mod.open_container(
                     path, os.fdopen(os.dup(fh.fileno()), "rb"), head)

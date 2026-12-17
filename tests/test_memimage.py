@@ -223,6 +223,111 @@ class MemoryImages(unittest.TestCase):
         img.close()
 
 
+class HibernationFiles(unittest.TestCase):
+    """Windows XP hiberfil.sys: page tables followed by Xpress blocks."""
+
+    RANGES = [(0x1000, 0x9E000), (0x100000, 0x41000), (0x800000, 0x3000)]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def write(self, name, **kw):
+        p = os.path.join(self.tmp, name)
+        build.write_hiberfil(p, pattern, self.RANGES, **kw)
+        return p
+
+    def check(self, img):
+        self.assertTrue(img.memory)
+        self.assertEqual(img.FORMAT, "Windows hibernation file")
+        self.assertEqual([(a, n) for a, _, n in img.runs], self.RANGES)
+        self.assertEqual(img.mapped, sum(n for _, n in self.RANGES))
+        for at, n in self.RANGES:
+            self.assertEqual(img.read_at(at, n), pattern(at, n))
+            self.assertEqual(img.present(at - 8, 16), [(at, 8)])
+        self.assertEqual(img.read_at(0, PAGE), b"\0" * PAGE)
+        self.assertEqual(img.bad_blocks, 0)
+
+    def test_with_header(self):
+        img = ewf.open_image(self.write("a.sys", raw_blocks=(0, 5)))
+        self.check(img)
+        self.assertEqual(img.details["signature"], "hibr")
+        self.assertIn("system_time", img.details)
+        img.close()
+
+    def test_zeroed_header_after_resume(self):
+        img = ewf.open_image(self.write("hiberfil.sys", zero_header=True,
+                                        ranges_per_table=1, first_table=3))
+        self.check(img)
+        self.assertIn("zeroed", img.details["signature"])
+        self.assertEqual(img.details["first_table_page"], 3)
+        img.close()
+
+    def test_damaged_block_reads_absent(self):
+        p = self.write("d.sys", ranges_per_table=3)
+        with open(p, "r+b") as fh:
+            data = fh.read()
+            at = data.find(b"\x81\x81xpress", 2 * PAGE)
+            fh.seek(at + 0x20)
+            fh.write(b"\xff" * 8)      # every item a match, before the start
+        img = ewf.open_image(p)
+        self.assertEqual(img.read_at(0x1000, PAGE), b"\0" * PAGE)
+        self.assertEqual(img.present(0x1000, PAGE), [])
+        self.assertEqual(img.bad_blocks, 1)
+        self.assertEqual(img.read_at(0x800000, 0x3000),
+                         pattern(0x800000, 0x3000))
+        img.close()
+
+    def test_refusals(self):
+        p = self.write("v.sys")
+        with open(p, "r+b") as fh:
+            fh.seek(0x14)
+            fh.write(struct.pack("<I", 0))
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("page size", str(cm.exception))
+        p = os.path.join(self.tmp, "hiberfil.sys")
+        with open(p, "wb") as fh:
+            fh.write(b"\0" * (PAGE * 4))
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("No page table", str(cm.exception))
+
+    def test_kernel_found_through_the_file(self):
+        from engine import memvirt
+        p, kbase, facts = build.windows_like("x86")
+        mem = bytes(p.mem)
+        ranges = []
+        for at in range(0, len(mem), PAGE):
+            if any(mem[at:at + PAGE]):
+                if ranges and sum(ranges[-1]) == at:
+                    ranges[-1][1] += PAGE
+                else:
+                    ranges.append([at, PAGE])
+        path = os.path.join(self.tmp, "hiberfil.sys")
+        build.write_hiberfil(path, mem, [tuple(r) for r in ranges],
+                             zero_header=True)
+        img = ewf.open_image(path)
+        try:
+            ident = memvirt.identify(img)
+            self.assertEqual(ident["mode"], "x86")
+            self.assertEqual(ident["kernel"]["guid"], facts["guid"])
+            self.assertEqual(volume.scan(img)["scheme"],
+                             "None (memory image)")
+        finally:
+            img.close()
+
+    def test_other_zero_files_stay_disks(self):
+        p = os.path.join(self.tmp, "disk.img")
+        with open(p, "wb") as fh:
+            fh.write(b"\0" * (PAGE * 4))
+        img = ewf.open_image(p)
+        self.assertFalse(getattr(img, "memory", False))
+        img.close()
+
+
 class RawRecognition(unittest.TestCase):
 
     def setUp(self):

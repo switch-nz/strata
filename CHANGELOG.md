@@ -13,6 +13,22 @@ records, not how the code changed.
 
 ### Added
 
+- **Memory images read pages the machine had moved to its page file.**
+  Add the machine's disk (or its pagefile.sys) to the case beside the
+  memory image, then choose its page file under Processes > Page file.
+  Every memory view (processes, modules, DLLs, command lines, hives,
+  regions, files) then reads those pages from the page file, including
+  page tables that were paged out. Where each page file entry points is
+  read from the exact kernel build's own symbols. Windows 8 and later,
+  which can keep pages in a compressed store, are not read yet and say so.
+  The page file on a disk is from when the disk was imaged, which may be
+  later than the memory capture. The choice is in the case's audit log.
+- **Windows XP hibernation files (hiberfil.sys) open as memory images**,
+  including one whose header Windows cleared when the machine resumed
+  (found from its first compressed block). Pages decompress as they are
+  read; a block that does not decompress is reported and its pages read
+  as absent. Vista and later hibernation files are refused, not guessed.
+
 - **The examiner validation pack for 0.13.0**
   ([docs/validation/0.13.0.md](docs/validation/0.13.0.md)), from
   cross-check runs on the release tag. New in it: memory images compared

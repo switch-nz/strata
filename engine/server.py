@@ -479,6 +479,69 @@ def _find_memory_layout(ev, case):
             ev.memory_layout = kept
 
 
+def _pagefile_candidates(s, cur, progress=None):
+    """Page files the case's other exhibits hold: [{evidence_id, part,
+    exhibit, path, size, _reader}], part None for an exhibit that is itself
+    a page file. Only NTFS volumes' root folders are looked in, where
+    Windows keeps pagefile.sys."""
+    out = []
+    items = [ev for ev in list(s.items.values()) if ev is not cur]
+    for n, ev in enumerate(items):
+        if progress:
+            progress(n / max(1, len(items)))
+        if getattr(ev.image, "memory", False):
+            continue
+        if os.path.basename(ev.path).lower() == "pagefile.sys":
+            out.append({"evidence_id": ev.evidence_id, "part": None,
+                        "exhibit": ev.label, "path": ev.path,
+                        "size": ev.image.size, "_reader": ev.image})
+            continue
+        for p in ev.volumes.get("partitions", []):
+            if p.get("detected") != "NTFS":
+                continue
+            try:
+                fs = s.fs(p["offset"], ev=ev)
+                root = fs.listdir(fs.root_node)
+            except Exception:
+                continue
+            for e in root:
+                if e.get("is_dir") or \
+                        (e.get("name") or "").lower() != "pagefile.sys":
+                    continue
+                out.append({"evidence_id": ev.evidence_id,
+                            "part": p["offset"], "exhibit": ev.label,
+                            "path": "%s%s" % (p.get("slot", ""), e["path"]),
+                            "size": e.get("size") or 0,
+                            "_reader": _FsFileReader(fs, e)})
+    if progress:
+        progress(1.0)
+    return out
+
+
+class _FsFileReader:
+    """read_at/size over one file in a filesystem, for the page file."""
+
+    def __init__(self, fs, entry):
+        self.fs, self.entry = fs, entry
+        self.size = entry.get("size") or 0
+
+    def read_at(self, offset, n):
+        if offset >= self.size:
+            return b""
+        return self.fs.read_range(self.entry, offset,
+                                  min(n, self.size - offset))
+
+
+def _pagefile_state(cur, layout, found):
+    from . import memvirt as memvirt_mod
+    why = memvirt_mod.PageFiles({}, layout).why_not if layout else \
+        _t("server.memory.no_layout")
+    return {"candidates": [{k: v for k, v in c.items()
+                            if not k.startswith("_")} for c in found],
+            "used": getattr(cur, "pagefiles_used", None) or [],
+            "unavailable": why}
+
+
 class Evidence:
 
     def __init__(self, path, evidence_id, image=None):
@@ -4843,6 +4906,70 @@ class Handler(BaseHTTPRequestHandler):
                 "memory-keys", run, label="Looking for encryption keys",
                 detail="Searching all captured memory for AES key "
                        "schedules. Keys stay in this session only."))
+
+        if path == "/api/memory/pagefile":
+            # The machine's page file, from the case's own evidence: a
+            # pagefile.sys in the root of an NTFS volume of another exhibit,
+            # or an exhibit that is itself a page file. With no "use", lists
+            # what the case holds; with "use", reads pages that went to those
+            # files (an empty list stops). Nothing is copied or written.
+            if not getattr(s.image, "memory", False):
+                return self._send(400, {"error": "Not a memory image."})
+            cur = s.current
+            use = body.get("use")
+            if use is not None and (not isinstance(use, list) or len(use) > 16):
+                return self._send(400, {"error": _t("server.memory.pagefile_bad")})
+
+            def run(progress):
+                from . import memvirt as memvirt_mod
+                if cur.memory_ident is None:
+                    cur.memory_ident = memvirt_mod.identify(cur.image)
+                _find_memory_layout(cur, s.case)
+                layout = cur.memory_layout if isinstance(
+                    cur.memory_layout, dict) else None
+                found = _pagefile_candidates(s, cur, progress)
+                if use is None:
+                    return _pagefile_state(cur, layout, found)
+                files, chosen = {}, []
+                for u in use:
+                    if not isinstance(u, dict):
+                        return dict(_pagefile_state(cur, layout, found),
+                                    error=_t("server.memory.pagefile_bad"))
+                    hit = next((c for c in found
+                                if c["evidence_id"] == u.get("evidence_id")
+                                and c["part"] == u.get("part")), None)
+                    number = u.get("number", 0)
+                    if hit is None or not isinstance(number, int) or \
+                            not 0 <= number < 16 or number in files:
+                        return dict(_pagefile_state(cur, layout, found),
+                                    error=_t("server.memory.pagefile_bad"))
+                    files[number] = hit.pop("_reader")
+                    chosen.append(dict(hit, number=number))
+                pf = memvirt_mod.PageFiles(files, layout) if files else None
+                if pf is not None and pf.why_not:
+                    return dict(_pagefile_state(cur, layout, found),
+                                error=pf.why_not)
+                memvirt_mod.attach_pagefiles(cur.image, pf)
+                cur.pagefiles_used = [
+                    {k: v for k, v in c.items() if not k.startswith("_")}
+                    for c in chosen]
+                # What was read from memory alone is read again.
+                cur.memory_procs = None
+                cur.memory_mods = None
+                for k in [k for k in cur.hive_cache
+                          if isinstance(k, tuple) and k[:1] == ("memory",)]:
+                    cur.hive_cache.pop(k, None)
+                if s.case:
+                    s.case.log("memory.pagefile", {
+                        "evidence_id": cur.evidence_id,
+                        "page_files": cur.pagefiles_used})
+                return _pagefile_state(cur, layout, found)
+
+            return self._send(200, s.start_task(
+                "memory-pagefile", run, label="Looking for the page file",
+                detail="Looking for pagefile.sys in the other exhibits of "
+                       "this case. The first look at an NTFS volume reads "
+                       "its master file table, which is the slow part."))
 
         if path == "/api/memory/pdb":
             # The examiner's copy of the kernel's own PDB, for a build that

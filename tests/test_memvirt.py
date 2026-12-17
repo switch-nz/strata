@@ -1,4 +1,5 @@
 import os
+import struct
 import shutil
 import sys
 import tempfile
@@ -154,3 +155,148 @@ class PagingModes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakePageFile:
+    """A sparse page file: page offset -> 4 KiB."""
+
+    def __init__(self, pages, size=1 << 32):
+        self.pages = pages
+        self.size = size
+
+    def read_at(self, offset, n):
+        base = offset & ~0xFFF
+        page = self.pages.get(base, b"\0" * PAGE)
+        return page[offset - base:offset - base + n]
+
+
+def swlayout(mode, win8=False):
+    """_MMPTE_SOFTWARE as the exact builds' symbols give it."""
+    if mode == "x86":
+        f = {"Valid": [0, 1], "PageFileLow": [1, 4], "Protection": [5, 5],
+             "Prototype": [10, 1], "Transition": [11, 1],
+             "PageFileHigh": [12, 20]}
+    else:
+        f = {"Valid": [0, 1], "PageFileLow": [1, 4], "Protection": [5, 5],
+             "Prototype": [10, 1], "Transition": [11, 1],
+             "PageFileHigh": [32, 32]}
+    if win8:
+        f["InStore"] = [22, 1]
+        f["SwizzleBit"] = [21, 1]
+    return {"types": {"_MMPTE_SOFTWARE": {"fields": {
+        k: {"bits": v, "offset": 0} for k, v in f.items()}}}}
+
+
+class PageFile(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def entry(self, mode, number, page):
+        high = 12 if mode == "x86" else 32
+        return page << high | number << 1 | 0x80     # protection bits too
+
+    def check(self, mode):
+        p, _, _ = build.windows_like(mode)
+        user = 0x10000
+        # The leaf already in the builder: page 0x123 of page file 0.
+        leaf = bytes([0xA5]) * PAGE
+        at = (0x12300 if mode == "x86" else 0x123) * PAGE
+        # A whole page table out in page file 2: its entry for `va` names
+        # page 0x77 of page file 1.
+        va = 0x20000000
+        last = len(p.LEVELS[mode]) - 1
+        p._set(p._slot(va, last - 1), self.entry(mode, 2, 0x55))
+        table = bytearray(PAGE)
+        index = (va >> 12) & ((1 << p.LEVELS[mode][last][1]) - 1)
+        struct.pack_into(p.fmt, table, index * p.width,
+                         self.entry(mode, 1, 0x77))
+        far = b"page file one" * 300
+        far = far[:PAGE]
+        files = {0: FakePageFile({at: leaf}),
+                 1: FakePageFile({0x77000: far}),
+                 2: FakePageFile({0x55000: bytes(table)})}
+        path = os.path.join(self.tmp, mode + ".lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        try:
+            # Without the page files: not resident, with the reason.
+            paging = memvirt.Paging(img, p.dtb, mode)
+            with self.assertRaises(memvirt.Unavailable) as cm:
+                paging.translate(user + 2 * PAGE)
+            self.assertIn("page file", cm.exception.reason)
+            self.assertIsNone(paging.read_present(va, 16))
+            # With them, attached to the image as the server does.
+            memvirt.attach_pagefiles(
+                img, memvirt.PageFiles(files, swlayout(mode)))
+            paging = memvirt.Paging(img, p.dtb, mode)
+            pa, size, state = paging.translate(user + 2 * PAGE + 5)
+            self.assertEqual(pa, ("pagefile", 0, at + 5))
+            self.assertEqual(state, "pagefile")
+            self.assertEqual(paging.read_present(user + 2 * PAGE, PAGE),
+                             leaf)
+            self.assertEqual(paging.read_present(va + 13, 20), far[13:33])
+            # The walk lists them too.
+            walked = {va_: (pa_, st) for va_, pa_, n, st in paging.walk()
+                      if st == "pagefile"}
+            # (The paged-out page table also shows, once, where the
+            # self-map puts page tables.)
+            self.assertEqual(walked.pop(paging.canonical(user + 2 * PAGE)),
+                             (("pagefile", 0, at), "pagefile"))
+            self.assertEqual(walked.pop(paging.canonical(va)),
+                             (("pagefile", 1, 0x77000), "pagefile"))
+            self.assertEqual(list(walked.values()),
+                             [(("pagefile", 2, 0x55000), "pagefile")])
+            # A read across resident and paged-out pages joins them.
+            data, missing = paging.read(user + PAGE, 2 * PAGE)
+            self.assertEqual(missing, [])
+            self.assertEqual(data[PAGE:], leaf)
+            # Prototype and demand-zero entries are not page file pages.
+            for off in (3, 4):
+                with self.assertRaises(memvirt.Unavailable):
+                    paging.translate(user + off * PAGE)
+            # A page file the examiner did not give: still not resident.
+            memvirt.attach_pagefiles(img, memvirt.PageFiles(
+                {0: files[0]}, swlayout(mode)))
+            paging = memvirt.Paging(img, p.dtb, mode)
+            self.assertIsNone(paging.read_present(va, 16))
+            self.assertEqual(paging.read_present(user + 2 * PAGE, 4),
+                             leaf[:4])
+            # A file too short for the offset reads as absent.
+            memvirt.attach_pagefiles(img, memvirt.PageFiles(
+                {0: FakePageFile({}, size=at)}, swlayout(mode)))
+            paging = memvirt.Paging(img, p.dtb, mode)
+            self.assertIsNone(paging.read_present(user + 2 * PAGE, 4))
+        finally:
+            img.close()
+
+    def test_x64(self):
+        self.check("x64")
+
+    def test_pae(self):
+        self.check("pae")
+
+    def test_x86(self):
+        self.check("x86")
+
+    def test_builds_not_read(self):
+        pf = memvirt.PageFiles({}, swlayout("x64", win8=True))
+        self.assertIn("compressed store", pf.why_not)
+        self.assertIsNone(pf.locate(self.entry("x64", 0, 5)))
+        pf = memvirt.PageFiles({}, {"types": {}})
+        self.assertIn("does not say", pf.why_not)
+        p, _, _ = build.windows_like("x64")
+        path = os.path.join(self.tmp, "w8.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        try:
+            memvirt.attach_pagefiles(img, memvirt.PageFiles(
+                {0: FakePageFile({})}, swlayout("x64", win8=True)))
+            paging = memvirt.Paging(img, p.dtb, "x64")
+            with self.assertRaises(memvirt.Unavailable):
+                paging.translate(0x12000)
+        finally:
+            img.close()
