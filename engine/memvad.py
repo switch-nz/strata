@@ -1,0 +1,326 @@
+"""A Windows process's memory regions, read from a memory image through
+the kernel's own structures with the exact build's layout
+(engine/kernelsyms.py), and the regions that look like code put there
+by hand (injected code).
+
+Windows keeps one virtual address descriptor (VAD) per region a process
+has reserved, in a balanced tree hung from _EPROCESS.VadRoot: on XP a
+pointer to the root VAD, on Vista and 7 a table whose BalancedRoot's
+right child is the root, on 8 and later an _RTL_AVL_TREE. Each VAD gives
+the region's first and last page, its protection (an index into the
+kernel's own MmProtectToValue table, read from memory here), whether it
+is private memory, and for a mapped file the section's control area and
+file object.
+
+A region is listed as possible injected code when it holds something (a
+captured page that is not all zeros) and either the protection it was
+reserved with allows both writing and running code (private memory, or
+mapped memory that is not copy-on-write), or it may run code but not be
+written and one of its pages was written all the same (the page's dirty
+bit), which is how code written in from another process shows. That is where code that a
+loader did not put is usually found; it is a lead, not a verdict (JIT
+compilers make such regions too). Nothing here guesses: a VAD that is
+not in the captured memory ends that branch of the tree, and the count of
+branches left unread is given.
+"""
+
+from . import memproc, memvirt
+from .memhandle import _Objects
+from .memmod import _check, _string
+
+MAX_REGIONS = 1 << 18
+MAX_DEPTH = 256
+PAGE = 0x1000
+PREVIEW = 64
+# Pages of a region checked for content before it is called empty.
+MAX_CHECK_PAGES = 1 << 16
+
+# The documented page protection constants (winnt.h), as MmProtectToValue
+# gives them.
+PAGE_NAMES = (
+    (0x01, "PAGE_NOACCESS"), (0x02, "PAGE_READONLY"),
+    (0x04, "PAGE_READWRITE"), (0x08, "PAGE_WRITECOPY"),
+    (0x10, "PAGE_EXECUTE"), (0x20, "PAGE_EXECUTE_READ"),
+    (0x40, "PAGE_EXECUTE_READWRITE"), (0x80, "PAGE_EXECUTE_WRITECOPY"),
+)
+PAGE_MODIFIERS = ((0x100, "PAGE_GUARD"), (0x200, "PAGE_NOCACHE"),
+                  (0x400, "PAGE_WRITECOMBINE"))
+
+
+def protection_name(value):
+    """'PAGE_EXECUTE_READWRITE' etc. for a protection value; several
+    names joined with '|' when modifiers are set; None for 0."""
+    if not value:
+        return None
+    names = [n for bit, n in PAGE_NAMES if value & bit]
+    names += [n for bit, n in PAGE_MODIFIERS if value & bit]
+    rest = value & ~0x7FF
+    if rest or not names:
+        names.append("0x%X" % (rest or value))
+    return "|".join(names)
+
+
+class _Tree:
+    """The VAD tree of one process, read through its own address space."""
+
+    def __init__(self, r, kernel, layout):
+        self.r = r
+        self.layout = layout
+        t = layout["types"]
+        self.short = t.get("_MMVAD_SHORT", {}).get("fields", {})
+        self.node = None
+        if "VadNode" in self.short:
+            self.node = self.short["VadNode"]["offset"]
+        self.protect = None
+        if "MmProtectToValue" in layout["symbols"]:
+            self.protect = r.paging.canonical(
+                kernel["base"] + layout["symbols"]["MmProtectToValue"])
+        self.objects = _Objects(r, kernel, layout)
+        ref = t.get("_EX_FAST_REF", {}).get("fields", {}).get("RefCnt")
+        self.ref_mask = ~((1 << ref["bits"][1]) - 1) if ref and \
+            "bits" in ref else ~0
+
+    def root(self, ep):
+        """The root VAD's address, 0 for none, or None if not readable."""
+        r = self.r
+        f = r.field("_EPROCESS", "VadRoot")
+        if f is None:
+            return None
+        at = ep + f["offset"]
+        if f["type"] == "_RTL_AVL_TREE":
+            return r.value(at, "_RTL_AVL_TREE", "Root")
+        if f["type"] == "_MM_AVL_TABLE":
+            node = at + r.offset("_MM_AVL_TABLE", "BalancedRoot")
+            return r.value(node, "_MMADDRESS_NODE", "RightChild")
+        return r.pointer(at)
+
+    def children(self, vad):
+        r = self.r
+        if self.node is not None:
+            at = vad + self.node
+            return (r.value(at, "_RTL_BALANCED_NODE", "Left"),
+                    r.value(at, "_RTL_BALANCED_NODE", "Right"))
+        return (r.value(vad, "_MMVAD_SHORT", "LeftChild"),
+                r.value(vad, "_MMVAD_SHORT", "RightChild"))
+
+    def walk(self, root):
+        """VAD addresses in address order, and the count of tree links
+        that could not be followed (not in the captured memory)."""
+        r = self.r
+        out, unread, seen = [], 0, set()
+        stack = [(root, 0, False)]
+        while stack:
+            vad, depth, visited = stack.pop()
+            if visited:
+                out.append(vad)
+                continue
+            if not vad:
+                continue
+            vad = r.paging.canonical(vad)
+            if vad in seen or depth > MAX_DEPTH or \
+                    len(seen) >= MAX_REGIONS:
+                continue
+            seen.add(vad)
+            left, right = self.children(vad)
+            if left is None or right is None:
+                unread += 1
+                continue
+            stack.append((right, depth + 1, False))
+            stack.append((vad, depth, True))
+            stack.append((left, depth + 1, False))
+        return out, unread
+
+    def flags(self, vad):
+        r = self.r
+        u = vad + r.offset("_MMVAD_SHORT", "u")
+        out = {}
+        for name in ("Protection", "PrivateMemory", "VadType", "ImageMap",
+                     "CommitCharge", "MemCommit"):
+            out[name] = r.value(u, "_MMVAD_FLAGS", name)
+        if out["CommitCharge"] is None and \
+                r.field("_MMVAD_SHORT", "u1") is not None and \
+                r.field("_MMVAD_FLAGS1", "CommitCharge") is not None:
+            u1 = vad + r.offset("_MMVAD_SHORT", "u1")
+            out["CommitCharge"] = r.value(u1, "_MMVAD_FLAGS1",
+                                          "CommitCharge")
+            out["MemCommit"] = r.value(u1, "_MMVAD_FLAGS1", "MemCommit")
+        return out
+
+    def protection(self, index):
+        if index is None or self.protect is None:
+            return None
+        return self.r.unsigned(self.protect + 4 * index, 4)
+
+    def span(self, vad):
+        r = self.r
+        start = r.value(vad, "_MMVAD_SHORT", "StartingVpn")
+        end = r.value(vad, "_MMVAD_SHORT", "EndingVpn")
+        if start is None or end is None:
+            return None, None
+        hi = r.value(vad, "_MMVAD_SHORT", "StartingVpnHigh")
+        if hi:
+            start |= hi << 32
+        hi = r.value(vad, "_MMVAD_SHORT", "EndingVpnHigh")
+        if hi:
+            end |= hi << 32
+        return start * PAGE, (end + 1) * PAGE - 1
+
+    def tag(self, vad):
+        """The pool tag in front of the VAD ('VadS', 'Vad ', 'VadF'...),
+        or None if not readable."""
+        t = self.layout["types"].get("_POOL_HEADER")
+        if not t or self.r.field("_POOL_HEADER", "PoolTag") is None:
+            return None
+        data = self.r.raw(vad - t["size"] +
+                          self.r.offset("_POOL_HEADER", "PoolTag"), 4)
+        if data is None:
+            return None
+        return data.decode("latin-1")
+
+    def control_area(self, vad):
+        r = self.r
+        if r.field("_MMVAD", "Subsection") is not None:
+            sub = r.value(vad, "_MMVAD", "Subsection")
+            if not sub:
+                return None
+            return r.value(r.paging.canonical(sub), "_SUBSECTION",
+                           "ControlArea")
+        if r.field("_MMVAD", "ControlArea") is not None:
+            return r.value(vad, "_MMVAD", "ControlArea")
+        return None
+
+    def file(self, vad):
+        """The mapped file's name, or None: the section's control area,
+        its file object (checked to be one), the file object's name."""
+        r = self.r
+        ca = self.control_area(vad)
+        if not ca:
+            return None
+        ca = r.paging.canonical(ca)
+        fo = r.value(ca, "_CONTROL_AREA", "FilePointer")
+        if not fo:
+            return None
+        f = r.field("_CONTROL_AREA", "FilePointer")
+        if f and f["type"] == "_EX_FAST_REF":
+            fo &= self.ref_mask
+        fo = r.paging.canonical(fo)
+        if self.objects.type_name(self.objects.header_of(fo)) != "File":
+            return None
+        return _string(r, fo + r.offset("_FILE_OBJECT", "FileName"))
+
+
+def _why_suspicious(paging, value, private, start, end):
+    """("writable", None) for a region reserved writable and executable
+    (EXECUTE_READWRITE; for private memory EXECUTE_WRITECOPY too);
+    ("written", page) for one reserved executable but not writable whose
+    page was written all the same (the page entry's dirty bit: how code
+    put there through another process's write access shows); else
+    (None, None)."""
+    if value is None:
+        return None, None
+    if value & 0x40 or (private and value & 0x80):
+        return "writable", None
+    if value & 0x30 and not value & 0xCC:
+        pages = (end + 1 - start) // PAGE
+        for i in range(min(pages, MAX_CHECK_PAGES)):
+            if paging.dirty(start + i * PAGE):
+                return "written", start + i * PAGE
+    return None, None
+
+
+def _has_content(r, start, end):
+    """(True if a captured page of the region is not all zeros, True if
+    every page was checked)."""
+    pages = (end + 1 - start) // PAGE
+    for i in range(min(pages, MAX_CHECK_PAGES)):
+        data = r.raw(start + i * PAGE, PAGE)
+        if data is not None and data.count(0) != PAGE:
+            return True, True
+    return False, pages <= MAX_CHECK_PAGES
+
+
+def process_regions(phys, ident, layout, process):
+    """The memory regions one process (as memproc lists it) has
+    reserved, in address order, and those that may hold injected code:
+    {"regions": [...], "suspicious": [...], "findings": [...]} or with
+    "unavailable": reason."""
+    kernel = _check(ident, layout)
+    empty = {"regions": [], "suspicious": [], "findings": []}
+    if r_missing(layout):
+        return dict(empty, unavailable="This build's layout has no memory "
+                    "region (VAD) structures.")
+    if not process.get("eprocess") or not process.get("dtb"):
+        return dict(empty, unavailable="The process object or its page "
+                    "tables are not known.")
+    # The VADs are kernel memory, read through the kernel's own tables
+    # (an exiting process's may no longer map them); the regions' pages
+    # through the process's.
+    kr = memproc._Reader(memvirt.Paging(phys, int(ident["dtb"], 16),
+                                        ident["mode"]), layout)
+    paging = memvirt.Paging(phys, int(process["dtb"], 16), ident["mode"])
+    r = memproc._Reader(paging, layout)
+    tree = _Tree(kr, kernel, layout)
+    ep = int(process["eprocess"], 16)
+    root = tree.root(ep)
+    if root is None:
+        return dict(empty, unavailable="The process object (0x%X) is not "
+                    "in the captured memory." % ep)
+    if not root:
+        return dict(empty, unavailable="The process has no memory regions "
+                    "(it had exited, or is a kernel process).")
+    findings = []
+    if tree.protect is None:
+        findings.append("This build's symbols give no MmProtectToValue, so "
+                        "protections are shown as the kernel's index only.")
+    vads, unread = tree.walk(root)
+    regions, suspicious = [], []
+    for vad in vads:
+        start, end = tree.span(vad)
+        if start is None:
+            unread += 1
+            continue
+        fl = tree.flags(vad)
+        value = tree.protection(fl["Protection"])
+        private = fl["PrivateMemory"]
+        reg = {
+            "vad": "0x%X" % vad,
+            "start": "0x%X" % start,
+            "end": "0x%X" % end,
+            "tag": tree.tag(vad),
+            "protection": protection_name(value),
+            "protection_index": fl["Protection"],
+            "private": None if private is None else bool(private),
+            "vad_type": fl["VadType"],
+            "commit": fl["CommitCharge"],
+            "file": None if private else tree.file(vad),
+        }
+        regions.append(reg)
+        reason, dirty = _why_suspicious(paging, value, private, start, end)
+        if reason is None:
+            continue
+        content, whole = _has_content(r, start, end)
+        if not content:
+            continue
+        head = r.raw(start, PREVIEW)
+        suspicious.append(dict(reg, reason=reason,
+                               written_page=None if dirty is None
+                               else "0x%X" % dirty,
+                               bytes=None if head is None else head.hex(),
+                               mz=None if head is None
+                               else head[:2] == b"MZ",
+                               checked_whole=whole))
+    if unread:
+        findings.append(
+            "%d part(s) of this process's region tree are not in the "
+            "captured memory; the regions under them are not listed."
+            % unread)
+    if len(vads) >= MAX_REGIONS:
+        findings.append("Stopped after %d regions." % MAX_REGIONS)
+    return {"regions": regions, "suspicious": suspicious,
+            "findings": findings}
+
+
+def r_missing(layout):
+    t = layout["types"]
+    return "_MMVAD_SHORT" not in t or "_MMVAD_FLAGS" not in t or \
+        "VadRoot" not in t.get("_EPROCESS", {}).get("fields", {})

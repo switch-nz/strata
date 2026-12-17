@@ -4594,6 +4594,9 @@ class Handler(BaseHTTPRequestHandler):
                     from . import memhandle as memhandle_mod
                     r["handles"] = memhandle_mod.process_handles(
                         s.image, s.memory_ident, layout, match[0])
+                    from . import memvad as memvad_mod
+                    r["regions"] = memvad_mod.process_regions(
+                        s.image, s.memory_ident, layout, match[0])
                     return r
                 except memproc_mod.ProcessListError as exc:
                     return {"unavailable": exc.message}

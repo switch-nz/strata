@@ -30,6 +30,7 @@ PAGE = 0x1000
 
 VALID = 1
 PS = 1 << 7
+DIRTY = 1 << 6
 PROTO = 1 << 10
 TRANS = 1 << 11
 
@@ -176,6 +177,38 @@ class Paging:
                 return nxt[0] | (va & 0xFFF), PAGE, state
             base = nxt[0]
         raise AssertionError("unreachable")
+
+    def leaf_entry(self, va):
+        """The last paging entry for `va` (a page table entry, or a large
+        page's directory entry) as stored, valid or not; None if a table
+        on the way is not valid or not captured."""
+        va &= (1 << self.va_bits) - 1
+        base = self.top
+        for depth, (shift, bits, large_ok) in enumerate(self.levels):
+            table = self._table(base)
+            if table is None:
+                return None
+            index = (va >> shift) & ((1 << bits) - 1)
+            entry = struct.unpack_from(self.fmt, table,
+                                       index * self.width)[0]
+            last = depth == len(self.levels) - 1
+            if last or (large_ok and entry & VALID and entry & PS):
+                return entry
+            if not entry & VALID:
+                return None
+            base = entry & self.valid_mask
+        return None
+
+    def dirty(self, va):
+        """True if the page holding `va` is valid and its entry's dirty bit
+        is set (the page was written since it was mapped), False if valid
+        and clean, None if it is not valid. Only a valid entry's bit 6
+        means dirty: in an entry that is not valid Windows keeps the
+        page's protection there."""
+        entry = self.leaf_entry(va)
+        if entry is None or not entry & VALID:
+            return None
+        return bool(entry & DIRTY)
 
     def read(self, va, length):
         """Bytes at `va`, with zeros where a page does not resolve, and the

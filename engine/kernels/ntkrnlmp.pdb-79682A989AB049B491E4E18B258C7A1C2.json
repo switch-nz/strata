@@ -11,6 +11,7 @@
   "KdDebuggerDataBlock": 978072,
   "KiProcessorBlock": 1230848,
   "MmPfnDatabase": 1230528,
+  "MmProtectToValue": 409336,
   "MmSystemRangeStart": 1230552,
   "NtBuildLab": 410816,
   "NtBuildLabEx": 411040,
@@ -171,6 +172,31 @@
     }
    },
    "size": 16
+  },
+  "_CONTROL_AREA": {
+   "fields": {
+    "FilePointer": {
+     "offset": 36,
+     "size": 4,
+     "type": "_EX_FAST_REF"
+    },
+    "NumberOfMappedViews": {
+     "offset": 20,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "Segment": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u": {
+     "offset": 28,
+     "size": 4,
+     "type": "<unnamed-tag>"
+    }
+   },
+   "size": 72
   },
   "_CURDIR": {
    "fields": {
@@ -363,6 +389,15 @@
      "offset": 0,
      "size": 4,
      "type": "pointer"
+    },
+    "RefCnt": {
+     "bits": [
+      0,
+      3
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:3 of unsigned long"
     },
     "Value": {
      "offset": 0,
@@ -722,6 +757,157 @@
    },
    "size": 8
   },
+  "_MMADDRESS_NODE": {
+   "fields": {
+    "EndingVpn": {
+     "offset": 16,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "LeftChild": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "RightChild": {
+     "offset": 8,
+     "size": 4,
+     "type": "pointer"
+    },
+    "StartingVpn": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "u1": {
+     "offset": 0,
+     "size": 4,
+     "type": "<unnamed-tag>"
+    }
+   },
+   "size": 20
+  },
+  "_MMSECTION_FLAGS": {
+   "fields": {
+    "BeingDeleted": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned int"
+    },
+    "File": {
+     "bits": [
+      7,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 7:1 of unsigned int"
+    },
+    "Image": {
+     "bits": [
+      5,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 5:1 of unsigned int"
+    }
+   },
+   "size": 4
+  },
+  "_MMVAD": {
+   "fields": {
+    "FirstPrototypePte": {
+     "offset": 40,
+     "size": 4,
+     "type": "pointer"
+    },
+    "LastContiguousPte": {
+     "offset": 44,
+     "size": 4,
+     "type": "pointer"
+    },
+    "MappedSubsection": {
+     "offset": 36,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Subsection": {
+     "offset": 36,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u2": {
+     "offset": 32,
+     "size": 4,
+     "type": "<unnamed-tag>"
+    }
+   },
+   "size": 48
+  },
+  "_MMVAD_FLAGS": {
+   "fields": {
+    "CommitCharge": {
+     "bits": [
+      0,
+      19
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:19 of unsigned long"
+    },
+    "MemCommit": {
+     "bits": [
+      23,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 23:1 of unsigned long"
+    },
+    "NoChange": {
+     "bits": [
+      19,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 19:1 of unsigned long"
+    },
+    "PrivateMemory": {
+     "bits": [
+      31,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 31:1 of unsigned long"
+    },
+    "Protection": {
+     "bits": [
+      24,
+      5
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 24:5 of unsigned long"
+    },
+    "VadType": {
+     "bits": [
+      20,
+      3
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 20:3 of unsigned long"
+    }
+   },
+   "size": 4
+  },
   "_MMVAD_SHORT": {
    "fields": {
     "EndingVpn": {
@@ -748,6 +934,30 @@
      "offset": 20,
      "size": 4,
      "type": "<unnamed-tag>"
+    },
+    "u1": {
+     "offset": 0,
+     "size": 4,
+     "type": "<unnamed-tag>"
+    }
+   },
+   "size": 32
+  },
+  "_MM_AVL_TABLE": {
+   "fields": {
+    "BalancedRoot": {
+     "offset": 0,
+     "size": 20,
+     "type": "_MMADDRESS_NODE"
+    },
+    "NumberGenericTableElements": {
+     "bits": [
+      8,
+      24
+     ],
+     "offset": 20,
+     "size": 4,
+     "type": "bitfield 8:24 of unsigned long"
     }
    },
    "size": 32
@@ -1022,6 +1232,16 @@
     }
    },
    "size": 4
+  },
+  "_SUBSECTION": {
+   "fields": {
+    "ControlArea": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 32
   },
   "_UNICODE_STRING": {
    "fields": {

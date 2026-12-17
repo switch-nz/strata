@@ -1912,10 +1912,42 @@ async function showMemModuleList(title, endpoint, body, key, countKey) {
       <td class="num">${esc(hex(h.access))}</td><td class="nm">${esc(h.name ?? '')}</td>
       <td class="ty2">${esc(h.object ?? h.header)}</td></tr>`).join('')}
     </tbody></table></details>` : '';
+  // The process's memory regions (its VAD tree), and those reserved both
+  // writable and executable that hold something: possible injected code.
+  const rv = r.regions;
+  const xs = v => v == null ? '—' : String(v);
+  const regionNotes = rv && (rv.unavailable || (rv.findings || []).length)
+    ? `<div class="notice">${[rv.unavailable, ...(rv.findings || [])].filter(Boolean).map(esc).join('<br>')}</div>` : '';
+  const sus = rv ? rv.suspicious || [] : [];
+  const injected = rv ? `<details class="mem-env"${sus.length ? ' open' : ''}><summary>${esc(txt('ui.mem.injected',
+      { n: sus.length.toLocaleString() }))}</summary>
+    <div class="notice">${esc(txt(sus.length ? 'ui.mem.injected_about' : 'ui.mem.injected_none'))}</div>
+    ${sus.length ? `<table class="dv-list"><thead><tr><th>${txt('ui.mem.region_start')}</th>
+      <th>${txt('ui.mem.region_end')}</th><th>${txt('ui.mem.region_protection')}</th>
+      <th>${txt('ui.mem.region_kind')}</th><th>${txt('ui.mem.injected_bytes')}</th></tr></thead>
+    <tbody>${sus.map(g => `<tr>
+      <td class="num">${esc(g.start)}</td><td class="num">${esc(g.end)}</td>
+      <td class="ty2">${esc(xs(g.protection))}${g.reason === 'written' ? `<br>${esc(txt('ui.mem.injected_written', { page: g.written_page }))}` : ''}</td>
+      <td class="ty2">${esc(txt(g.private ? 'ui.mem.region_private' : 'ui.mem.region_mapped'))}</td>
+      <td class="nm"><code>${esc((g.bytes || '').replace(/(..)/g, '$1 ').trim() || '—')}</code>${g.mz ? `<br>${esc(txt('ui.mem.injected_mz'))}` : ''}${g.checked_whole === false ? `<br>${esc(txt('ui.mem.injected_partly'))}` : ''}</td></tr>`).join('')}
+    </tbody></table>` : ''}</details>` : '';
+  const regions = rv ? `<details class="mem-env"><summary>${esc(txt('ui.mem.regions',
+      { n: (rv.regions || []).length.toLocaleString() }))}</summary>${regionNotes}
+    <table class="dv-list"><thead><tr><th>${txt('ui.mem.region_start')}</th>
+      <th>${txt('ui.mem.region_end')}</th><th>${txt('ui.mem.region_protection')}</th>
+      <th>${txt('ui.mem.region_kind')}</th><th>${txt('ui.mem.region_commit')}</th>
+      <th>${txt('ui.mem.region_file')}</th><th>${txt('ui.mem.region_tag')}</th></tr></thead>
+    <tbody>${(rv.regions || []).map(g => `<tr>
+      <td class="num">${esc(g.start)}</td><td class="num">${esc(g.end)}</td>
+      <td class="ty2">${esc(xs(g.protection))}</td>
+      <td class="ty2">${esc(g.private == null ? '—' : txt(g.private ? 'ui.mem.region_private' : 'ui.mem.region_mapped'))}</td>
+      <td class="num">${esc(xs(g.commit))}</td><td class="nm">${esc(g.file ?? '')}</td>
+      <td class="ty2">${esc(xs(g.tag))}</td></tr>`).join('')}
+    </tbody></table></details>` : '';
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
   dirSet(title, txt(countKey, { n: list.length.toLocaleString() }),
-         `${back}${params}${env}${handles}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+         `${back}${params}${env}${injected}${handles}${regions}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           ${list.length ? memModuleTable(list) : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }
