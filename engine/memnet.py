@@ -192,7 +192,7 @@ def connections(phys, ident, layout, table=None, progress=None):
                 progress(done / total)
     rows.sort(key=lambda x: (x["protocol"], x["local_port"] or 0,
                              x["physical"]))
-    findings = []
+    findings = [t["not_read"]] if t.get("not_read") else []
     freed = sum(1 for x in rows if x["freed"])
     if freed:
         findings.append(

@@ -102,12 +102,36 @@ def _time(v):
 def compare(ours, theirs, explained):
     diffs = []
     a, b = ours_rows(ours), vol_rows(theirs)
-    v6_any = {(k[0][:3], k[2], k[5]) for k in a
-              if k[0].endswith("v6") and k[1] == "::"}
+    v6_any = collections.Counter()
+    for k, items in a.items():
+        if k[0].endswith("v6") and k[1] == "::":
+            v6_any[(k[0][:3], k[2], k[5])] += len(items)
     for key in sorted(set(a) | set(b), key=lambda k: tuple(
             "" if x is None else str(x) for x in k)):
         mine, vol = a.get(key, []), b.get(key, [])
         label = "%s %s:%s -> %s:%s PID %s" % key
+        dual = 0
+        if key[0].endswith("v4") and key[1] == "0.0.0.0" and \
+                len(vol) > len(mine):
+            dual = min(len(vol) - len(mine),
+                       v6_any[(key[0][:3], key[2], key[5])])
+        if dual:
+            # Pair each of Strata's rows with a Volatility row of the same
+            # creation time; the rest are Volatility's IPv4 rows for IPv6
+            # sockets.
+            left = list(vol)
+            paired = []
+            for x in mine:
+                t = (x["created"] or "")[:19] or None
+                hit = [r for r in left if _time(r.get("Created")) == t]
+                if hit:
+                    left.remove(hit[0])
+                    paired.append((x, hit[0]))
+            if len(paired) == len(mine) and len(left) == dual:
+                explained.append("%s: %d of Volatility's rows are its IPv4 "
+                                 "rows for IPv6 sockets bound to no "
+                                 "address" % (label, dual))
+                mine, vol = [x for x, _ in paired], [r for _, r in paired]
         if len(mine) == len(vol):
             for x, r in zip(sorted(mine, key=lambda x: x["created"] or ""),
                             sorted(vol, key=lambda r: _time(r.get("Created"))
@@ -123,7 +147,7 @@ def compare(ours, theirs, explained):
                                  % (label, t1, t2))
             continue
         if not mine and key[0].endswith("v4") and key[1] == "0.0.0.0" and \
-                (key[0][:3], key[2], key[5]) in v6_any:
+                v6_any[(key[0][:3], key[2], key[5])] >= len(vol):
             explained.append("%s: Volatility's IPv4 row for an IPv6 socket "
                              "bound to no address" % label)
             continue

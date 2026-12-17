@@ -5,23 +5,11 @@
    "checked_on": "terry-2009-12-07.winddramimage (Digital Corpora M57-Patents)",
    "label": "Windows Vista SP2 (build 6002) x86, tcpip.sys 6.0.6002",
    "mode": "x86",
+   "not_read": "TCP connections (TcpE): their local address could not be confirmed on the sample and no reference reads them on this build, so only listening TCP sockets and UDP sockets are read.",
    "pointer_size": 4,
    "pool_tag_offset": 4,
    "pool_unit": 8,
    "types": {
-    "_ADDRINFO": {
-     "fields": {
-      "Local": {
-       "offset": 0,
-       "size": 4
-      },
-      "Remote": {
-       "offset": 8,
-       "size": 4
-      }
-     },
-     "size": 12
-    },
     "_INETAF": {
      "fields": {
       "AddressFamily": {
@@ -40,35 +28,6 @@
       }
      },
      "size": 16
-    },
-    "_TCP_ENDPOINT": {
-     "fields": {
-      "AddrInfo": {
-       "offset": 16,
-       "size": 4
-      },
-      "InetAF": {
-       "offset": 12,
-       "size": 4
-      },
-      "LocalPort": {
-       "offset": 44,
-       "size": 2
-      },
-      "Owner": {
-       "offset": 356,
-       "size": 4
-      },
-      "RemotePort": {
-       "offset": 46,
-       "size": 2
-      },
-      "State": {
-       "offset": 40,
-       "size": 4
-      }
-     },
-     "size": 360
     },
     "_TCP_LISTENER": {
      "fields": {

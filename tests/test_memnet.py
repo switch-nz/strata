@@ -161,8 +161,10 @@ class Network(unittest.TestCase):
             self.assertRegex(key, r"^tcpip\.pdb/[0-9A-F]{32}[0-9A-F]+$")
             self.assertIn(t["mode"], ("x64", "x86"))
             self.assertTrue(t["checked_on"])
-            for name in ("_TCP_LISTENER", "_UDP_ENDPOINT", "_TCP_ENDPOINT"):
+            for name in ("_TCP_LISTENER", "_UDP_ENDPOINT"):
                 self.assertIn("Owner", t["types"][name]["fields"])
+            if "_TCP_ENDPOINT" not in t["types"]:
+                self.assertTrue(t["not_read"])
 
 
 if __name__ == "__main__":
