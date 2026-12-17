@@ -1838,6 +1838,7 @@ async function showMemProcesses() {
                                           scanned: (r.scanned ?? 0).toLocaleString() }),
          `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
            <button class="ghost" id="mem-show-hives">${esc(txt('ui.mem.hives'))}</button>
+           <button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
@@ -1848,6 +1849,7 @@ async function showMemProcesses() {
            <tbody>${rows}</tbody></table>`);
   $('#mem-show-modules')?.addEventListener('click', () => showMemModules());
   $('#mem-show-hives')?.addEventListener('click', () => showMemHives());
+  $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
@@ -1994,6 +1996,33 @@ async function showMemHives() {
       { name: tr.dataset.name.split('\\').pop() || tr.dataset.name,
         memory_hive: tr.dataset.hive }, { offset: 0 }));
   });
+}
+
+// AES keys whose schedules are in the captured memory. They stay in this
+// session only; a locked BitLocker or LUKS volume in the case offers to
+// try them, and its own check decides.
+async function showMemKeys() {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.keys');
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.keys_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post('memory/keys', {});
+  const r = await awaitTask(t, txt('ui.mem.keys_reading'));
+  if (pvToken !== token || !r) return;
+  const ks = r.keys || [];
+  const rows = ks.map(k => `<tr><td class="num">${esc(String(k.bits))}</td>
+      <td class="num">${esc(k.offset)}</td>
+      <td class="ty2">${esc(txt(k.byte_order === 'words' ? 'ui.mem.key_words' : 'ui.mem.key_bytes'))}</td>
+      <td class="ty2"><code>${esc(k.fingerprint)}</code></td></tr>`).join('');
+  dirSet(title, txt('ui.mem.keys_count', { n: ks.length.toLocaleString() }),
+         `${back}<div class="notice">${esc(txt('ui.mem.keys_about'))}</div>
+          ${ks.length ? `<table class="dv-list"><thead><tr><th>${txt('ui.mem.key_bits')}</th>
+            <th>${txt('ui.mem.key_offset')}</th><th>${txt('ui.mem.key_order')}</th>
+            <th>${txt('ui.mem.key_fingerprint')}</th></tr></thead>
+          <tbody>${rows}</tbody></table>` : `<p class="empty">${esc(txt('ui.mem.keys_none'))}</p>`}`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
 }
 
 function showMemModules() {
@@ -4755,6 +4784,10 @@ async function maybeUnlock(part) {
   $('#unlock-field').hidden = !canTry || !wantsSecret;
   $('#unlock-keyfile-field').hidden = !canTry || !wantsKeyfile;
   $('#unlock-go').hidden = !canTry;
+  // AES keys found in the case's memory images this session.
+  const memKeys = enc.memory_keys || 0;
+  $('#unlock-memkeys').hidden = !memKeys;
+  $('#unlock-memkeys').textContent = txt('ui.unlock.memory_keys', { n: memKeys.toLocaleString() });
   $('#unlock-label').textContent = kinds.includes('recovery')
     ? (kinds.includes('password') ? txt('ui.unlock.unlock_label') : txt('ui.recovery_key'))
     : 'Password';
@@ -4781,16 +4814,19 @@ async function maybeUnlock(part) {
   return await new Promise(resolve => {
     const done = async () => {
       dlg.removeEventListener('close', done);
-      if (dlg.returnValue !== 'ok') return resolve(true);
+      if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'memkeys') return resolve(true);
       const secret = $('#unlock-secret').value;
       const keyfile = $('#unlock-keyfile').value.trim();
-      const t = await api.post('unlock', { part: part.offset, secret, keyfile });
+      const t = await api.post('unlock', dlg.returnValue === 'memkeys'
+        ? { part: part.offset, memory_keys: true }
+        : { part: part.offset, secret, keyfile });
       const r = await awaitTask(t, 'Unlocking', {
         modal: { title: txt('ui.unlocking_volume'),
                  detail: txt('help.deriving_key_entered_format_specifies_about_million') },
       });
       if (r && r.unlocked) {
-        toast(`Unlocked with the ${r.protector || 'key slot ' + r.slot}`
+        toast(r.from ? txt('ui.unlock.memory_keys_done', { from: r.from })
+          : `Unlocked with the ${r.protector || 'key slot ' + r.slot}`
             + `${r.verified ? ' — verified against the volume header' : ''}.`);
         dirCache.clear();
         walkCache.clear();
