@@ -258,7 +258,8 @@ def main(argv=None):
     if args.results:
         write_results(args.results, key, ours, theirs, total, vtotal,
                       explained, diffs, pf_digest)
-    return 1 if diffs or theirs is None else 0
+    # A reference that read nothing from the page file was not given it.
+    return 1 if diffs or theirs is None or not vtotal else 0
 
 
 def write_results(path, key, ours, theirs, total, vtotal, explained, diffs,

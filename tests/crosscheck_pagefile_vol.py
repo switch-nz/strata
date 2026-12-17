@@ -5,7 +5,8 @@ Python that has volatility3 installed, never imported by Strata.
   python crosscheck_pagefile_vol.py MEMORY PAGEFILE SYMBOL_DIR
 
 Volatility is given the page file as its swap layer 0 (its
---single-swap-locations option) and runs offline with the symbols in
+--single-swap-locations option, which belongs to its WinSwapLayers
+automagic) and runs offline with the symbols in
 SYMBOL_DIR. Prints one JSON object: {pid: [[virtual address, page file
 offset, length], ...]} for every user-space range its process layer maps
 into the swap layer, plus the process names.
@@ -32,7 +33,9 @@ def main(memory, pagefile, symdir):
     ctx = contexts.Context()
     ctx.config["automagic.LayerStacker.single_location"] = \
         "file://" + memory
-    ctx.config["automagic.LayerStacker.single_swap_locations"] = \
+    # The option belongs to the WinSwapLayers automagic (the command
+    # line's --single-swap-locations sets it there).
+    ctx.config["automagic.WinSwapLayers.single_swap_locations"] = \
         ["file://" + pagefile]
     chosen = automagic.choose_automagic(automagic.available(ctx),
                                         pslist.PsList)
