@@ -1935,6 +1935,10 @@ async function showMemHives() {
   const hs = r.hives || [];
   const notes = [...(r.findings || [])];
   if (r.unavailable) notes.push(r.unavailable);
+  // Where the hives' contents were read: newer Windows maps them in the
+  // Registry process, not the kernel.
+  const where = r.registry_pid != null
+    ? `<p class="hint">${esc(txt('ui.mem.hives_in_registry', { pid: r.registry_pid }))}</p>` : '';
   const kib = n => n == null ? '—' : Math.round(n / 1024).toLocaleString() + ' KiB';
   const rows = hs.map(h => `
     <tr${h.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
@@ -1945,7 +1949,7 @@ async function showMemHives() {
       <td class="ty2">${esc(h.cmhive)}</td>
     </tr>`).join('');
   dirSet(title, txt('ui.mem.hives_count', { n: hs.length.toLocaleString() }),
-         `${back}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
+         `${back}${where}${notes.length ? `<div class="notice bad">${notes.map(esc).join('<br>')}</div>` : ''}
           <table class="dv-list"><thead><tr><th>${txt('ui.mem.name')}</th>
             <th>${txt('ui.mem.hive_written')}</th><th>${txt('ui.mem.size')}</th>
             <th>${txt('ui.mem.hive_in_memory')}</th><th>${txt('ui.mem.object')}</th></tr></thead>

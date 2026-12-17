@@ -1161,6 +1161,7 @@
   "mem.hive_written": "Last written",
   "mem.hive_in_memory": "In captured memory",
   "mem.hive_pages": "{present} of {total} pages",
+  "mem.hives_in_registry": "The hives' contents were read in the Registry process's memory (PID {pid}), where this version of Windows keeps them.",
   "mem.handle": "Handle",
   "mem.handle_type": "Type",
   "mem.handle_access": "Access",
