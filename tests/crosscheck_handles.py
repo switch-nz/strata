@@ -5,13 +5,19 @@ tests/crosscheck_memory.py pins.
 Handles are matched by process (PID) and handle value; the object's
 address, type, granted access and name are compared. Volatility is given
 the same build's symbols, converted from the same Microsoft PDB, and runs
-offline (see tests/crosscheck_processes.py). Known differences in how the
-two tools write a name are explained, not counted:
+offline (see tests/crosscheck_processes.py). Known differences are
+explained, not counted:
 
 - a process is "name (PID n)" in Strata, "name Pid n" in Volatility; a
   thread "TID t in PID p" and "Tid t Pid p";
 - a registry key is its whole path in Strata (\\REGISTRY\\MACHINE\\...);
-  Volatility leaves out the root's own name and the leading backslash.
+  Volatility leaves out the root's own name and the leading backslash;
+- a name with more after a NUL inside its recorded length: Volatility
+  stops at the NUL;
+- Windows 10 scrambles an object's type byte; Volatility skips a handle
+  whose byte is 0 as stored, before the scrambling is undone;
+- entries Strata lists with a note (object not captured, or not an object
+  of any of the kernel's types) that Volatility leaves out.
 
     python tests/crosscheck_handles.py --images DIR --vol PYTHON \\
         [--pdb-dir DIR] [--results docs/CROSSCHECK-HANDLES-RESULTS.md]
@@ -41,11 +47,18 @@ def strata(path):
             return None, None
         layout = kernelsyms.lookup(ident["kernel"])
         procs = memproc.active_processes(img, ident, layout)["processes"]
+        paging = memvirt.Paging(img, int(ident["dtb"], 16), ident["mode"])
+        r = memproc._Reader(paging, layout)
         out = {}
         for p in procs:
             out[p["pid"]] = dict(
                 memhandle.process_handles(img, ident, layout, p),
                 name=p["name"])
+            # The type byte as stored, before Windows 10's scrambling is
+            # undone (Volatility skips a handle whose stored byte is 0).
+            for h in out[p["pid"]]["handles"]:
+                h["_stored_index"] = r.value(
+                    int(h["header"], 16), "_OBJECT_HEADER", "TypeIndex")
         return ident["kernel"]["symbol_key"], out
     finally:
         close = getattr(img, "close", None)
@@ -91,6 +104,12 @@ def compare_handles(ours, theirs, explained):
             if a.get("note"):
                 explained.append("%s: only Strata lists it (%s)"
                                  % (label, a["note"]))
+            elif a.get("_stored_index") == 0 and a.get("type"):
+                explained.append(
+                    "%s (%s %r): only Strata lists it; its type byte is "
+                    "stored as 0 before Windows 10's scrambling is undone, "
+                    "and Volatility skips a handle whose stored byte is 0"
+                    % (label, a["type"], a.get("name")))
             else:
                 diffs.append("%s (%s %r): only Strata lists it"
                              % (label, a.get("type"), a.get("name")))
@@ -118,7 +137,14 @@ def compare_handles(ours, theirs, explained):
                          % (label, a.get("access"), b.get("GrantedAccess")))
         theirs_name = _text(b.get("Name")) or None
         ours_name = vol_name(a.get("type"), a.get("name")) or None
-        if ours_name != theirs_name:
+        if ours_name != theirs_name and ours_name and theirs_name and \
+                "\0" in ours_name and \
+                ours_name.split("\0", 1)[0] == theirs_name:
+            explained.append(
+                "%s (%s): name %r carries more after a NUL inside its "
+                "recorded length; Volatility stops at the NUL"
+                % (label, a.get("type"), a.get("name")))
+        elif ours_name != theirs_name:
             diffs.append("%s (%s): name Strata %r / Volatility %r"
                          % (label, a.get("type"), a.get("name"),
                             b.get("Name")))

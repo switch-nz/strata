@@ -26,6 +26,8 @@ from .memmod import _check, _string
 MAX_HANDLES = 1 << 20
 MAX_KEY_DEPTH = 512
 PAGE = 0x1000
+KEY_HIVE_EXIT = 0x02
+KEY_HIVE_ENTRY = 0x04
 
 # Bits of _OBJECT_HEADER.InfoMask, in the order the optional headers sit
 # below the object header (the lowest bit's header is nearest).
@@ -50,6 +52,12 @@ class _Objects:
         self.base = kernel["base"]
         self.body = r.offset("_OBJECT_HEADER", "Body")
         self.types = {}
+        self.valid_types = {}
+        self.type_type = None
+        if "ObpTypeObjectType" in layout["symbols"]:
+            # The kernel's "Type" type: every type object is one of these.
+            self.type_type = r.pointer(r.paging.canonical(
+                self.base + layout["symbols"]["ObpTypeObjectType"]))
         self.cookie = None
         if "ObHeaderCookie" in layout["symbols"]:
             self.cookie = r.unsigned(
@@ -60,8 +68,8 @@ class _Objects:
         t = self.layout["types"].get(struct_name)
         return t["size"] if t else None
 
-    def type_name(self, header):
-        """The object's type name, or None if it cannot be read."""
+    def type_object(self, header):
+        """The address of the object's type object, or None."""
         r = self.r
         if r.field("_OBJECT_HEADER", "TypeIndex"):
             index = r.value(header, "_OBJECT_HEADER", "TypeIndex")
@@ -80,7 +88,26 @@ class _Objects:
             obj = r.value(header, "_OBJECT_HEADER", "Type")
             if obj is not None:
                 obj = r.paging.canonical(obj)
-        if not obj:
+        return obj or None
+
+    def is_type(self, obj):
+        """Whether `obj` is one of the kernel's type objects: its own
+        header's type is the kernel's "Type" type. A handle entry left
+        over in a table that is being torn down, or a pointer into memory
+        since reused, fails this."""
+        if not self.type_type:
+            return False
+        if obj not in self.valid_types:
+            self.valid_types[obj] = obj == self.type_type or \
+                self.type_object(self.header_of(obj)) == self.type_type
+        return self.valid_types[obj]
+
+    def type_name(self, header):
+        """The object's type name; None if its type cannot be read or is
+        not one of the kernel's types."""
+        r = self.r
+        obj = self.type_object(header)
+        if not obj or not self.is_type(obj):
             return None
         if obj not in self.types:
             self.types[obj] = _string(
@@ -154,11 +181,22 @@ class _Objects:
             data = r.raw(block + name_at, length) if length else b""
             if data is None:
                 return None
-            parts.append(data.decode("latin-1") if compressed
-                         else data.decode("utf-16-le", "replace"))
-            kcb = r.value(kcb, "_CM_KEY_CONTROL_BLOCK", "ParentKcb")
-            if kcb is None:
+            parent = r.value(kcb, "_CM_KEY_CONTROL_BLOCK", "ParentKcb")
+            if parent is None:
                 return None
+            # Since Windows 10 1607 a hive's root key has a control block
+            # of its own (KEY_HIVE_ENTRY) under the key it is mounted at
+            # (KEY_HIVE_EXIT); the path names the mount point, not the
+            # root key's own stored name.
+            flags = r.value(kcb, "_CM_KEY_CONTROL_BLOCK", "Flags") or 0
+            pflags = r.value(r.paging.canonical(parent),
+                             "_CM_KEY_CONTROL_BLOCK", "Flags") \
+                if parent else 0
+            if not (flags & KEY_HIVE_ENTRY and (pflags or 0) &
+                    KEY_HIVE_EXIT):
+                parts.append(data.decode("latin-1") if compressed
+                             else data.decode("utf-16-le", "replace"))
+            kcb = parent
         return "\\" + "\\".join(reversed(parts))
 
     def describe(self, header):
@@ -268,6 +306,21 @@ def process_handles(phys, ident, layout, process):
                 "The handle table (0x%X) says it has %d levels; Windows "
                 "uses at most 3." % (table, levels + 1)}
     code = paging.canonical(code & ~3)
+    count = r.value(table, "_HANDLE_TABLE", "HandleCount")
+    if count == 0:
+        # Older Windows keeps a count: a table holding none is one being
+        # torn down (the process was exiting); what its pages hold now is
+        # not handles.
+        return {"handles": [], "findings": [], "table": "0x%X" % table,
+                "unavailable": "The process's handle table (0x%X) records "
+                               "no open handles (the process was "
+                               "exiting)." % table}
+    if code % PAGE:
+        return {"handles": [], "findings": [], "table": "0x%X" % table,
+                "unavailable": "The handle table's first page (0x%X) is not "
+                               "on a page boundary, so the table is not in "
+                               "a usable state; its entries are not read."
+                               % code}
     limit = r.value(table, "_HANDLE_TABLE", "NextHandleNeedingPool")
     esize = layout["types"]["_HANDLE_TABLE_ENTRY"]["size"]
     entries = PAGE // esize
@@ -282,6 +335,11 @@ def process_handles(phys, ident, layout, process):
             missing += 1
             continue
         page = paging.canonical(page)
+        if page % PAGE:
+            findings.append("A page of the handle table (0x%X, handles "
+                            "from 0x%X) is not on a page boundary; it is "
+                            "not read." % (page, first * 4))
+            continue
         data = r.raw(page, PAGE)
         if data is None:
             missing += 1
@@ -300,6 +358,10 @@ def process_handles(phys, ident, layout, process):
                          note="The object is not in the captured memory.")
             else:
                 h.update(objects.describe(header))
+                if h["type"] is None:
+                    h["note"] = ("The entry does not point at an object "
+                                 "of any of the kernel's types (a stale "
+                                 "entry, or memory since reused).")
             out.append(h)
             if len(out) >= MAX_HANDLES:
                 findings.append("Stopped after %d handles." % MAX_HANDLES)

@@ -22,6 +22,7 @@ from test_memmod import mod_layout  # noqa: E402
 TYPES_RVA = 0x5800
 COOKIE_RVA = 0x5F00
 COOKIE = 0x5A
+TYPE_TYPE_RVA = 0x5F80
 EP = 0xFFFF800000400000          # the process object
 TABLE = 0xFFFF800000410000       # its _HANDLE_TABLE, then the table pages
 OBJ = 0xFFFF800000500000         # objects, one per 0x400
@@ -38,7 +39,8 @@ def handle_layout(kernel, new=True):
     t["_EPROCESS"]["fields"]["ObjectTable"] = f(0x570, 8)
     t["_HANDLE_TABLE"] = {"size": 0x80, "fields": {
         "NextHandleNeedingPool": f(0, 4, "unsigned long"),
-        "TableCode": f(8, 8, "unsigned long long")}}
+        "TableCode": f(8, 8, "unsigned long long"),
+        "HandleCount": f(0x10, 4, "long")}}
     if new:
         t["_HANDLE_TABLE_ENTRY"] = {"size": 16, "fields": {
             "ObjectPointerBits": {"offset": 0, "size": 8, "bits": [20, 44],
@@ -57,6 +59,7 @@ def handle_layout(kernel, new=True):
         t["_OBJECT_HEADER"] = {"size": 0x38, "fields": {
             "Type": f(0x8, 8), "NameInfoOffset": f(0x18, 1, "unsigned char"),
             "Body": f(HDR, 8, "_QUAD")}}
+    layout["symbols"]["ObpTypeObjectType"] = TYPE_TYPE_RVA
     t["_OBJECT_TYPE"] = {"size": 0xD8, "fields": {
         "Name": f(0x10, 16, "_UNICODE_STRING")}}
     t["_OBJECT_HEADER_CREATOR_INFO"] = {"size": 0x20, "fields": {}}
@@ -67,7 +70,9 @@ def handle_layout(kernel, new=True):
     t["_CM_KEY_BODY"] = {"size": 0x48, "fields": {
         "KeyControlBlock": f(8, 8)}}
     t["_CM_KEY_CONTROL_BLOCK"] = {"size": 0x128, "fields": {
-        "ParentKcb": f(0x18, 8), "NameBlock": f(0x20, 8)}}
+        "ParentKcb": f(0x18, 8), "NameBlock": f(0x20, 8),
+        "Flags": {"offset": 0x28, "size": 4, "bits": [16, 16],
+                  "type": "bitfield 16:16"}}}
     t["_CM_NAME_CONTROL_BLOCK"] = {"size": 0x20, "fields": {
         "Compressed": f(0, 1, "unsigned char"),
         "NameLength": f(0x10, 2, "unsigned short"),
@@ -91,15 +96,18 @@ class Handles(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, new=True, levels=0, missing_page=False, limit=None):
+    def build(self, new=True, levels=0, missing_page=False, limit=None,
+              stale_entry=False, count=6, unaligned=False):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, TABLE, TABLE + 0x1000, TABLE + 0x2000,
                    TABLE + 0x3000, OBJ, OBJ + 0x1000, TYPES, KEYS):
             p.map(va)
         p.write_virtual(kbase + COOKIE_RVA, bytes([COOKIE]))
-        # Types by index: 7 File, 8 Key, 9 Process, 10 Thread, 11 Event.
-        kinds = {"File": 7, "Key": 8, "Process": 9, "Thread": 10,
-                 "Event": 11}
+        # Types by index: 2 Type (the type of types), 7 File, 8 Key,
+        # 9 Process, 10 Thread, 11 Event. Each type object has a header of
+        # its own whose type is Type.
+        kinds = {"Type": 2, "File": 7, "Key": 8, "Process": 9,
+                 "Thread": 10, "Event": 11}
         type_obj = {}
         for name, index in kinds.items():
             at = TYPES + index * 0x100
@@ -107,6 +115,16 @@ class Handles(unittest.TestCase):
             p.write_virtual(kbase + TYPES_RVA + index * 8,
                             struct.pack("<Q", at))
             type_obj[name] = at
+        p.write_virtual(kbase + TYPE_TYPE_RVA,
+                        struct.pack("<Q", type_obj["Type"]))
+        for at in type_obj.values():
+            header = at - HDR
+            if new:
+                p.write_virtual(header + 0x18, bytes(
+                    [2 ^ COOKIE ^ ((header >> 8) & 0xFF)]))
+            else:
+                p.write_virtual(header + 8,
+                                struct.pack("<Q", type_obj["Type"]))
         objs = []
 
         def obj(n, kind, name_info=None, creator=False):
@@ -131,13 +149,18 @@ class Handles(unittest.TestCase):
         f = obj(1, "File")
         p.write_virtual(f + 8, struct.pack("<Q", dev))
         ustr(p, f + 0x58, "\\Windows\\x.log", f + 0x100)
-        # A key: \REGISTRY\MACHINE\SOFTWARE, the last name compressed.
+        # A key: \REGISTRY\MACHINE\SYSTEM\SELECT, the last name
+        # compressed; SYSTEM is where the hive is mounted (hive exit), and
+        # the hive's root key below it (hive entry) has a name of its own
+        # that is not part of the path.
         key = obj(2, "Key")
-        kcbs = [KEYS + i * 0x200 for i in range(3)]
-        for i, (name, wide) in enumerate((("REGISTRY", True),
-                                          ("MACHINE", True),
-                                          ("SOFTWARE", False))):
+        names = (("REGISTRY", True, 0), ("MACHINE", True, 0),
+                 ("SYSTEM", True, 2), ("ROOT", False, 4),
+                 ("SELECT", False, 0))
+        kcbs = [KEYS + i * 0x200 for i in range(len(names))]
+        for i, (name, wide, flags) in enumerate(names):
             kcb, block = kcbs[i], kcbs[i] + 0x100
+            p.write_virtual(kcb + 0x28, struct.pack("<I", flags << 16))
             data = name.encode("utf-16-le" if wide else "latin-1")
             p.write_virtual(block, bytes([0 if wide else 1]))
             p.write_virtual(block + 0x10, struct.pack("<H", len(data)))
@@ -145,7 +168,7 @@ class Handles(unittest.TestCase):
             p.write_virtual(kcb + 0x20, struct.pack("<Q", block))
             p.write_virtual(kcb + 0x18, struct.pack(
                 "<Q", kcbs[i - 1] if i else 0))
-        p.write_virtual(key + 8, struct.pack("<Q", kcbs[2]))
+        p.write_virtual(key + 8, struct.pack("<Q", kcbs[-1]))
         proc = obj(3, "Process")
         p.write_virtual(proc + 0x440, struct.pack("<Q", 1234))
         p.write_virtual(proc + 0x5A8, b"notepad.exe\0")
@@ -165,6 +188,17 @@ class Handles(unittest.TestCase):
                 p.write_virtual(at + 8, struct.pack("<I", access))
 
         heads = [b - HDR for b in (f, key, proc, thread, event, unnamed)]
+        # A stale entry: its "object" names a type that is not a type.
+        stale = OBJ + 7 * 0x400 + 0x100
+        if new:
+            p.write_virtual(stale + 0x18, bytes(
+                [12 ^ COOKIE ^ ((stale >> 8) & 0xFF)]))
+            p.write_virtual(kbase + TYPES_RVA + 12 * 8,
+                            struct.pack("<Q", OBJ + 0x1800))
+        else:
+            p.write_virtual(stale + 8, struct.pack("<Q", 0xBAD0B0B0))
+        if stale_entry:
+            heads.append(stale)
         # Entry 0 of a page is the table's own; it holds junk here that
         # must not be read as a handle.
         pages = [TABLE + 0x1000, TABLE + 0x2000]
@@ -184,7 +218,10 @@ class Handles(unittest.TestCase):
             second = 0xFFFF800000900000 if missing_page else pages[1]
             p.write_virtual(top, struct.pack("<QQ", pages[0], second))
             code = top | 1
+        if unaligned:
+            code += 0x10
         p.write_virtual(TABLE + 8, struct.pack("<Q", code))
+        p.write_virtual(TABLE + 0x10, struct.pack("<I", count))
         p.write_virtual(TABLE, struct.pack("<I", limit or 0x100000))
         p.write_virtual(EP + 0x570, struct.pack("<Q", TABLE))
         path = os.path.join(self.tmp, "mem.lime")
@@ -197,7 +234,7 @@ class Handles(unittest.TestCase):
             img, ident, layout, {"eprocess": "0x%X" % EP})
 
     WANT = [("File", "\\Device\\HarddiskVolume3\\Windows\\x.log"),
-            ("Key", "\\REGISTRY\\MACHINE\\SOFTWARE"),
+            ("Key", "\\REGISTRY\\MACHINE\\SYSTEM\\SELECT"),
             ("Process", "notepad.exe (PID 1234)"),
             ("Thread", "TID 5678 in PID 1234"),
             ("Event", "BaseNamedObjects\\Go"),
@@ -216,6 +253,23 @@ class Handles(unittest.TestCase):
         self.check(r, [4, 8, 12, 16, 20, 24])
         self.assertEqual(r["handles"][0]["object"],
                          "0x%X" % (OBJ + 0x400 + 0x100 + HDR))
+
+    def test_stale_entry_is_listed_with_a_note(self):
+        for new in (True, False):
+            r = self.build(new=new, stale_entry=True)
+            last = r["handles"][-1]
+            self.assertEqual((last["handle"], last["type"]), (28, None))
+            self.assertIn("any of the kernel's types", last["note"])
+
+    def test_table_with_no_handles_counted_is_not_read(self):
+        r = self.build(new=False, count=0)
+        self.assertEqual(r["handles"], [])
+        self.assertIn("records no open handles", r["unavailable"])
+
+    def test_table_not_on_a_page_boundary_is_not_read(self):
+        r = self.build(unaligned=True)
+        self.assertEqual(r["handles"], [])
+        self.assertIn("not on a page boundary", r["unavailable"])
 
     def test_older_style_table(self):
         r = self.build(new=False)
