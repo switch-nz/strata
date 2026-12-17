@@ -1,0 +1,27 @@
+# MACOS-OFF-PRS (temporary, Dec 2026): the macOS jobs, run outside CI while
+# GitHub is short of macOS runners. See macos-jobs.yml for why and how to
+# undo. They run on every push to main (each merge), nightly, and by hand,
+# but not on pull requests. A run that fails only because a job never got a
+# runner is re-run by macos-retry.yml.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  # 14:23 UTC is about 3 AM in New Zealand.
+  schedule:
+    - cron: '23 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every commit on main runs to the end, as in CI.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS
+    uses: ./.github/workflows/macos-jobs.yml
