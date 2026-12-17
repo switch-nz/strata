@@ -1,0 +1,126 @@
+# The macOS jobs, shared by two callers:
+# - macos.yml: every push to main, nightly, and by hand;
+# - ci.yml: release dispatches only, because the sidecar zip it attaches to
+#   a release needs both macOS builds.
+#
+# MACOS-OFF-PRS (temporary, Dec 2026): these used to be jobs in ci.yml and
+# ran on every pull request. GitHub's macOS arm64 runners are short of
+# capacity, and a macOS job that never gets a runner is cancelled and fails
+# the whole run (allowing it to fail does not help: a job that never starts
+# still counts). So, until capacity recovers, they run in their own macOS
+# workflow, off pull requests, and macos-retry.yml re-runs a macOS run whose
+# only problem was a job that never got a runner.
+#
+# To undo: in ci.yml, delete the `if:` marked MACOS-OFF-PRS on the macos
+# job, so pull requests and main run these again inside CI; then delete
+# macos.yml and macos-retry.yml.
+name: macOS jobs
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-macos:
+    # macOS runs every Python version in ONE job rather than one job each.
+    # GitHub runs at most 5 macOS jobs at a time per account, and on top of
+    # that its macOS arm64 pool is short of capacity: a job left queued too
+    # long is cancelled ("not acquired by Runner of type hosted even after
+    # multiple attempts") and fails the whole run. One job asks for one
+    # runner, so a busy day of PRs no longer starves. Same checks as a
+    # matrix: each version byte-compiles and runs the smoke test, and every
+    # version runs even if an earlier one fails. Every Python is run.
+    name: Smoke test (macos-latest, Python 3.8 to 3.14)
+    runs-on: macos-latest
+    env:
+      PYTHONS: '3.8 3.9 3.10 3.11 3.12 3.13 3.14'
+    steps:
+      - uses: actions/checkout@v7
+      # Every version listed is installed and on PATH as pythonX.Y.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.8
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
+      - name: Byte-compile and smoke test on each version
+        shell: bash
+        run: |
+          failed=""
+          for v in $PYTHONS; do
+            echo "::group::Python $v"
+            py="python$v"
+            "$py" -c 'import sys; print(sys.version)' \
+              && "$py" -m compileall -q engine run.py \
+              && "$py" tests/smoke.py \
+              || { failed="$failed $v"; echo "::error::Smoke test failed on macOS, Python $v"; }
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "Failed on Python:$failed"
+            exit 1
+          fi
+
+  native-build-macos:
+    # Both macOS sidecars from one job, for the runner-capacity reason given
+    # at smoke-macos. aarch64 is this runner's own architecture, so that
+    # build gets the same self-test and full unit-test run as the other
+    # native targets; x86_64 is cross-compiled here and can only be built,
+    # exactly as when it had a job of its own.
+    name: Native sidecar (aarch64-apple-darwin and x86_64-apple-darwin)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build release cdylib (aarch64-apple-darwin)
+        run: cargo build --release --target aarch64-apple-darwin
+        working-directory: native
+      - name: Build release cdylib (x86_64-apple-darwin)
+        run: cargo build --release --target x86_64-apple-darwin
+        working-directory: native
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Run the sidecar's self-test (aarch64-apple-darwin)
+        shell: bash
+        working-directory: native
+        run: |
+          python - <<'PY'
+          import ctypes, glob, sys
+          paths = glob.glob("target/aarch64-apple-darwin/release/*.dylib")
+          assert len(paths) == 1, paths
+          lib = ctypes.CDLL(paths[0])
+          lib.strata_selftest.restype = ctypes.c_int32
+          rc = lib.strata_selftest()
+          print("strata_selftest() ->", rc)
+          sys.exit(0 if rc == 0 else 1)
+          PY
+      - name: Run the unit tests with the sidecar loaded (aarch64-apple-darwin)
+        shell: bash
+        run: |
+          mkdir -p engine/native/aarch64-apple-darwin
+          cp native/target/aarch64-apple-darwin/release/libstrata_native.dylib \
+             engine/native/aarch64-apple-darwin/
+          ls -l engine/native/aarch64-apple-darwin/
+          python -c "from engine import native; assert native.available(), 'sidecar did not load'; print('native sidecar loaded')"
+          python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Upload artifact (aarch64-apple-darwin)
+        uses: actions/upload-artifact@v7
+        with:
+          name: strata-native-aarch64-apple-darwin
+          path: native/target/aarch64-apple-darwin/release/libstrata_native.dylib
+          if-no-files-found: error
+      - name: Upload artifact (x86_64-apple-darwin)
+        uses: actions/upload-artifact@v7
+        with:
+          name: strata-native-x86_64-apple-darwin
+          path: native/target/x86_64-apple-darwin/release/libstrata_native.dylib
+          if-no-files-found: error

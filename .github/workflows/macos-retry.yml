@@ -1,0 +1,56 @@
+# MACOS-OFF-PRS (temporary, Dec 2026): re-runs a macOS workflow run whose
+# only problem was a job that GitHub never found a macOS runner for (it is
+# cancelled before any step runs, and that fails the run). A run with any
+# real failure is left alone, so a genuine macOS break stays red. At most
+# two re-runs per run. Delete this file along with macos.yml when macOS goes
+# back into CI; see macos-jobs.yml.
+name: macOS retry
+
+on:
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Re-run macOS jobs that never got a runner
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check why the run failed, and re-run if it was only capacity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | [.conclusion, (.steps | length | tostring), .name] | @tsv' > jobs.tsv
+          cat jobs.tsv
+          starved=0; real=0
+          while IFS=$'\t' read -r conclusion steps name; do
+            case "$conclusion" in
+              success|skipped) ;;
+              cancelled)
+                if [ "$steps" = "0" ]; then
+                  echo "::warning::$name never got a macOS runner."; starved=1
+                else
+                  echo "$name was cancelled part-way through."; real=1
+                fi ;;
+              *) echo "$name finished as '$conclusion'."; real=1 ;;
+            esac
+          done < jobs.tsv
+          if [ "$real" = 1 ]; then
+            echo "The run has a real failure; not re-running it."
+            exit 0
+          fi
+          if [ "$starved" = 0 ]; then
+            echo "Nothing starved of a runner; nothing to do."
+            exit 0
+          fi
+          # Give GitHub's macOS pool a few minutes before asking again.
+          sleep 300
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Re-ran the jobs that never got a runner (attempt $ATTEMPT)."
