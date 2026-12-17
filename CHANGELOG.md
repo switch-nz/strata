@@ -142,8 +142,27 @@ records, not how the code changed.
   public images (docs/CROSSCHECK-MEMORY-RESULTS.md). No processes or other
   memory analysis yet.
 
+### Changed
+
+- **Compressed data reads much faster when the optional native module is
+  installed.** NTFS compressed files (LZNT1), compressed prefetch files
+  (LZXpress Huffman), Apple compressed files and disk images (LZVN and
+  LZFSE), and AFF4 images with Snappy or LZ4 chunks are now decompressed by
+  the native sidecar, as are the CRC-32C checks on VHDX metadata and the
+  Fletcher-64 checks on every APFS block. Measured 20x to 140x faster than
+  pure Python (tests/bench_native.py), with byte-identical output, checked
+  against the pure-Python decoders on generated and deliberately damaged
+  data. Damaged data is still reported with the same wording as before,
+  because anything the native decoder refuses is decoded again in pure
+  Python. No native module: no change in behaviour.
+
 ### Fixed
 
+- **A damaged compressed prefetch file could stall the scan.** A corrupted
+  length inside an LZXpress-compressed prefetch file could ask for a copy
+  of up to 4 GiB, which Strata built byte by byte (minutes of work and
+  gigabytes of memory) before cutting it to the file's real size. Only the
+  bytes the file can hold are now produced; the decoded result is the same.
 - **Creating a case no longer stalls on slow disks.** A new case's tables
   were written one commit at a time, over a hundred flushes to disk, which
   on Windows could take tens of seconds. The layout is now written in one

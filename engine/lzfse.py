@@ -22,6 +22,7 @@ without bound."""
 import struct
 
 from . import decmpfs
+from . import native
 from .text import t as _t
 
 MAGIC_END = b"bvx$"
@@ -318,7 +319,18 @@ def _block(data, at, h, header_size, out, limit):
 def decode(data, max_size=1 << 30):
     """The bytes an LZFSE stream decodes to. Raises LzfseError for a stream
     that is damaged, truncated, lacks its end marker or would decode to more
-    than `max_size` bytes."""
+    than `max_size` bytes. Uses the native sidecar when it is loaded; a
+    stream it refuses is decoded again in pure Python, so the error raised
+    is this module's own. `_decode_py` is the reference."""
+    if native.available() and max_size >= 0:
+        try:
+            return native.lzfse_decode(data, max_size)
+        except native.NativeError:
+            pass
+    return _decode_py(data, max_size)
+
+
+def _decode_py(data, max_size=1 << 30):
     data = bytes(data)
     out = bytearray()
     at = 0
@@ -347,8 +359,8 @@ def decode(data, max_size=1 << 30):
             if len(out) + n_raw > max_size:
                 raise _bad("lzfse.too_large")
             try:
-                got = decmpfs.lzvn_decode(data[at + 12:at + 12 + n_payload],
-                                          n_raw)
+                got = decmpfs._lzvn_decode_py(
+                    data[at + 12:at + 12 + n_payload], n_raw)
             except decmpfs.DecmpfsError as exc:
                 raise LzfseError(str(exc))
             if len(got) != n_raw:

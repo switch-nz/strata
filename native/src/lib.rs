@@ -1,10 +1,12 @@
-//! Native crypto sidecar for Strata.
+//! Native sidecar for Strata.
 //!
-//! Exposes six operations plus a self-test over a C ABI consumed by
+//! Exposes the crypto operations below, plus the decompression codecs and
+//! block checksums in `codecs.rs`, and a self-test over a C ABI consumed by
 //! `engine/native.py` (ctypes).  Error codes are a mirror of the table in
 //! that file — change them together.
 //!
-//! All buffers are caller-allocated; no global state.  The only allocation
+//! Crypto buffers are caller-allocated; the decoders return a buffer the
+//! caller frees with `strata_free`; no global state.  The only allocation
 //! is the Argon2 matrix (inherent to the algorithm) plus a small tag buffer.
 //! `panic = "abort"` is set, so every length is validated up front and
 //! `STRATA_ERR_PARAMS` is returned instead of panicking on
@@ -14,6 +16,8 @@
 //! ciphertext-stealing tail can match `engine/crypto/aes.py` exactly (the
 //! plan's contingency); the differential test in tests/test_native_crypto.py
 //! is the referee.  CBC and Argon2 use the crates directly.
+
+mod codecs;
 
 use aes::cipher::consts::U16;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, BlockSizeUser, KeyInit};
@@ -26,6 +30,7 @@ pub const STRATA_ERR_OOM: i32 = 1;
 pub const STRATA_ERR_PARAMS: i32 = 2;
 pub const STRATA_ERR_SELFTEST: i32 = 3;
 pub const STRATA_ERR_GENERIC: i32 = 4;
+// STRATA_ERR_DATA (5, "input does not decode") lives in codecs.rs.
 
 /// Argon2 with the exact parameter envelope of engine/crypto/argon2.py.
 ///
@@ -550,6 +555,9 @@ pub extern "C" fn strata_fuzzy_hash(
 /// tests/test_native_crypto.py, not at load time.
 #[no_mangle]
 pub extern "C" fn strata_selftest() -> i32 {
+    if !codecs::selftest() {
+        return STRATA_ERR_SELFTEST;
+    }
     // RFC 9106 5.3, Argon2id: pwd 32x01, salt 16x02, secret 8x03, ad 12x04,
     // t=3, m=32 KiB, p=4, 32-byte tag.
     const ARGON2ID_TAG: [u8; 32] = [

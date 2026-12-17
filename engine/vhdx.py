@@ -4,6 +4,7 @@ import struct
 import threading
 import uuid
 
+from . import native
 from . import verdict as verdict_mod
 from .text import t as _t
 
@@ -51,6 +52,16 @@ def _build_table():
 _build_table()
 
 def crc32c(data, crc=0):
+    """CRC-32C (Castagnoli) of `data`, continuing from `crc`. Native when the
+    sidecar is loaded; `_crc32c_py` is the reference."""
+    if native.available():
+        try:
+            return native.crc32c(data, crc)
+        except native.NativeError:
+            pass
+    return _crc32c_py(data, crc)
+
+def _crc32c_py(data, crc=0):
     crc ^= 0xFFFFFFFF
     for b in data:
         crc = _CRC32C_TABLE[(crc ^ b) & 0xFF] ^ (crc >> 8)

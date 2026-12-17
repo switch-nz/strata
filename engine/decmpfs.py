@@ -32,6 +32,7 @@ both."""
 import struct
 import zlib
 
+from . import native
 from .text import t as _t
 
 MAGIC = b"fpmc"
@@ -122,7 +123,18 @@ def lzvn_decode(src, out_size):
     """Decode an LZVN stream to `out_size` bytes (or to its end-of-stream
     marker, whichever comes first). Raises DecmpfsError for an opcode LZVN
     does not define, a match that reaches before the start of the output, or
-    a stream that stops in the middle of an instruction."""
+    a stream that stops in the middle of an instruction. Uses the native
+    sidecar when it is loaded; a stream it refuses is decoded again in pure
+    Python, so the error raised is this module's own."""
+    if native.available() and out_size >= 0:
+        try:
+            return native.lzvn_decode(src, out_size)
+        except native.NativeError:
+            pass
+    return _lzvn_decode_py(src, out_size)
+
+
+def _lzvn_decode_py(src, out_size):
     out = bytearray()
     n = len(src)
     i = 0
