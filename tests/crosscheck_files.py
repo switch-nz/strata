@@ -3,8 +3,10 @@ against Volatility 3's windows.dumpfiles, on the public memory images
 tests/crosscheck_memory.py pins.
 
 Both tools reach files through the processes' file handles and mapped
-regions. Each file section (data or image) is matched by file object
-address and kind, and the bytes each tool rebuilds from the pages in
+regions. Each file section (data or image) is matched by its control area
+(Volatility's file object is followed to its control area with Strata's
+reader, so one file reached through two file objects still matches) and
+kind, and the bytes each tool rebuilds from the pages in
 memory are compared by SHA-256 and length. Volatility is given the same
 build's symbols, converted from the same Microsoft PDB, and runs offline
 (see tests/crosscheck_processes.py). Known differences are explained, not
@@ -65,13 +67,52 @@ def strata(path):
                 seg = f.r.paging.canonical(
                     f.r.value(ca, "_CONTROL_AREA", "Segment"))
                 whole = f.r.value(seg, "_SEGMENT", "TotalNumberOfPtes")
-                out[(int(item["file_object"], 16) & LOW, sec["kind"])] = {
+                key = (ca & LOW, sec["kind"])
+                if key in out:
+                    continue
+                out[key] = {
+                    "file_object": int(item["file_object"], 16) & LOW,
                     "name": item["name"], "sha256":
                     hashlib.sha256(data).hexdigest(), "length": len(data),
                     "pages": sec["pages_in_memory"],
                     "size_matches": whole is not None and
                     sec["size"] == whole * memfiles.PAGE}
         return ident["kernel"]["symbol_key"], out, ident["mode"]
+    finally:
+        close = getattr(img, "close", None)
+        if close:
+            close()
+
+
+def resolve(path, rows):
+    """Each Volatility row's control area, read from its file object with
+    Strata's own reader, so sections reached through different file
+    objects of one file still match: {id(row): (control area, why)}."""
+    img = ewf.open_image(path)
+    try:
+        ident = memvirt.identify(img)
+        layout = kernelsyms.lookup(ident["kernel"])
+        f = memfiles._Files(img, ident, layout)
+        member = {"data": "DataSectionObject", "image": "ImageSectionObject"}
+        out = {}
+        for r in rows:
+            kind = KINDS.get(_text(r.get("Cache")))
+            if kind is None:
+                continue
+            fo = f.paging.canonical(_num(r.get("FileObject")))
+            try:
+                ca = f.control_area(fo, member[kind])
+            except Exception as exc:    # reported with the row
+                out[id(r)] = (None, "%s: %s" % (type(exc).__name__, exc))
+                continue
+            if ca is None:
+                why = "not a file on a disk or network file system" \
+                    if not f.on_disk(fo) else \
+                    "its segment does not point back at its control area"
+                out[id(r)] = (None, why)
+            else:
+                out[id(r)] = (ca & LOW, None)
+        return out
     finally:
         close = getattr(img, "close", None)
         if close:
@@ -105,23 +146,35 @@ def vol_dumpfiles(python, path, symdir, outdir):
     return rows
 
 
-def compare(ours, theirs, explained, x86):
+def compare(ours, theirs, explained, x86, cas=None):
     diffs = []
     v = {}
     scm = 0
+    unmatched = []
     for r in theirs:
         kind = KINDS.get(_text(r.get("Cache")))
         if kind is None:
             scm += 1
             continue
-        v[(_num(r.get("FileObject")) & LOW, kind)] = r
+        ca, why = (cas or {}).get(id(r), (None, "not resolved"))
+        if ca is None:
+            unmatched.append((r, kind, why))
+            continue
+        v.setdefault((ca, kind), r)
+    for r, kind, why in unmatched:
+        diffs.append("file object 0x%X %s section (%s): only Volatility "
+                     "writes it; Strata does not take it: %s; Volatility: "
+                     "%s" % (_num(r.get("FileObject")) & LOW, kind,
+                             _text(r.get("FileName")), why,
+                             _text(r.get("Result"))))
     if scm:
         explained.append("%d file caches (SharedCacheMap) Volatility writes "
                          "and Strata does not read" % scm)
     same = 0
     for key in sorted(set(ours) | set(v)):
         a, b = ours.get(key), v.get(key)
-        label = "file object 0x%X %s section" % key
+        fo = a["file_object"] if a else _num(b.get("FileObject")) & LOW
+        label = "file object 0x%X %s section" % (fo, key[1])
         if b is None:
             if not a["size_matches"]:
                 explained.append(
@@ -133,8 +186,13 @@ def compare(ours, theirs, explained, x86):
                              % (label, a["name"], a["pages"]))
             continue
         if a is None:
-            diffs.append("%s (%s): only Volatility writes it"
-                         % (label, _text(b.get("FileName"))))
+            diffs.append("%s (%s): only Volatility writes it (%s)"
+                         % (label, _text(b.get("FileName")),
+                            _text(b.get("Result"))))
+            continue
+        if b.get("_sha256") is None:
+            diffs.append("%s (%s): Volatility wrote no file: %s"
+                         % (label, a["name"], _text(b.get("Result"))))
             continue
         if (a["sha256"], a["length"]) == (b.get("_sha256"), b.get("_length")):
             same += 1
@@ -182,6 +240,7 @@ def main(argv=None):
                 continue
             syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
             theirs = vol_dumpfiles(args.vol, path, syms, outdir)
+            cas = resolve(path, theirs)
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
@@ -195,7 +254,7 @@ def main(argv=None):
         explained = []
         x86 = mode == memvirt.X86
         try:
-            diffs, same = compare(ours, theirs, explained, x86)
+            diffs, same = compare(ours, theirs, explained, x86, cas)
         except Exception as exc:    # recorded in the results, then failed
             diffs, same = ["could not be compared: %s: %s"
                            % (type(exc).__name__, exc)], 0
@@ -210,11 +269,33 @@ def main(argv=None):
         print("%s (%s): sections Strata %d / Volatility %d; identical %d; "
               "%d differences" % (name, key, len(ours), nv, same,
                                   len(diffs)))
-        for d in diffs[:150] + findings[:60]:
+        for d in _sample(diffs) + findings[:60]:
             print("  " + d)
     if args.results:
         write_results(args.results, rows)
     return 1 if failed else 0
+
+
+def _category(d):
+    for words in ("only Volatility writes it; Strata does not take it",
+                  "only Volatility writes it", "Volatility wrote no file",
+                  "only Strata reads it", "bytes differ"):
+        if words in d:
+            return words
+    return "other"
+
+
+def _sample(diffs, each=40):
+    """Every category of difference with its count, and up to `each`
+    examples of it."""
+    groups = {}
+    for d in diffs:
+        groups.setdefault(_category(d), []).append(d)
+    out = []
+    for cat, items in sorted(groups.items()):
+        out.append("%d differences: %s" % (len(items), cat))
+        out += ["  " + d for d in items[:each]]
+    return out
 
 
 def write_results(path, rows):
@@ -242,7 +323,7 @@ def write_results(path, rows):
             len(r["diffs"]), len(r["findings"])))
     lines.append("")
     for r in rows:
-        for d in r["diffs"][:150] + r["findings"][:150]:
+        for d in _sample(r["diffs"]) + r["findings"][:150]:
             lines.append("- `%s`: %s" % (r["image"], d))
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
