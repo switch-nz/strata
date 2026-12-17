@@ -1941,7 +1941,7 @@ async function showMemHives() {
     ? `<p class="hint">${esc(txt('ui.mem.hives_in_registry', { pid: r.registry_pid }))}</p>` : '';
   const kib = n => n == null ? '—' : Math.round(n / 1024).toLocaleString() + ' KiB';
   const rows = hs.map(h => `
-    <tr${h.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}>
+    <tr${h.reached === 'backward' ? ` title="${esc(txt('ui.mem.reached_backward'))}"` : ''}${h.signature_ok ? ` class="mem-hive" data-hive="${esc(h.cmhive)}" data-name="${esc(h.name ?? h.cmhive)}"` : ''}>
       <td class="nm">${esc(h.name ?? txt('ui.mem.hive_unnamed'))}${h.reached === 'backward' ? ' ↺' : ''}</td>
       <td class="dt">${fmt.time(h.base_block?.written)}</td>
       <td class="num">${kib(h.stable_size)}</td>
@@ -1955,6 +1955,13 @@ async function showMemHives() {
             <th>${txt('ui.mem.hive_in_memory')}</th><th>${txt('ui.mem.object')}</th></tr></thead>
           <tbody>${rows}</tbody></table>`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  // A hive opens in the registry viewer, read from the captured memory.
+  document.querySelectorAll('tr.mem-hive').forEach(tr => {
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => openRegistry(
+      { name: tr.dataset.name.split('\\').pop() || tr.dataset.name,
+        memory_hive: tr.dataset.hive }, { offset: 0 }));
+  });
 }
 
 function showMemModules() {
@@ -4229,6 +4236,7 @@ async function openMarkup(e, part, kind) {
 const reg = { part: null, entry: null, path: '', deleted: false };
 
 function regValueText(v) {
+  if (v.unread) return txt('ui.render_registry.unread');
   if (v.truncated) return `<${fmt.bytes(v.size)} — too large to inline>`;
   const d = v.value;
   if (d === null || d === undefined) return '';
@@ -4294,7 +4302,9 @@ function renderRegistry(r) {
       ${rp ? `<div class="notice${rp.recovered ? ' ok' : ''}">${
         esc(rp.summary || '')}${(rp.findings || []).length
           ? '<br>' + esc(rp.findings[0]) : ''}</div>`
-        : info.dirty ? `<div class="notice">${esc(info.findings[0] || '')}</div>` : ''}
+        : info.dirty ? `<div class="notice">${esc(info.findings[0] || '')}</div>`
+        : reg.entry.memory_hive && (info.findings || []).length
+          ? `<div class="notice">${info.findings.map(esc).join('<br>')}</div>` : ''}
       ${r.key?.modified ? `<div class="reg-meta">Key last written
         <strong>${fmt.time(r.key.modified)}</strong> — the registry's only
         timestamp, and it belongs to the key, not to any single value.</div>` : ''}

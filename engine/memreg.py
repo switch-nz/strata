@@ -15,7 +15,8 @@ own address space, not the kernel's; the bins are then read there (the
 kernel's half of the address space is the same in every process).
 
 read_hive() rebuilds the stable part of a hive as a file image: the base
-block, then the bins page by page. A page whose memory was not captured is
+block, then the bins page by page; and the volatile part (keys that live
+only in memory) alongside it. A page whose memory was not captured is
 left as zeros and listed, never filled in from anywhere else.
 """
 
@@ -191,10 +192,11 @@ def hive_list(phys, ident, layout):
             "registry_pid": pid}
 
 
-def _pages(reader, cmhive, size):
-    """(hive offset, address or 0/None) for each 4 KB of stable storage."""
+def _pages(reader, cmhive, size, storage=0):
+    """(hive offset, address or 0/None) for each 4 KB of one storage
+    (0 stable, 1 volatile)."""
     hhive = cmhive + reader.offset("_CMHIVE", "Hive")
-    dual = _dual(reader, hhive, 0)
+    dual = _dual(reader, hhive, storage)
     for cell in range(0, min(size, MAX_HIVE) & ~0xFFF, PAGE):
         yield cell, _map_lookup(reader, dual, cell)
 
@@ -231,5 +233,25 @@ def read_hive(phys, ident, layout, cmhive):
             missing.append(cell)
             data = bytes(PAGE)
         parts.append(data)
+    # The volatile storage: keys that exist only while the system runs
+    # (cell indexes with bit 31 set), never written to the hive file.
+    vsize = r.value(_dual(r, hhive, 1), "_DUAL", "Length") or 0
+    vparts, vmissing = [], []
+    for cell, at in _pages(reader, cm, vsize, 1):
+        data = reader.raw(at, PAGE) if at else None
+        if data is None:
+            vmissing.append(cell)
+            data = bytes(PAGE)
+        vparts.append(data)
+    root = None
+    if head is None:
+        # The kernel's own record of the hive's root key: its control
+        # block's cell.
+        kcb = r.value(cm, "_CMHIVE", "RootKcb")
+        if kcb:
+            root = r.value(r.paging.canonical(kcb),
+                           "_CM_KEY_CONTROL_BLOCK", "KeyCell")
     return {"data": b"".join(parts), "missing": missing,
-            "base_block_from_memory": head is not None}
+            "base_block_from_memory": head is not None, "root_cell": root,
+            "stable_size": size, "volatile": b"".join(vparts),
+            "volatile_missing": vmissing}
