@@ -143,6 +143,14 @@ records, not how the code changed.
   public images (docs/CROSSCHECK-MEMORY-RESULTS.md). No processes or other
   memory analysis yet.
 
+### Fixed
+
+- **Creating a case no longer stalls on slow disks.** A new case's tables
+  were written one commit at a time, over a hundred flushes to disk, which
+  on Windows could take tens of seconds. The layout is now written in one
+  step (about 20 flushes in all), and a layout that fails to write leaves
+  nothing half-made.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added
