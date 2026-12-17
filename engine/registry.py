@@ -38,11 +38,38 @@ def _name(raw, compressed):
 
 class Hive:
 
-    def __init__(self, data, name=""):
+    def __init__(self, data, name="", root_offset=None, missing=None,
+                 volatile=None, volatile_missing=None, root_source=None):
+        """`missing`: offsets (relative to the first bin, as cell offsets
+        are) of 4 KB pages whose bytes are not known, as for a hive read
+        from a memory image; a cell touching one is not read. With
+        `root_offset` the hive is read without its base block (one not
+        captured), from that root key."""
         self.data = data
         self.name = name
+        self.missing = set(missing or ())
+        # A hive held in memory also has volatile storage: cells whose
+        # offset has bit 31 set, in a space of their own.
+        self.volatile = volatile
+        self.volatile_missing = set(volatile_missing or ())
         self.valid = data[:4] == REGF
         self.findings = []
+        if not self.valid and root_offset is not None:
+            self.valid = True
+            self.seq1 = self.seq2 = None
+            self.modified = None
+            self.major = self.minor = None
+            self.root_offset = root_offset
+            self.hive_bins_size = 0
+            self.dirty = False
+            self.embedded_name = None
+            self.findings.append(
+                "The hive's base block (its file header) was not captured; "
+                "its keys are read from the root key %s." % (
+                    "found by its root-key flag (the only key in the "
+                    "captured hive marked as the root)"
+                    if root_source == "flag" else "the kernel records"))
+            return
         if not self.valid:
             return
         if len(data) < BASE_BLOCK:
@@ -73,8 +100,12 @@ class Hive:
             return None
 
     def cell(self, offset):
+        if offset & 0x80000000:
+            return self._volatile_cell(offset & 0x7FFFFFFF)
         pos = BASE_BLOCK + offset
         if pos < BASE_BLOCK or pos + 4 > len(self.data):
+            return None
+        if self.missing and (offset & ~0xFFF) in self.missing:
             return None
         size = _i32(self.data, pos)
         if size == 0:
@@ -82,7 +113,23 @@ class Hive:
         length = abs(size)
         if pos + length > len(self.data):
             return None
+        if self.missing and any(
+                p in self.missing
+                for p in range(offset & ~0xFFF, offset + length, 0x1000)):
+            return None
         return self.data[pos + 4:pos + length]
+
+    def _volatile_cell(self, offset):
+        data, gone = self.volatile, self.volatile_missing
+        if not data or offset + 4 > len(data) or (offset & ~0xFFF) in gone:
+            return None
+        size = _i32(data, offset)
+        length = abs(size)
+        if size == 0 or offset + length > len(data) or any(
+                p in gone for p in range(offset & ~0xFFF, offset + length,
+                                         0x1000)):
+            return None
+        return data[offset + 4:offset + length]
 
     def key(self, offset, deleted=False):
         b = self.cell(offset)
@@ -102,6 +149,9 @@ class Hive:
             "parent": _u32(b, 16),
             "subkey_count": _u32(b, 20),
             "subkeys": _u32(b, 28),
+            "volatile_subkey_count": _u32(b, 24),
+            "volatile_subkeys": _u32(b, 32),
+            "volatile": bool(offset & 0x80000000),
             "value_count": _u32(b, 36),
             "values": _u32(b, 40),
             "classname_offset": _u32(b, 48),
@@ -112,10 +162,15 @@ class Hive:
         return self.key(self.root_offset)
 
     def subkeys(self, key):
-        if not key or key["subkey_count"] == 0:
+        if not key:
             return []
         out = []
-        self._walk_list(key["subkeys"], out, set())
+        if key["subkey_count"]:
+            self._walk_list(key["subkeys"], out, set())
+        if self.volatile is not None and key["volatile_subkey_count"]:
+            self._walk_list(key["volatile_subkeys"], out, set())
+        if not out:
+            return []
         keys = []
         for off in out:
             k = self.key(off)
@@ -177,17 +232,24 @@ class Hive:
 
         resident = bool(data_len & 0x80000000)
         size = data_len & 0x7FFFFFFF
+        unread = False
         if resident:
             raw = struct.pack("<I", data_off)[:min(size, 4)]
         else:
             raw = self._value_data(data_off, size)
+            # Data that could not be read is not shown as empty data.
+            unread = bool(size) and len(raw) < size
 
         v = {
             "offset": offset, "name": name, "type": REG_TYPES.get(vtype, "0x%X" % vtype),
             "type_id": vtype, "size": size, "deleted": deleted,
             "resident": resident, "data_offset": None if resident else data_off,
         }
-        if inline and size <= INLINE_LIMIT:
+        if unread:
+            v["unread"] = True
+        if inline and unread:
+            v["value"] = None
+        elif inline and size <= INLINE_LIMIT:
             v["value"] = self.decode(vtype, raw)
         elif inline:
             v["value"] = None
@@ -303,7 +365,8 @@ class Hive:
         return {
             "type": "regf", "name": self.name,
             "embedded_name": self.embedded_name,
-            "version": "%d.%d" % (self.major, self.minor),
+            "version": "%d.%d" % (self.major, self.minor)
+            if self.major is not None else "?",
             "modified": self.modified,
             "sequence": [self.seq1, self.seq2],
             "dirty": self.dirty,

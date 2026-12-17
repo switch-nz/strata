@@ -657,6 +657,7 @@
   "render_duplicates.none_found": "No duplicates among files that have been hashed. This only covers what a hash run has already digested — it does not hash anything itself.",
   "render_duplicates.summary": "{sets} duplicate set(s) · {files} files",
   "render_file_hits.no_matches": "No matches.",
+  "render_registry.unread": "(data not readable: not in the captured memory or damaged)",
   "render_registry.data": "Data",
   "render_registry.deleted": "Deleted",
   "render_registry.name": "Name",

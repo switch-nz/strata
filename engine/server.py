@@ -856,8 +856,10 @@ class Session:
         return OffsetReader(ev.image, offset, size or (ev.image.size - offset))
 
     def hive(self, offset, entry, ev=None):
-        key = (offset, node_of(entry), entry.get("name"))
         ev = ev or self.current
+        if entry.get("memory_hive"):
+            return self._memory_hive(entry["memory_hive"], ev)
+        key = (offset, node_of(entry), entry.get("name"))
         if key in ev.hive_cache:
             return ev.hive_cache[key]
         fs = self.fs(offset, ev=ev)
@@ -866,6 +868,47 @@ class Session:
         h = registry_mod.open_hive(data, entry.get("path") or entry.get("name", ""))
         if h is not None:
             h.replay = replay
+        ev.hive_cache[key] = h
+        return h
+
+    def _memory_hive(self, cmhive, ev):
+        """A registry hive as the kernel held it in a memory image, by the
+        address of its hive object: rebuilt from the captured memory,
+        with pages not captured marked so no cell on them is read."""
+        key = ("memory", cmhive)
+        if key in ev.hive_cache:
+            return ev.hive_cache[key]
+        if not getattr(ev.image, "memory", False):
+            return None
+        from . import memproc as memproc_mod
+        from . import memreg as memreg_mod
+        from . import memvirt as memvirt_mod
+        if ev.memory_ident is None:
+            ev.memory_ident = memvirt_mod.identify(ev.image)
+        _find_memory_layout(ev, self.case)
+        layout = ev.memory_layout
+        if not isinstance(layout, dict):
+            return None
+        try:
+            out = memreg_mod.read_hive(ev.image, ev.memory_ident, layout,
+                                       cmhive)
+        except memproc_mod.ProcessListError:
+            return None
+        h = registry_mod.Hive(out["data"], "memory hive " + cmhive,
+                              root_offset=out["root_cell"],
+                              root_source=out.get("root_source"),
+                              missing=out["missing"],
+                              volatile=out["volatile"],
+                              volatile_missing=out["volatile_missing"])
+        if not h.valid:
+            h = None
+        elif out["missing"]:
+            h.findings.append(
+                "%d of %d 4 KB pages of this hive were not in the captured "
+                "memory; keys and values on them are not shown."
+                % (len(out["missing"]), out["stable_size"] // 0x1000))
+        if h is not None:
+            h.replay = None
         ev.hive_cache[key] = h
         return h
 
@@ -1854,7 +1897,10 @@ class Handler(BaseHTTPRequestHandler):
             entry = json.loads(self._q("entry", "{}"))
             hive = s.hive(off, entry)
             if hive is None:
-                return self._send(400, {"error": _t("server.registry.registry_hive")})
+                return self._send(400, {"error": _t(
+                    "server.memory.hive_unreadable"
+                    if entry.get("memory_hive") else
+                    "server.registry.registry_hive")})
             keypath = self._q("key", "")
             k = hive.open_path(keypath)
             if not k:

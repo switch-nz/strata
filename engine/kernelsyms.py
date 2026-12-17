@@ -87,7 +87,7 @@ FIELDS = {
     "_FILE_OBJECT": ["Type", "DeviceObject", "FileName"],
     "_CM_KEY_BODY": ["Type", "KeyControlBlock"],
     "_CM_KEY_CONTROL_BLOCK": ["ParentKcb", "NameBlock", "ExtFlags",
-                              "Flags", "Delete"],
+                              "Flags", "Delete", "KeyCell", "KeyHive"],
     "_CM_NAME_CONTROL_BLOCK": ["Compressed", "NameLength", "Name"],
     # Registry hives in memory: the kernel's hive list, each hive's names,
     # its base block and the cell map from cell index to memory.

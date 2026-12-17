@@ -15,9 +15,12 @@ own address space, not the kernel's; the bins are then read there (the
 kernel's half of the address space is the same in every process).
 
 read_hive() rebuilds the stable part of a hive as a file image: the base
-block, then the bins page by page. A page whose memory was not captured is
+block, then the bins page by page; and the volatile part (keys that live
+only in memory) alongside it. A page whose memory was not captured is
 left as zeros and listed, never filled in from anywhere else.
 """
+
+import struct
 
 from . import memproc, memvirt
 from .memmod import _check, _string
@@ -191,10 +194,11 @@ def hive_list(phys, ident, layout):
             "registry_pid": pid}
 
 
-def _pages(reader, cmhive, size):
-    """(hive offset, address or 0/None) for each 4 KB of stable storage."""
+def _pages(reader, cmhive, size, storage=0):
+    """(hive offset, address or 0/None) for each 4 KB of one storage
+    (0 stable, 1 volatile)."""
     hhive = cmhive + reader.offset("_CMHIVE", "Hive")
-    dual = _dual(reader, hhive, 0)
+    dual = _dual(reader, hhive, storage)
     for cell in range(0, min(size, MAX_HIVE) & ~0xFFF, PAGE):
         yield cell, _map_lookup(reader, dual, cell)
 
@@ -208,10 +212,49 @@ def _coverage(reader, cmhive, size):
     return present, total
 
 
+KEY_HIVE_ENTRY = 0x4
+
+
+def root_keys(data, missing=()):
+    """Cell offsets of the allocated key cells flagged KEY_HIVE_ENTRY
+    (the hive's root key) in a hive file image whose first 4 KB is the
+    base block; bins on pages in `missing` are skipped."""
+    gone = set(missing)
+    found = []
+    pos = PAGE
+    while pos + 32 <= len(data):
+        if (pos - PAGE) in gone or data[pos:pos + 4] != b"hbin":
+            pos += PAGE
+            continue
+        size = struct.unpack_from("<I", data, pos + 8)[0]
+        if size < PAGE or size % PAGE or pos + size > len(data):
+            pos += PAGE
+            continue
+        end = pos + size
+        if any((p - PAGE) in gone for p in range(pos, end, PAGE)):
+            pos = end
+            continue
+        at = pos + 32
+        while at + 8 <= end:
+            length = struct.unpack_from("<i", data, at)[0]
+            if length == 0 or abs(length) % 8 or at + abs(length) > end:
+                break
+            if length < 0 and abs(length) >= 0x50 and \
+                    data[at + 4:at + 6] == b"nk" and \
+                    struct.unpack_from("<H", data, at + 6)[0] & KEY_HIVE_ENTRY:
+                found.append(at - PAGE)
+            at += abs(length)
+        pos = end
+    return found
+
+
 def read_hive(phys, ident, layout, cmhive):
     """The stable part of one hive as a file image (bytes), with the list
     of hive offsets whose 4 KB were not in memory: {"data", "missing",
-    "base_block_from_memory"}."""
+    "base_block_from_memory", "root_cell", "root_source", ...}. Without
+    the base block the root key comes from the kernel's root key control
+    block ("kernel") or, failing that, from the one key cell flagged as
+    the hive's root ("flag"); "root_cell" is None if neither gives one."""
     h = _Hives(phys, ident, layout)
     cm = int(cmhive, 16)
     r = h.r
@@ -231,5 +274,36 @@ def read_hive(phys, ident, layout, cmhive):
             missing.append(cell)
             data = bytes(PAGE)
         parts.append(data)
+    # The volatile storage: keys that exist only while the system runs
+    # (cell indexes with bit 31 set), never written to the hive file.
+    vsize = r.value(_dual(r, hhive, 1), "_DUAL", "Length") or 0
+    vparts, vmissing = [], []
+    for cell, at in _pages(reader, cm, vsize, 1):
+        data = reader.raw(at, PAGE) if at else None
+        if data is None:
+            vmissing.append(cell)
+            data = bytes(PAGE)
+        vparts.append(data)
+    root = None
+    if head is None:
+        # The kernel's own record of the hive's root key: its control
+        # block's cell.
+        kcb = r.value(cm, "_CMHIVE", "RootKcb")
+        if kcb:
+            root = r.value(r.paging.canonical(kcb),
+                           "_CM_KEY_CONTROL_BLOCK", "KeyCell")
+        source = "kernel" if root is not None else None
+        if root is None:
+            # Newer Windows leaves that pointer empty. The hive format
+            # itself marks its root key (the KEY_HIVE_ENTRY flag); use it
+            # only when exactly one key in the captured bins carries it.
+            found = root_keys(b"".join(parts), missing)
+            if len(found) == 1:
+                root, source = found[0], "flag"
+    else:
+        source = "base block"
     return {"data": b"".join(parts), "missing": missing,
-            "base_block_from_memory": head is not None}
+            "base_block_from_memory": head is not None, "root_cell": root,
+            "root_source": source,
+            "stable_size": size, "volatile": b"".join(vparts),
+            "volatile_missing": vmissing}

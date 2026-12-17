@@ -173,3 +173,128 @@ class Hives(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def nk(name, subkeys=0, slist=0xFFFFFFFF, vsubkeys=0, vlist=0xFFFFFFFF,
+       values=0, vals=0xFFFFFFFF):
+    """A key node cell (size word included)."""
+    body = bytearray(76)
+    body[:2] = b"nk"
+    struct.pack_into("<H", body, 2, 0x20)             # compressed name
+    struct.pack_into("<Q", body, 4, 0x01D2D2E5F0000000)
+    struct.pack_into("<IIII", body, 20, subkeys, vsubkeys, slist, vlist)
+    struct.pack_into("<II", body, 36, values, vals)
+    struct.pack_into("<H", body, 72, len(name))
+    body += name.encode("latin-1")
+    cell = bytes(body)
+    size = (len(cell) + 4 + 7) & ~7
+    return struct.pack("<i", -size) + cell.ljust(size - 4, b"\0")
+
+
+def li(*offsets):
+    cell = b"li" + struct.pack("<H", len(offsets)) + b"".join(
+        struct.pack("<I", o) for o in offsets)
+    size = (len(cell) + 4 + 7) & ~7
+    return struct.pack("<i", -size) + cell.ljust(size - 4, b"\0")
+
+
+def vk(name, data_off, size):
+    cell = b"vk" + struct.pack("<HIIIHH", len(name), size, data_off, 1, 1,
+                               0) + name.encode("latin-1")
+    sz = (len(cell) + 4 + 7) & ~7
+    return struct.pack("<i", -sz) + cell.ljust(sz - 4, b"\0")
+
+
+class HiveFromMemory(unittest.TestCase):
+    """engine/registry.Hive over a hive read from memory: no base block
+    (root key given), a page not captured, and volatile keys."""
+
+    def build(self):
+        from engine import registry
+        bins = bytearray(0x3000)
+        # Page 0: root (stable subkeys at 0x100, volatile list at
+        # 0x80000000), the stable subkey list, key A, and a value list.
+        root = nk("ROOT", subkeys=2, slist=0x100, vsubkeys=1,
+                  vlist=0x80000000, values=2, vals=0x300)
+        bins[0x20:0x20 + len(root)] = root
+        lst = li(0x200, 0x1020)           # A here, B on the missing page
+        bins[0x100:0x100 + len(lst)] = lst
+        a = nk("A")
+        bins[0x200:0x200 + len(a)] = a
+        vals = li(0x400, 0x500)[4:]       # a value list is offsets only
+        bins[0x300:0x300 + 4 + len(vals)] = struct.pack(
+            "<i", -16) + vals[4:12]
+        v1 = vk("Here", 0x600, 6)
+        bins[0x400:0x400 + len(v1)] = v1
+        v2 = vk("Gone", 0x2020, 6)        # its data on the missing page
+        bins[0x500:0x500 + len(v2)] = v2
+        bins[0x600:0x60C] = struct.pack("<i", -16) + "hi\0".encode(
+            "utf-16-le") + b"\0\0"
+        b = nk("B")
+        bins[0x1020:0x1020 + len(b)] = b
+        bins[0x2020:0x2030] = struct.pack("<i", -16) + b"x" * 12
+        vol = bytearray(0x1000)
+        vl = li(0x80000100)
+        vol[0:len(vl)] = vl
+        cur = nk("CurrentControlSet")
+        vol[0x100:0x100 + len(cur)] = cur
+        data = bytes(0x1000) + bytes(bins)          # no base block
+        return registry.Hive(data, "mem", root_offset=0x20,
+                             missing=[0x1000, 0x2000], volatile=bytes(vol))
+
+    def test_read_without_base_block_with_missing_and_volatile(self):
+        h = self.build()
+        self.assertTrue(h.valid)
+        self.assertTrue(any("base block" in f for f in h.findings))
+        root = h.root()
+        self.assertEqual(root["name"], "ROOT")
+        subs = h.subkeys(root)
+        self.assertEqual([(k["name"], k["volatile"]) for k in subs],
+                         [("A", False), ("CurrentControlSet", True)])
+        vals = {v["name"]: v for v in h.values(root)}
+        self.assertEqual(vals["Here"]["value"], "hi")
+        self.assertIsNone(vals["Gone"]["value"])
+        self.assertTrue(vals["Gone"]["unread"])
+        self.assertEqual(h.info()["version"], "?")
+
+    def test_file_hive_without_volatile_storage_ignores_volatile_lists(self):
+        from engine import registry
+        h = self.build()
+        plain = registry.Hive(h.data, "file", root_offset=0x20)
+        self.assertEqual([k["name"] for k in plain.subkeys(plain.root())],
+                         ["A", "B"])
+
+
+class RootByFlag(unittest.TestCase):
+    """memreg.root_keys: the hive's root key found by its KEY_HIVE_ENTRY
+    flag when neither the base block nor the kernel gives it."""
+
+    def bins(self, root_flag=0x24, second=False):
+        page = bytearray(0x1000)
+        page[:4] = b"hbin"
+        struct.pack_into("<II", page, 4, 0, 0x1000)
+        root = bytearray(nk("ROOT"))
+        struct.pack_into("<H", root, 6, root_flag)
+        page[0x20:0x20 + len(root)] = root
+        at = 0x20 + len(root)
+        child = bytearray(nk("A"))
+        if second:
+            struct.pack_into("<H", child, 6, 0x24)
+        page[at:at + len(child)] = child
+        at += len(child)
+        struct.pack_into("<i", page, at, 0x1000 - at)      # free rest
+        return bytes(0x1000) + bytes(page), at
+
+    def test_one_flagged_key_is_the_root(self):
+        data, _ = self.bins()
+        self.assertEqual(memreg.root_keys(data), [0x20])
+
+    def test_none_or_two_flagged_give_no_single_root(self):
+        data, _ = self.bins(root_flag=0x20)
+        self.assertEqual(memreg.root_keys(data), [])
+        data, _ = self.bins(second=True)
+        self.assertEqual(len(memreg.root_keys(data)), 2)
+
+    def test_missing_page_is_skipped(self):
+        data, _ = self.bins()
+        self.assertEqual(memreg.root_keys(data, missing=[0]), [])
