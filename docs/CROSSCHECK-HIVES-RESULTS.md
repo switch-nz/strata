@@ -7,9 +7,9 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 | image | kernel build | hives (Strata / Volatility) | keys and values (Strata / Volatility) | hives read whole | differences | findings |
 |---|---|---|---|---|---|---|
 | `win-10_19041-2025_03.dmp` | `ntkrnlmp.pdb/167FE94B5641C005AC3036212A01F8DC1` | 24 / 24 | 817 / 831 | 4 | 0 | 9 |
-| `win-xp-laptop-2005-06-25.img` | `ntoskrnl.pdb/32962337F0F646388B39535CD8DD70E82` | 13 / 13 | 831 / 831 | 4 | 1 | 3 |
+| `win-xp-laptop-2005-06-25.img` | `ntoskrnl.pdb/32962337F0F646388B39535CD8DD70E82` | 13 / 13 | 831 / 831 | 4 | 0 | 4 |
 | `terry-2009-12-07.winddramimage` | `ntkrnlmp.pdb/79682A989AB049B491E4E18B258C7A1C2` | 13 / 13 | 678 / 678 | 4 | 0 | 2 |
-| `jo-2009-12-11.winddramimage` | `ntoskrnl.pdb/1B2D0DFE2FB942758D615C901BE046922` | 13 / 13 | 614 / 614 | 4 | 1 | 3 |
+| `jo-2009-12-11.winddramimage` | `ntoskrnl.pdb/1B2D0DFE2FB942758D615C901BE046922` | 13 / 13 | 614 / 614 | 4 | 0 | 4 |
 
 - `win-10_19041-2025_03.dmp`: 8 explained differences:
 - `win-10_19041-2025_03.dmp`:   hive 0xC2041EF45000: Strata reads none of its keys because its base block and the page holding its root key were not captured; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
@@ -20,15 +20,15 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 - `win-10_19041-2025_03.dmp`:   hive 0xC20425F2D000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
 - `win-10_19041-2025_03.dmp`:   hive 0xC20426557000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
 - `win-10_19041-2025_03.dmp`:   25 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
-- `win-xp-laptop-2005-06-25.img`: hive 0xE1986008 value SAM\Domains\Builtin\Aliases\Members\S-1-5-21-1957994488-484763869-854245398\000003EE\(Default): data Strata 'ȡ' / Volatility '"\n21 02 00 00 20 02 00 00                         !... ...        "'
-- `win-xp-laptop-2005-06-25.img`: 2 explained differences:
+- `win-xp-laptop-2005-06-25.img`: 3 explained differences:
 - `win-xp-laptop-2005-06-25.img`:   24 keys or values have a name with a NUL inside it (or sit under one); Strata keeps the characters after the NUL, Volatility stops at it; compared up to the NUL
+- `win-xp-laptop-2005-06-25.img`:   1 string values hold binary data (a NUL before the end); Volatility shows the bytes in hex, Strata the text up to the first NUL; the bytes agree
 - `win-xp-laptop-2005-06-25.img`:   17 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
 - `terry-2009-12-07.winddramimage`: 1 explained differences:
 - `terry-2009-12-07.winddramimage`:   18 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
-- `jo-2009-12-11.winddramimage`: hive 0xE1478B60 value SAM\Domains\Builtin\Aliases\Members\S-1-5-21-606747145-1547161642-1644491937\000003EB\(Default): data Strata 'ȡ' / Volatility '"\n21 02 00 00 20 02 00 00                         !... ...        "'
-- `jo-2009-12-11.winddramimage`: 2 explained differences:
+- `jo-2009-12-11.winddramimage`: 3 explained differences:
 - `jo-2009-12-11.winddramimage`:   24 keys or values have a name with a NUL inside it (or sit under one); Strata keeps the characters after the NUL, Volatility stops at it; compared up to the NUL
+- `jo-2009-12-11.winddramimage`:   1 string values hold binary data (a NUL before the end); Volatility shows the bytes in hex, Strata the text up to the first NUL; the bytes agree
 - `jo-2009-12-11.winddramimage`:   15 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
 
 ## `win-10_19041-2025_03.dmp`
