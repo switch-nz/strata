@@ -57,10 +57,59 @@ X64_SELF_RANGE = range(0x100, 0x1FF)
 class Unavailable(Exception):
     """A virtual address that does not resolve to captured memory."""
 
-    def __init__(self, va, reason):
+    def __init__(self, va, reason, entry=None):
         super().__init__("0x%X: %s" % (va, reason))
         self.va = va
         self.reason = reason
+        self.entry = entry
+
+
+class PageFiles:
+    """The machine's page files, given by the examiner, and how this
+    kernel build records a page that went to one: the bit positions of
+    PageFileLow (which page file) and PageFileHigh (which page in it) in
+    _MMPTE_SOFTWARE, from the exact build's own symbols.
+
+    Builds that keep pages in a compressed store or scramble the entries
+    of pages that are not in memory (Windows 8 and later: the InStore and
+    SwizzleBit fields) are not read: `why_not` says so."""
+
+    def __init__(self, files, layout):
+        self.files = dict(files)        # page file number -> reader
+        sw = (layout or {}).get("types", {}).get("_MMPTE_SOFTWARE", {})
+        fields = sw.get("fields", {})
+        self.why_not = None
+        self.low = self.high = None
+        if not fields.get("PageFileLow") or not fields.get("PageFileHigh"):
+            self.why_not = ("This kernel build's layout does not say how "
+                            "it records pages in the page file.")
+        elif "InStore" in fields or "SwizzleBit" in fields:
+            self.why_not = ("This Windows build can keep pages in a "
+                            "compressed store and scrambles the entries "
+                            "of pages that are not in memory; Strata does "
+                            "not read its page file yet.")
+        else:
+            self.low = fields["PageFileLow"]["bits"]
+            self.high = fields["PageFileHigh"]["bits"]
+
+    def locate(self, entry):
+        """(page file number, byte offset) the entry names, or None."""
+        if self.why_not or entry & (VALID | PROTO | TRANS):
+            return None
+        number = (entry >> self.low[0]) & ((1 << self.low[1]) - 1)
+        page = (entry >> self.high[0]) & ((1 << self.high[1]) - 1)
+        if not page:
+            return None
+        return number, page * PAGE
+
+    def read(self, number, offset, n):
+        """Bytes from a page file, or None if that file was not given or
+        is too short."""
+        f = self.files.get(number)
+        if f is None or offset + n > f.size:
+            return None
+        data = f.read_at(offset, n)
+        return data if len(data) == n else None
 
 
 def software_pte_reason(entry, mode):
@@ -75,15 +124,43 @@ def software_pte_reason(entry, mode):
     return "not resident (demand zero or not yet committed)"
 
 
+# Windows writes a page table to the page file only when none of its
+# entries names a page in memory (valid or transition), so a table read
+# from the page file that has one is not that table any more: the page
+# file was taken later (as from a disk imaged after the memory) and the
+# slot has been reused. Nothing under it is read.
+STALE_PAGEFILE_TABLE = ("its page table was in the page file, but what the "
+                        "page file holds there now is not that table (it "
+                        "names a page in memory); the page file is from "
+                        "later than this memory")
+
+
+def attach_pagefiles(phys, pagefiles):
+    """Read pages that went to the page file from these (a PageFiles, or
+    None to stop) for every address space over this memory image."""
+    phys.strata_pagefiles = pagefiles
+
+
 class Paging:
     """Translation for one address space: a mode and a directory table base
     (the CR3 value) over a physical memory image (engine/memimage.py)."""
 
-    def __init__(self, phys, dtb, mode):
+    def __init__(self, phys, dtb, mode, pagefiles=None):
         self.phys = phys
         self.mode = mode
         self.dtb = dtb
+        # PageFiles: where to read a page whose entry says it went to the
+        # page file. Without it such pages are reported as not resident.
+        # The examiner's page files are attached to the memory image
+        # itself (attach_pagefiles), so every reader of it uses them.
+        if pagefiles is None:
+            pagefiles = getattr(phys, "strata_pagefiles", None)
+        self.pagefiles = pagefiles if pagefiles and \
+            not pagefiles.why_not else None
         self._tables = OrderedDict()
+        # Entries naming a page in memory found in page tables read from
+        # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
+        self.stale_pagefile_entries = 0
         if mode == X64:
             self.width, self.fmt = 8, "<Q"
             # (shift, index bits, large page allowed)
@@ -116,6 +193,13 @@ class Paging:
     # --- table reads ----------------------------------------------------------
 
     def _table(self, base):
+        if isinstance(base, tuple):             # a table in the page file
+            t = self._tables.get(base)
+            if t is None:
+                t = self.pagefiles.read(base[1], base[2], PAGE)
+                if t is not None:
+                    self._tables[base] = t
+            return t
         t = self._tables.get(base)
         if t is None:
             size = 32 if (self.mode == PAE and base == self.top) else PAGE
@@ -161,12 +245,28 @@ class Paging:
             entry = struct.unpack_from(self.fmt, table,
                                        index * self.width)[0]
             nxt = self._next(entry)
+            last = depth == len(self.levels) - 1
+            if nxt is not None and isinstance(base, tuple):
+                raise Unavailable(self.canonical(va), STALE_PAGEFILE_TABLE,
+                                  entry)
             if nxt is None:
+                # PAE's four top entries are always present; any other
+                # entry can name a page (or page table) in the page file.
+                where = self.pagefiles.locate(entry) \
+                    if self.pagefiles and (depth or self.mode != PAE) \
+                    else None
+                if where is not None and \
+                        self.pagefiles.files.get(where[0]) is not None:
+                    if last:
+                        return ("pagefile", where[0], where[1] |
+                                (va & 0xFFF)), PAGE, "pagefile"
+                    base = ("pagefile", where[0], where[1])
+                    continue
                 raise Unavailable(self.canonical(va),
-                                  software_pte_reason(entry, self.mode))
+                                  software_pte_reason(entry, self.mode),
+                                  entry)
             if nxt[1] == "transition":
                 state = "transition"
-            last = depth == len(self.levels) - 1
             if not last and large_ok and entry & VALID and entry & PS:
                 size = 1 << shift
                 frame = entry & self.valid_mask & ~(size - 1)
@@ -221,10 +321,17 @@ class Paging:
             take = min(PAGE - (at & 0xFFF), length - pos)
             try:
                 pa, _, _ = self.translate(at)
-                got = self.phys.read_at(pa, take)
-                out[pos:pos + len(got)] = got
-                if self.phys.present(pa, take) != [(pa, take)]:
-                    missing.append((at, take))
+                if isinstance(pa, tuple):        # from the page file
+                    got = self.pagefiles.read(pa[1], pa[2], take)
+                    if got is None:
+                        missing.append((at, take))
+                    else:
+                        out[pos:pos + take] = got
+                else:
+                    got = self.phys.read_at(pa, take)
+                    out[pos:pos + len(got)] = got
+                    if self.phys.present(pa, take) != [(pa, take)]:
+                        missing.append((at, take))
             except Unavailable:
                 missing.append((at, take))
             pos += take
@@ -238,7 +345,9 @@ class Paging:
     def walk(self, lo=0, hi=None):
         """Every resolving range in [lo, hi), in address order, as
         (virtual address, physical address, length, state); adjacent pages
-        that are adjacent in both spaces and share a state are joined."""
+        that are adjacent in both spaces and share a state are joined.
+        With page files attached, pages in them come as state "pagefile"
+        with ("pagefile", file number, offset) for the physical address."""
         hi = (1 << self.va_bits) if hi is None else min(hi, 1 << self.va_bits)
         lo &= (1 << self.va_bits) - 1
         if hi <= lo:
@@ -246,8 +355,9 @@ class Paging:
         run = None
         for va, pa, size, state in self._walk(self.top, 0, 0, lo, hi,
                                               "valid"):
-            if run and run[0] + run[2] == va and run[1] + run[2] == pa \
-                    and run[3] == state:
+            if run and run[0] + run[2] == va and run[3] == state and (
+                    run[1] + run[2] == pa if not isinstance(pa, tuple) else
+                    run[1][:2] == pa[:2] and run[1][2] + run[2] == pa[2]):
                 run[2] += size
                 continue
             if run:
@@ -273,9 +383,25 @@ class Paging:
             if not entry:
                 continue
             nxt = self._next(entry)
-            if nxt is None:
-                continue
             va = prefix + (index << shift)
+            if nxt is not None and isinstance(base, tuple):
+                self.stale_pagefile_entries += 1
+                continue
+            if nxt is None:
+                where = self.pagefiles.locate(entry) \
+                    if self.pagefiles and (depth or self.mode != PAE) \
+                    else None
+                if where is None or \
+                        self.pagefiles.files.get(where[0]) is None:
+                    continue
+                where = ("pagefile", where[0], where[1])
+                if depth == len(self.levels) - 1:
+                    if lo <= va < hi:
+                        yield va, where, span, "pagefile"
+                    continue
+                for r in self._walk(where, depth + 1, va, lo, hi, state):
+                    yield r
+                continue
             st = "transition" if nxt[1] == "transition" else state
             final = depth == len(self.levels) - 1
             if not final and large_ok and entry & VALID and entry & PS:

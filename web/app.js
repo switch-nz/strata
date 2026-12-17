@@ -1841,6 +1841,7 @@ async function showMemProcesses() {
            <button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
            <button class="ghost" id="mem-show-files">${esc(txt('ui.mem.files'))}</button>
            <button class="ghost" id="mem-show-network">${esc(txt('ui.mem.network'))}</button>
+           <button class="ghost" id="mem-show-pagefile">${esc(txt('ui.mem.pagefile'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.dlls_hint'))}</span></p>
          ${notes}<table class="dv-list">
@@ -1854,6 +1855,7 @@ async function showMemProcesses() {
   $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
   $('#mem-show-files')?.addEventListener('click', () => showMemFiles());
   $('#mem-show-network')?.addEventListener('click', () => showMemNetwork());
+  $('#mem-show-pagefile')?.addEventListener('click', () => showMemPagefile());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
     tr.style.cursor = 'pointer';
@@ -2067,6 +2069,51 @@ async function showMemNetwork() {
             <th>${txt('ui.mem.object')}</th></tr></thead>
           <tbody>${rows}</tbody></table>` : ''}`);
   $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+}
+
+// The machine's page file, from another exhibit of this case: once in
+// use, every view of this memory image reads pages that went to it.
+async function showMemPagefile(use) {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.pagefile');
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  dirSet(title, '', `${back}<p class="empty">${esc(txt('ui.mem.pagefile_reading'))}</p>`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  const t = await api.post('memory/pagefile', use ? { use } : {});
+  const r = await awaitTask(t, txt('ui.mem.pagefile_reading'));
+  if (pvToken !== token || !r) return;
+  if (r.error) toast(r.error);
+  const cs = r.candidates || [];
+  const used = r.used || [];
+  const isUsed = c => used.some(u => u.evidence_id === c.evidence_id && u.part === c.part);
+  const rows = cs.map((c, i) => `<tr>
+      <td class="nm">${esc(c.exhibit || '')}</td>
+      <td class="nm">${esc(c.path)}</td>
+      <td class="num">${fmt.bytes(c.size)}</td>
+      <td><input type="number" min="0" max="15" value="${esc(String(used.find(u => u.evidence_id === c.evidence_id && u.part === c.part)?.number ?? 0))}" class="mem-pf-num" data-i="${i}" style="width:4em"></td>
+      <td>${isUsed(c) ? '✓' : `<button class="ghost mem-pf-use" data-i="${i}">${esc(txt('ui.mem.pagefile_use'))}</button>`}</td></tr>`).join('');
+  const state = used.length
+    ? txt('ui.mem.pagefile_used', { files: used.map(u => `${u.exhibit} ${u.path} (${u.number})`).join(', ') })
+    : txt('ui.mem.pagefile_not_used');
+  dirSet(title, '', `${back}<p class="hint">${esc(txt('ui.mem.pagefile_intro'))}</p>
+    ${r.unavailable ? `<div class="notice bad">${esc(r.unavailable)}</div>` : ''}
+    <div class="notice">${esc(state)}</div>
+    ${used.length ? `<p><button class="ghost" id="mem-pf-stop">${esc(txt('ui.mem.pagefile_stop'))}</button></p>` : ''}
+    ${cs.length ? `<table class="dv-list"><thead><tr><th>${txt('ui.mem.pagefile_exhibit')}</th>
+      <th>${txt('ui.mem.pagefile_path')}</th><th>${txt('ui.mem.size')}</th>
+      <th>${txt('ui.mem.pagefile_number')}</th><th></th></tr></thead>
+      <tbody>${rows}</tbody></table>`
+      : `<p class="empty">${esc(txt('ui.mem.pagefile_none'))}</p>`}`);
+  $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  $('#mem-pf-stop')?.addEventListener('click', () => showMemPagefile([]));
+  document.querySelectorAll('button.mem-pf-use').forEach(b => b.addEventListener('click', () => {
+    const c = cs[+b.dataset.i];
+    const n = +document.querySelector(`input.mem-pf-num[data-i="${b.dataset.i}"]`).value || 0;
+    const keep = used.filter(u => u.number !== n && !(u.evidence_id === c.evidence_id && u.part === c.part))
+      .map(u => ({ evidence_id: u.evidence_id, part: u.part, number: u.number }));
+    showMemPagefile([...keep, { evidence_id: c.evidence_id, part: c.part, number: n }]);
+  }));
 }
 
 // Files the processes held open or had mapped, with how many of each

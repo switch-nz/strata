@@ -33,6 +33,8 @@ on:
       - "engine/memnet.py"
       - "engine/nettables.json"
       - "tests/crosscheck_network.py"
+      - "tests/crosscheck_pagefile.py"
+      - "tests/crosscheck_pagefile_vol.py"
       - ".github/workflows/kernel-symbols.yml"
   workflow_dispatch:
 
@@ -208,3 +210,65 @@ jobs:
           test "${{ steps.regions.outputs.rc }}" = 0
           test "${{ steps.files.outputs.rc }}" = 0
           test "${{ steps.network.outputs.rc }}" = 0
+
+  pagefile:
+    name: Page file against Volatility
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference
+        run: python3 -m pip install volatility3==2.28.2
+      - uses: actions/cache@v5
+        with:
+          path: ~/strata-pdbs
+          key: kernel-pdbs-${{ hashFiles('tests/kernel_table.py') }}
+          restore-keys: kernel-pdbs-
+      # M57 Patents: Pat's memory image and disk image of 2009-12-11. The
+      # page file is read off the disk with Strata's own NTFS reader, then
+      # the 6 GB disk image is deleted to leave the runner room.
+      - name: Download Pat's memory image and page file
+        run: |
+          mkdir -p ~/pagefile && cd ~/pagefile
+          m57=https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2009-m57-patents
+          curl -sSfL -o pat.zip "$m57/ram/pat-2009-12-11.winddramimage.zip"
+          unzip -q -o pat.zip && rm pat.zip
+          find . -mindepth 2 -type f -name "*.winddramimage" -exec mv -n {} . \;
+          curl -sSfL -o pat.E01 "$m57/drives-redacted/pat-2009-12-11.E01"
+          cd "$GITHUB_WORKSPACE"
+          python3 tests/crosscheck_pagefile.py --extract ~/pagefile/pat.E01 \
+            --out ~/pagefile/pagefile.sys
+          rm ~/pagefile/pat.E01
+          ls -la ~/pagefile
+      - name: Compare pages read from the page file
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_pagefile.py \
+            --memory ~/pagefile/pat-2009-12-11.winddramimage \
+            --pagefile ~/pagefile/pagefile.sys \
+            --vol python3 --pdb-dir ~/strata-pdbs \
+            --results docs/CROSSCHECK-PAGEFILE-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-PAGEFILE-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Page file cross-check results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0

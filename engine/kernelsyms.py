@@ -141,6 +141,12 @@ FIELDS = {
                      "PhysicalMapping", "LargePages", "WriteWatch",
                      "UserPhysicalPages"],
     "_MMVAD_FLAGS1": ["CommitCharge", "MemCommit"],
+    # Where a page that is not in memory went: which page file and where
+    # in it (engine/memvirt.py, the page file).
+    "_MMPTE_SOFTWARE": ["Valid", "PageFileLow", "Protection", "Prototype",
+                        "Transition", "PageFileHigh", "InStore",
+                        "SwizzleBit", "PageFileReserved",
+                        "PageFileAllocated", "UsedPageTableEntries"],
     "_MMVAD": ["Core", "ControlArea", "Subsection", "FirstPrototypePte",
                "LastContiguousPte", "u2", "FileObject", "MappedSubsection"],
     "_SUBSECTION": ["ControlArea", "SubsectionBase", "NextSubsection",

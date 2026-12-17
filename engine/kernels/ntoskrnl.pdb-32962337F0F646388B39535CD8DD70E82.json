@@ -767,6 +767,65 @@
    },
    "size": 8
   },
+  "_MMPTE_SOFTWARE": {
+   "fields": {
+    "PageFileHigh": {
+     "bits": [
+      12,
+      20
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 12:20 of unsigned long"
+    },
+    "PageFileLow": {
+     "bits": [
+      1,
+      4
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 1:4 of unsigned long"
+    },
+    "Protection": {
+     "bits": [
+      5,
+      5
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 5:5 of unsigned long"
+    },
+    "Prototype": {
+     "bits": [
+      10,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 10:1 of unsigned long"
+    },
+    "Transition": {
+     "bits": [
+      11,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 11:1 of unsigned long"
+    },
+    "Valid": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned long"
+    }
+   },
+   "size": 4
+  },
   "_MMSECTION_FLAGS": {
    "fields": {
     "BeingDeleted": {

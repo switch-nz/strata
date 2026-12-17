@@ -584,6 +584,228 @@ class RawMemory:
 
 # --- recognition -------------------------------------------------------------
 
+# --- Windows hibernation files ----------------------------------------------
+
+XPRESS_MAGIC = b"\x81\x81xpress"
+HIBER_SIGNATURES = (b"hibr", b"HIBR", b"wake", b"WAKE", b"RSTR", b"rstr")
+
+
+class HiberFile(_FileBacked):
+    """A Windows XP hibernation file (hiberfil.sys): the machine's physical
+    memory as Windows wrote it to disk when it hibernated, in tables of
+    page ranges, each followed by the ranges' pages in Xpress-compressed
+    blocks of up to 16 pages ("\\x81\\x81xpress" headers).
+
+    Layout of the XP x86 header (PO_MEMORY_IMAGE) and range tables
+    (PO_MEMORY_RANGE_ARRAY) as published by Suiche (Black Hat USA 2008) and
+    read by Volatility 2. Windows zeroes the header page when it resumes;
+    the tables and pages stay until the file is overwritten, and are then
+    found from the first compressed block. Vista and later write another
+    layout, which is refused here rather than guessed.
+
+    Pages decompress on demand, a block at a time; a block that does not
+    decompress is reported and its pages read as absent."""
+
+    FORMAT = "Windows hibernation file"
+    PAGES_PER_BLOCK = 16
+    MAX_TABLES = 1 << 20
+
+    def __init__(self, path, fh):
+        super().__init__(path, fh)
+        self._fh.seek(0)
+        head = self._fh.read(PAGE)
+        u32 = lambda d, o: struct.unpack_from("<I", d, o)[0]  # noqa: E731
+        d = self.details
+        sig = head[:4]
+        d["signature"] = sig.decode("latin-1") if sig.strip(b"\0") \
+            else "(zeroed: the machine resumed after hibernating)"
+        first = None
+        if sig in HIBER_SIGNATURES:
+            if u32(head, 0x14) != PAGE:
+                raise MemImageError(
+                    "This hibernation file's header gives a page size of "
+                    "%d; only the Windows XP layout is read." % u32(head, 0x14),
+                    "Vista and later hibernation files are not read yet.")
+            first = u32(head, 0x58)
+            st = _filetime(struct.unpack_from("<Q", head, 0x20)[0])
+            if st:
+                d["system_time"] = st
+            d["header_total_pages"] = u32(head, 0x54)
+        if not first:
+            first = self._find_first_table()
+        if not first:
+            raise MemImageError(
+                "No page table of this hibernation file was found.",
+                "The file may be from Windows Vista or later, whose layout "
+                "Strata does not read yet, or it was cleared.")
+        self._blocks = {}       # file offset -> (page count, compressed size)
+        self._pages = {}        # physical page number -> (block, index)
+        self._cache = {}
+        self._cache_order = []
+        self.bad_blocks = 0
+        self._read_tables(first)
+        pages = sorted(self._pages)
+        runs = []
+        for pn in pages:
+            if runs and runs[-1][0] + runs[-1][2] == pn * PAGE:
+                runs[-1][2] += PAGE
+            else:
+                runs.append([pn * PAGE, 0, PAGE])
+        self.runs = [tuple(r) for r in runs]
+        self._starts = [r[0] for r in self.runs]
+        self.size = (pages[-1] + 1) * PAGE if pages else 0
+        self.mapped = len(pages) * PAGE
+        d["pages"] = len(pages)
+        d["first_table_page"] = first
+
+    def _find_first_table(self):
+        """The table page just before the first compressed block."""
+        self._fh.seek(0)
+        data = self._fh.read(64 << 20)
+        at = data.find(XPRESS_MAGIC)
+        while at >= 0:
+            if at % PAGE == 0 and at >= PAGE:
+                return at // PAGE - 1
+            at = data.find(XPRESS_MAGIC, at + 1)
+        return None
+
+    def _block(self, off):
+        """(page count, compressed size) of the block at `off`, or None."""
+        got = self._blocks.get(off)
+        if got is not None:
+            return got
+        self._fh.seek(off)
+        h = self._fh.read(0x20)
+        if len(h) < 0x20 or h[:8] != XPRESS_MAGIC:
+            return None
+        info = struct.unpack_from("<I", h, 9)[0]
+        got = (h[8] + 1, (info >> 2) + 1)
+        self._blocks[off] = got
+        return got
+
+    def _next_block(self, off):
+        n = self._block(off)
+        nxt = off + 0x20 + ((n[1] + 7) & ~7)
+        return nxt if self._block(nxt) else None
+
+    def _read_tables(self, table):
+        seen = set()
+        while table and table not in seen and len(seen) < self.MAX_TABLES:
+            seen.add(table)
+            self._fh.seek(table * PAGE)
+            t = self._fh.read(PAGE)
+            if len(t) < PAGE:
+                self.findings.append(
+                    "The file ends inside a page table at page %d; the "
+                    "pages after it are missing." % table)
+                break
+            next_table, count = struct.unpack_from("<II", t, 4)[0], \
+                struct.unpack_from("<I", t, 0xC)[0]
+            if count > (PAGE - 20) // 20:
+                self.findings.append(
+                    "The page table at file page %d lists %d ranges, more "
+                    "than a page holds; it is damaged and the pages it "
+                    "lists are not read." % (table, count))
+                break
+            block = (table + 1) * PAGE
+            if not self._block(block):
+                self.findings.append(
+                    "No compressed block follows the page table at file "
+                    "page %d; its pages are not read." % table)
+                break
+            index = 0
+            ok = True
+            for i in range(1, count + 1):
+                start, end = struct.unpack_from("<II", t, i * 20 + 8)
+                if end < start or end - start > 1 << 24:
+                    ok = False
+                    break
+                for pn in range(start, end):
+                    if index == self.PAGES_PER_BLOCK:
+                        block = self._next_block(block)
+                        index = 0
+                        if block is None:
+                            ok = False
+                            break
+                    self._pages[pn] = (block, index)
+                    index += 1
+                if not ok:
+                    break
+            if not ok:
+                self.findings.append(
+                    "The page table at file page %d does not match the "
+                    "compressed blocks after it; reading stopped there."
+                    % table)
+                break
+            table = next_table
+
+    def _page(self, pn):
+        """The 4 KiB page, or None if its block does not decompress."""
+        where = self._pages.get(pn)
+        if where is None:
+            return None
+        off, index = where
+        pages = self._cache.get(off)
+        if pages is None:
+            count, size = self._block(off)
+            with self._io_lock:
+                self._fh.seek(off + 0x20)
+                raw = self._fh.read(size)
+            want = count * PAGE
+            try:
+                if size == want:
+                    data = raw
+                else:
+                    from . import lzxpress
+                    data = lzxpress.decompress_plain(raw, want)
+            except ValueError:
+                data = b""
+            if len(data) < want:
+                self.bad_blocks += 1
+                pages = b""
+            else:
+                pages = data
+            self._cache[off] = pages
+            self._cache_order.append(off)
+            if len(self._cache_order) > 256:
+                self._cache.pop(self._cache_order.pop(0), None)
+        chunk = pages[index * PAGE:(index + 1) * PAGE]
+        return chunk if len(chunk) == PAGE else None
+
+    def present(self, offset, length):
+        out = []
+        pos, end = offset, offset + length
+        while pos < end:
+            pn = pos // PAGE
+            take = min(end, (pn + 1) * PAGE) - pos
+            if pn in self._pages and self._page(pn) is not None:
+                if out and out[-1][0] + out[-1][1] == pos:
+                    out[-1] = (out[-1][0], out[-1][1] + take)
+                else:
+                    out.append((pos, take))
+            pos += take
+        return out
+
+    def runs_present(self):
+        return [(p, n) for p, _, n in self.runs]
+
+    def read_at(self, offset, length):
+        if offset < 0 or length <= 0 or offset >= self.size:
+            return b""
+        length = min(length, self.size - offset)
+        out = bytearray(length)
+        pos, end = offset, offset + length
+        while pos < end:
+            pn = pos // PAGE
+            take = min(end, (pn + 1) * PAGE) - pos
+            page = self._page(pn)
+            if page is not None:
+                lo = pos - pn * PAGE
+                out[pos - offset:pos - offset + take] = page[lo:lo + take]
+            pos += take
+        return bytes(out)
+
+
 def is_crash_dump(head):
     return head[:4] == b"PAGE" and head[4:8] in (b"DUMP", b"DU64")
 
@@ -616,14 +838,26 @@ def raw_memory_reason(path, head):
     return None
 
 
+def is_hiberfil(path, head):
+    """A hibernation file by its header signature, or by its name with a
+    compressed block where the second page starts (the header page of a
+    file whose machine resumed is zeroed)."""
+    if head[:4] in HIBER_SIGNATURES:
+        return True
+    return os.path.basename(path).lower() == "hiberfil.sys" and \
+        not head[:4].strip(b"\0")
+
+
 def open_container(path, fh, head):
-    """CrashDump or LimeImage over `fh`, which it takes over (and closes
-    when it refuses the file); None when `head` is neither."""
+    """CrashDump, LimeImage or HiberFile over `fh`, which it takes over
+    (and closes when it refuses the file); None when `head` is neither."""
     try:
         if is_crash_dump(head):
             return CrashDump(path, fh)
         if is_lime(head):
             return LimeImage(path, fh)
+        if is_hiberfil(path, head):
+            return HiberFile(path, fh)
     except Exception:
         fh.close()
         raise

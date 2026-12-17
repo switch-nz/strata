@@ -409,6 +409,8 @@ def processes(phys, ident, layout, progress=None):
             pa = paging.translate(int(p["eprocess"], 16))[0]
         except memvirt.Unavailable:
             pa = None
+        if isinstance(pa, tuple):       # in the page file, not physical
+            pa = None
         p = dict(p, physical="0x%X" % pa if pa is not None else None,
                  on_list=True, in_scan=pa in by_pa, copy_of_listed=False)
         by_pa.pop(pa, None)

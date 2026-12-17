@@ -872,6 +872,101 @@
    },
    "size": 16
   },
+  "_MMPTE_SOFTWARE": {
+   "fields": {
+    "PageFileAllocated": {
+     "bits": [
+      2,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 2:1 of unsigned long long"
+    },
+    "PageFileHigh": {
+     "bits": [
+      32,
+      32
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 32:32 of unsigned long long"
+    },
+    "PageFileLow": {
+     "bits": [
+      12,
+      4
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 12:4 of unsigned long long"
+    },
+    "PageFileReserved": {
+     "bits": [
+      1,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 1:1 of unsigned long long"
+    },
+    "Protection": {
+     "bits": [
+      5,
+      5
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 5:5 of unsigned long long"
+    },
+    "Prototype": {
+     "bits": [
+      10,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 10:1 of unsigned long long"
+    },
+    "SwizzleBit": {
+     "bits": [
+      4,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 4:1 of unsigned long long"
+    },
+    "Transition": {
+     "bits": [
+      11,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 11:1 of unsigned long long"
+    },
+    "UsedPageTableEntries": {
+     "bits": [
+      16,
+      10
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 16:10 of unsigned long long"
+    },
+    "Valid": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 8,
+     "type": "bitfield 0:1 of unsigned long long"
+    }
+   },
+   "size": 8
+  },
   "_MMSECTION_FLAGS": {
    "fields": {
     "BeingDeleted": {
