@@ -11,6 +11,14 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.13.1**
+  ([docs/validation/0.13.1.md](docs/validation/0.13.1.md)), from
+  cross-check runs on the release tag. New in it: pages read from a page
+  file compared with Volatility 3 on a real Windows XP memory image and
+  the page file from the same machine's disk.
+
 ## [0.13.1] - 2026-12-19
 
 ### Added
