@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-19
+
 ### Added
 
 - **Memory images read pages the machine had moved to its page file.**

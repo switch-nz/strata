@@ -274,8 +274,11 @@ In the order each step depends on the last:
 - [ ] **Files cached in memory**, and the page file examined together with the
       image it came from. Done: files held open or mapped, read through
       their prototype page tables and exportable with a note of the ranges
-      that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). Left: the
-      file manager's cache (SharedCacheMap) and the page file.
+      that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). The page
+      file (Windows 7 and earlier) is read beside the image, and Windows XP
+      hibernation files open as memory images. Left: the file manager's
+      cache (SharedCacheMap), the Windows 8+ compressed store, Vista and
+      later hibernation files.
 - [ ] **Presentation** — processes as roots, modules, handles and regions
       beneath; the hex view and core sample over physical offsets.
 
