@@ -6,11 +6,14 @@
  "pdb": "ntkrnlmp.pdb",
  "pointer_size": 8,
  "symbols": {
+  "?SmGlobals@@3U_SM_GLOBALS@@A": 13777344,
   "CmpHiveListHead": 13822224,
   "CmpMasterHive": 13821608,
   "CmpRegistryProcess": 12877056,
   "KdDebuggerDataBlock": 12585760,
   "KiProcessorBlock": 13622464,
+  "MiState": 12896512,
+  "MiSystemPartition": 12914112,
   "MmPfnDatabase": 13616400,
   "MmProtectToValue": 74416,
   "MmSystemRangeStart": 140296,
@@ -871,6 +874,84 @@
     }
    },
    "size": 16
+  },
+  "_MI_HARDWARE_STATE": {
+   "fields": {
+    "InvalidPteMask": {
+     "offset": 192,
+     "size": 8,
+     "type": "unsigned long long"
+    }
+   },
+   "size": 448
+  },
+  "_MI_PARTITION": {
+   "fields": {
+    "Vp": {
+     "offset": 6912,
+     "size": 4608,
+     "type": "_MI_VISIBLE_PARTITION"
+    }
+   },
+   "size": 11520
+  },
+  "_MI_SYSTEM_INFORMATION": {
+   "fields": {
+    "Hardware": {
+     "offset": 5568,
+     "size": 448,
+     "type": "_MI_HARDWARE_STATE"
+    }
+   },
+   "size": 12992
+  },
+  "_MI_VISIBLE_PARTITION": {
+   "fields": {
+    "PagingFile": {
+     "offset": 32,
+     "size": 128,
+     "type": "array[16] of pointer"
+    }
+   },
+   "size": 4608
+  },
+  "_MMPAGING_FILE": {
+   "fields": {
+    "File": {
+     "offset": 56,
+     "size": 8,
+     "type": "pointer"
+    },
+    "PageFileName": {
+     "offset": 96,
+     "size": 16,
+     "type": "_UNICODE_STRING"
+    },
+    "PageFileNumber": {
+     "bits": [
+      0,
+      4
+     ],
+     "offset": 204,
+     "size": 2,
+     "type": "bitfield 0:4 of unsigned short"
+    },
+    "Size": {
+     "offset": 0,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "VirtualStorePagefile": {
+     "bits": [
+      6,
+      1
+     ],
+     "offset": 204,
+     "size": 2,
+     "type": "bitfield 6:1 of unsigned short"
+    }
+   },
+   "size": 288
   },
   "_MMPTE_SOFTWARE": {
    "fields": {

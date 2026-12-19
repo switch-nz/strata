@@ -827,6 +827,35 @@
    },
    "size": 20
   },
+  "_MMPAGING_FILE": {
+   "fields": {
+    "File": {
+     "offset": 24,
+     "size": 4,
+     "type": "pointer"
+    },
+    "PageFileName": {
+     "offset": 36,
+     "size": 8,
+     "type": "_UNICODE_STRING"
+    },
+    "PageFileNumber": {
+     "bits": [
+      0,
+      4
+     ],
+     "offset": 56,
+     "size": 2,
+     "type": "bitfield 0:4 of unsigned short"
+    },
+    "Size": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    }
+   },
+   "size": 80
+  },
   "_MMPTE_SOFTWARE": {
    "fields": {
     "PageFileHigh": {

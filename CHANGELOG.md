@@ -25,6 +25,20 @@ records, not how the code changed.
   counts only when its PE machine type matches the page table format it
   was found through.
 
+- **Windows 10 and 11 compressed memory**: pages Windows had compressed
+  into its memory store (held by the MemCompression process) are now read
+  wherever process memory is read, where before they showed as not in
+  memory. On the public Windows 10 22H2 test image that is 73,607 user
+  pages, each decompressing to exactly one 4 KiB page. A page whose
+  compressed copy was itself paged out is reported as not read, with the
+  reason counted in the process view. Microsoft's public symbols do not
+  describe the store, so its offsets come from a table Strata keeps for
+  each exact kernel build, checked against memory from that build, and
+  the process view labels them as not from Microsoft's symbols. Builds
+  not in that table say so and are not read; offsets are never borrowed
+  from another build. The table has one build so far (Windows 10 22H2,
+  19045, x64).
+
 - **AFF4 memory images** as the pmem imagers (WinPmem, and its Linux and
   macOS siblings) write them now open as physical memory, where before
   they were refused as having no disk image. Addresses the imager did not

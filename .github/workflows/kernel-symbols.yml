@@ -33,6 +33,9 @@ on:
       - "engine/memnet.py"
       - "engine/nettables.json"
       - "tests/crosscheck_network.py"
+      - "engine/memstore.py"
+      - "engine/storetables.json"
+      - "tests/crosscheck_store.py"
       - "tests/crosscheck_pagefile.py"
       - "tests/crosscheck_pagefile_vol.py"
       - ".github/workflows/kernel-symbols.yml"
@@ -181,6 +184,13 @@ jobs:
             --vol python3 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-NETWORK-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Self-check the compressed store
+        id: store
+        run: |
+          set +e
+          python3 tests/crosscheck_store.py --images ~/memimages \
+            --results docs/CROSSCHECK-STORE-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Commit the results to the branch
         if: github.ref != 'refs/heads/main'
         run: |
@@ -190,7 +200,8 @@ jobs:
             docs/CROSSCHECK-HIVES-RESULTS.md \
             docs/CROSSCHECK-REGIONS-RESULTS.md \
             docs/CROSSCHECK-FILES-RESULTS.md \
-            docs/CROSSCHECK-NETWORK-RESULTS.md
+            docs/CROSSCHECK-NETWORK-RESULTS.md \
+            docs/CROSSCHECK-STORE-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."
           else
@@ -210,6 +221,7 @@ jobs:
           test "${{ steps.regions.outputs.rc }}" = 0
           test "${{ steps.files.outputs.rc }}" = 0
           test "${{ steps.network.outputs.rc }}" = 0
+          test "${{ steps.store.outputs.rc }}" = 0
 
   pagefile:
     name: Page file against Volatility

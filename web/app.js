@@ -1831,8 +1831,13 @@ async function showMemProcesses() {
         : p.copy_of_listed ? 'ui.mem.where_copy' : 'ui.mem.where_scan'))}</td>
       <td class="ty2">${esc(p.eprocess || p.physical + ' (physical)')}</td>
     </tr>`).join('');
-  const notes = (r.findings || []).length
-    ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : '';
+  const cs = r.compressed_store;
+  const notes = ((r.findings || []).length
+    ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : '')
+    + (cs ? `<div class="notice">${esc(cs.read
+      ? txt('ui.mem.store_read', { build: cs.build ?? '', number: String(cs.store_page_file),
+                                    pid: String(cs.memcompression_pid ?? '') }) + ' ' + cs.label
+      : cs.why_not)}</div>` : '');
   dirSet(txt('ui.mem.processes'),
          txt('ui.mem.processes_count', { listed: (r.listed ?? ps.length).toLocaleString(),
                                           scanned: (r.scanned ?? 0).toLocaleString() }),

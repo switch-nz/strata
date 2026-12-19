@@ -1,0 +1,173 @@
+"""Self-check of Strata's compressed store reader (engine/memstore.py) on
+the public memory images tests/crosscheck_memory.py pins.
+
+No reference tool reads Windows' compressed store offline from the same
+images, so this is a consistency check, not a comparison: every user page
+whose entry names the store is read through the store, and the run fails
+when
+
+- an image whose kernel build is in engine/storetables.json gives no
+  store, or reads no page;
+- a page is not read for a reason other than "not in the store's index"
+  or "compressed data itself not in memory" (a store owned by another
+  process, another algorithm, an unreadable record or region, or data
+  that does not decompress to exactly 4096 bytes all point at a wrong
+  offset);
+- the counts differ from the ones pinned in EXPECTED (a change in what is
+  read, either way, needs a look before the pin moves).
+
+    python tests/crosscheck_store.py --images DIR [--results FILE]
+"""
+
+import argparse
+import os
+import sys
+import time
+from collections import Counter
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from engine import ewf, kernelsyms, memproc, memstore, memvirt  # noqa: E402
+import crosscheck_memory  # noqa: E402
+import crosscheck_processes as cp  # noqa: E402
+
+ALLOWED = {"key", "resident"}
+USER_TOP = 1 << 47     # x64 user addresses (the only mode in the table)
+# Pages in the store, then read / not read by reason, per image.
+EXPECTED = {
+    "win-10_19041-2025_03.dmp": {
+        "store_pages": 129040, "read": 73607,
+        "not_read": {"key": 937, "resident": 54496}},
+}
+
+
+def check(path):
+    img = ewf.open_image(path)
+    try:
+        ident = memvirt.identify(img)
+        if ident.get("os") != "Windows" or not ident.get("kernel"):
+            return None
+        key = ident["kernel"]["symbol_key"]
+        layout = kernelsyms.lookup(ident["kernel"])
+        procs = memproc.active_processes(img, ident, layout)["processes"]
+        store = memstore.Store(img, ident, layout, procs)
+        row = {"kernel": ident["kernel"], "key": key,
+               "why_not": store.why_not, "store_pages": 0, "read": 0,
+               "not_read": Counter()}
+        if store.why_not:
+            return row
+        memstore.attach(img, store)
+        for p in procs:
+            pg = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"])
+            for va, where, n, state in pg.walk(0, USER_TOP):
+                if state != "compressed":
+                    continue
+                row["store_pages"] += 1
+                reason, _ = store._read(where[1])
+                if reason:
+                    row["not_read"][reason] += 1
+                else:
+                    row["read"] += 1
+        row["summary"] = store.summary()
+        return row
+    finally:
+        img.close()
+
+
+def judge(name, row):
+    if row is None:
+        return []
+    bad = []
+    in_table = row.get("key") in memstore.load_table().get("builds", {})
+    if row["why_not"]:
+        if in_table:
+            bad.append("store not read: %s" % row["why_not"])
+        return bad
+    if not row["read"]:
+        bad.append("no page read from the store")
+    for reason, n in sorted(row["not_read"].items()):
+        if reason not in ALLOWED:
+            bad.append("%d pages not read: %s" % (n, memstore.REASONS[reason]))
+    want = EXPECTED.get(name)
+    got = {"store_pages": row["store_pages"], "read": row["read"],
+           "not_read": dict(row["not_read"])}
+    if want is not None and got != want:
+        bad.append("counts %r differ from the pinned %r" % (got, want))
+    if want is None:
+        bad.append("store read but no counts pinned for this image")
+    return bad
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--images", required=True)
+    ap.add_argument("--results")
+    args = ap.parse_args(argv)
+    failed = False
+    rows = []
+    for name, digest in crosscheck_memory.PUBLIC.items():
+        path = os.path.join(args.images, name)
+        if not os.path.exists(path):
+            print("%s: not present, skipped" % name)
+            continue
+        if cp.sha256(path) != digest:
+            print("%s: SHA-256 differs from the pinned value, skipped" % name)
+            failed = True
+            continue
+        t = time.time()
+        try:
+            row = check(path)
+            bad = judge(name, row)
+        except Exception as exc:    # recorded in the results, then failed
+            row, bad = {}, ["could not be checked: %s: %s"
+                            % (type(exc).__name__, exc)]
+        if row is None:
+            print("%s: not Windows, skipped" % name)
+            continue
+        failed |= bool(bad)
+        row.update(image=name, problems=bad, seconds=time.time() - t)
+        rows.append(row)
+        if row.get("why_not"):
+            print("%s: store not read: %s" % (name, row["why_not"]))
+        else:
+            print("%s: %d store pages, %d read, not read %s (%.0f s)" % (
+                name, row.get("store_pages", 0), row.get("read", 0),
+                dict(row.get("not_read", {})), row["seconds"]))
+        for b in bad:
+            print("  PROBLEM: " + b)
+    if args.results:
+        write_results(args.results, rows)
+    return 1 if failed else 0
+
+
+def write_results(path, rows):
+    out = ["# Compressed store self-check", "",
+           "Generated by `tests/crosscheck_store.py` on the public memory "
+           "images pinned in `tests/crosscheck_memory.py`. No reference "
+           "tool reads Windows' compressed store offline, so this checks "
+           "Strata against itself: every page must decompress to exactly "
+           "4096 bytes from a store owned by MemCompression, and the "
+           "counts must match the pinned ones.", "",
+           "Label Strata shows with these pages: " + memstore.LABEL, "",
+           "| Image | Store | Pages in the store | Read | Not read | "
+           "Problems |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        if r.get("why_not"):
+            store, nr = "not read: " + r["why_not"], "-"
+        else:
+            store = "page file %s" % r.get("summary", {}).get(
+                "store_page_file", "-")
+            nr = "; ".join("%d %s" % (n, memstore.REASONS[k]) for k, n in
+                           sorted(r.get("not_read", {}).items())) or "0"
+        out.append("| %s | %s | %d | %d | %s | %s |" % (
+            r["image"], store, r.get("store_pages", 0), r.get("read", 0),
+            nr, "; ".join(r["problems"]) or "none"))
+    out.append("")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
