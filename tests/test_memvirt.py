@@ -235,9 +235,15 @@ class FakePageFile:
         return page[offset - base:offset - base + n]
 
 
-def swlayout(mode, win8=False):
+def swlayout(mode, win8=False, win10=False):
     """_MMPTE_SOFTWARE as the exact builds' symbols give it."""
-    if mode == "x86":
+    if win10:       # as Windows 10 19041 x64's symbols give it
+        f = {"Valid": [0, 1], "PageFileReserved": [1, 1],
+             "PageFileAllocated": [2, 1], "SwizzleBit": [4, 1],
+             "Protection": [5, 5], "Prototype": [10, 1],
+             "Transition": [11, 1], "PageFileLow": [12, 4],
+             "UsedPageTableEntries": [16, 10], "PageFileHigh": [32, 32]}
+    elif mode == "x86":
         f = {"Valid": [0, 1], "PageFileLow": [1, 4], "Protection": [5, 5],
              "Prototype": [10, 1], "Transition": [11, 1],
              "PageFileHigh": [12, 20]}
@@ -355,6 +361,74 @@ class PageFile(unittest.TestCase):
 
     def test_x86(self):
         self.check("x86")
+
+    def test_windows10_entries(self):
+        # Every entry for a page not in memory has the kernel's invalid-
+        # entry mask set; the swizzle bit keeps that bit's real value.
+        mask = 0x2000 << 32
+        p, _, _ = build.windows_like("x64")
+        last = len(p.LEVELS["x64"]) - 1
+        base = 0x500000000
+
+        def put(n, entry):
+            p._set(p._slot(base + n * PAGE, last), entry)
+        put(0, mask | 0x123 << 32 | 0 << 12 | 0x80)        # swizzle clear
+        put(1, mask | 0x456 << 32 | 1 << 12 | 0x80 | 0x10)  # swizzle set
+        put(2, mask | 0x80)                     # demand zero
+        put(3, mask | 1 << 32 | 0x80)           # page 1: a marker
+        put(4, 0xFFFFFFFF << 32 | 0x80 | 0x10)  # no location (VAD look-up)
+        put(5, mask | 0x77 << 32 | 0x400)       # prototype
+        zero_page, one_page = b"\x11" * PAGE, b"\x22" * PAGE
+        files = {0: FakePageFile({0x123000: zero_page}),
+                 1: FakePageFile({0x2456000: one_page})}
+        path = os.path.join(self.tmp, "w10.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        try:
+            layout = swlayout("x64", win10=True)
+            # Without the mask the page files are not read.
+            pf = memvirt.PageFiles(files, layout)
+            self.assertIn("mask", pf.why_not)
+            # Without page files, the reasons account for the mask.
+            memvirt.attach_invalid_mask(img, layout, mask)
+            paging = memvirt.Paging(img, p.dtb, "x64")
+            reasons = []
+            for n in range(5):
+                with self.assertRaises(memvirt.Unavailable) as cm:
+                    paging.translate(base + n * PAGE)
+                reasons.append(cm.exception.reason)
+            self.assertEqual(reasons[:2], ["in the page file"] * 2)
+            self.assertIn("demand zero", reasons[2])
+            self.assertIn("marker", reasons[3])
+            self.assertIn("region description", reasons[4])
+            # With them: the swizzle-clear entry loses the mask bit, the
+            # swizzle-set one keeps it.
+            memvirt.attach_pagefiles(img, memvirt.PageFiles(
+                files, layout, mask))
+            paging = memvirt.Paging(img, p.dtb, "x64")
+            self.assertEqual(paging.translate(base)[0],
+                             ("pagefile", 0, 0x123000))
+            self.assertEqual(paging.translate(base + PAGE + 7)[0],
+                             ("pagefile", 1, 0x2456007))
+            self.assertEqual(paging.read_present(base, 2 * PAGE),
+                             zero_page + one_page)
+            for n in (2, 3, 4, 5):
+                with self.assertRaises(memvirt.Unavailable):
+                    paging.translate(base + n * PAGE)
+            walked = [(va, pa) for va, pa, n, st in
+                      paging.walk(base, base + 8 * PAGE)
+                      if st == "pagefile"]
+            self.assertEqual(walked, [(base, ("pagefile", 0, 0x123000)),
+                                      (base + PAGE,
+                                       ("pagefile", 1, 0x2456000))])
+        finally:
+            img.close()
+
+    def test_invalid_mask_needs_symbols(self):
+        layout = swlayout("x64", win10=True)
+        self.assertIsNone(memvirt.invalid_pte_mask(None, {}, layout))
+        self.assertEqual(memvirt.invalid_pte_mask(None, {}, swlayout("x64")),
+                         0)
 
     def test_builds_not_read(self):
         pf = memvirt.PageFiles({}, swlayout("x64", win8=True))

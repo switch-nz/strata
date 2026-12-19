@@ -477,6 +477,13 @@ def _find_memory_layout(ev, case):
         kept = case.memory_layout(kernel["symbol_key"])
         if kept is not None:
             ev.memory_layout = kept
+    if isinstance(ev.memory_layout, dict):
+        # Windows 10+ entries for pages not in memory carry the kernel's
+        # invalid-entry mask; every reader of this image needs it.
+        from . import memvirt as memvirt_mod
+        memvirt_mod.attach_invalid_mask(
+            ev.image, ev.memory_layout, memvirt_mod.invalid_pte_mask(
+                ev.image, ev.memory_ident, ev.memory_layout))
 
 
 def _pagefile_candidates(s, cur, progress=None):
@@ -544,7 +551,8 @@ class _FsFileReader:
 
 def _pagefile_state(cur, layout, found):
     from . import memvirt as memvirt_mod
-    why = memvirt_mod.PageFiles({}, layout).why_not if layout else \
+    why = memvirt_mod.PageFiles({}, layout, memvirt_mod.invalid_pte_mask(
+        cur.image, cur.memory_ident, layout)).why_not if layout else \
         _t("server.memory.no_layout")
     return {"candidates": [{k: v for k, v in c.items()
                             if not k.startswith("_")} for c in found],
@@ -4967,7 +4975,10 @@ class Handler(BaseHTTPRequestHandler):
                                     error=_t("server.memory.pagefile_bad"))
                     files[number] = hit.pop("_reader")
                     chosen.append(dict(hit, number=number))
-                pf = memvirt_mod.PageFiles(files, layout) if files else None
+                pf = memvirt_mod.PageFiles(
+                    files, layout, memvirt_mod.invalid_pte_mask(
+                        cur.image, cur.memory_ident, layout)) \
+                    if files else None
                 if pf is not None and pf.why_not:
                     return dict(_pagefile_state(cur, layout, found),
                                 error=pf.why_not)
@@ -5023,6 +5034,10 @@ class Handler(BaseHTTPRequestHandler):
                                         "advice": exc.advice})
             layout["file"] = pdb_path
             s.memory_layout = layout
+            from . import memvirt as memvirt_mod
+            memvirt_mod.attach_invalid_mask(
+                s.image, layout, memvirt_mod.invalid_pte_mask(
+                    s.image, s.memory_ident, layout))
             if s.case:
                 # Kept in the case, so the examiner supplies it once.
                 s.case.keep_memory_layout(

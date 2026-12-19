@@ -151,7 +151,10 @@ class Store:
         self.kernel = memvirt.Paging(phys, int(ident["dtb"], 16), self.mode)
         self.ptr = 8 if layout.get("pointer_size") == 8 else 4
         self.number = self._store_number(layout, base)
-        self.invalid_mask = self._invalid_pte_mask(layout, base)
+        self.invalid_mask = memvirt.invalid_pte_mask(phys, ident, layout)
+        if self.invalid_mask is None:
+            raise _NotRead("The kernel's mask for entries of pages not in "
+                           "memory could not be read.")
         mc = [p for p in procs or ()
               if (p.get("name") or "").startswith("MemCompression")
               and str(p.get("ppid")) == "4" and p.get("dtb")]
@@ -206,19 +209,6 @@ class Store:
                                                 "more than one"))
         return found[0]
 
-    def _invalid_pte_mask(self, layout, base):
-        st = _symbol(layout, ("MiState",))
-        hw = _field(layout, "_MI_SYSTEM_INFORMATION", "Hardware")
-        mask = _field(layout, "_MI_HARDWARE_STATE", "InvalidPteMask")
-        if None in (st, hw, mask):
-            return 0
-        v = self.kernel.read_present(base + st + hw["offset"] +
-                                     mask["offset"], 8)
-        if v is None:
-            raise _NotRead("The kernel's mask for entries of pages not in "
-                           "memory could not be read.")
-        return struct.unpack("<Q", v)[0]
-
     # --- reading -------------------------------------------------------------
 
     def _ptr(self, va, paging=None):
@@ -240,7 +230,9 @@ class Store:
             # Entries without the swizzle bit carry the kernel's invalid-
             # entry mask in their offset bits.
             offset &= ~(self.invalid_mask >> self.high[0])
-        if not offset:
+        if not offset or offset == (1 << self.high[1]) - 1:
+            # All ones names no page: Windows looks it up in the region
+            # description (VAD) when it is touched.
             return None
         return (number << 28) | (offset & 0x0FFFFFFF)
 
