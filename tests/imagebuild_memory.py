@@ -433,3 +433,161 @@ def write_hiberfil(path, memory, ranges, zero_header=False,
             struct.pack_into("<I", out, table_at + 4, len(out) // PAGE)
     with open(path, "wb") as fh:
         fh.write(out)
+
+
+# --- Windows 10 compressed store ---------------------------------------------
+
+STORE_KEY = "ntkrnlmp.pdb/00112233445566778899AABBCCDDEEFF1"
+STORE_TABLE = {"builds": {STORE_KEY: {
+    "label": "test build", "mode": "x64", "compression": "xpress",
+    "sm_globals": {"key_to_store_tree": 448, "store_metadata_size": 40},
+    "smkm_store": {"read_size": 8192, "pages_tree": 80,
+                   "chunk_metadata": 272, "chunk_ptr_count": 32,
+                   "chunk_bit_value": 264, "chunk_records_mask": 268,
+                   "chunk_record_size": 272, "chunk_header_size": 280,
+                   "region_size_mask": 888, "region_index_mask": 892,
+                   "compression_algorithm": 1072,
+                   "region_ptr_array": 6216, "owner_process": 6584}}}}
+
+
+def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
+                     store_number=2, owner_ok=True):
+    """A Windows 10 compressed store in a PagedMemory("x64"), laid out as
+    the store manager keeps it (see engine/memstore.py for the chain), with
+    every page's entry written into the page tables. `pages`: [(va, data,
+    how)], how one of "xpress" (compressed), "raw" (stored uncompressed,
+    size 4096), "zero" (size 0), "redirect" (its record redirects to
+    another), "swizzled" (entry carries the invalid-entry mask), "gone"
+    (its compressed data's page is not mapped). Returns (ident, layout,
+    table, procs, expected {va: data or None})."""
+    kbase = 0xFFFFF80070000000
+    P = PAGE
+
+    def kmap(n=1):
+        va = kmap.next
+        for i in range(n):
+            paged.map(va + i * P)
+        kmap.next += n * P
+        return va
+    kmap.next = kbase
+
+    def q(va, value):
+        paged.write_virtual(va, struct.pack("<Q", value))
+
+    def d(va, fmt, *values):
+        paged.write_virtual(va, struct.pack(fmt, *values))
+
+    kmap(4)                                   # kernel image area
+    sm = kbase + 0x1000
+    part = kbase + 0x2000                     # MiSystemPartition
+    state = kbase + 0x3000                    # MiState
+    pfs = kmap()                              # paging file objects
+    for i in range(3):
+        d(pfs + 0x100 * i + 0xCC, "<I", i | (0x40 if i == store_number
+                                             else 0))
+        q(part + 0x40 + 0x20 + 8 * i, pfs + 0x100 * i)
+    q(state + 0x80 + 0x10, invalid_mask)
+    level2 = kmap()
+    q(sm, level2)
+    key_tree = kmap()
+    q(sm + 448, key_tree)
+    store = kmap(2)
+    q(level2 + 3 * 40, store)                 # store index 3
+    eprocess = kbase + 0x7000 if owner_ok else kbase + 0x7100
+    q(store + 6584, kbase + 0x7000 if owner_ok else kbase + 0x7200)
+    d(store + 1072, "<H", 3)
+    pages_tree = kmap()
+    q(store + 80, pages_tree)
+    cm = store + 272
+    chunks = kmap()
+    q(cm, chunks)                             # chunk pointer 0
+    d(cm + 264, "<IIIII", 8, 0xFF, 16, 0, 0)
+    records = kmap()
+    q(chunks, records)                        # slot 0
+    d(store + 888, "<II", 0xFFFF, 16)
+    region_ptrs = kmap()
+    q(store + 6216, region_ptrs)
+    region = 0x7FF0000                        # in MemCompression's space
+    q(region_ptrs, region | 0x8000000000000001)
+    blobs = []                                # (region offset, bytes, gone)
+    cursor = 0
+    keys, rkeys = [], []
+    expected = {}
+    for n, (va, data, how) in enumerate(pages):
+        key_off = 0x100 + n
+        key = (store_number << 28) | key_off
+        keys.append((key, 3))
+        rkeys.append((key, (1 << 8) | n))
+        blob = b"" if how == "zero" else data if how == "raw" else \
+            xpress_plain(data)
+        if how == "raw":
+            assert len(data) == P
+        size = P if how == "raw" else len(blob)
+        # Data that is "gone" sits on pages of its own, left unmapped.
+        cursor = (cursor + (P - 1)) & ~(P - 1) if how == "gone" else \
+            (cursor + 15) & ~15
+        rec_at = records + 16 * n
+        if how == "redirect":
+            # This record points on to a spare record at index 0x80+n.
+            d(rec_at, "<II", 0xFFFFFFFF, (1 << 8) | (0x80 + n))
+            rec_at = records + 16 * (0x80 + n)
+        d(rec_at, "<IH", cursor >> 4, size)
+        blobs.append((cursor, blob, how == "gone"))
+        cursor += len(blob)
+        if how == "gone":
+            cursor = (cursor + (P - 1)) & ~(P - 1)
+        entry = (store_number << 12) | (key_off << 32) | 0x80
+        if how == "swizzled":
+            entry |= invalid_mask              # swizzle bit (4) clear
+        else:
+            entry |= 0x10                      # swizzle bit set
+        paged.unmapped(va, entry)
+        expected[va] = None if how == "gone" else \
+            (bytes(P) if how == "zero" else data)
+    gone = {(region + off + i) & ~(P - 1) for off, blob, g in blobs if g
+            for i in range(len(blob))}
+    for page in range(region, region + ((cursor + P - 1) & ~(P - 1)), P):
+        if page not in gone:
+            paged.map(page)
+    for off, blob, g in blobs:
+        pos = 0
+        while not g and pos < len(blob):
+            va = region + off + pos
+            take = min(P - (va & 0xFFF), len(blob) - pos)
+            paged.write(paged.expect[va & ~0xFFF][0] + (va & 0xFFF),
+                        blob[pos:pos + take])
+            pos += take
+    # The two trees: leaves of (key, value) pairs, sorted.
+    for tree, pairs in ((key_tree, keys), (pages_tree, rkeys)):
+        pairs = sorted(pairs)
+        d(tree, "<HBBIQ", len(pairs), 0, 1, 0, 0)
+        for i, (k, v) in enumerate(pairs):
+            d(tree + 16 + 8 * i, "<II", k, v)
+    layout = {
+        "key": STORE_KEY, "pointer_size": 8,
+        "symbols": {"?SmGlobals@@3U_SM_GLOBALS@@A": sm - kbase,
+                    "MiSystemPartition": part - kbase,
+                    "MiState": state - kbase},
+        "types": {
+            "_MI_PARTITION": {"fields": {"Vp": {"offset": 0x40}}},
+            "_MI_VISIBLE_PARTITION": {"fields": {
+                "PagingFile": {"offset": 0x20}}},
+            "_MMPAGING_FILE": {"fields": {
+                "PageFileNumber": {"offset": 0xCC, "bits": [0, 4]},
+                "VirtualStorePagefile": {"offset": 0xCC, "bits": [6, 1]}}},
+            "_MI_SYSTEM_INFORMATION": {"fields": {
+                "Hardware": {"offset": 0x80}}},
+            "_MI_HARDWARE_STATE": {"fields": {
+                "InvalidPteMask": {"offset": 0x10}}},
+            "_MMPTE_SOFTWARE": {"fields": {
+                "Valid": {"bits": [0, 1]}, "SwizzleBit": {"bits": [4, 1]},
+                "Prototype": {"bits": [10, 1]},
+                "Transition": {"bits": [11, 1]},
+                "PageFileLow": {"bits": [12, 4]},
+                "PageFileHigh": {"bits": [32, 32]}}}}}
+    ident = {"os": "Windows", "mode": "x64", "dtb": "0x%X" % paged.dtb,
+             "kernel": {"symbol_key": STORE_KEY, "base": kbase}}
+    procs = [{"name": "MemCompression", "pid": 1292, "ppid": 4,
+              "eprocess": "0x%X" % eprocess, "dtb": "0x%X" % paged.dtb,
+              "on_list": True}]
+    return ident, layout, STORE_TABLE, procs, expected

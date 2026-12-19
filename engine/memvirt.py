@@ -178,6 +178,11 @@ class Paging:
             pagefiles = getattr(phys, "strata_pagefiles", None)
         self.pagefiles = pagefiles if pagefiles and \
             not pagefiles.why_not and mode != ARM64 else None
+        # The compressed store (engine/memstore.py), attached to the image
+        # once its processes are known: pages whose entries name it are
+        # read from it, as state "compressed".
+        store = getattr(phys, "strata_store", None)
+        self.store = store if store is not None and mode != ARM64 else None
         self._tables = OrderedDict()
         # Entries naming a page in memory found in page tables read from
         # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
@@ -303,6 +308,11 @@ class Paging:
             if nxt is not None and isinstance(base, tuple):
                 raise Unavailable(self.canonical(va), STALE_PAGEFILE_TABLE,
                                   entry)
+            if nxt is None and last and self.store is not None and \
+                    not isinstance(base, tuple):
+                key = self.store.owns(entry)
+                if key is not None:
+                    return ("store", key, va & 0xFFF), PAGE, "compressed"
             if nxt is None:
                 # PAE's four top entries are always present; any other
                 # entry can name a page (or page table) in the page file.
@@ -379,7 +389,13 @@ class Paging:
             take = min(PAGE - (at & 0xFFF), length - pos)
             try:
                 pa, _, _ = self.translate(at)
-                if isinstance(pa, tuple):        # from the page file
+                if isinstance(pa, tuple) and pa[0] == "store":
+                    page = self.store.page(pa[1])
+                    if page is None:
+                        missing.append((at, take))
+                    else:
+                        out[pos:pos + take] = page[pa[2]:pa[2] + take]
+                elif isinstance(pa, tuple):        # from the page file
                     got = self.pagefiles.read(pa[1], pa[2], take)
                     if got is None:
                         missing.append((at, take))
@@ -405,7 +421,10 @@ class Paging:
         (virtual address, physical address, length, state); adjacent pages
         that are adjacent in both spaces and share a state are joined.
         With page files attached, pages in them come as state "pagefile"
-        with ("pagefile", file number, offset) for the physical address."""
+        with ("pagefile", file number, offset) for the physical address.
+        With the compressed store attached, pages in it come one by one as
+        state "compressed" with ("store", key, 0); whether each can be read
+        is known only when it is."""
         hi = (1 << self.va_bits) if hi is None else min(hi, 1 << self.va_bits)
         lo &= (1 << self.va_bits) - 1
         if hi <= lo:
@@ -445,6 +464,14 @@ class Paging:
             if nxt is not None and isinstance(base, tuple):
                 self.stale_pagefile_entries += 1
                 continue
+            if nxt is None and self.store is not None and \
+                    depth == len(self.levels) - 1 and \
+                    not isinstance(base, tuple):
+                key = self.store.owns(entry)
+                if key is not None:
+                    if lo <= va < hi:
+                        yield va, ("store", key, 0), span, "compressed"
+                    continue
             if nxt is None:
                 where = self.pagefiles.locate(entry) \
                     if self.pagefiles and (depth or self.mode != PAE) \

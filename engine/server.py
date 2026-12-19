@@ -576,6 +576,7 @@ class Evidence:
         self.memory_ident = None
         self.memory_layout = None
         self.memory_procs = None
+        self.memory_store = None
         self.memory_mods = None
 
     def brief(self):
@@ -599,7 +600,7 @@ class Session:
         "unlocked", "vault_cache", "reader_cache", "tz_candidates",
         "tz_scanned", "evidence_id", "_structures", "usn", "logfile",
         "file_bytes", "memory_ident", "memory_layout", "memory_procs",
-        "memory_mods",
+        "memory_mods", "memory_store",
     )
 
     def __init__(self):
@@ -4668,7 +4669,18 @@ class Handler(BaseHTTPRequestHandler):
                         return {"processes": [], "unavailable": exc.message}
                     r["source"] = layout["source"]
                     s.memory_procs = r
-                return s.memory_procs
+                    # Pages Windows compressed in memory: read for every
+                    # view over this image once its processes are known.
+                    from . import memstore as memstore_mod
+                    store = memstore_mod.Store(
+                        s.image, s.memory_ident, layout,
+                        [p for p in r.get("processes", [])
+                         if p.get("on_list")])
+                    memstore_mod.attach(s.image, store)
+                    s.memory_store = store
+                store = getattr(s, "memory_store", None)
+                return dict(s.memory_procs, compressed_store=store.summary()
+                            if store is not None else None)
 
             return self._send(200, s.start_task(
                 "memory-processes", run,

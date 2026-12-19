@@ -41,7 +41,9 @@ the hex view and carving work on physical addresses; the dump header's own
 claims (Windows build, architecture, kernel page table base) are shown as the
 header's. Kernel, small and triage dumps are refused. For Windows memory the
 page tables are walked (x64, PAE, 32-bit, and ARM64 with synthetic tests only) and the exact kernel build is
-identified from the memory itself; Linux is recognised by its version string.
+identified from the memory itself; Windows 10/11 pages held in the compressed
+memory store are read for kernel builds in Strata's store table (offsets not
+from Microsoft's symbols, and labelled so). Linux is recognised by its version string.
 Processes, network and the rest of memory analysis are on the
 [roadmap](docs/ROADMAP.md#memory).
 
