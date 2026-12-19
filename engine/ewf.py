@@ -1317,19 +1317,25 @@ def _open_owning(path, fh, head, tail=b""):
                                    exc.advice)
 
 def open_image(path):
+    img = _open_image(path)
+    if isinstance(img, aff4_mod.Aff4Image) and img.memory:
+        # An AFF4 volume a memory imager wrote holds physical memory, not a
+        # disk.
+        try:
+            return mem_mod.Aff4Memory(img)
+        except BaseException:
+            img.close()
+            raise
+    return img
+
+
+def _open_image(path):
     if aff4_mod.looks_like_aff4(path):
         # AFF4 is a Zip64 container with no magic bytes of its own, so it is
         # matched by extension only; Aff4Image's own parsing then requires
         # the interior AFF4 markers before accepting the file.
         try:
-            img = aff4_mod.Aff4Image(path, open(path, "rb"))
-            if img.memory:
-                try:
-                    return mem_mod.Aff4Memory(img)
-                except BaseException:
-                    img.close()
-                    raise
-            return img
+            return aff4_mod.Aff4Image(path, open(path, "rb"))
         except aff4_mod.Aff4Error as exc:
             raise UnsupportedContainer(_t("ewf.advanced_forensic_format") % exc.message,
                                        exc.advice)
