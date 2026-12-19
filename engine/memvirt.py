@@ -3,8 +3,17 @@ image holds.
 
 Three Intel paging modes, each read from the processor manuals' published
 formats: x86 two-level paging (4 KiB and 4 MiB pages), PAE (2 MiB and
-4 KiB), and x64 four-level paging (1 GiB, 2 MiB and 4 KiB). ARM64 is not
-read yet.
+4 KiB), and x64 four-level paging (1 GiB, 2 MiB and 4 KiB). And ARM64's
+four-level translation with a 4 KiB granule and 48-bit addresses (1 GiB
+and 2 MiB blocks, 4 KiB pages), from the Arm Architecture Reference
+Manual's VMSAv8-64 descriptor formats: bit 0 valid, bit 1 "table or page"
+(clear at levels 1 and 2 for a block), output address bits 12-47. Windows
+on ARM64 is read with one top-level table for both halves of the address
+space, as on x64 (its self-referencing entry is in that table). Only valid
+descriptors are read on ARM64: Windows' entries that are not valid (in
+transition, in the page file, prototype) have an ARM64 layout of their own,
+which is not read, so those pages are reported as not resident with that
+reason.
 
 Windows marks a page that has left a working set but whose physical page
 has not yet been reused as "in transition" (not valid to the processor,
@@ -34,19 +43,28 @@ DIRTY = 1 << 6
 PROTO = 1 << 10
 TRANS = 1 << 11
 
-X64, PAE, X86 = "x64", "pae", "x86"
+X64, PAE, X86, ARM64 = "x64", "pae", "x86", "arm64"
 
 MODES = {
     X64: "x64 four-level paging",
     PAE: "x86 PAE paging",
     X86: "x86 two-level paging",
+    ARM64: "ARM64 four-level translation (4 KiB granule)",
 }
+
+# The PE machine of the kernel each mode belongs to: a kernel image found
+# through the page tables counts only for its own architecture.
+KERNEL_MACHINE = {X64: 0x8664, ARM64: 0xAA64, PAE: 0x14C, X86: 0x14C}
+
+# ARM64 descriptor: bit 1 set = table (levels 0-2) or page (level 3).
+ARM_TABLE = 1 << 1
 
 KERNEL_PDBS = (b"ntkrnlmp.pdb", b"ntoskrnl.pdb", b"ntkrnlpa.pdb",
                b"ntkrpamp.pdb")
 
 # Where Windows maps KUSER_SHARED_DATA in kernel space.
-KUSER = {X64: 0xFFFFF78000000000, PAE: 0xFFDF0000, X86: 0xFFDF0000}
+KUSER = {X64: 0xFFFFF78000000000, ARM64: 0xFFFFF78000000000,
+         PAE: 0xFFDF0000, X86: 0xFFDF0000}
 
 # A self-referencing top-level entry maps the page tables into kernel
 # space. These are the indexes Windows uses: x64 picks one between 0x100
@@ -116,6 +134,9 @@ def software_pte_reason(entry, mode):
     """Why a Windows page table entry that is not valid holds no page."""
     if entry == 0:
         return "not mapped"
+    if mode == ARM64:
+        return ("not valid (Windows' ARM64 entries for pages not in memory "
+                "are not read)")
     if entry & PROTO:
         return "prototype PTE (shared section; not resolved yet)"
     high = entry >> 32 if mode != X86 else entry >> 12
@@ -156,7 +177,7 @@ class Paging:
         if pagefiles is None:
             pagefiles = getattr(phys, "strata_pagefiles", None)
         self.pagefiles = pagefiles if pagefiles and \
-            not pagefiles.why_not else None
+            not pagefiles.why_not and mode != ARM64 else None
         self._tables = OrderedDict()
         # Entries naming a page in memory found in page tables read from
         # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
@@ -186,9 +207,16 @@ class Paging:
             self.valid_mask = 0xFFFFF000
             self.trans_mask = 0xFFFFF000
             self.top = dtb & 0xFFFFF000
+        elif mode == ARM64:
+            self.width, self.fmt = 8, "<Q"
+            self.levels = ((39, 9, False), (30, 9, True), (21, 9, True),
+                           (12, 9, False))
+            self.valid_mask = 0x0000FFFFFFFFF000
+            self.trans_mask = None
+            self.top = dtb & 0x0000FFFFFFFFF000
         else:
             raise ValueError(mode)
-        self.va_bits = 48 if mode == X64 else 32
+        self.va_bits = 48 if mode in (X64, ARM64) else 32
 
     # --- table reads ----------------------------------------------------------
 
@@ -214,16 +242,42 @@ class Paging:
             self._tables.move_to_end(base)
         return t
 
-    def _next(self, entry):
-        """(physical address of what the entry points at, state) or None."""
+    def _next(self, entry, depth=None):
+        """(physical address of what the entry points at, state) or None.
+        `depth` is the level the entry was read at (needed on ARM64, where
+        a valid descriptor without bit 1 is a block at levels 1 and 2 and
+        invalid at levels 0 and 3)."""
+        if self.mode == ARM64:
+            if not entry & VALID:
+                return None
+            if not entry & ARM_TABLE and (
+                    depth is None or depth in (0, len(self.levels) - 1)):
+                return None
+            return entry & self.valid_mask, "valid"
         if entry & VALID:
             return entry & self.valid_mask, "valid"
         if entry & TRANS and not entry & PROTO:
             return entry & self.trans_mask, "transition"
         return None
 
+    def _large(self, entry, depth):
+        """True if this valid entry maps a large page (block) itself."""
+        shift, bits, large_ok = self.levels[depth]
+        if not large_ok or not entry & VALID:
+            return False
+        if self.mode == ARM64:
+            return not entry & ARM_TABLE
+        return bool(entry & PS)
+
+    def page_of(self, entry):
+        """The physical page a page table entry (or a prototype entry,
+        which has the same form) names while its data is in memory: valid,
+        or in transition. None otherwise."""
+        nxt = self._next(entry, len(self.levels) - 1)
+        return nxt[0] if nxt else None
+
     def canonical(self, va):
-        if self.mode == X64 and va & (1 << 47):
+        if self.mode in (X64, ARM64) and va & (1 << 47):
             return va | 0xFFFF000000000000
         return va
 
@@ -244,7 +298,7 @@ class Paging:
             index = (va >> shift) & ((1 << bits) - 1)
             entry = struct.unpack_from(self.fmt, table,
                                        index * self.width)[0]
-            nxt = self._next(entry)
+            nxt = self._next(entry, depth)
             last = depth == len(self.levels) - 1
             if nxt is not None and isinstance(base, tuple):
                 raise Unavailable(self.canonical(va), STALE_PAGEFILE_TABLE,
@@ -267,7 +321,7 @@ class Paging:
                                   entry)
             if nxt[1] == "transition":
                 state = "transition"
-            if not last and large_ok and entry & VALID and entry & PS:
+            if not last and self._large(entry, depth):
                 size = 1 << shift
                 frame = entry & self.valid_mask & ~(size - 1)
                 if self.mode == X86:
@@ -292,9 +346,9 @@ class Paging:
             entry = struct.unpack_from(self.fmt, table,
                                        index * self.width)[0]
             last = depth == len(self.levels) - 1
-            if last or (large_ok and entry & VALID and entry & PS):
+            if last or self._large(entry, depth):
                 return entry
-            if not entry & VALID:
+            if self._next(entry, depth) is None or not entry & VALID:
                 return None
             base = entry & self.valid_mask
         return None
@@ -305,6 +359,10 @@ class Paging:
         and clean, None if it is not valid. Only a valid entry's bit 6
         means dirty: in an entry that is not valid Windows keeps the
         page's protection there."""
+        if self.mode == ARM64:
+            # ARM64 records writes through access permission and dirty
+            # bit modifier bits that Windows manages itself; not read.
+            return None
         entry = self.leaf_entry(va)
         if entry is None or not entry & VALID:
             return None
@@ -382,7 +440,7 @@ class Paging:
             entry = entries[index]
             if not entry:
                 continue
-            nxt = self._next(entry)
+            nxt = self._next(entry, depth)
             va = prefix + (index << shift)
             if nxt is not None and isinstance(base, tuple):
                 self.stale_pagefile_entries += 1
@@ -404,7 +462,7 @@ class Paging:
                 continue
             st = "transition" if nxt[1] == "transition" else state
             final = depth == len(self.levels) - 1
-            if not final and large_ok and entry & VALID and entry & PS:
+            if not final and self._large(entry, depth):
                 frame = entry & self.valid_mask & ~(span - 1)
                 if self.mode == X86:
                     frame &= 0xFFC00000
@@ -447,7 +505,7 @@ class Paging:
                     if (at - 2) % self.width == 0 and first <= index <= last:
                         e = struct.unpack_from(self.fmt, table,
                                                index * self.width)[0]
-                        nxt = self._next(e)
+                        nxt = self._next(e, depth)
                         if nxt and nxt[0] == t:
                             out.append((prefix + (index << shift), t))
                     at = table.find(needle, at + 1)
@@ -459,11 +517,11 @@ class Paging:
             entry = entries[index]
             if not entry:
                 continue
-            nxt = self._next(entry)
-            if nxt is None:
+            nxt = self._next(entry, depth)
+            if nxt is None and not self._large(entry, depth):
                 continue
             va = prefix + (index << shift)
-            if large_ok and entry & VALID and entry & PS:
+            if self._large(entry, depth):
                 frame = entry & self.valid_mask & ~(span - 1)
                 if self.mode == X86:
                     frame &= 0xFFC00000
@@ -478,9 +536,10 @@ class Paging:
 
 # --- finding the directory table base ---------------------------------------------
 
-def _self_ref(page, pa, width, indexes):
+def _self_ref(page, pa, width, indexes, arm=False):
     """The one index in `indexes` whose valid entry points at `pa` itself,
-    or None (none, or more than one anywhere in the page)."""
+    or None (none, or more than one anywhere in the page). With `arm` the
+    entry must be an ARM64 table descriptor."""
     fmt = "<Q" if width == 8 else "<I"
     mask = 0x000FFFFFFFFFF000 if width == 8 else 0xFFFFF000
     # Bits 16-47 (16-31 for 32-bit entries) of the entry are the address
@@ -493,7 +552,8 @@ def _self_ref(page, pa, width, indexes):
     hits = []
     for i in range(PAGE // width):
         e = struct.unpack_from(fmt, page, i * width)[0]
-        if e & VALID and (e & mask) == pa:
+        if e & VALID and (e & mask) == pa and \
+                (not arm or e & ARM_TABLE):
             hits.append(i)
     if len(hits) == 1 and hits[0] in indexes:
         return hits[0]
@@ -503,10 +563,11 @@ def _self_ref(page, pa, width, indexes):
 def is_self_referencing(phys, dtb, mode):
     """True when `dtb` holds the self-referencing entry Windows keeps in its
     top-level table (in the fourth page directory, for PAE)."""
-    if mode == X64:
+    if mode in (X64, ARM64):
         top = dtb & 0x000FFFFFFFFFF000
         page = phys.read_at(top, PAGE)
-        return _self_ref(page, top, 8, X64_SELF_RANGE) is not None
+        return _self_ref(page, top, 8, X64_SELF_RANGE,
+                         arm=mode == ARM64) is not None
     if mode == X86:
         top = dtb & 0xFFFFF000
         page = phys.read_at(top, PAGE)
@@ -544,12 +605,17 @@ def find_dtbs(phys, limit=8):
                     if _self_ref(page, here, width, indexes) is None:
                         continue
                     if mode == X64:
+                        entries = struct.unpack("<512Q", page)
                         # A valid entry with bit 7 set is reserved in a
                         # PML4; a real one has none.
-                        if any(e & VALID and e & PS for e in
-                               struct.unpack("<512Q", page)):
-                            continue
-                        found.append((here, X64))
+                        if not any(e & VALID and e & PS for e in entries):
+                            found.append((here, X64))
+                        # The same table could be ARM64's level 0, where
+                        # every valid descriptor is a table (bit 1 set).
+                        # Which one it is, the kernel found through it says
+                        # (KERNEL_MACHINE).
+                        if all(e & ARM_TABLE for e in entries if e & VALID):
+                            found.append((here, ARM64))
                     elif mode == X86:
                         found.append((here, X86))
                     else:
@@ -650,7 +716,7 @@ def codeview_of(read, base, pe):
 
 
 def kernel_range(mode):
-    if mode == X64:
+    if mode in (X64, ARM64):
         return 0xFFFF800000000000, 0x10000000000000000
     return 0x80000000, 0x100000000
 
@@ -676,7 +742,8 @@ def identify_kernel(phys, paging, records=None, back_limit=64 << 20):
             pe = parse_pe(read, base)
             if pe and pe["size_of_image"] and \
                     base <= rec_va < base + pe["size_of_image"]:
-                if codeview_of(read, base, pe) == rec_va:
+                if codeview_of(read, base, pe) == rec_va and \
+                        pe["machine"] == KERNEL_MACHINE.get(paging.mode):
                     key = (base, guid, age)
                     if key not in seen:
                         seen.add(key)
@@ -730,7 +797,7 @@ def linux_banners(phys, limit=16):
 
 def _header_mode(details):
     if details.get("bits") == 64:
-        return X64 if details.get("machine") == "x64" else None
+        return {"x64": X64, "ARM64": ARM64}.get(details.get("machine"))
     if details.get("bits") == 32:
         return PAE if details.get("pae") else X86
     return None
