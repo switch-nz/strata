@@ -32,9 +32,10 @@ class CompressedStore(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp)
+        # Cleanups run last-in first-out, so the images opened in a test
+        # are closed before the folder goes (Windows will not delete an
+        # open file).
+        self.addCleanup(shutil.rmtree, self.tmp)
 
     def build(self, pages, **kw):
         p = build.PagedMemory("x64", size=48 << 20)
