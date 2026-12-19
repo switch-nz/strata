@@ -139,11 +139,7 @@ class _Files:
         pte = self.r.unsigned(at, self.pte_size)
         if pte is None:
             return None
-        if pte & memvirt.VALID:
-            return pte & p.valid_mask
-        if pte & memvirt.TRANS and not pte & memvirt.PROTO:
-            return pte & p.trans_mask
-        return None
+        return p.page_of(pte)
 
 
 def file_objects(phys, ident, layout, procs, progress=None):

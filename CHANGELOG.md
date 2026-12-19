@@ -13,6 +13,18 @@ records, not how the code changed.
 
 ### Added
 
+- **ARM64 memory images (Windows on ARM)**: the page tables are walked,
+  covering 4 KiB pages and 2 MiB and 1 GiB blocks, and the kernel build is
+  identified. This works from a crash dump's header or from a scan for the
+  self-referencing table. Pages that Windows on ARM had moved out of
+  memory (in transition, in the page file, or shared) are reported as not
+  read. This has been checked only on synthetic page tables, as there is
+  no public ARM64 memory image. Structure reading (processes and the
+  rest) needs that ARM64 kernel build's symbols, supplied as for any
+  build not in Strata's table. For every architecture, a kernel image now
+  counts only when its PE machine type matches the page table format it
+  was found through.
+
 - **AFF4 memory images** as the pmem imagers (WinPmem, and its Linux and
   macOS siblings) write them now open as physical memory, where before
   they were refused as having no disk image. Addresses the imager did not

@@ -77,6 +77,71 @@ class PagingModes(unittest.TestCase):
     def test_x86(self):
         self.check_mode("x86")
 
+    def test_arm64(self):
+        paging, ident = self.check_mode("arm64")
+        self.assertEqual(ident["windows_version"],
+                         "10.0 build 19045 (shared data page)")
+        self.assertEqual(ident["kernel"]["machine"], 0xAA64)
+        # The 2 MiB block reads at every offset.
+        got = paging.translate(0x40000000 + 0x123456)
+        self.assertEqual(got[:2], (0x1000000 + 0x123456, 1 << 21))
+        # Entries that are not valid are not read, with the reason.
+        for off in (1, 2, 3, 4):
+            with self.assertRaises(memvirt.Unavailable) as cm:
+                paging.translate(0x10000 + off * PAGE)
+            self.assertIn("ARM64", cm.exception.reason)
+        self.assertIsNone(paging.dirty(0x10000))
+
+    def test_arm64_descriptor_forms(self):
+        """A valid level-0 or level-3 descriptor without bit 1 is not a
+        block: it maps nothing."""
+        p = build.PagedMemory("arm64")
+        p.map(0x200000)
+        img = self.image(p, "f.lime")
+        try:
+            paging = memvirt.Paging(img, p.dtb, "arm64")
+            self.assertEqual(paging.translate(0x200010)[0],
+                             p.expect[0x200000][0] + 0x10)
+            slot = p._slot(0x200000, 3)
+            p._set(slot, p._get(slot) & ~2)            # bits 1:0 = 01
+            img.close()
+            img = self.image(p, "g.lime")
+            paging = memvirt.Paging(img, p.dtb, "arm64")
+            with self.assertRaises(memvirt.Unavailable):
+                paging.translate(0x200010)
+            self.assertEqual(list(paging.walk(0, 1 << 30)), [])
+        finally:
+            img.close()
+
+    def test_arm64_crash_dump_header(self):
+        p, kbase, _ = build.windows_like("arm64")
+        path = os.path.join(self.tmp, "a.dmp")
+        build.write_complete_dump(path, bytes(p.mem),
+                                  [(0x1000, len(p.mem) - 0x1000)],
+                                  dtb=p.dtb, machine=0xAA64)
+        img = ewf.open_image(path)
+        try:
+            self.assertEqual(img.details["machine"], "ARM64")
+            ident = memvirt.identify(img)
+            self.assertEqual(ident["mode"], "arm64")
+            self.assertEqual(ident["dtb_source"], "dump header")
+            self.assertEqual(ident["kernel"]["base"], kbase)
+        finally:
+            img.close()
+
+    def test_x64_kernel_not_taken_for_arm64(self):
+        """The same top-level table can read as x64 or ARM64; the kernel's
+        own machine decides, so an x64 kernel is never identified as an
+        ARM64 one."""
+        p, _, _ = build.windows_like("x64")
+        img = self.image(p, "m.lime")
+        try:
+            paging = memvirt.Paging(img, p.dtb, "arm64")
+            self.assertEqual(memvirt.identify_kernel(img, paging), [])
+            self.assertEqual(memvirt.identify(img)["mode"], "x64")
+        finally:
+            img.close()
+
     def test_unavailable_reasons(self):
         p, _, _ = build.windows_like("x64")
         img = self.image(p, "r.lime")

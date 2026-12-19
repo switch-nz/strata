@@ -227,7 +227,12 @@ In the order each step depends on the last:
       architecture. Done: x64 four-level paging, PAE and x86 two-level
       paging, with Windows transition pages read and labelled, the page
       table base found by its self-reference when no header gives it.
-      Left: ARM64, and Linux and macOS page tables.
+      ARM64 (4 KiB granule, 48-bit, valid descriptors only; Windows'
+      ARM64 entries for pages not in memory are not read) is written from
+      the Arm reference manual and checked on synthetic tables only: no
+      public Windows ARM64 memory image was found, and no ARM64 kernel
+      build is in the structure table yet. Left: a real ARM64 sample,
+      Linux and macOS page tables.
 - [ ] **Identify the operating system from the image itself**, not from what
       the examiner was told. A near-miss profile yields process lists that look
       plausible and are wrong in detail; refuse an image whose kernel cannot be
