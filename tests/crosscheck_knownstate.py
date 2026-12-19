@@ -1,0 +1,316 @@
+"""Check what Strata reads from a memory image against what the machine
+itself said was true when it was captured: the sample made by
+tests/knownstate/capture.ps1 on a throwaway Windows machine (memory.mem,
+ground-truth.json, SHA256SUMS.txt; see tests/knownstate/README.md).
+
+Unlike the cross-checks against Volatility, the reference here is the
+machine: Windows' own process list, command lines and network table taken
+just before and just after the capture, and the files, registry values,
+memory regions, connections and environment the script itself created,
+named with a random marker so nothing found can have come from elsewhere.
+
+Checked:
+
+- the kernel build and Windows build number;
+- processes: every process Windows listed both before and after the
+  capture (same PID and creation time) must be on Strata's list with the
+  same name (as the kernel keeps it, 15 characters), parent PID and
+  creation time (to the second); a process seen only before or only after
+  may or may not be there;
+- command lines: the same processes' command lines, where Strata could
+  read them (a page not in memory is reported, not counted);
+- the helpers: their environment variables, loaded modules (base and
+  name), the file the child holds open (a File handle ending in its
+  path), the child's read-write-execute region at its address with the
+  known pattern and flagged as possible injected code, the read-write
+  region's marker string;
+- registry: the marker key and its three values in the user's hive as
+  the kernel held it;
+- network: the listener, the established connection and the UDP socket
+  with their owners, where Strata has a table for this tcpip.sys build
+  (otherwise reported as not read, not counted).
+
+    python tests/crosscheck_knownstate.py --sample DIR \\
+        [--results docs/CROSSCHECK-KNOWNSTATE-RESULTS.md]
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from engine import (ewf, kernelsyms, memhandle, memmod, memnet,  # noqa: E402
+                    memproc, memreg, memvad, memvirt, registry)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def when(text):
+    if not text:
+        return None
+    text = text.rstrip("Z")
+    if "+" in text[10:]:
+        text = text[:10] + text[10:].split("+")[0]
+    if "." in text:
+        head, frac = text.split(".", 1)
+        text = head + "." + frac[:6]
+    try:
+        return datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def same_second(a, b):
+    a, b = when(a), when(b)
+    return a is not None and b is not None and \
+        abs((a - b).total_seconds()) < 1.0
+
+
+class Check:
+    def __init__(self):
+        self.rows = []          # (area, item, ok, detail)
+
+    def __call__(self, area, item, ok, detail=""):
+        self.rows.append((area, item, ok, detail))
+        return ok
+
+    def note(self, area, item, detail):
+        self.rows.append((area, item, None, detail))
+
+    @property
+    def failed(self):
+        return [r for r in self.rows if r[2] is False]
+
+
+def check_sample(sample):
+    with open(os.path.join(sample, "ground-truth.json"), encoding="utf-8-sig") \
+            as fh:
+        truth = json.load(fh)
+    image = os.path.join(sample, "memory.mem")
+    c = Check()
+    sums = os.path.join(sample, "SHA256SUMS.txt")
+    if os.path.exists(sums):
+        with open(sums) as fh:
+            want = dict(reversed(line.split()) for line in fh if line.strip())
+        if "memory.mem" in want:
+            c("sample", "memory.mem SHA-256",
+              sha256(image) == want["memory.mem"].lower())
+    M = truth["marker"]
+    img = ewf.open_image(image)
+    ident = memvirt.identify(img)
+    k = ident.get("kernel") or {}
+    c("kernel", "Windows found", ident.get("os") == "Windows",
+      ident.get("os") or "not identified")
+    if not k:
+        return truth, c, None
+    try:
+        layout = kernelsyms.lookup(k)
+    except kernelsyms.KernelTableError as exc:
+        c("kernel", "structure layout for %s" % k["symbol_key"], False,
+          exc.message)
+        return truth, c, k["symbol_key"]
+    build = str(truth["os"]["build"])
+    ver = ident.get("windows_version") or ""
+    got = re.search(r"build (\d+)", ver)
+    c("kernel", "Windows build %s" % build,
+      got is not None and got.group(1) == build, ver)
+
+    r = memproc.processes(img, ident, layout)
+    listed = {p["pid"]: p for p in r["processes"] if p["on_list"]}
+    before = {(p["pid"], p["created"]): p for p in truth["processes_before"]}
+    after = {(p["pid"], p["created"]): p for p in truth["processes_after"]}
+    stable = [before[key] for key in before if key in after]
+    for p in stable:
+        if p["pid"] in (0,):
+            continue                    # the idle process has no object
+        s = listed.get(p["pid"])
+        item = "PID %d %s" % (p["pid"], p["name"])
+        if not c("processes", item, s is not None, "not on the list"
+                 if s is None else ""):
+            continue
+        c("processes", item + " name", (s["name"] or "") ==
+          p["name"][:15], "%r vs %r" % (s["name"], p["name"]))
+        if p["pid"] != 4:
+            c("processes", item + " parent", s["ppid"] == p["ppid"],
+              "%s vs %s" % (s["ppid"], p["ppid"]))
+            if p.get("created"):
+                c("processes", item + " created",
+                  same_second(s["created"], p["created"]),
+                  "%s vs %s" % (s["created"], p["created"]))
+        if p.get("command_line") is not None:
+            got = memmod.process_parameters(img, ident, layout, s)
+            if "unavailable" in got or got.get("command_line") is None:
+                c.note("command lines", item, got.get("unavailable") or
+                       "not readable")
+            else:
+                c("command lines", item, got["command_line"] ==
+                  p["command_line"], "%r vs %r" % (got["command_line"],
+                                                    p["command_line"]))
+
+    h = truth["helpers"]
+    for role in ("parent", "child"):
+        pid = h[role]["pid"]
+        s = listed.get(pid)
+        if not c("helpers", "%s PID %d listed" % (role, pid), s is not None):
+            continue
+        env = memmod.process_environment(img, ident, layout, s)
+        got = dict(env.get("variables") or [])
+        for name, value in h[role]["environment"].items():
+            c("helpers", "%s environment %s" % (role, name),
+              got.get(name) == value, repr(got.get(name)))
+        mods = memmod.process_dlls(img, ident, layout, s).get("dlls") or []
+        have = {(int(m["base"], 16) if isinstance(m["base"], str)
+                 else m["base"], (m.get("name") or "").lower())
+                for m in mods if m.get("base") is not None}
+        for m in truth["modules"][role]:
+            c("modules", "%s %s at %s" % (role, m["name"], m["base"]),
+              (int(m["base"], 16), m["name"].lower()) in have)
+    child = listed.get(h["child"]["pid"])
+    if child is not None:
+        hs = memhandle.process_handles(img, ident, layout, child)
+        tail = h["child"]["open_file"].split(":", 1)[-1].lower()
+        c("handles", "child holds %s open" % h["child"]["open_file"],
+          any(x["type"] == "File" and (x.get("name") or "").lower()
+              .endswith(tail) for x in hs.get("handles", [])))
+        regs = memvad.process_regions(img, ident, layout, child)
+        rwx = int(h["child"]["rwx_region"], 16)
+        reg = next((g for g in regs["regions"]
+                    if int(g["start"], 16) == rwx), None)
+        if c("regions", "child RWX region at 0x%X" % rwx, reg is not None):
+            c("regions", "its protection", reg["protection"] ==
+              "PAGE_EXECUTE_READWRITE", reg["protection"])
+            c("regions", "flagged as possible injected code",
+              any(int(g["start"], 16) == rwx for g in regs["suspicious"]))
+        paging = memvirt.Paging(img, int(child["dtb"], 16), ident["mode"])
+        data = paging.read_present(rwx, 64)
+        c("regions", "known pattern in the RWX region", data is not None
+          and data == h["child"]["rwx_pattern"].encode("ascii"),
+          "not in memory" if data is None else repr(data[:32]))
+        rw = int(h["child"]["rw_region"], 16)
+        want = h["child"]["rw_string_utf16"].encode("utf-16-le")
+        data = paging.read_present(rw, len(want))
+        c("regions", "marker string in the RW region", data == want,
+          "not in memory" if data is None else repr(data))
+
+    reg = truth["registry"]
+    hl = memreg.hive_list(img, ident, layout)
+    sid = reg["user_sid"].lower()
+    users = [x for x in hl["hives"] if x.get("name") and
+             "ntuser.dat" in x["name"].lower() and sid in x["name"].lower()]
+    if not users:
+        users = [x for x in hl["hives"] if x.get("name") and
+                 "ntuser.dat" in x["name"].lower()]
+    found = None
+    for x in users:
+        out = memreg.read_hive(img, ident, layout, x["cmhive"])
+        hive = registry.Hive(out["data"], x["cmhive"],
+                             root_offset=out["root_cell"],
+                             root_source=out.get("root_source"),
+                             missing=out["missing"], volatile=out["volatile"],
+                             volatile_missing=out["volatile_missing"])
+        if not hive.valid:
+            continue
+        key = hive.open_path("Software\\StrataKnown\\" + M)
+        if key:
+            found = {v["name"]: v for v in hive.values(key)}
+            break
+    if c("registry", reg["key"], found is not None):
+        vals = reg["values"]
+        c("registry", "KnownString", (found.get("KnownString") or {})
+          .get("value") == vals["KnownString"])
+        c("registry", "KnownDword", (found.get("KnownDword") or {})
+          .get("value") == vals["KnownDword"])
+        got = (found.get("KnownBinary") or {}).get("value")
+        if isinstance(got, (bytes, bytearray)):
+            got = bytes(got).hex()
+        c("registry", "KnownBinary", got == vals["KnownBinary"], repr(got))
+
+    net = memnet.connections(img, ident, layout)
+    if net.get("unavailable") or not net.get("connections"):
+        c.note("network", "connections", net.get("unavailable") or
+               "no table for this tcpip.sys build")
+    else:
+        rows = net["connections"]
+        port = h["tcp"]["listen_port"]
+
+        def has(proto, pid, **kw):
+            return any(x["protocol"].startswith(proto) and x["pid"] == pid
+                       and all(x.get(k) == v for k, v in kw.items())
+                       for x in rows)
+        c("network", "listener 127.0.0.1:%d by the parent" % port,
+          has("TCP", h["parent"]["pid"], local_port=port,
+              state="LISTENING"))
+        c("network", "child's connection to it",
+          has("TCP", h["child"]["pid"], remote_port=port,
+              local_port=h["tcp"]["child_local_port"],
+              state="ESTABLISHED"))
+        c("network", "UDP %d by the child" % h["udp_port"],
+          has("UDP", h["child"]["pid"], local_port=h["udp_port"]))
+    return truth, c, k["symbol_key"]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sample", required=True)
+    ap.add_argument("--results")
+    args = ap.parse_args(argv)
+    truth, c, key = check_sample(args.sample)
+    ok = sum(1 for r in c.rows if r[2])
+    print("%s (%s, marker %s): %d checks agree, %d differ, %d not read" % (
+        truth["os"]["caption"], key, truth["marker"], ok, len(c.failed),
+        sum(1 for r in c.rows if r[2] is None)))
+    for area, item, good, detail in c.rows:
+        if not good:
+            print("  %s %s: %s %s" % ("NOT READ" if good is None else "DIFF",
+                                      area, item, detail))
+    if args.results:
+        write_results(args.results, truth, c, key)
+    return 1 if c.failed else 0
+
+
+def write_results(path, truth, c, key):
+    o = truth["os"]
+    lines = [
+        "# Known-state check results", "",
+        "Generated by `tests/crosscheck_knownstate.py`: what Strata reads "
+        "from a memory image against what the machine itself reported "
+        "when it was captured (`tests/knownstate/capture.ps1`).", "",
+        "Sample: %s, version %s (build %s, %s), kernel `%s`, marker `%s`, "
+        "captured %s to %s with %s." % (
+            o["caption"], o["version"], o["build"], o["architecture"], key,
+            truth["marker"], truth["capture"]["started"],
+            truth["capture"]["finished"], truth["capture"]["tool"]), "",
+        "| Area | Agree | Differ | Not read |", "|---|---|---|---|"]
+    areas = []
+    for r in c.rows:
+        if r[0] not in areas:
+            areas.append(r[0])
+    for a in areas:
+        rs = [r for r in c.rows if r[0] == a]
+        lines.append("| %s | %d | %d | %d |" % (
+            a, sum(1 for r in rs if r[2]), sum(1 for r in rs if r[2] is False),
+            sum(1 for r in rs if r[2] is None)))
+    bad = [r for r in c.rows if not r[2]]
+    if bad:
+        lines += ["", "## Differences and items not read", ""]
+        lines += ["- %s: %s %s: %s" % ("not read" if r[2] is None
+                                       else "DIFFERS", r[0], r[1], r[3])
+                  for r in bad]
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
