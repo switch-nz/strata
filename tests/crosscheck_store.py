@@ -1,5 +1,6 @@
-"""Self-check of Strata's compressed store reader (engine/memstore.py) on
-the public memory images tests/crosscheck_memory.py pins.
+"""Self-check of Strata's compressed store reader (engine/memstore.py),
+and of how it decodes Windows 10 page file entries (engine/memvirt.py
+PageFiles), on the public memory images tests/crosscheck_memory.py pins.
 
 No reference tool reads Windows' compressed store offline from the same
 images, so this is a consistency check, not a comparison: every user page
@@ -14,13 +15,18 @@ when
   that does not decompress to exactly 4096 bytes all point at a wrong
   offset);
 - the counts differ from the ones pinned in EXPECTED (a change in what is
-  read, either way, needs a look before the pin moves).
+  read, either way, needs a look before the pin moves);
+- on a build that sets the kernel's invalid-entry mask in entries for
+  pages not in memory, a page file entry decodes to a page past the end
+  of that page file as the kernel itself records its size (the page
+  files are not public, so their contents cannot be checked).
 
     python tests/crosscheck_store.py --images DIR [--results FILE]
 """
 
 import argparse
 import os
+import struct
 import sys
 import time
 from collections import Counter
@@ -38,9 +44,47 @@ USER_TOP = 1 << 47     # x64 user addresses (the only mode in the table)
 # Pages in the store, then read / not read by reason, per image.
 EXPECTED = {
     "win-10_19041-2025_03.dmp": {
-        "store_pages": 129040, "read": 73607,
-        "not_read": {"key": 937, "resident": 54496}},
+        "store_pages": 128214, "read": 73607,
+        "not_read": {"key": 111, "resident": 54496},
+        "pagefile_pages": {0: 60289, 1: 444}},
 }
+
+
+class _Sized:
+    """Stands in for a page file of the size the kernel records: the
+    entries are decoded and counted, the (zero) bytes are not checked."""
+
+    def __init__(self, pages):
+        self.size = pages * memvirt.PAGE
+
+    def read_at(self, offset, n):
+        return bytes(n)
+
+
+def pagefile_sizes(img, ident, layout):
+    """{page file number: size in pages} for the real page files, as the
+    kernel records them (MiSystemPartition's visible partition)."""
+    types = layout["types"]
+    f = types["_MMPAGING_FILE"]["fields"]
+    k = memvirt.Paging(img, int(ident["dtb"], 16), ident["mode"])
+    at = ident["kernel"]["base"] + layout["symbols"]["MiSystemPartition"] \
+        + types["_MI_PARTITION"]["fields"]["Vp"]["offset"] \
+        + types["_MI_VISIBLE_PARTITION"]["fields"]["PagingFile"]["offset"]
+    raw = k.read_present(at, 16 * 8)
+    out = {}
+    for i in range(16):
+        p = struct.unpack_from("<Q", raw, i * 8)[0]
+        if not p:
+            continue
+        word = struct.unpack("<I", k.read_present(
+            p + f["PageFileNumber"]["offset"], 4))[0]
+        if (word >> f["VirtualStorePagefile"]["bits"][0]) & 1:
+            continue
+        num = (word >> f["PageFileNumber"]["bits"][0]) & \
+            ((1 << f["PageFileNumber"]["bits"][1]) - 1)
+        out[num] = struct.unpack("<Q", k.read_present(
+            p + f["Size"]["offset"], 8))[0]
+    return out
 
 
 def check(path):
@@ -59,9 +103,24 @@ def check(path):
         if store.why_not:
             return row
         memstore.attach(img, store)
+        mask = memvirt.invalid_pte_mask(img, ident, layout)
+        sizes = pagefile_sizes(img, ident, layout)
+        pf = memvirt.PageFiles({n: _Sized(sz) for n, sz in sizes.items()},
+                               layout, mask)
+        row["pagefile_pages"] = Counter()
+        row["pagefile_sizes"] = sizes
+        row["past_end"] = 0
         for p in procs:
-            pg = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"])
+            pg = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"],
+                                pagefiles=pf)
             for va, where, n, state in pg.walk(0, USER_TOP):
+                if state == "pagefile":
+                    # Runs of pages next to each other come as one.
+                    row["pagefile_pages"][where[1]] += n // memvirt.PAGE
+                    if (where[2] + n - 1) // memvirt.PAGE >= \
+                            sizes[where[1]]:
+                        row["past_end"] += 1
+                    continue
                 if state != "compressed":
                     continue
                 row["store_pages"] += 1
@@ -92,7 +151,11 @@ def judge(name, row):
             bad.append("%d pages not read: %s" % (n, memstore.REASONS[reason]))
     want = EXPECTED.get(name)
     got = {"store_pages": row["store_pages"], "read": row["read"],
-           "not_read": dict(row["not_read"])}
+           "not_read": dict(row["not_read"]),
+           "pagefile_pages": dict(row["pagefile_pages"])}
+    if row["past_end"]:
+        bad.append("%d page file entries decode past the end of their "
+                   "page file" % row["past_end"])
     if want is not None and got != want:
         bad.append("counts %r differ from the pinned %r" % (got, want))
     if want is None:
@@ -132,9 +195,12 @@ def main(argv=None):
         if row.get("why_not"):
             print("%s: store not read: %s" % (name, row["why_not"]))
         else:
-            print("%s: %d store pages, %d read, not read %s (%.0f s)" % (
-                name, row.get("store_pages", 0), row.get("read", 0),
-                dict(row.get("not_read", {})), row["seconds"]))
+            print("%s: %d store pages, %d read, not read %s; page file "
+                  "pages %s, sizes %s (%.0f s)" % (
+                      name, row.get("store_pages", 0), row.get("read", 0),
+                      dict(row.get("not_read", {})),
+                      dict(row.get("pagefile_pages", {})),
+                      row.get("pagefile_sizes"), row["seconds"]))
         for b in bad:
             print("  PROBLEM: " + b)
     if args.results:
@@ -143,16 +209,20 @@ def main(argv=None):
 
 
 def write_results(path, rows):
-    out = ["# Compressed store self-check", "",
+    out = ["# Compressed store and page file entries self-check", "",
            "Generated by `tests/crosscheck_store.py` on the public memory "
            "images pinned in `tests/crosscheck_memory.py`. No reference "
            "tool reads Windows' compressed store offline, so this checks "
            "Strata against itself: every page must decompress to exactly "
            "4096 bytes from a store owned by MemCompression, and the "
-           "counts must match the pinned ones.", "",
+           "counts must match the pinned ones. Page file entries (on "
+           "builds that set the kernel's invalid-entry mask in them) must "
+           "decode to pages inside their page file, as the kernel records "
+           "its size; the page files themselves are not public.", "",
            "Label Strata shows with these pages: " + memstore.LABEL, "",
            "| Image | Store | Pages in the store | Read | Not read | "
-           "Problems |", "|---|---|---|---|---|---|"]
+           "Page file entries (pages / file size) | Problems |",
+           "|---|---|---|---|---|---|---|"]
     for r in rows:
         if r.get("why_not"):
             store, nr = "not read: " + r["why_not"], "-"
@@ -161,9 +231,12 @@ def write_results(path, rows):
                 "store_page_file", "-")
             nr = "; ".join("%d %s" % (n, memstore.REASONS[k]) for k, n in
                            sorted(r.get("not_read", {}).items())) or "0"
-        out.append("| %s | %s | %d | %d | %s | %s |" % (
+        pfs = "; ".join(
+            "page file %d: %d / %d" % (n, c, r["pagefile_sizes"].get(n, 0))
+            for n, c in sorted(r.get("pagefile_pages", {}).items())) or "-"
+        out.append("| %s | %s | %d | %d | %s | %s | %s |" % (
             r["image"], store, r.get("store_pages", 0), r.get("read", 0),
-            nr, "; ".join(r["problems"]) or "none"))
+            nr, pfs, "; ".join(r["problems"]) or "none"))
     out.append("")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out))

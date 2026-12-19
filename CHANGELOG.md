@@ -25,6 +25,23 @@ records, not how the code changed.
   counts only when its PE machine type matches the page table format it
   was found through.
 
+- **Windows 10 and later page files** are now read beside the memory
+  image, where before they were refused. These builds set a bit of the
+  kernel's invalid-entry mask (read from the memory itself) in every
+  entry for a page not in memory, and keep that bit's real value in the
+  entry's swizzle bit. Strata now undoes this. Checked on the public
+  Windows 10 image: every one of its 60,733 page file entries falls
+  inside its page file, at the size the kernel records. That page file
+  is not public, so the pages' contents have been checked only on
+  synthetic tests. Windows 8 and 8.1 page files are still refused.
+- **Fixed: Windows 10 memory gave the wrong reason for some pages not in
+  memory.** Demand-zero pages were shown as "in the page file", because
+  of the mask above. So were entries that name no page file location
+  (Windows looks those up in the process's region description) and page
+  file page 1, which Windows uses as a marker. Each now has its own
+  reason. The compressed store no longer counts the no-location entries
+  as missing from its index.
+
 - **Windows 10 and 11 compressed memory**: pages Windows had compressed
   into its memory store (held by the MemCompression process) are now read
   wherever process memory is read, where before they showed as not in

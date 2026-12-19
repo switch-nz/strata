@@ -88,35 +88,64 @@ class PageFiles:
     PageFileLow (which page file) and PageFileHigh (which page in it) in
     _MMPTE_SOFTWARE, from the exact build's own symbols.
 
-    Builds that keep pages in a compressed store or scramble the entries
-    of pages that are not in memory (Windows 8 and later: the InStore and
-    SwizzleBit fields) are not read: `why_not` says so."""
+    Windows 10 and later set a bit of the kernel's invalid-entry mask
+    (MiState.Hardware.InvalidPteMask, read from memory: see
+    invalid_pte_mask) in every entry for a page not in memory, so that a
+    processor never follows it (the L1 Terminal Fault mitigation), and keep
+    that bit's real value in the entry's SwizzleBit. `invalid_mask` must be
+    given for such builds. Builds with the Windows 8 InStore field are not
+    read (no test image): `why_not` says so."""
 
-    def __init__(self, files, layout):
+    def __init__(self, files, layout, invalid_mask=None):
         self.files = dict(files)        # page file number -> reader
         sw = (layout or {}).get("types", {}).get("_MMPTE_SOFTWARE", {})
         fields = sw.get("fields", {})
         self.why_not = None
         self.low = self.high = None
+        self.swizzle = 0
+        self.invalid_mask = 0
         if not fields.get("PageFileLow") or not fields.get("PageFileHigh"):
             self.why_not = ("This kernel build's layout does not say how "
                             "it records pages in the page file.")
-        elif "InStore" in fields or "SwizzleBit" in fields:
-            self.why_not = ("This Windows build can keep pages in a "
-                            "compressed store and scrambles the entries "
-                            "of pages that are not in memory; Strata does "
-                            "not read its page file yet.")
+        elif "InStore" in fields:
+            self.why_not = ("This Windows 8 build can keep pages in a "
+                            "compressed store, recorded in a way Strata "
+                            "does not read; its page file is not read.")
+        elif "SwizzleBit" in fields and invalid_mask is None:
+            self.why_not = ("This Windows build changes the entries of "
+                            "pages not in memory with a mask the kernel "
+                            "keeps in memory, and that mask could not be "
+                            "read from this image; its page file is not "
+                            "read.")
         else:
             self.low = fields["PageFileLow"]["bits"]
             self.high = fields["PageFileHigh"]["bits"]
+            if "SwizzleBit" in fields:
+                self.swizzle = 1 << fields["SwizzleBit"]["bits"][0]
+                self.invalid_mask = invalid_mask
+
+    def unswizzle(self, entry):
+        """The entry as Windows means it: an entry whose SwizzleBit is
+        clear did not have the invalid-entry mask's bits set."""
+        if self.swizzle and not entry & self.swizzle:
+            return entry & ~self.invalid_mask
+        return entry
 
     def locate(self, entry):
         """(page file number, byte offset) the entry names, or None."""
         if self.why_not or entry & (VALID | PROTO | TRANS):
             return None
+        entry = self.unswizzle(entry)
         number = (entry >> self.low[0]) & ((1 << self.low[1]) - 1)
         page = (entry >> self.high[0]) & ((1 << self.high[1]) - 1)
-        if not page:
+        # Page 0 is never used for a page. On builds that swizzle, page 1
+        # is not a location either: it is named by hundreds of entries
+        # within one address space on the public Windows 10 image, which a
+        # page file slot (one page) cannot be.
+        if page <= (1 if self.swizzle else 0) or \
+                page == (1 << self.high[1]) - 1:
+            # All ones: no location; Windows looks the page up in the
+            # process's region description (VAD) when it is touched.
             return None
         return number, page * PAGE
 
@@ -130,8 +159,50 @@ class PageFiles:
         return data if len(data) == n else None
 
 
-def software_pte_reason(entry, mode):
-    """Why a Windows page table entry that is not valid holds no page."""
+def invalid_pte_mask(phys, ident, layout):
+    """The kernel's invalid-entry mask (MiState.Hardware.InvalidPteMask)
+    read from this memory image, 0 for a build without one, or None when
+    the build has one but it could not be read."""
+    types = (layout or {}).get("types", {})
+    fields = types.get("_MMPTE_SOFTWARE", {}).get("fields", {})
+    if "SwizzleBit" not in fields:
+        return 0
+    kernel = (ident or {}).get("kernel") or {}
+    st = (layout or {}).get("symbols", {}).get("MiState")
+    hw = types.get("_MI_SYSTEM_INFORMATION", {}).get("fields", {}) \
+        .get("Hardware")
+    mask = types.get("_MI_HARDWARE_STATE", {}).get("fields", {}) \
+        .get("InvalidPteMask")
+    if None in (st, hw, mask) or not kernel.get("base") or \
+            not ident.get("dtb") or ident.get("mode") not in (X64, PAE):
+        return None
+    try:
+        dtb = ident["dtb"]
+        k = Paging(phys, int(dtb, 16) if isinstance(dtb, str) else dtb,
+                   ident["mode"])
+        raw = k.read_present(kernel["base"] + st + hw["offset"] +
+                             mask["offset"], 8)
+    except (Unavailable, ValueError, KeyError):
+        return None
+    return None if raw is None else struct.unpack("<Q", raw)[0]
+
+
+def attach_invalid_mask(phys, layout, invalid_mask):
+    """Tell every address space over this image how this build marks
+    entries for pages not in memory (see PageFiles), so the reason given
+    for such a page is right even without a page file."""
+    sw = (layout or {}).get("types", {}).get("_MMPTE_SOFTWARE", {}) \
+        .get("fields", {}).get("SwizzleBit")
+    phys.strata_unswizzle = (1 << sw["bits"][0], invalid_mask) \
+        if sw and invalid_mask else None
+
+
+def software_pte_reason(entry, mode, unswizzle=None):
+    """Why a Windows page table entry that is not valid holds no page.
+    `unswizzle` is (SwizzleBit, invalid-entry mask) for builds that set
+    the mask in such entries (see PageFiles)."""
+    if unswizzle and not entry & unswizzle[0]:
+        entry &= ~unswizzle[1]
     if entry == 0:
         return "not mapped"
     if mode == ARM64:
@@ -140,6 +211,12 @@ def software_pte_reason(entry, mode):
     if entry & PROTO:
         return "prototype PTE (shared section; not resolved yet)"
     high = entry >> 32 if mode != X86 else entry >> 12
+    if mode != X86 and high == 0xFFFFFFFF:
+        return ("not in memory (no page file location: Windows looks this "
+                "page up in its region description when it is touched)")
+    if unswizzle and high == 1:
+        return ("not in memory (page file page 1, which Windows uses as a "
+                "marker, not as a location)")
     if high:
         return "in the page file"
     return "not resident (demand zero or not yet committed)"
@@ -327,7 +404,10 @@ class Paging:
                     base = ("pagefile", where[0], where[1])
                     continue
                 raise Unavailable(self.canonical(va),
-                                  software_pte_reason(entry, self.mode),
+                                  software_pte_reason(
+                                      entry, self.mode, getattr(
+                                          self.phys, "strata_unswizzle",
+                                          None)),
                                   entry)
             if nxt[1] == "transition":
                 state = "transition"
