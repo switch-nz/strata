@@ -2091,7 +2091,7 @@ async function showMemPagefile(use) {
       <td class="nm">${esc(c.exhibit || '')}</td>
       <td class="nm">${esc(c.path)}</td>
       <td class="num">${fmt.bytes(c.size)}</td>
-      <td><input type="number" min="0" max="15" value="${esc(String(used.find(u => u.evidence_id === c.evidence_id && u.part === c.part)?.number ?? 0))}" class="mem-pf-num" data-i="${i}" style="width:4em"></td>
+      <td><input type="number" min="0" max="15" value="${esc(String(used.find(u => u.evidence_id === c.evidence_id && u.part === c.part)?.number ?? c.number ?? 0))}" class="mem-pf-num" data-i="${i}" style="width:4em"></td>
       <td>${isUsed(c) ? '✓' : `<button class="ghost mem-pf-use" data-i="${i}">${esc(txt('ui.mem.pagefile_use'))}</button>`}</td></tr>`).join('');
   const state = used.length
     ? txt('ui.mem.pagefile_used', { files: used.map(u => `${u.exhibit} ${u.path} (${u.number})`).join(', ') })

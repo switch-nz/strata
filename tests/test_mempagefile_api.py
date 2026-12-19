@@ -105,7 +105,8 @@ class PageFileApi(unittest.TestCase):
             # page 5 from that file.
             pf = [rec["session"].current.image.strata_pagefiles
                   for rec in list(server.REGISTRY._sessions.values())
-                  if rec["session"].current is not None and getattr(
+                  if rec["session"].current is not None
+                  and rec["session"].current.path == mem_path and getattr(
                       rec["session"].current.image, "strata_pagefiles",
                       None)][0]
             with open(pf_path, "rb") as fh:
@@ -116,6 +117,47 @@ class PageFileApi(unittest.TestCase):
             status, r = self.c.call("POST", "/api/memory/pagefile",
                                     {"use": []})
             self.assertEqual(self.task(r)["used"], [])
+
+    def test_page_file_inside_aff4_memory_image(self):
+        import imagebuild_aff4 as abuild
+        p, _, _ = build.windows_like("x86")
+        p.unmapped(0x30000, 5 << 12 | 0x80)            # page 5 of file 0
+        pf_data = os.urandom(8 * PAGE)
+        mem_path = os.path.join(self.dir, "ram.aff4")
+        with open(mem_path, "wb") as fh:
+            fh.write(abuild.build_pmem_memory(
+                [(0, bytes(p.mem))],
+                pagefiles=[(0, "C%3A/pagefile.sys", pf_data)],
+                chunk_size=0x8000, chunks_per_segment=64))
+        status, r = self.c.call("POST", "/api/case/new", {
+            "path": os.path.join(self.dir, "case"), "name": "pf",
+            "examiner": "Alice"})
+        self.assertEqual(status, 200, r)
+        with mock.patch.object(server.kernelsyms_mod, "lookup",
+                               return_value=LAYOUT):
+            status, r = self.c.call("POST", "/api/open", {"path": mem_path})
+            self.assertEqual(status, 200, r)
+            status, r = self.c.call("POST", "/api/memory/pagefile", {})
+            got = self.task(r)
+            self.assertEqual(len(got["candidates"]), 1, got)
+            cand = got["candidates"][0]
+            self.assertEqual(cand["path"], "C:/pagefile.sys")
+            self.assertEqual(cand["number"], 0)
+            self.assertEqual(cand["size"], 8 * PAGE)
+            self.assertTrue(cand["part"].startswith("aff4:aff4://"))
+            status, r = self.c.call("POST", "/api/memory/pagefile", {
+                "use": [dict(evidence_id=cand["evidence_id"],
+                             part=cand["part"], number=0)]})
+            got = self.task(r)
+            self.assertNotIn("error", got)
+            pf = [rec["session"].current.image.strata_pagefiles
+                  for rec in list(server.REGISTRY._sessions.values())
+                  if rec["session"].current is not None
+                  and rec["session"].current.path == mem_path and getattr(
+                      rec["session"].current.image, "strata_pagefiles",
+                      None)][0]
+            self.assertEqual(pf.read(0, 5 * PAGE, 16),
+                             pf_data[5 * PAGE:5 * PAGE + 16])
 
 
 if __name__ == "__main__":

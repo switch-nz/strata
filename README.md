@@ -34,7 +34,9 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 **Memory images** — physical memory as captured, with no analysis above it
 yet: raw captures (recognised by the interrupt vector table at address 0, or
 a `.mem` / `.vmem` extension), Windows crash dumps (`PAGEDUMP` / `PAGEDU64`,
-complete and bitmap) and LiME. Each opens as its physical address space, so
+complete and bitmap), LiME, and AFF4 memory images as the pmem imagers
+(WinPmem and its Linux and macOS siblings) write them, with any page file
+captured alongside offered as the page file. Each opens as its physical address space, so
 the hex view and carving work on physical addresses; the dump header's own
 claims (Windows build, architecture, kernel page table base) are shown as the
 header's. Kernel, small and triage dumps are refused. For Windows memory the

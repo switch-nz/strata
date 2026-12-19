@@ -5,7 +5,7 @@ address space, and the container says which physical page each stored page
 belongs to. This module reads that mapping and nothing above it: no page
 tables, no operating system structures (docs/ROADMAP.md, Memory).
 
-Three containers, each read from its own published layout:
+The containers, each read from its own published layout:
 
   * Raw: the file is the address space, byte for byte from address 0
     (dd of /dev/mem or /dev/fmem, WinPmem raw, VMware .vmem, windd and mdd
@@ -17,6 +17,9 @@ Three containers, each read from its own published layout:
     (full "FDMP" or kernel "SDMP"), which mark each stored page in a bitmap.
   * LiME (Linux Memory Extractor) in its lime format: a header per range,
     each giving the first and last physical address stored after it.
+  * AFF4 volumes from the pmem imagers: a Map with category memory/physical
+    over the stored data (engine/aff4.py reads the volume; Aff4Memory
+    gives its runs).
 
 Physical addresses the container holds no page for read as zeros, as every
 memory tool shows them; `runs` and info()["memory"] say what is present, so a
@@ -237,6 +240,9 @@ LABELS = (
     ("system_time", "Written (header)"), ("bugcheck_code", "Bug check"),
     ("directory_table_base", "DTB (header)"), ("pae", "PAE (header)"),
     ("ranges", "LiME ranges"), ("recognised_by", "Recognised by"),
+    ("aff4_stream", "AFF4 memory stream"),
+    ("unreadable", "Marked unreadable by the imager (bytes)"),
+    ("pagefiles", "Page files in the image"),
 )
 
 
@@ -577,6 +583,108 @@ class RawMemory:
         out = self._raw.info()
         out["format"] = self.FORMAT
         out["acquisition"] = acquisition(self)
+        out["memory"] = self.memory_info()
+        out["findings"] = list(self.findings)
+        return out
+
+
+class Aff4Memory:
+    """Physical memory held in an AFF4 volume, as the pmem imagers
+    (WinPmem, linpmem, osxpmem) write it: a Map from physical address to
+    the stored data. Addresses the map does not cover were not captured,
+    and pages the imager marked unreadable are absent too: they read as
+    zeros like any absent page, not as the filler text AFF4 gives them. Page files captured into the same
+    volume are offered as page files."""
+
+    memory = True
+    FORMAT = "AFF4 memory image"
+    bytes_per_sector = 512
+
+    def __init__(self, aff4):
+        self._aff4 = aff4
+        self.path = aff4.path
+        self.segment_paths = aff4.segment_paths
+        self.size = aff4.size
+        self.file_size = aff4._file_size
+        self.pagefiles = aff4.memory_pagefiles()
+        self.findings = list(aff4.findings)
+        self.header = {}
+        self.stored_md5 = aff4.stored_md5
+        self.stored_sha1 = aff4.stored_sha1
+        kept, unreadable = aff4.memory_runs()
+        self.runs = [(p, p, n) for p, n in kept]
+        self._starts = [p for p, _, _ in self.runs]
+        self.mapped = sum(n for _, _, n in self.runs)
+        self.details = {"recognised_by": "AFF4 memory stream",
+                        "aff4_stream": aff4.image_urn}
+        self._unreadable = unreadable
+        bad = sum(n for _, n in unreadable)
+        if bad:
+            self.details["unreadable"] = bad
+            self.findings.append(
+                "The imager could not read %d bytes (%d pages) of physical "
+                "memory in %d run(s) and marked them unreadable in the "
+                "image; those addresses read as absent. On Windows with "
+                "virtualisation-based security some pages are kept from "
+                "the imager." % (bad, bad // PAGE, len(unreadable)))
+        if self.pagefiles:
+            self.details["pagefiles"] = ", ".join(
+                "%s (%s)" % (p["name"],
+                             "number %d" % p["number"]
+                             if p["number"] is not None else "no number")
+                for p in self.pagefiles)
+
+    present = _FileBacked.present
+    runs_present = _FileBacked.runs_present
+
+    def read_at(self, offset, length):
+        data = self._aff4.read_at(offset, length)
+        end = offset + len(data)
+        hit = [(max(p, offset), min(p + n, end)) for p, n in self._unreadable
+               if p < end and p + n > offset]
+        if not hit:
+            return data
+        out = bytearray(data)
+        for lo, hi in hit:
+            out[lo - offset:hi - offset] = bytes(hi - lo)
+        return bytes(out)
+
+    def read(self, n=-1):
+        d = self.read_at(self._aff4._pos,
+                         self.size - self._aff4._pos if n < 0 else n)
+        self._aff4._pos += len(d)
+        return d
+
+    def seek(self, off, whence=io.SEEK_SET):
+        return self._aff4.seek(off, whence)
+
+    def close(self):
+        self._aff4.close()
+
+    def verify(self, progress=None):
+        if self.stored_md5 or self.stored_sha1:
+            # The volume carries the imager's own hash of the memory; that is
+            # what is checked, as for an AFF4 disk image.
+            out = self._aff4.verify(progress)
+            out["hashed"] = "the memory stream, against the hash stored in " \
+                "the image"
+            return out
+        md5, sha1, n = self._aff4.hash_file(progress)
+        return verdict_mod.attach(
+            {"computed_md5": md5, "computed_sha1": sha1,
+             "stored_md5": None, "stored_sha1": None,
+             "md5_match": None, "sha1_match": None,
+             "hashed": "the image file as stored (%d bytes)" % n},
+            self.findings)
+
+    def memory_info(self):
+        return memory_summary(self)
+
+    def info(self):
+        out = self._aff4.info()
+        out["format"] = self.FORMAT
+        out["acquisition"] = dict(out.get("acquisition") or {},
+                                  **acquisition(self))
         out["memory"] = self.memory_info()
         out["findings"] = list(self.findings)
         return out

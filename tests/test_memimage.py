@@ -328,6 +328,114 @@ class HibernationFiles(unittest.TestCase):
         img.close()
 
 
+class Aff4MemoryImages(unittest.TestCase):
+    """AFF4 volumes laid out as the pmem imagers write them."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def write(self, name, **kw):
+        import imagebuild_aff4 as abuild
+        kw.setdefault("chunk_size", 0x8000)
+        kw.setdefault("chunks_per_segment", 16)
+        ranges = kw.pop("ranges", [(at, pattern(at, n)) for at, n in RANGES])
+        raw = abuild.build_pmem_memory(ranges, **kw)
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as fh:
+            fh.write(raw)
+        return p
+
+    def test_physical_memory_map(self):
+        p = self.write("m.aff4", pagefiles=[(0, "C%3A/pagefile.sys",
+                                             b"P" * 0x3000)],
+                       files=[("C%3A/Windows/SysNative/ntoskrnl.exe",
+                               b"MZ" + b"\0" * 5000)])
+        img = ewf.open_image(p)
+        self.assertIsInstance(img, memimage.Aff4Memory)
+        MemoryImages.check_placed(self, img)
+        self.assertEqual(img.size, 0x803000)
+        self.assertEqual(img.info()["format"], "AFF4 memory image")
+        self.assertEqual(img.info()["memory"]["captured_bytes"],
+                         sum(n for _, n in RANGES))
+        self.assertEqual(img.details["aff4_stream"],
+                         "aff4://33333333-3333-3333-3333-333333333333/"
+                         "PhysicalMemory")
+        # The page file captured with the memory is offered by number; the
+        # copied kernel file is not memory and not a page file.
+        self.assertEqual([(pf["number"], pf["size"]) for pf in img.pagefiles],
+                         [(0, 0x3000)])
+        self.assertEqual(img.pagefiles[0]["stream"].read_at(0x1000, 4),
+                         b"PPPP")
+        self.assertEqual(img.details["pagefiles"], "C:/pagefile.sys (number 0)")
+        # Hashed as the examiner's acquisition hash is: the file.
+        v = img.verify()
+        with open(p, "rb") as fh:
+            self.assertEqual(v["computed_md5"],
+                             hashlib.md5(fh.read()).hexdigest())
+        self.assertIsNone(v["md5_match"])
+        # A memory image is not scanned for partitions.
+        parts = volume.scan(img)["partitions"]
+        self.assertEqual([x["type"] for x in parts],
+                         ["Physical memory (AFF4 memory image)"])
+        img.close()
+
+    def test_unreadable_pages_are_absent(self):
+        at, n = RANGES[1]
+        bad = at + 0x10000
+        ranges = [(RANGES[0][0], pattern(*RANGES[0])),
+                  (at, pattern(at, bad - at)),
+                  (bad + 2 * PAGE, pattern(bad + 2 * PAGE,
+                                           at + n - bad - 2 * PAGE)),
+                  (RANGES[2][0], pattern(*RANGES[2]))]
+        p = self.write("u.aff4", ranges=ranges,
+                       unreadable=[(bad, 2 * PAGE)])
+        img = ewf.open_image(p)
+        self.assertEqual(img.present(bad - PAGE, 4 * PAGE),
+                         [(bad - PAGE, PAGE), (bad + 2 * PAGE, PAGE)])
+        self.assertEqual(img.present(at, 0x10000), [(at, 0x10000)])
+        self.assertEqual(img.details["unreadable"], 2 * PAGE)
+        self.assertTrue(any("could not read 8192 bytes (2 pages)" in f
+                            for f in img.findings))
+        self.assertEqual(img.mapped, sum(n for _, n in RANGES) - 2 * PAGE)
+        self.assertEqual(img.read_at(bad + 2 * PAGE, 16),
+                         pattern(bad + 2 * PAGE, 16))
+        # Absent pages read as zeros, not as AFF4's "UNREADABLEDATA" filler.
+        self.assertEqual(img.read_at(bad - 8, 2 * PAGE + 16),
+                         pattern(bad - 8, 8) + bytes(2 * PAGE)
+                         + pattern(bad + 2 * PAGE, 8))
+        img.seek(bad)
+        self.assertEqual(img.read(8), bytes(8))
+        img.close()
+
+    def test_memory_image_type_and_no_map_size(self):
+        p = self.write("t.aff4", category=False, memory_image_type=True,
+                       map_size=False)
+        img = ewf.open_image(p)
+        self.assertIsInstance(img, memimage.Aff4Memory)
+        MemoryImages.check_placed(self, img)
+        self.assertEqual(img.size, 0x803000)
+        self.assertEqual(img.pagefiles, [])
+        img.close()
+
+    def test_unreadable_page_file_is_left_out(self):
+        import imagebuild_aff4 as abuild
+        raw = abuild.build_pmem_memory(
+            [(0, pattern(0, 0x2000))], pagefiles=[(1, "pf", b"x" * 100)])
+        # Drop the page file's bevy index: the stream cannot be read.
+        raw = raw.replace(b"pf/00000000.index", b"pf/0000000X.index")
+        p = os.path.join(self.tmp, "b.aff4")
+        with open(p, "wb") as fh:
+            fh.write(raw)
+        img = ewf.open_image(p)
+        self.assertEqual(img.pagefiles, [])
+        self.assertTrue(any("page file stream" in f for f in img.findings))
+        self.assertEqual(img.read_at(0x1000, 8), pattern(0x1000, 8))
+        img.close()
+
+
 class RawRecognition(unittest.TestCase):
 
     def setUp(self):

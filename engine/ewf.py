@@ -1322,7 +1322,14 @@ def open_image(path):
         # matched by extension only; Aff4Image's own parsing then requires
         # the interior AFF4 markers before accepting the file.
         try:
-            return aff4_mod.Aff4Image(path, open(path, "rb"))
+            img = aff4_mod.Aff4Image(path, open(path, "rb"))
+            if img.memory:
+                try:
+                    return mem_mod.Aff4Memory(img)
+                except BaseException:
+                    img.close()
+                    raise
+            return img
         except aff4_mod.Aff4Error as exc:
             raise UnsupportedContainer(_t("ewf.advanced_forensic_format") % exc.message,
                                        exc.advice)

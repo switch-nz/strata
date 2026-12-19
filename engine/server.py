@@ -480,11 +480,21 @@ def _find_memory_layout(ev, case):
 
 
 def _pagefile_candidates(s, cur, progress=None):
-    """Page files the case's other exhibits hold: [{evidence_id, part,
-    exhibit, path, size, _reader}], part None for an exhibit that is itself
-    a page file. Only NTFS volumes' root folders are looked in, where
-    Windows keeps pagefile.sys."""
+    """Page files the memory image itself carries (an AFF4 volume the
+    imager wrote them into, with the number it recorded) and those the
+    case's other exhibits hold: [{evidence_id, part, exhibit, path, size,
+    _reader}], part None for an exhibit that is itself a page file. Only
+    NTFS volumes' root folders are looked in, where Windows keeps
+    pagefile.sys."""
     out = []
+    # Page files the memory imager captured into the same AFF4 volume.
+    for pf in getattr(cur.image, "pagefiles", None) or []:
+        out.append({"evidence_id": cur.evidence_id,
+                    "part": "aff4:" + pf["urn"], "exhibit": cur.label,
+                    "path": pf["name"], "size": pf["size"],
+                    "number": pf["number"] if pf["number"] is not None
+                    and 0 <= pf["number"] < 16 else 0,
+                    "_reader": pf["stream"]})
     items = [ev for ev in list(s.items.values()) if ev is not cur]
     for n, ev in enumerate(items):
         if progress:
