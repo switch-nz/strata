@@ -49,6 +49,16 @@ P_CHUNKS_IN_SEGMENT = AFF4 + "chunksInSegment"
 P_COMPRESSION = AFF4 + "compressionMethod"
 P_MAP_GAP_DEFAULT = AFF4 + "mapGapDefaultStream"
 P_HASH = AFF4 + "hash"
+# Memory images (the pmem imagers: WinPmem, linpmem, osxpmem): the physical
+# address space is a Map whose aff4:category is memory/physical, with no
+# Image object around it; each page file captured with it is its own stream
+# with category memory/pagefile and its Windows page file number. The
+# standard's own aff4:MemoryImage type is accepted too.
+P_CATEGORY = AFF4 + "category"
+CAT_MEMORY_PHYSICAL = AFF4 + "memory/physical"
+CAT_MEMORY_PAGEFILE = AFF4 + "memory/pagefile"
+P_PAGEFILE_NUMBER = AFF4 + "memory/pagefile_number"
+T_MEMORY_IMAGE = AFF4 + "MemoryImage"
 
 # The AFF4 Standard v1.0a lists RFC1951 (raw DEFLATE) for this URI, but every
 # real producer observed (pyaff4, and the files it writes) uses zlib-wrapped
@@ -295,6 +305,20 @@ def _find_image(graph):
             if want in _types(graph, s):
                 return s
     return candidates[0]
+
+
+def _find_memory(graph):
+    """(image URN, data stream URN) of the volume's physical memory, or
+    None. A stream whose category is memory/physical is the memory itself;
+    an aff4:MemoryImage names it through its dataStream."""
+    for s, preds in graph.items():
+        cats = {_uri(v) for v in preds.get(P_CATEGORY, ())}
+        if CAT_MEMORY_PHYSICAL in cats:
+            return s, s
+    for s, preds in graph.items():
+        if T_MEMORY_IMAGE in _types(graph, s) and P_DATA_STREAM in preds:
+            return s, _uri(_first(graph, s, P_DATA_STREAM))
+    return None
 
 
 _SYMBOLIC_SINGLE = re.compile(r"^SymbolicStream([0-9A-Fa-f]{2})$")
@@ -757,8 +781,14 @@ class Aff4Image:
             "utf-8", "replace")
         self.graph = _parse_turtle(turtle)
 
-        image_urn = _find_image(self.graph)
-        if image_urn is not None:
+        memory = _find_memory(self.graph)
+        self.memory = memory is not None
+        image_urn = None if memory is not None else _find_image(self.graph)
+        if memory is not None:
+            image_urn, data_stream_urn = memory
+            if not data_stream_urn:
+                raise Aff4Error(_t("aff4.image_has_no_data_stream"))
+        elif image_urn is not None:
             data_stream_urn = _uri(_first(self.graph, image_urn, P_DATA_STREAM))
             if not data_stream_urn:
                 raise Aff4Error(_t("aff4.image_has_no_data_stream"))
@@ -790,8 +820,18 @@ class Aff4Image:
             candidates = {_uri(d) for d in self.graph.get(
                 data_stream_urn, {}).get(P_DEPENDENT_STREAM, ())}
             candidates.discard(None)
-            candidates |= {s for s in self.graph
-                          if T_IMAGE_STREAM in _types(self.graph, s)}
+            if self.memory:
+                # A memory volume also holds page files and copied system
+                # files as streams of their own; the map's idx names the
+                # ones the memory is read from.
+                idx = self.zf.read_member("%s/idx" % _volume_relative(
+                    self.volume_urn, data_stream_urn)) or b""
+                candidates |= {t for t in idx.decode(
+                    "utf-8", "replace").split("\n")
+                    if t and T_IMAGE_STREAM in _types(self.graph, t)}
+            else:
+                candidates |= {s for s in self.graph
+                              if T_IMAGE_STREAM in _types(self.graph, s)}
             for dep_urn in candidates:
                 self.streams[dep_urn] = _ImageStream(
                     self.zf, dep_urn, self.graph, self.volume_urn, self.findings)
@@ -803,6 +843,9 @@ class Aff4Image:
         else:
             raise Aff4Error(_t("aff4.data_stream_not_map_or_image_stream"))
 
+        if self.memory and isinstance(self._root, _Map) and not self._root.size:
+            self._root.size = max((r.map_offset + r.length
+                                   for r in self._root.ranges), default=0)
         self.size = self._root.size
         if not self.size:
             raise Aff4Error(_t("aff4.image_size_unknown"))
@@ -816,6 +859,78 @@ class Aff4Image:
                 self.stored_md5 = v[1].lower()
             elif v[2].endswith("#SHA1") or v[2] == "SHA1":
                 self.stored_sha1 = v[1].lower()
+
+    # --- memory images ---------------------------------------------------
+
+    def memory_runs(self):
+        """For a memory image: ([(physical address, length), ...] the
+        imager stored, [(physical address, length), ...] it marked
+        unreadable). Addresses the map does not cover were not captured
+        (device memory and holes the imager skipped)."""
+        if not isinstance(self._root, _Map):
+            return [(0, self.size)], []
+        kept, unreadable = [], []
+        for r in self._root.ranges:
+            if not r.length:
+                continue
+            target = self._root._target_stream(r.target_id)
+            tail = re.split(r"[#:/]", target)[-1]
+            dest = unreadable if tail in ("UnreadableData", "UnknownData") \
+                else kept
+            start = r.map_offset
+            end = min(r.map_offset + r.length, self.size)
+            if end <= start:
+                continue
+            if dest and dest[-1][0] + dest[-1][1] == start:
+                dest[-1] = (dest[-1][0], dest[-1][1] + end - start)
+            else:
+                dest.append((start, end - start))
+        return kept, unreadable
+
+    def memory_pagefiles(self):
+        """Page files captured into the same volume: [{"urn", "name",
+        "number", "size", "stream"}], by number; "name" is the path the
+        imager stored it under (for WinPmem, the Windows path). A stream that cannot be read is left
+        out with a finding."""
+        out = []
+        for s, preds in sorted(self.graph.items()):
+            if CAT_MEMORY_PAGEFILE not in {_uri(v) for v in preds.get(
+                    P_CATEGORY, ())}:
+                continue
+            try:
+                stream = _ImageStream(self.zf, s, self.graph,
+                                      self.volume_urn, self.findings)
+            except Aff4Error as exc:
+                self.findings.append(_t("aff4.pagefile_unreadable")
+                                     % (s, exc.message))
+                continue
+            out.append({"urn": s,
+                        "name": _unescape(_volume_relative(
+                            self.volume_urn, s)).lstrip("/"),
+                        "number": _int(_first(self.graph, s,
+                                              P_PAGEFILE_NUMBER)),
+                        "size": stream.size, "stream": stream})
+        out.sort(key=lambda p: (p["number"] is None, p["number"] or 0,
+                                p["urn"]))
+        return out
+
+    def hash_file(self, progress=None):
+        """MD5 and SHA-1 of the container file as stored."""
+        import hashlib
+        md5, sha1 = hashlib.md5(), hashlib.sha1()
+        pos = 0
+        with self.zf._lock:
+            self._fh.seek(0)
+            while True:
+                d = self._fh.read(1 << 20)
+                if not d:
+                    break
+                md5.update(d)
+                sha1.update(d)
+                pos += len(d)
+                if progress and self._file_size:
+                    progress(pos / self._file_size)
+        return md5.hexdigest(), sha1.hexdigest(), pos
 
     def read_at(self, offset, length):
         return self._root.read_at(offset, length)

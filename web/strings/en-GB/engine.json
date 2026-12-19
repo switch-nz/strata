@@ -43,6 +43,7 @@
   "aff4.volume_uri_not_found": "No AFF4 volume URI found (neither the Zip comment nor a container.description member names one).",
   "aff4.zip64_locator_missing": "The end-of-central-directory record calls for Zip64 but the Zip64 locator is missing.",
   "aff4.zip64_record_missing": "The Zip64 locator points at a record that is not a Zip64 end-of-central-directory record.",
+  "aff4.pagefile_unreadable": "The page file stream %s in this memory image cannot be read (%s), so it is not offered as a page file.",
   "aff4.stream_geometry_invalid": "Image stream %s declares an impossible layout (chunk size %d, chunks per segment %d).",
   "bitlocker.encryption_key_entry_metadata": "No encryption key entry in the metadata.",
   "bitlocker.encryption_method_x_x": "Encryption method 0x%04X is not supported; the volume will not be decrypted rather than decrypted wrongly.",

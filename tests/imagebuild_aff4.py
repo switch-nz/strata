@@ -217,3 +217,87 @@ def build_disk_image(ranges, stream_size=None, chunk_size=CHUNK_SIZE,
     ])
     zb.add("information.turtle", turtle)
     return zb.finish(comment=volume_urn.encode("ascii"))
+
+
+def build_pmem_memory(ranges, unreadable=(), pagefiles=(), files=(),
+                      chunk_size=CHUNK_SIZE,
+                      chunks_per_segment=CHUNKS_PER_SEGMENT, compress=True,
+                      map_size=True, category=True, memory_image_type=False):
+    """A memory image laid out the way the pmem imagers (c-aff4's
+    win_pmem.cc / linux_pmem.cc) write one: a Map "<volume>/PhysicalMemory"
+    with aff4:category memory/physical and no Image object around it, its
+    data appended in order to the ImageStream "<volume>/PhysicalMemory/data"
+    (target offsets follow the stream), each page the device could not read
+    mapped to aff4:UnreadableData, an information.yaml member beside the
+    map, each page file its own ImageStream with category memory/pagefile
+    and a pagefile_number, and copied system files as plain ImageStreams.
+    `ranges`: [(physical address, bytes)]; `unreadable`: [(physical
+    address, length)]; `pagefiles`: [(number, member name, bytes)];
+    `files`: [(member name, bytes)]. With `memory_image_type` the map is
+    named instead by an aff4:MemoryImage's dataStream (no category)."""
+    volume_urn = "aff4://33333333-3333-3333-3333-333333333333"
+    map_urn = "%s/PhysicalMemory" % volume_urn
+    data_urn = "%s/data" % map_urn
+    unreadable_urn = "http://aff4.org/Schema#UnreadableData"
+
+    zb = ZipBuilder()
+    triples = []
+
+    def stream(rel, data, extra=()):
+        chunks = [data[i:i + chunk_size]
+                  for i in range(0, len(data), chunk_size)] or [b""]
+        for seg, start in enumerate(range(0, len(chunks), chunks_per_segment)):
+            bevy, index = _bevy(chunks[start:start + chunks_per_segment],
+                                chunk_size, compress)
+            name = "%s/%08d" % (rel, seg)
+            zb.add(name, bevy)
+            zb.add(name + ".index", index)
+        t = [("a", ["aff4:ImageStream"]),
+             ("aff4:chunkSize", [str(chunk_size)]),
+             ("aff4:chunksInSegment", [str(chunks_per_segment)]),
+             ("aff4:size", [str(len(data))])]
+        if compress:
+            t.append(("aff4:compressionMethod",
+                      ["<https://www.ietf.org/rfc/rfc1950.txt>"]))
+        # The member name is the URN's path %-escaped (":" as %3A).
+        triples.append(("%s/%s" % (volume_urn, rel.replace("%3A", ":")),
+                        t + list(extra)))
+
+    entries = []
+    backing = bytearray()
+    for phys, data in ranges:
+        entries.append((phys, len(data), len(backing), 0))
+        backing += data
+    bad_off = 0
+    for phys, length in unreadable:
+        entries.append((phys, length, bad_off, 1))
+        bad_off += length
+    entries.sort()
+    zb.add("PhysicalMemory/information.yaml",
+           b"Registers:\n  CR3: 1572864\nNumberOfRuns: %d\n" % len(ranges))
+    stream("PhysicalMemory/data", bytes(backing))
+    zb.add("PhysicalMemory/map", b"".join(
+        struct.pack("<QQQI", *e) for e in entries))
+    zb.add("PhysicalMemory/idx",
+           ("%s\n%s\n" % (data_urn, unreadable_urn)).encode("utf-8"))
+    top = max((e[0] + e[1] for e in entries), default=0)
+    mt = [("a", ["aff4:Map"]), ("aff4:dependentStream", ["<%s>" % data_urn])]
+    if map_size:
+        mt.append(("aff4:size", [str(top)]))
+    if category:
+        mt.append(("aff4:category",
+                   ["<http://aff4.org/Schema#memory/physical>"]))
+    triples.append((map_urn, mt))
+    if memory_image_type:
+        triples.append(("%s/memory" % volume_urn,
+                        [("a", ["aff4:MemoryImage", "aff4:Image"]),
+                         ("aff4:dataStream", ["<%s>" % map_urn])]))
+    for number, rel, data in pagefiles:
+        stream(rel, data, [
+            ("aff4:category", ["<http://aff4.org/Schema#memory/pagefile>"]),
+            ("<http://aff4.org/Schema#memory/pagefile_number>",
+             [str(number)])])
+    for rel, data in files:
+        stream(rel, data, [("aff4:original_filename", ['"%s"' % rel])])
+    zb.add("information.turtle", _turtle(triples))
+    return zb.finish(comment=volume_urn.encode("ascii"))

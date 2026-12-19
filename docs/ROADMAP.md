@@ -214,11 +214,15 @@ In the order each step depends on the last:
       at address 0 or a `.mem` / `.vmem` extension), Microsoft crash dumps
       (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel) and
       LiME, each opened as its physical address space and cross-checked
-      against Volatility 3 (docs/CROSSCHECK-MEMORY-RESULTS.md). Left:
-      AFF4-imager memory output (no public sample found to check against),
-      kernel/small/triage dumps (refused today), and hibernation files, which
-      are Xpress-compressed — a decompression problem before a memory one,
-      and the same family as the LZXPRESS already written for prefetch.
+      against Volatility 3 (docs/CROSSCHECK-MEMORY-RESULTS.md); AFF4
+      memory images in the pmem imagers' layout (a Map with category
+      memory/physical, pages the imager could not read marked absent, page
+      files in the same volume offered as page files), checked on synthetic
+      volumes and on one written by pyaff4, since no public image from a
+      real imager was found; Windows XP hibernation files. Left:
+      kernel/small/triage dumps (refused today), Vista and later
+      hibernation files, and the pre-standard AFF4 vocabulary of the
+      oldest pmem releases (refused with the reason).
 - [ ] **Physical to virtual** — find and walk the page tables per
       architecture. Done: x64 four-level paging, PAE and x86 two-level
       paging, with Windows transition pages read and labelled, the page

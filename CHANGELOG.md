@@ -13,6 +13,16 @@ records, not how the code changed.
 
 ### Added
 
+- **AFF4 memory images** as the pmem imagers (WinPmem, and its Linux and
+  macOS siblings) write them now open as physical memory, where before
+  they were refused as having no disk image. Addresses the imager did not
+  capture, and pages it marked unreadable (common on Windows with
+  virtualisation-based security), read as absent and are counted in the
+  inspector. A page file the imager saved into the same image is offered
+  in the page file list with the number the imager recorded, so pages
+  swapped out at capture time are read from the copy taken at the same
+  moment.
+
 - **The examiner validation pack for 0.13.1**
   ([docs/validation/0.13.1.md](docs/validation/0.13.1.md)), from
   cross-check runs on the release tag. New in it: pages read from a page
