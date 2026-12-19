@@ -159,6 +159,23 @@ FIELDS = {
                       "ListHead"],
     "_MMSECTION_FLAGS": ["Image", "File", "BeingDeleted"],
     "_EX_FAST_REF": ["Object", "Value", "RefCnt"],
+    # The compressed store (Windows 10 and later): which page file number
+    # is the virtual store, and how entries of pages not in memory are
+    # scrambled. The store's own structures are not in the public symbols
+    # (engine/storetables.json); the empty lists below only record whether
+    # a build's public symbols define them.
+    "_MI_PARTITION": ["Vp"],
+    "_MI_VISIBLE_PARTITION": ["PagingFile"],
+    "_MMPAGING_FILE": ["PageFileNumber", "VirtualStorePagefile", "Size",
+                       "File", "PageFileName"],
+    "_MI_SYSTEM_INFORMATION": ["Hardware"],
+    "_MI_HARDWARE_STATE": ["InvalidPteMask"],
+    "_SM_GLOBALS": [],
+    "_SMKM_STORE_MGR": [],
+    "_SMKM": [],
+    "_SMKM_STORE_METADATA": [],
+    "_ST_STORE": [],
+    "_ST_DATA_MGR": [],
 }
 
 SYMBOLS = [
@@ -169,6 +186,8 @@ SYMBOLS = [
     "PsLoadedModuleResource", "SeTokenObjectType", "ObpInfoMaskToOffset",
     "ObpObjectTypes", "ObpTypeObjectType", "CmpHiveListHead",
     "CmpMasterHive", "CmpRegistryProcess", "MmProtectToValue",
+    "MiSystemPartition", "MiState", "SmGlobals",
+    "?SmGlobals@@3U_SM_GLOBALS@@A",
 ]
 
 
