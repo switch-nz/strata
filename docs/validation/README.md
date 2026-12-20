@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.14.0 (2026-12-21) | [0.14.0.md](0.14.0.md) | [0.14.0-test-data.md](0.14.0-test-data.md) |
 | 0.13.1 (2026-12-19) | [0.13.1.md](0.13.1.md) | [0.13.1-test-data.md](0.13.1-test-data.md) |
 | 0.13.0 (2026-12-17) | [0.13.0.md](0.13.0.md) | [0.13.0-test-data.md](0.13.0-test-data.md) |
 | 0.12.0 (2026-12-16) | [0.12.0.md](0.12.0.md) | [0.12.0-test-data.md](0.12.0-test-data.md) |
@@ -52,7 +53,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.13.1      (or the tag of the release you use)
+    git checkout v0.14.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -119,6 +120,9 @@ The page file check (from 0.13.1, `tests/crosscheck_pagefile.py`) also
 needs M57 Patents Pat's memory image and disk image of 2009-12-11 from
 Digital Corpora; the same workflow shows how it takes the page file off
 the disk image.
+The compressed store and page file entry self-check (from 0.14.0,
+`tests/crosscheck_store.py`) runs in the same workflow on the public
+Windows 10 image; it compares Strata with itself, not with another tool.
 
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:

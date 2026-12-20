@@ -11,6 +11,15 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.14.0**
+  ([docs/validation/0.14.0.md](docs/validation/0.14.0.md)), from
+  cross-check runs on the release tag. New in it: a self-check of the
+  Windows 10 compressed store and page file entries on the public
+  Windows 10 image (no other tool reads the store to compare with), and
+  the limits of the new AFF4 memory, ARM64 and known-state work.
+
 ## [0.14.0] - 2026-12-21
 
 ### Added
