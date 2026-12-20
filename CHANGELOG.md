@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-21
+
 ### Added
 
 - **ARM64 memory images (Windows on ARM)**: the page tables are walked,
@@ -34,13 +36,6 @@ records, not how the code changed.
   inside its page file, at the size the kernel records. That page file
   is not public, so the pages' contents have been checked only on
   synthetic tests. Windows 8 and 8.1 page files are still refused.
-- **Fixed: Windows 10 memory gave the wrong reason for some pages not in
-  memory.** Demand-zero pages were shown as "in the page file", because
-  of the mask above. So were entries that name no page file location
-  (Windows looks those up in the process's region description) and page
-  file page 1, which Windows uses as a marker. Each now has its own
-  reason. The compressed store no longer counts the no-location entries
-  as missing from its index.
 
 - **Windows 10 and 11 compressed memory**: pages Windows had compressed
   into its memory store (held by the MemCompression process) are now read
@@ -71,6 +66,16 @@ records, not how the code changed.
   cross-check runs on the release tag. New in it: pages read from a page
   file compared with Volatility 3 on a real Windows XP memory image and
   the page file from the same machine's disk.
+
+### Fixed
+
+- **Windows 10 memory gave the wrong reason for some pages not in
+  memory.** Demand-zero pages were shown as "in the page file", because
+  of the invalid-entry mask described under page files above. So were entries that name no page file location
+  (Windows looks those up in the process's region description) and page
+  file page 1, which Windows uses as a marker. Each now has its own
+  reason. The compressed store no longer counts the no-location entries
+  as missing from its index.
 
 ## [0.13.1] - 2026-12-19
 
