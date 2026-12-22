@@ -4,6 +4,7 @@ import datetime
 import threading
 
 from . import lznt1
+from .. import native
 
 STANDARD_INFORMATION = 0x10
 ATTRIBUTE_LIST = 0x20
@@ -26,7 +27,22 @@ SYSTEM_FILES = {
     10: "$UpCase", 11: "$Extend",
 }
 
+# MFT records read and decoded at a time when the native sidecar builds the
+# file tree.
+TREE_BATCH = 1024
+
+# Flags in a row of native.ntfs_tree_rows. Mirror of native/src/ntfs.rs.
+_ROW_DIR = 1
+_ROW_DELETED = 2
+_ROW_RESIDENT = 4
+_ROW_FIXUP_OK = 8
+_ROW_HAS_NAMES = 16
+
 _FILETIME_CACHE = {}
+
+def _unnamed(n):
+    """What a record with no $FILE_NAME is listed as."""
+    return SYSTEM_FILES.get(n, "<%d>" % n)
 
 def filetime(v):
     if not v:
@@ -368,7 +384,7 @@ class MftRecord:
 
     def best_name(self):
         if not self.names:
-            return SYSTEM_FILES.get(self.number, "<%d>" % self.number)
+            return _unnamed(self.number)
         for ns in (3, 1, 0, 2):
             for n in self.names:
                 if n["namespace"] == ns:
@@ -712,53 +728,136 @@ class NtfsFS:
             self._tree_lock.release()
 
     def _build_tree_locked(self, limit, progress):
-        nodes, children = {}, {}
         total = int(self.record_count if limit is None
                     else min(limit, self.record_count))
+        build = self._tree_native if native.available() else self._tree_py
+        self._tree = build(total, progress)
+        if self.tree_store is not None:
+            self.tree_store[1](self._tree)
+        return self._tree
+
+    def _tree_py(self, total, progress=None):
+        """The file tree of the first `total` records, one at a time in
+        Python. The reference for _tree_native."""
+        nodes, children = {}, {}
         step = max(1, total // 200)
         for n in range(total):
             if n % step == 0:
                 self._tree_progress = n / total
                 if progress is not None:
                     progress(n / total)
-            rec = self.record(n, cache=False)
-            if not rec or rec.base_reference:
-                # An extension record: overflow attributes for a different
-                # (base) record, reached through that base's $ATTRIBUTE_LIST,
-                # not a file or folder of its own. Listing it here as well
-                # duplicated it under the root with a numeric placeholder
-                # name, since it carries no $FILE_NAME of its own.
-                continue
-            name = rec.best_name()
-            streams = []
-            for a in rec.data_attrs():
-                if a.name:
-                    streams.append({"name": a.name,
-                                    "size": a.real_size if not a.resident
-                                    else len(a.body)})
-            node = {
-                "mft": n, "name": name, "is_dir": rec.is_dir,
-                "deleted": not rec.in_use, "size": rec.size(),
-                "parent": rec.parent if rec.parent is not None else 5,
-                "created": rec.si.get("created"),
-                "modified": rec.si.get("modified"),
-                "accessed": rec.si.get("accessed"),
-                "mft_modified": rec.si.get("mft_modified"),
-                "resident": all(a.resident for a in rec.data_attrs()) or None,
-                "streams": streams,
-                "system": n < 16,
-                "fixup_ok": rec.fixup_ok,
-                "id": "mft:%d" % n,
-            }
-            if rec.names:
-                node["fn_created"] = rec.names[0].get("fn_created")
-                node["fn_modified"] = rec.names[0].get("fn_modified")
-            nodes[n] = node
-            children.setdefault(node["parent"], []).append(n)
-        self._tree = (nodes, children)
-        if self.tree_store is not None:
-            self.tree_store[1](self._tree)
-        return self._tree
+            self._add_node_py(n, nodes, children)
+        return nodes, children
+
+    def _tree_native(self, total, progress=None):
+        """_tree_py with the records read and decoded TREE_BATCH at a time
+        by the native sidecar. Whatever it hands back, and any batch that
+        does not read whole, goes through the Python code in its turn, so
+        the tree and the findings are the same."""
+        nodes, children = {}, {}
+        for first, count, offset in self._record_spans(total):
+            self._tree_progress = first / total
+            if progress is not None:
+                progress(first / total)
+            rows, times = self._tree_rows(offset, count)
+            for n, row in enumerate(rows, first):
+                if row == 0:
+                    continue
+                if row is None:
+                    self._add_node_py(n, nodes, children)
+                    continue
+                (name, flags, size, parent, created, modified, accessed,
+                 mft_modified, fn_created, fn_modified, streams) = row
+                if name is None:
+                    name = _unnamed(n)
+                node = {
+                    "mft": n, "name": name, "is_dir": bool(flags & _ROW_DIR),
+                    "deleted": bool(flags & _ROW_DELETED), "size": size,
+                    "parent": parent,
+                    "created": times[created],
+                    "modified": times[modified],
+                    "accessed": times[accessed],
+                    "mft_modified": times[mft_modified],
+                    "resident": True if flags & _ROW_RESIDENT else None,
+                    "streams": [{"name": s, "size": z} for s, z in streams]
+                    if streams else [],
+                    "system": n < 16,
+                    "fixup_ok": bool(flags & _ROW_FIXUP_OK),
+                    "id": "mft:%d" % n,
+                }
+                if flags & _ROW_HAS_NAMES:
+                    node["fn_created"] = times[fn_created]
+                    node["fn_modified"] = times[fn_modified]
+                nodes[n] = node
+                children.setdefault(parent, []).append(n)
+        return nodes, children
+
+    def _record_spans(self, total):
+        """(first record, count, offset) for the records below `total` that
+        are on the volume, in order: at most TREE_BATCH of them at a time,
+        next to each other on disk. The offsets are _record_offset's."""
+        size = self.record_size
+        pos = n = 0
+        for lcn, length in self._mft_runs:
+            start, pos = pos, pos + length * self.cluster_size
+            stop = min(total, -(-pos // size))
+            if lcn is None:
+                n = max(n, stop)
+            while n < stop:
+                count = min(TREE_BATCH, stop - n)
+                yield n, count, lcn * self.cluster_size + n * size - start
+                n += count
+
+    def _tree_rows(self, offset, count):
+        """The sidecar's rows for `count` records at `offset` and the time
+        table they point into; all None (use Python) when it cannot."""
+        want = count * self.record_size
+        try:
+            buf = self.source.read_at(offset, want)
+            if len(buf) == want:
+                return native.ntfs_tree_rows(
+                    buf, self.record_size, self.bytes_per_sector,
+                    self.cluster_count)
+        except Exception:
+            # An unreadable record must only cost itself, not its batch,
+            # and the Python code reports it.
+            pass
+        return [None] * count, []
+
+    def _add_node_py(self, n, nodes, children):
+        rec = self.record(n, cache=False)
+        if not rec or rec.base_reference:
+            # An extension record: overflow attributes for a different
+            # (base) record, reached through that base's $ATTRIBUTE_LIST,
+            # not a file or folder of its own. Listing it here as well
+            # duplicated it under the root with a numeric placeholder
+            # name, since it carries no $FILE_NAME of its own.
+            return
+        streams = []
+        for a in rec.data_attrs():
+            if a.name:
+                streams.append({"name": a.name,
+                                "size": a.real_size if not a.resident
+                                else len(a.body)})
+        node = {
+            "mft": n, "name": rec.best_name(), "is_dir": rec.is_dir,
+            "deleted": not rec.in_use, "size": rec.size(),
+            "parent": rec.parent if rec.parent is not None else 5,
+            "created": rec.si.get("created"),
+            "modified": rec.si.get("modified"),
+            "accessed": rec.si.get("accessed"),
+            "mft_modified": rec.si.get("mft_modified"),
+            "resident": all(a.resident for a in rec.data_attrs()) or None,
+            "streams": streams,
+            "system": n < 16,
+            "fixup_ok": rec.fixup_ok,
+            "id": "mft:%d" % n,
+        }
+        if rec.names:
+            node["fn_created"] = rec.names[0].get("fn_created")
+            node["fn_modified"] = rec.names[0].get("fn_modified")
+        nodes[n] = node
+        children.setdefault(node["parent"], []).append(n)
 
     def listdir(self, mft_number=5, path="/"):
         nodes, children = self.build_tree()

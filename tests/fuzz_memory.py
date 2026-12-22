@@ -647,6 +647,20 @@ def run_native_evtx(data):
     check(got == want, "native and Python event records differ", got, want)
 
 
+def _ntfs_seed():
+    import test_native_ntfs as t
+    return t.gen_records(random.Random(5), 16)
+
+
+def run_native_ntfs(data):
+    import test_native_ntfs as t
+    data = data[:len(data) // t.REC * t.REC]
+    if data:
+        got, want = t.both(lambda: t.Records(data, clusters=128))
+        check(got == want, "native and Python file listings differ", got,
+              want)
+
+
 def targets():
     out = {
         "mem-lime": (lambda: _written("write_lime", _pattern, RANGES),
@@ -693,4 +707,5 @@ def targets():
             out["native-" + name] = (
                 seed, lambda d, a=public, b=pure, n=limit: _same(a, b, d, n))
         out["native-evtx"] = (_evtx_seed, run_native_evtx)
+        out["native-ntfs"] = (_ntfs_seed, run_native_ntfs)
     return out

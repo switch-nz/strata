@@ -148,6 +148,13 @@ def main():
     cases.append(("EVTX parse, 800 records", evtx_pure, evtx.parse,
                   (log,), len(log)))
 
+    # NTFS file listing: 4,096 generated file records, from memory.
+    import test_native_ntfs as gen_ntfs
+    table = gen_ntfs.gen_records(rng, 4096)
+    listed = gen_ntfs.Records(table, clusters=128)
+    cases.append(("NTFS listing, 4096 records", listed._tree_py,
+                  listed._tree_native, (4096,), len(table)))
+
     print("%-34s %10s %12s %12s %9s" % ("", "input", "pure", "native",
                                         "speed-up"))
     for name, py, nat, args, size in cases:

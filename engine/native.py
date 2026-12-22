@@ -12,11 +12,13 @@ the exact operations the pure-Python modules implement, so
 ``engine.fuzzyhash`` can swap implementations behind their existing
 signatures.
 
-The memory-image AES key-schedule scan (``engine/memkeys.py``) and event-log
-record decoding (``engine/evtx.py``; a record the sidecar cannot decode
-exactly as Python would is handed back and decoded in Python) follow the
-same pattern, as do the decompression codecs (LZNT1, LZXpress Huffman,
-LZVN, LZFSE, Snappy, LZ4) and the CRC-32C / Fletcher-64 block checksums:
+The memory-image AES key-schedule scan (``engine/memkeys.py``), event-log
+record decoding (``engine/evtx.py``) and the NTFS file listing
+(``engine/fs/ntfs.py``, a batch of MFT records per call) follow the same
+pattern; a record the sidecar cannot decode exactly as Python would is
+handed back and decoded in Python. So do the decompression codecs (LZNT1,
+LZXpress Huffman, LZVN, LZFSE, Snappy, LZ4) and the CRC-32C / Fletcher-64
+block checksums:
 ``engine/fs/lznt1.py``, ``engine/lzxpress.py``, ``engine/decmpfs.py``,
 ``engine/lzfse.py``, ``engine/snappy.py``, ``engine/vhdx.py`` and
 ``engine/fs/apfs.py`` call the sidecar when it is loaded.  When a decoder
@@ -50,7 +52,8 @@ __all__ = ["available", "NativeError", "argon2_derive", "aes_xts_decrypt",
            "aes_cbc_decrypt", "marvin32", "fuzzy_hash", "lznt1_decompress",
            "lzxpress_decompress", "lzvn_decode", "lzfse_decode",
            "snappy_decompress", "lz4_block_decompress", "crc32c",
-           "fletcher64", "aes_schedule_candidates", "evtx_decode_chunk"]
+           "fletcher64", "aes_schedule_candidates", "evtx_decode_chunk",
+           "ntfs_tree_rows"]
 
 _LIBRARY_NAME = {
     "Linux": "libstrata_native.so",
@@ -209,6 +212,11 @@ def _bind(lib):
         ctypes.c_char_p, usize, ctypes.c_char_p, usize,
         ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
     lib.strata_evtx_decode_chunk.restype = i32
+
+    lib.strata_ntfs_tree_rows.argtypes = [
+        ctypes.c_char_p, usize, usize, usize, u64,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(usize)]
+    lib.strata_ntfs_tree_rows.restype = i32
     return lib
 
 
@@ -445,6 +453,30 @@ def evtx_decode_chunk(cdata, spans):
     finally:
         lib.strata_free(ptr, n)
     return json.loads(raw.decode("utf-8"))
+
+
+def ntfs_tree_rows(records, record_size, sector_size, cluster_count):
+    """File-tree entries for the MFT records in `records` (whole records,
+    one after another): (rows, times). One row per record: 0 (not a file),
+    None (decode it in Python) or a list whose times are indexes into
+    `times`; see native/src/ntfs.rs. Raises NativeError."""
+    lib = _require()
+    if not 0 <= cluster_count <= _U64_MAX:
+        raise NativeError(_code_name(_ERR_PARAMS))
+    records = bytes(records)
+    ptr = ctypes.c_void_p()
+    n = ctypes.c_size_t(0)
+    rc = lib.strata_ntfs_tree_rows(records, len(records), record_size,
+                                   sector_size, cluster_count,
+                                   ctypes.byref(ptr), ctypes.byref(n))
+    if rc != _OK:
+        raise NativeError(_code_name(rc))
+    try:
+        raw = ctypes.string_at(ptr.value, n.value)
+    finally:
+        lib.strata_free(ptr, n)
+    out = json.loads(raw.decode("utf-8"))
+    return out["r"], out["t"]
 
 
 def _code_name(rc):

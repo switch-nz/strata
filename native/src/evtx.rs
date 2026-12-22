@@ -179,14 +179,14 @@ fn u32_at(d: &[u8], at: usize) -> R<u32> {
     Ok(u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]))
 }
 
-fn slice(d: &[u8], start: usize, len: usize) -> &[u8] {
+pub(crate) fn slice(d: &[u8], start: usize, len: usize) -> &[u8] {
     let s = start.min(d.len());
     let e = start.saturating_add(len).min(d.len());
     &d[s..e]
 }
 
 /// bytes.decode("utf-16-le", "replace").
-fn utf16_replace(b: &[u8]) -> String {
+pub(crate) fn utf16_replace(b: &[u8]) -> String {
     let even = b.len() & !1;
     let n_units = even / 2;
     let unit = |k: usize| u16::from_le_bytes([b[2 * k], b[2 * k + 1]]);
@@ -269,7 +269,7 @@ impl<'a> Chunk<'a> {
 
 // -- values -------------------------------------------------------------------------
 
-fn filetime(v: u64) -> Option<String> {
+pub(crate) fn filetime(v: u64) -> Option<String> {
     if v == 0 {
         return None;
     }
@@ -1015,7 +1015,7 @@ fn flatten(el: &El, out: &mut Vec<(String, Val)>, index: &mut FastMap<String, us
 
 // -- JSON out ---------------------------------------------------------------------------
 
-fn json_str(out: &mut String, s: &str) {
+pub(crate) fn json_str(out: &mut String, s: &str) {
     out.push('"');
     // Only ASCII needs escaping, so runs between escapes are copied whole.
     let b = s.as_bytes();

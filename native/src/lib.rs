@@ -20,6 +20,7 @@
 mod codecs;
 mod memscan;
 mod evtx;
+mod ntfs;
 
 use aes::cipher::consts::U16;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, BlockSizeUser, KeyInit};
