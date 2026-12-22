@@ -403,9 +403,9 @@ def check_network(c, rows, truth, later=False):
                       (x["remote_address"] == w["remote_address"] and
                        x["remote_port"] == w["remote_port"]))]
         if not match and later:
-            c.note("network", item, "not in the hibernation file: closed "
-                   "after Windows' record was taken, as the machine "
-                   "prepared to hibernate")
+            c.note("network", item, "not in the hibernation file: most "
+                   "likely closed after Windows' record was taken, as the "
+                   "machine prepared to hibernate")
             continue
         if c("network", item, bool(match), "not found"):
             c("network", item + " created", any(
