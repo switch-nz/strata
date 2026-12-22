@@ -73,6 +73,7 @@ class ExfatFS:
         self._bitmap_start = None
         self._bitmap_size = 0
         self.findings = []
+        self._deleted_dirs = set()
         self._dir_streams = {}     # first cluster -> (contiguous, length)
         src_size = getattr(source, "size", 0) or 0
         if src_size and self.cluster_size:
@@ -203,6 +204,7 @@ class ExfatFS:
         else:
             data = self._read_dir_bytes(cluster)
         base = self.cluster_offset(cluster)
+        gone = cluster in self._deleted_dirs
         entries = []
         i = 0
         while i <= len(data) - 32:
@@ -239,9 +241,18 @@ class ExfatFS:
                 elif st == (ENTRY_NAME & 0x7F):
                     name_parts.append(s[2:32].decode("utf-16-le", "replace"))
                 j += 32
+            whole = data[i:j]
             i = j if secondary else i + 32
             if stream is None:
                 continue
+            if gone:
+                # The folder's clusters were let go, so they may hold
+                # anything by now: only an entry whose checksum is right is
+                # one. And it is as deleted as the folder: Windows does not
+                # always write out that a folder was emptied first.
+                if not self._checksum_ok(whole):
+                    continue
+                deleted = True
 
             name = "".join(name_parts)[:stream["name_length"]].rstrip("\x00")
             is_dir = bool(attrs & 0x10)
@@ -250,6 +261,8 @@ class ExfatFS:
                                      or first not in self._dir_streams):
                 self._dir_streams[first] = (bool(stream["flags"] & 0x02),
                                             stream["length"])
+                (self._deleted_dirs.add if deleted
+                 else self._deleted_dirs.discard)(first)
             entries.append({
                 "name": name or "<unnamed>",
                 "path": path.rstrip("/") + "/" + name,
@@ -266,6 +279,19 @@ class ExfatFS:
             })
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         return entries
+
+    @staticmethod
+    def _checksum_ok(entry_set):
+        """Whether an entry set's checksum (spec 6.3.3) is right. Deleting
+        clears bit 7 of each entry's type and nothing else."""
+        total = 0
+        for k, b in enumerate(entry_set):
+            if k in (2, 3):
+                continue
+            if k % 32 == 0:
+                b |= IN_USE
+            total = ((total << 15 | total >> 1) + b) & 0xFFFF
+        return total == struct.unpack("<H", entry_set[2:4])[0]
 
     @staticmethod
     def _attrs(a):

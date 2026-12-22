@@ -1,4 +1,8 @@
-# Known-state memory sample
+# Known-state samples
+
+Three kinds: a memory image, a hibernated machine, and file systems.
+
+## Memory image
 
 `capture.ps1` puts a throwaway Windows machine into a known state, records
 what Windows itself reports about that state, and captures its memory.
@@ -6,7 +10,7 @@ what Windows itself reports about that state, and captures its memory.
 memory image against that record. Unlike the cross-checks against
 Volatility, the reference here is the machine.
 
-## Making a sample (about 20 minutes, once)
+### Making a sample (about 20 minutes, once)
 
 1. **A throwaway virtual machine.** Windows 10 22H2 or Windows 11, x64,
    2 GB of RAM (the image is the size of the RAM). Use a fresh install
@@ -33,7 +37,7 @@ Volatility, the reference here is the machine.
    Strata's CI will check every memory view against them.
 5. `capture.ps1 -Cleanup` removes what it created, or just delete the VM.
 
-## What the script does
+### What the script does
 
 See the comment at the top of `capture.ps1`. In short: a random marker
 names everything it creates (files, a registry key, two helper processes
@@ -43,7 +47,7 @@ known pattern); Windows' own process list, modules and network table are
 recorded just before and just after the WinPmem capture. Nothing is sent
 anywhere.
 
-## Notes
+### Notes
 
 - A Windows build Strata has no kernel table for is added to
   `tests/kernel_table.py` (CI fetches its symbols from Microsoft).
@@ -52,3 +56,51 @@ anywhere.
   read, not counted as wrong.
 - The page file of Windows 8 and later is not read yet, so pages the VM
   had moved out are reported as not in memory.
+
+## Hibernation and page files
+
+`capture.ps1 -Hibernate` does the same and then hibernates the machine with
+the helpers still running, so its `hiberfil.sys` and `pagefile.sys` belong
+to the same moment as `memory.mem`. A third helper fills 1.5 GB
+(`-PagedMB`) with numbered pages and gives them up, so many are in the page
+file. The comment on `Fill` in the script says what each page holds, so any
+page found anywhere can be checked.
+
+1. Turn hibernation on: `powercfg /h on`, then `powercfg /h /size 100`. In
+   VirtualBox the machine has to be given it first, while it is off:
+   `VBoxManage setextradata VM VBoxInternal/Devices/acpi/0/Config/PowerS4Enabled 1`.
+2. For a page file with pages in it as they were, turn memory compression
+   off (`Disable-MMAgent -MemoryCompression`) and restart. Left on, as
+   Windows comes, they are in the page file compressed.
+3. Run the script with `-Hibernate`. The machine turns itself off.
+4. **Do not start it again** before taking `C:\hiberfil.sys`,
+   `C:\pagefile.sys` and the script's output from its disk: Strata opens
+   the virtual disk, and exports them. Resuming marks the hibernation file
+   as used.
+   After that, put back a copy of the disk made beforehand: ours hung when
+   it resumed with other disks attached.
+
+The samples on the draft release are listed there with their hashes.
+Strata does not read hibernation files of Windows Vista and later yet.
+
+## File systems
+
+`filesystems.ps1` writes known files to three blank virtual disks (NTFS,
+exFAT, FAT32), records what Windows reports about each through its own
+calls, deletes some, and images the disks.
+`tests/crosscheck_knownfs.py` compares Strata with that, and its opening
+comment says what is checked. It covers alternate streams, NTFS and Compact
+OS compression, sparse files, hard and symbolic links, long and Unicode
+names, times, files written in several time zones, deleted files and
+folders (some written over since), the change journal and the Recycle Bin.
+
+1. Attach three blank disks to the throwaway VM: 256 MB, 160 MB, 160 MB.
+2. From an elevated Windows PowerShell, with the numbers `Get-Disk` gives
+   them in that order:
+
+   ```
+   powershell -ExecutionPolicy Bypass -Command "& .\filesystems.ps1 -Out C:\knownfs -Disks 1,2,3"
+   ```
+
+   It takes two to four minutes, and refuses a disk that is not blank.
+3. Zip what is in the output folder. It comes to a few megabytes.
