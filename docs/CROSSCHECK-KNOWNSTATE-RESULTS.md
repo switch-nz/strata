@@ -25,4 +25,4 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 - noted: files known-4f585abcfa22c8b7-a.txt: not in memory as a file section
 - noted: files known-4f585abcfa22c8b7-b.txt: not in memory as a file section
 - noted: files known-4f585abcfa22c8b7-c.bin: not in memory as a file section
-- noted: network TCP 0.0.0.0:49670 Bound by PID 3516: Windows lists the port a socket is bound to as a row of its own; tcpip.sys keeps no separate object for it
+- noted: network TCP 0.0.0.0:49670 Bound by PID 3516: Windows' own report lists a connection's local port again as a Bound row; Strata lists the connection itself, not a second row
