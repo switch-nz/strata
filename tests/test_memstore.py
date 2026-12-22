@@ -88,6 +88,51 @@ class CompressedStore(unittest.TestCase):
         self.assertEqual(list(s["not_read"].values()), [1])
         self.assertIn("not in memory", list(s["not_read"])[0])
 
+    def test_windows11_layout(self):
+        # SmGlobals points into a pool allocation, keys carry no page file
+        # number, pages are LZ4 and the store has no algorithm field.
+        raw = bytes(random.Random(2).randrange(256) for _ in range(PAGE))
+        pages = [(0x10000, text_page(1), "xpress"),
+                 (0x11000, raw, "raw"),
+                 (0x12000, bytes(PAGE), "zero"),
+                 (0x13000, text_page(2), "redirect"),
+                 (0x14000, text_page(3), "xpress"),
+                 (0x15000, text_page(4), "gone")]
+        img, p, store, expected = self.build(pages, win11=True,
+                                             invalid_mask=0)
+        self.assertIsNone(store.why_not)
+        self.assertEqual(store.owns((2 << 12) | (0x100 << 32) | 0x90), 0x100)
+        memstore.attach(img, store)
+        paging = memvirt.Paging(img, p.dtb, "x64")
+        for va, want in expected.items():
+            self.assertEqual(paging.read_present(va, PAGE), want, hex(va))
+        s = store.summary()
+        self.assertEqual(s["pages_read"], 5)
+        self.assertEqual(list(s["not_read"].values()), [1])
+
+    def test_windows11_table_is_not_read_as_windows10(self):
+        # A Windows 10 entry on a Windows 11 store finds no index.
+        p = build.PagedMemory("x64", size=48 << 20)
+        ident, layout, table, procs, _ = build.compressed_store(
+            p, [(0x10000, text_page(1), "xpress")], win11=True)
+        path = os.path.join(self.tmp, "w.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        self.addCleanup(img.close)
+        store = memstore.Store(img, ident, layout, procs,
+                               table=build.STORE_TABLE)
+        self.assertIn("index", store.why_not)
+
+    def test_lz4_writer(self):
+        from engine import snappy
+        for seed in range(4):
+            page = text_page(seed)
+            blob = build.lz4_block(page)
+            self.assertLess(len(blob), PAGE * 3 // 4)
+            self.assertEqual(snappy._lz4_block_decompress_py(blob, PAGE),
+                             page)
+            self.assertEqual(snappy.lz4_block_decompress(blob, PAGE), page)
+
     def test_store_of_another_process_is_not_read(self):
         img, p, store, expected = self.build(
             [(0x10000, text_page(1), "xpress")], owner_ok=False)
