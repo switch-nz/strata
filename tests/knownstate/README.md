@@ -77,6 +77,8 @@ page found anywhere can be checked.
    `C:\pagefile.sys` and the script's output from its disk: Strata opens
    the virtual disk, and exports them. Resuming marks the hibernation file
    as used.
+   After that, put back a copy of the disk made beforehand: ours hung when
+   it resumed with other disks attached.
 
 The samples on the draft release are listed there with their hashes.
 Strata does not read hibernation files of Windows Vista and later yet.
