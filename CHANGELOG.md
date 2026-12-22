@@ -38,6 +38,14 @@ records, not how the code changed.
   with a machine whose state was recorded (one Windows 11 virtual
   machine), and what fuzzing the readers with damaged input found.
 
+- **A known-state check for file systems**: NTFS, exFAT and FAT32 disks
+  written by Windows 11 are compared with what Windows itself reported about
+  them: names, sizes, times, streams, content, positions on the disk, and
+  deleted files
+  ([docs/CROSSCHECK-KNOWNFS-RESULTS.md](docs/CROSSCHECK-KNOWNFS-RESULTS.md)).
+  It found the problems fixed below, and runs with every change to a file
+  system reader.
+
 ### Fixed
 
 - **Deleted files on FAT32**: when Windows deletes a file on FAT32 it clears
