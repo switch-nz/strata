@@ -16,7 +16,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 | regions | 5 | 0 | 0 |
 | files | 0 | 0 | 3 |
 | registry | 4 | 0 | 0 |
-| network | 0 | 0 | 1 |
+| network | 47 | 0 | 1 |
 
 ## Differences, and what is noted but not counted
 
@@ -25,4 +25,4 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 - noted: files known-4f585abcfa22c8b7-a.txt: not in memory as a file section
 - noted: files known-4f585abcfa22c8b7-b.txt: not in memory as a file section
 - noted: files known-4f585abcfa22c8b7-c.bin: not in memory as a file section
-- noted: network connections: This tcpip.sys build (tcpip.pdb/9092DFA9D344D13F79219B6F102D88F21) is not in Strata's network table, so its connections are not read. Offsets are never borrowed from another build.
+- noted: network TCP 0.0.0.0:49670 Bound by PID 3516: Windows' own report lists a connection's local port again as a Bound row; Strata lists the connection itself, not a second row

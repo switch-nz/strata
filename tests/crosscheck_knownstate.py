@@ -36,8 +36,10 @@ Checked:
 - registry: the marker key and its three values in the user's hive as
   the kernel held it;
 - network: the listener, the established connection and the UDP socket
-  with their owners, where Strata has a table for this tcpip.sys build
-  (otherwise reported as not read, not counted).
+  with their owners, and every socket Windows listed both before and
+  after the capture (owner, addresses, ports, state, creation time to the
+  second), where Strata has a table for this tcpip.sys build (otherwise
+  reported as not read, not counted).
 
     python tests/crosscheck_knownstate.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNSTATE-RESULTS.md]
@@ -150,6 +152,48 @@ def check_files(c, img, ident, layout, truth, procs):
             c.note("files", short, "%d of %d bytes in memory; its content "
                    "is random, so only a whole copy can be checked" % (
                        sum(n for _, n in ranges), size))
+
+
+STATE_NAMES = {"Listen": "LISTENING", "Established": "ESTABLISHED",
+               "TimeWait": "TIME_WAIT", "CloseWait": "CLOSE_WAIT",
+               "SynSent": "SYN_SENT", "SynReceived": "SYN_RCVD",
+               "FinWait1": "FIN_WAIT1", "FinWait2": "FIN_WAIT2",
+               "Closing": "CLOSING", "LastAck": "LAST_ACK"}
+
+
+def check_network(c, rows, truth):
+    """Every socket Windows listed both before and after the capture."""
+    def key(x):
+        return (x["protocol"], x["local_address"], x["local_port"],
+                x.get("remote_address"), x.get("remote_port"),
+                x.get("state"), x["pid"])
+    after = {key(x) for x in truth["network_after"]}
+    for w in truth["network_before"]:
+        if key(w) not in after:
+            continue
+        item = "%s %s:%s %s by PID %s" % (
+            w["protocol"], w["local_address"], w["local_port"],
+            w.get("state") or "", w["pid"])
+        if w.get("state") == "Bound":
+            c.note("network", item, "Windows' own report lists a "
+                   "connection's local port again as a Bound row; Strata "
+                   "lists the connection itself, not a second row")
+            continue
+        state = STATE_NAMES.get(w.get("state")) if w["protocol"] == "TCP" \
+            else None
+        match = [x for x in rows
+                 if x["protocol"].startswith(w["protocol"])
+                 and x["pid"] == w["pid"]
+                 and x["local_port"] == w["local_port"]
+                 and x["local_address"] == w["local_address"]
+                 and x.get("state") == state
+                 and (state != "ESTABLISHED" or
+                      (x["remote_address"] == w["remote_address"] and
+                       x["remote_port"] == w["remote_port"]))]
+        if c("network", item, bool(match), "not found"):
+            c("network", item + " created", any(
+                same_second(x["created"], w["created"]) for x in match),
+              "%s vs %s" % ([x["created"] for x in match], w["created"]))
 
 
 def check_sample(sample):
@@ -328,6 +372,7 @@ def check_sample(sample):
               state="ESTABLISHED"))
         c("network", "UDP %d by the child" % h["udp_port"],
           has("UDP", h["child"]["pid"], local_port=h["udp_port"]))
+        check_network(c, rows, truth)
     return truth, c, k["symbol_key"]
 
 

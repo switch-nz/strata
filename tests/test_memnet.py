@@ -66,7 +66,7 @@ class Network(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self):
+    def build(self, est_tag=b"TcpE"):
         p, _kbase, _ = build.windows_like("x64")
         pages = {}
         for va in range(OBJ, OBJ + 0x3000, 0x1000):
@@ -97,7 +97,7 @@ class Network(unittest.TestCase):
         lst = block(0, b"TcpL")
         q(lst + 0x28, af4); q(lst + 0x30, EP); q(lst + 0x40, TIME)  # noqa
         p.write_virtual(lst + 0x72, struct.pack(">H", 22))
-        est = block(1, b"TcpE")
+        est = block(1, est_tag)
         q(est + 0x10, af4); q(est + 0x18, DATA + 0x160)  # noqa
         p.write_virtual(est + 0x6C, struct.pack("<I", 4))
         p.write_virtual(est + 0x70, struct.pack(">HH", 49749, 443))
@@ -126,13 +126,28 @@ class Network(unittest.TestCase):
         owners = {ep_pa: {"pid": 912, "name": "sshd.exe"}}
         return img, ident, owners
 
-    def run_scan(self, key=KEY):
-        img, ident, owners = self.build()
+    def run_scan(self, key=KEY, est_tag=b"TcpE", tags=None):
+        img, ident, owners = self.build(est_tag)
+        t = table()
+        if tags:
+            t[KEY]["tags"] = tags
         with mock.patch.object(memnet, "tcpip_build",
                                return_value={"base": "0x0", "key": key}), \
                 mock.patch.object(memnet, "_owner_map",
                                   return_value=owners):
-            return memnet.connections(img, ident, None, table=table())
+            return memnet.connections(img, ident, None, table=t)
+
+    def test_build_with_its_own_pool_tag(self):
+        # Windows 11 tags TCP connections TTcb; the table says so.
+        tags = {"_TCP_ENDPOINT": "TTcb"}
+        r = self.run_scan(est_tag=b"TTcb", tags=tags)
+        self.assertIn(("TCPv4", 49749, "ESTABLISHED"), [
+            (c["protocol"], c["local_port"], c["state"])
+            for c in r["connections"]])
+        # A TcpE block is not a connection on such a build.
+        r = self.run_scan(tags=tags)
+        self.assertNotIn("ESTABLISHED", [c["state"]
+                                         for c in r["connections"]])
 
     def test_connections(self):
         r = self.run_scan()

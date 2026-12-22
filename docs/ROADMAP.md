@@ -299,11 +299,10 @@ In the order each step depends on the last:
 independently, so a process list is checked against what was actually running.
 Agreeing with another tool is agreement, not verification. First sample done:
 a Windows 11 (build 26300) VM captured with `tests/knownstate/capture.ps1`;
-processes, command lines, modules, environment, a held file, memory regions
-and registry values all agree with what Windows itself reported
-(docs/CROSSCHECK-KNOWNSTATE-RESULTS.md). Not yet checked on it: network
-(no table for its tcpip.sys build) and the compressed store (no table for
-its kernel build).
+processes, command lines, modules, environment, a held file, memory regions,
+registry values and network sockets all agree with what Windows itself
+reported (docs/CROSSCHECK-KNOWNSTATE-RESULTS.md). Not yet checked on it: the
+compressed store (no table for its kernel build).
 
 ---
 

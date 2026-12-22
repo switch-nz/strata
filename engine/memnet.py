@@ -166,6 +166,10 @@ def connections(phys, ident, layout, table=None, progress=None):
                 "Strata's table entry for this tcpip.sys build is for "
                 "another processor mode."}
     n = _Net(phys, ident, t)
+    # Pool tags, as the table gives them where a build differs (Windows 11
+    # tags TCP connections TTcb).
+    tags = {(t.get("tags") or {}).get(v, k.decode()).encode("ascii"): v
+            for k, v in TAGS.items()}
     owners = _owner_map(phys, ident, layout)
     kernel_lo = memvirt.kernel_range(ident["mode"])[0]
     rows, seen = [], set()
@@ -177,7 +181,7 @@ def connections(phys, ident, layout, table=None, progress=None):
         while pos < start + length:
             size = min(SCAN_CHUNK, start + length - pos)
             data = phys.read_at(pos, size + 4)
-            for tag, struct_name in TAGS.items():
+            for tag, struct_name in tags.items():
                 if struct_name not in t["types"]:
                     continue
                 i = data.find(tag)
