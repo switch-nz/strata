@@ -163,13 +163,14 @@ class Maker:
 
     def write_at(self, name, spans, size=None):
         """Only these (offset, length) are written; the rest is a hole."""
-        fd = os.open(self.p(name), os.O_CREAT | os.O_RDWR, 0o644)
-        for o, n in spans:
-            os.pwrite(fd, self.data(name, n, o), o)
-            os.fdatasync(fd)
-        if size is not None:
-            os.ftruncate(fd, size)
-        os.close(fd)
+        open(self.p(name), "ab").close()   # made if missing, never emptied
+        with open(self.p(name), "r+b", buffering=0) as fh:
+            fd = fh.fileno()
+            for o, n in spans:
+                os.pwrite(fd, self.data(name, n, o), o)
+                os.fdatasync(fd)
+            if size is not None:
+                os.ftruncate(fd, size)
 
 
 TIMES = {            # name -> seconds; .5 s and odd nanoseconds are added
