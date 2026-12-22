@@ -35,6 +35,13 @@ Checked:
   memory is noted, not counted;
 - registry: the marker key and its three values in the user's hive as
   the kernel held it;
+- compressed memory: where Strata's store table (engine/storetables.json,
+  not from Microsoft's symbols) has this kernel build, the store must be
+  found, owned by the process Windows listed as Memory Compression, and
+  the user pages read through it must match the counts pinned in
+  STORE_PINNED (a self-check: Windows reports nothing about what it
+  compressed, so the pages' contents have no ground truth). Every check
+  above is made with the store attached, as the app reads the image;
 - network: the listener, the established connection and the UDP socket
   with their owners, and every socket Windows listed both before and
   after the capture (owner, addresses, ports, state, creation time to the
@@ -57,8 +64,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from engine import (ewf, kernelsyms, memfiles, memhandle,  # noqa: E402
-                    memmod, memnet, memproc, memreg, memvad, memvirt,
-                    registry)
+                    memmod, memnet, memproc, memreg, memstore, memvad,
+                    memvirt, registry)
+
+
+# Store pages in the sample's user space, read, and not read by reason,
+# per kernel build. On the Windows 11 26300 sample nearly all pages not
+# read belong to MsMpEng.exe and most have the newest keys (18,000 and
+# up), as if Windows compressed and freed them while the 30-second capture
+# ran: the store's records and regions for them read as free or empty.
+STORE_PINNED = {
+    "ntkrnlmp.pdb/C29EBFB06B78B3C020DCA66D99713F9E1": {
+        "store_pages": 13094, "read": 8944,
+        "not_read": {"key": 2068, "region": 783, "record": 743,
+                     "decompress": 337, "resident": 219}},
+}
 
 
 # Names Windows' own process list gives that are not the kernel's.
@@ -161,6 +181,43 @@ STATE_NAMES = {"Listen": "LISTENING", "Established": "ESTABLISHED",
                "Closing": "CLOSING", "LastAck": "LAST_ACK"}
 
 
+def check_store(c, img, ident, layout, truth, procs):
+    key = ident["kernel"]["symbol_key"]
+    if key not in memstore.load_table().get("builds", {}):
+        c.note("compressed store", "pages compressed in memory",
+               "this kernel build is not in Strata's store table")
+        return
+    store = memstore.Store(img, ident, layout, procs)
+    if not c("compressed store", "found for this build",
+             store.why_not is None, store.why_not or ""):
+        return
+    memstore.attach(img, store)
+    mc = [p["pid"] for p in truth["processes_after"]
+          if p["name"] == "Memory Compression"]
+    c("compressed store", "owned by Memory Compression (PID %s)" %
+      (mc[0] if mc else "?"), mc == [store.owner_pid],
+      "Strata: PID %s" % store.owner_pid)
+    got = {"store_pages": 0, "read": 0, "not_read": {}}
+    for p in procs:
+        pg = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"])
+        for va, where, n, state in pg.walk(0, 1 << 47):
+            if state != "compressed":
+                continue
+            got["store_pages"] += 1
+            reason, _ = store._read(where[1])
+            if reason:
+                got["not_read"][reason] = got["not_read"].get(reason, 0) + 1
+            else:
+                got["read"] += 1
+    want = STORE_PINNED.get(key)
+    c("compressed store (self-check)", "user pages read: %d of %d" % (
+        got["read"], got["store_pages"]), got == want,
+      "%r, pinned %r" % (got, want))
+    for reason, n in sorted(got["not_read"].items()):
+        c.note("compressed store", "%d pages not read" % n,
+               memstore.REASONS[reason])
+
+
 def check_network(c, rows, truth):
     """Every socket Windows listed both before and after the capture."""
     def key(x):
@@ -233,6 +290,7 @@ def check_sample(sample):
     keep = field["size"] - 1
     r = memproc.processes(img, ident, layout)
     listed = {p["pid"]: p for p in r["processes"] if p["on_list"]}
+    check_store(c, img, ident, layout, truth, list(listed.values()))
     before = {(p["pid"], p["created"]): p for p in truth["processes_before"]}
     after = {(p["pid"], p["created"]): p for p in truth["processes_after"]}
     stable = [before[key] for key in before if key in after]

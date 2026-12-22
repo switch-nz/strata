@@ -287,8 +287,9 @@ In the order each step depends on the last:
       file (Windows 7 and earlier, and Windows 10 and later) is read beside the image, and Windows XP
       hibernation files open as memory images. Windows 10/11 pages in the
       compressed store are read through a build-keyed table labelled as not
-      from Microsoft's symbols (one build so far; self-check in
-      docs/CROSSCHECK-STORE-RESULTS.md). Left: the file manager's cache
+      from Microsoft's symbols (Windows 10 22H2 and Windows 11 build 26300;
+      self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state
+      results). Left: the file manager's cache
       (SharedCacheMap), more store builds, Windows 8/8.1 page files, a
       real Windows 10+ page file to test against, Vista and later
       hibernation files.
@@ -301,8 +302,9 @@ Agreeing with another tool is agreement, not verification. First sample done:
 a Windows 11 (build 26300) VM captured with `tests/knownstate/capture.ps1`;
 processes, command lines, modules, environment, a held file, memory regions,
 registry values and network sockets all agree with what Windows itself
-reported (docs/CROSSCHECK-KNOWNSTATE-RESULTS.md). Not yet checked on it: the
-compressed store (no table for its kernel build).
+reported (docs/CROSSCHECK-KNOWNSTATE-RESULTS.md). Its compressed store is
+read and self-checked (pinned counts; Windows reports nothing about what it
+compressed, so those pages have no ground truth).
 
 ---
 
