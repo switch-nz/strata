@@ -25,6 +25,56 @@
   "SeTokenObjectType": 1795296
  },
  "types": {
+  "PO_MEMORY_IMAGE": {
+   "fields": {
+    "HiberFlags": {
+     "offset": 52,
+     "size": 1,
+     "type": "unsigned char"
+    },
+    "ImageType": {
+     "offset": 24,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "InterruptTime": {
+     "offset": 40,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "LengthSelf": {
+     "offset": 12,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PageSelf": {
+     "offset": 16,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PageSize": {
+     "offset": 20,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "PerfInfo": {
+     "offset": 96,
+     "size": 72,
+     "type": "_PO_HIBER_PERF"
+    },
+    "Signature": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "SystemTime": {
+     "offset": 32,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    }
+   },
+   "size": 168
+  },
   "_CLIENT_ID": {
    "fields": {
     "UniqueProcess": {
@@ -791,6 +841,73 @@
     }
    },
    "size": 68
+  },
+  "_MMPFN": {
+   "fields": {
+    "OriginalPte": {
+     "offset": 16,
+     "size": 4,
+     "type": "_MMPTE"
+    },
+    "PteAddress": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    },
+    "u1": {
+     "offset": 0,
+     "size": 4,
+     "type": "__unnamed"
+    },
+    "u2": {
+     "offset": 8,
+     "size": 4,
+     "type": "__unnamed"
+    },
+    "u3": {
+     "offset": 12,
+     "size": 4,
+     "type": "__unnamed"
+    },
+    "u4": {
+     "offset": 20,
+     "size": 4,
+     "type": "__unnamed"
+    }
+   },
+   "size": 24
+  },
+  "_MMPTE_PROTOTYPE": {
+   "fields": {
+    "Prototype": {
+     "bits": [
+      10,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 10:1 of unsigned long"
+    },
+    "ReadOnly": {
+     "bits": [
+      8,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 8:1 of unsigned long"
+    },
+    "Valid": {
+     "bits": [
+      0,
+      1
+     ],
+     "offset": 0,
+     "size": 4,
+     "type": "bitfield 0:1 of unsigned long"
+    }
+   },
+   "size": 4
   },
   "_MMPTE_SOFTWARE": {
    "fields": {
