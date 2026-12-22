@@ -21,6 +21,17 @@ records, not how the code changed.
   was used. **Hashes and exports of such files made with earlier versions
   are wrong**; a file affected has a stream called `WofCompressedData`.
 
+- **Compressed memory on Windows 11 (build 26300, x64)**: pages Windows
+  had compressed in memory are now read for this kernel build, through
+  the same store table as Windows 10, labelled as not from Microsoft's
+  symbols. Windows 11 keeps the store differently (LZ4 instead of
+  Xpress, and a moved index). On the known-state capture, 8,944 of
+  13,094 compressed user pages are read and every one decompresses to a
+  whole page. Windows reports nothing about what it compressed, so their
+  contents have no ground truth: the counts are pinned as a self-check.
+  Most of the pages not read belong to Microsoft Defender's process and
+  were compressed last, as if Windows changed them while the capture ran.
+
 - **The examiner validation pack for 0.14.1**
   ([docs/validation/0.14.1.md](docs/validation/0.14.1.md)), from
   cross-check runs on the release tag. New in it: the first comparison

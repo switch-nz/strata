@@ -450,9 +450,65 @@ STORE_TABLE = {"builds": {STORE_KEY: {
                    "region_ptr_array": 6216, "owner_process": 6584}}}}
 
 
+# Windows 11 24H2 and later: SmGlobals points into a pool allocation that
+# holds the rest, keys carry no page file number, pages are LZ4, and the
+# store keeps no algorithm field.
+STORE_TABLE_WIN11 = {"builds": {STORE_KEY: dict(
+    STORE_TABLE["builds"][STORE_KEY], compression="lz4",
+    key_has_page_file=False,
+    sm_globals={"key_to_store_tree": 448, "store_metadata_size": 40,
+                "moved": {"pointer": 16, "back": 0xC30}},
+    smkm_store=dict(STORE_TABLE["builds"][STORE_KEY]["smkm_store"],
+                    compression_algorithm=None, region_ptr_array=0x1B68,
+                    owner_process=0x1D00))}}
+
+
+def lz4_block(data):
+    """`data` as one LZ4 block (no frame), greedy matches of 4+ bytes; the
+    last 5 bytes are literals and no match starts in the last 12, as the
+    format asks."""
+    out = bytearray()
+    seen = {}
+    pos = lit = 0
+    n = len(data)
+
+    def length(v):
+        while v >= 255:
+            out.append(255)
+            v -= 255
+        out.append(v)
+
+    while pos + 12 <= n:
+        cand = seen.get(data[pos:pos + 4])
+        seen[data[pos:pos + 4]] = pos
+        if cand is None or pos - cand > 0xFFFF:
+            pos += 1
+            continue
+        m = 4
+        while pos + m < n - 5 and data[cand + m] == data[pos + m]:
+            m += 1
+        literals = data[lit:pos]
+        out.append((min(len(literals), 15) << 4) | min(m - 4, 15))
+        if len(literals) >= 15:
+            length(len(literals) - 15)
+        out += literals
+        out += struct.pack("<H", pos - cand)
+        if m - 4 >= 15:
+            length(m - 4 - 15)
+        pos += m
+        lit = pos
+    literals = data[lit:]
+    out.append(min(len(literals), 15) << 4)
+    if len(literals) >= 15:
+        length(len(literals) - 15)
+    out += literals
+    return bytes(out)
+
+
 def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
-                     store_number=2, owner_ok=True):
-    """A Windows 10 compressed store in a PagedMemory("x64"), laid out as
+                     store_number=2, owner_ok=True, win11=False):
+    """A Windows 10 compressed store (or with `win11`, a Windows 11 24H2
+    one, see STORE_TABLE_WIN11) in a PagedMemory("x64"), laid out as
     the store manager keeps it (see engine/memstore.py for the chain), with
     every page's entry written into the page tables. `pages`: [(va, data,
     how)], how one of "xpress" (compressed), "raw" (stored uncompressed,
@@ -487,15 +543,24 @@ def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
                                              else 0))
         q(part + 0x40 + 0x20 + 8 * i, pfs + 0x100 * i)
     q(state + 0x80 + 0x10, invalid_mask)
+    table = STORE_TABLE_WIN11 if win11 else STORE_TABLE
+    st = table["builds"][STORE_KEY]["smkm_store"]
+    if win11:
+        globals_ = kmap()
+        q(sm + 16, globals_ + 0xC30)
+    else:
+        globals_ = sm
     level2 = kmap()
-    q(sm, level2)
+    q(globals_, level2)
     key_tree = kmap()
-    q(sm + 448, key_tree)
+    q(globals_ + 448, key_tree)
     store = kmap(2)
     q(level2 + 3 * 40, store)                 # store index 3
     eprocess = kbase + 0x7000 if owner_ok else kbase + 0x7100
-    q(store + 6584, kbase + 0x7000 if owner_ok else kbase + 0x7200)
-    d(store + 1072, "<H", 3)
+    q(store + st["owner_process"],
+      kbase + 0x7000 if owner_ok else kbase + 0x7200)
+    if not win11:
+        d(store + 1072, "<H", 3)
     pages_tree = kmap()
     q(store + 80, pages_tree)
     cm = store + 272
@@ -506,7 +571,7 @@ def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
     q(chunks, records)                        # slot 0
     d(store + 888, "<II", 0xFFFF, 16)
     region_ptrs = kmap()
-    q(store + 6216, region_ptrs)
+    q(store + st["region_ptr_array"], region_ptrs)
     region = 0x7FF0000                        # in MemCompression's space
     q(region_ptrs, region | 0x8000000000000001)
     blobs = []                                # (region offset, bytes, gone)
@@ -515,11 +580,11 @@ def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
     expected = {}
     for n, (va, data, how) in enumerate(pages):
         key_off = 0x100 + n
-        key = (store_number << 28) | key_off
+        key = key_off if win11 else (store_number << 28) | key_off
         keys.append((key, 3))
         rkeys.append((key, (1 << 8) | n))
         blob = b"" if how == "zero" else data if how == "raw" else \
-            xpress_plain(data)
+            lz4_block(data) if win11 else xpress_plain(data)
         if how == "raw":
             assert len(data) == P
         size = P if how == "raw" else len(blob)
@@ -590,4 +655,4 @@ def compressed_store(paged, pages, invalid_mask=0x2000 << 32,
     procs = [{"name": "MemCompression", "pid": 1292, "ppid": 4,
               "eprocess": "0x%X" % eprocess, "dtb": "0x%X" % paged.dtb,
               "on_list": True}]
-    return ident, layout, STORE_TABLE, procs, expected
+    return ident, layout, table, procs, expected
