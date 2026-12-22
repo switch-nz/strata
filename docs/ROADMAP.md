@@ -301,8 +301,9 @@ In the order each step depends on the last:
       self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state
       results). Left: the file manager's cache
       (SharedCacheMap), more store builds, Windows 8/8.1 page files, a
-      real Windows 10+ page file to test against, Vista and later
-      hibernation files.
+      check against a real Windows 11 page file, Vista and later
+      hibernation files. Samples of both, from a machine whose state is
+      recorded, are on the draft release (tests/knownstate/README.md).
 - [ ] **Presentation** — processes as roots, modules, handles and regions
       beneath; the hex view and core sample over physical offsets.
 
@@ -319,6 +320,9 @@ A Linux one is made too (`tests/knownstate/linux_memory.py`): the LiME
 reader, physical addresses and LUKS2 key search agree with what Linux
 reported (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md), and its processes,
 modules, sockets and symbols are recorded for when Strata reads them.
+
+The same for file systems, done: NTFS, exFAT and FAT32 disks that Windows
+wrote and reported on (docs/CROSSCHECK-KNOWNFS-RESULTS.md).
 
 ---
 

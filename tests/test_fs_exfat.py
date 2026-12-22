@@ -404,5 +404,41 @@ class ExfatRobustness(unittest.TestCase):
             exfat.ExfatFS(BytesImage(junk))
 
 
+class DeletedFolder(unittest.TestCase):
+    """What a deleted folder still lists is deleted too, and only entries
+    whose checksum is right are taken from clusters that were let go."""
+
+    def listing(self, inside):
+        data = bytearray(build.build_exfat())
+        fs = exfat.ExfatFS(BytesImage(data))
+        live = by_name(fs.listdir(0))
+        free = max(e["start_cluster"] for e in live.values()) + 20
+        gone = bytearray(b"".join(build.exfat_file_set(
+            "Folder", free, C, attrs=0x10, contiguous=True)))
+        for k in range(0, len(gone), 32):
+            gone[k] &= 0x7F
+        at = fs.cluster_offset(free)
+        data[at:at + C] = bytes(C)
+        data[at:at + len(inside)] = inside
+        raw = fs._read_dir_bytes(fs.root_cluster)
+        end = next(i for i in range(0, len(raw), 32) if raw[i] == 0)
+        chain = fs.chain(fs.root_cluster)
+        root = fs.cluster_offset(chain[end // C]) + end % C
+        data[root:root + len(gone)] = gone
+        fs = exfat.ExfatFS(BytesImage(data))
+        d = by_name(fs.listdir(0))["Folder"]
+        self.assertTrue(d["deleted"])
+        return fs.listdir(d["start_cluster"], d["path"])
+
+    def test_entries_left_as_live_are_deleted(self):
+        got, = self.listing(b"".join(build.exfat_file_set("inside.txt", 9, 5)))
+        self.assertEqual((got["name"], got["deleted"]), ("inside.txt", True))
+
+    def test_an_entry_with_a_wrong_checksum_is_not_one(self):
+        entry = bytearray(b"".join(build.exfat_file_set("inside.txt", 9, 5)))
+        entry[70] ^= 1
+        self.assertEqual(self.listing(bytes(entry)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

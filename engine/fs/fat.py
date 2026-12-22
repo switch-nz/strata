@@ -147,6 +147,27 @@ class FatFS:
         self.label = b[43:54].decode("latin-1").strip() if self.bits != 32 else \
             b[71:82].decode("latin-1").strip()
         self._fat = None
+        # First clusters of the deleted and of the live folders listed so
+        # far (a folder is only ever opened after its parent was listed).
+        self._deleted_dirs, self._live_dirs = set(), set()
+        self._runs = {}
+        self.label = self._root_label() or self.label
+
+    def _root_label(self):
+        """The volume label Windows shows: the label entry in the root
+        folder. The boot sector's copy is only written by a format, and
+        Windows writes "NO NAME" there whatever the volume is called."""
+        try:
+            data, _ = self._read_dir_bytes(0)
+        except Exception:
+            return ""
+        for i in range(0, len(data) - 31, 32):
+            e = data[i:i + 32]
+            if e[0] == 0x00:
+                break
+            if e[0] != 0xE5 and e[11] != 0x0F and e[11] & 0x18 == 0x08:
+                return e[:11].decode("latin-1").strip()
+        return ""
 
     def _load_fat(self):
         if self._fat is None:
@@ -197,6 +218,72 @@ class FatFS:
         end = min(start + need, self.cluster_count + 2)
         return list(range(start, end)) if 2 <= start < end else []
 
+    def _all_free(self, start, count):
+        """Whether the FAT has `count` clusters from `start` on as free."""
+        if start < 2 or start + count > self.cluster_count + 2:
+            return False
+        if self.bits != 32:
+            return all(self._fat_entry(c) == 0
+                       for c in range(start, start + count))
+        got = self._load_fat()[start * 4:(start + count) * 4]
+        # The top four bits of an entry are reserved, and not part of it.
+        return len(got) == count * 4 and (
+            not any(got) or all(self._fat_entry(c) == 0
+                                for c in range(start, start + count)))
+
+    def _in_use(self, entry):
+        """How many of the clusters a deleted file is assumed to be in
+        belong to something else now."""
+        clusters = self._clusters(entry)
+        if not clusters or self._all_free(clusters[0], len(clusters)):
+            return 0
+        return sum(1 for c in clusters if self._fat_entry(c) != 0)
+
+    def _dot_entry(self, cluster):
+        """(own first cluster, parent's) as the folder in `cluster` itself
+        gives them in its "." and ".." entries, or None if no folder
+        starts there."""
+        b = self.source.read_at(self.cluster_offset(cluster), 64)
+        if len(b) < 64 or b[:11] != b".          " or \
+                b[32:43] != b"..         " or \
+                not (b[11] & 0x10 and b[43] & 0x10):
+            return None
+        return tuple(struct.unpack("<H", b[k + 26:k + 28])[0]
+                     | struct.unpack("<H", b[k + 20:k + 22])[0] << 16
+                     for k in (0, 32))
+
+    def _whole_cluster(self, low, is_dir, near, parent):
+        """The first cluster of a deleted FAT32 entry that holds only the
+        lower 16 bits of its number: Windows clears the upper half when it
+        deletes. Returns (cluster, how many it could be, whether that is
+        certain).
+
+        A folder names its own first cluster in its "." entry, so it is
+        found for certain while it has not been written over. A file has
+        nothing of the kind: it can only have been where the cluster is
+        free now, and of several such places the nearest to `near`, the
+        entry before it in the folder, is the likeliest, as Windows hands
+        out clusters in order. Whether the clusters after it are free too
+        says less: a file can have been in pieces."""
+        places = range(low, self.cluster_count + 2, 1 << 16)
+        if low < 2:
+            places = places[1:]
+        if len(places) < 2:
+            return low, 1, True
+        if is_dir:
+            found = [(c, d[1]) for c in places
+                     for d in [self._dot_entry(c)] if d and d[0] == c]
+            mine = [c for c, up in found if up == parent] or \
+                [c for c, _ in found]
+            if len(mine) == 1:
+                return mine[0], 1, True
+            return (mine[0] if mine else low), len(mine), False
+        free = [c for c in places if self._fat_entry(c) == 0]
+        if not free:
+            return low, 0, False
+        return min(free, key=lambda c: abs(c - near)), len(free), \
+            len(free) == 1
+
     def _clusters(self, entry):
         if entry.get("deleted"):
             return self._contiguous(entry["start_cluster"], entry["size"])
@@ -240,8 +327,19 @@ class FatFS:
         return bytes(buf), first_off
 
     def listdir(self, cluster=0, path="/"):
-        data, base = self._read_dir_bytes(cluster)
+        gone = cluster in self._deleted_dirs and \
+            cluster not in self._live_dirs
+        if gone:
+            # Its clusters were let go. Unless a folder that says it starts
+            # here is still there, they hold something else by now.
+            base = self.cluster_offset(cluster)
+            dot = self._dot_entry(cluster)
+            data = self.source.read_at(base, self.cluster_size) \
+                if dot and dot[0] == cluster else b""
+        else:
+            data, base = self._read_dir_bytes(cluster)
         entries, lfn = [], []
+        near = cluster or self.root_cluster
         for i in range(0, len(data) - 31, 32):
             e = data[i:i + 32]
             if e[0] == 0x00:
@@ -292,6 +390,19 @@ class FatFS:
                      | (struct.unpack("<H", e[20:22])[0] << 16))
             size = struct.unpack("<I", e[28:32])[0]
             is_dir = bool(attr & 0x10)
+            places, certain = 1, True
+            if deleted and self.bits == 32 and start >> 16 == 0 \
+                    and (is_dir or size):
+                start, places, certain = self._whole_cluster(
+                    start, is_dir, near,
+                    0 if cluster in (0, self.root_cluster) else cluster)
+            near = start or near
+            # A folder is only deleted once it is empty, but Windows does
+            # not always write that out: what a deleted folder still lists
+            # as there is as deleted as the folder.
+            deleted = deleted or gone
+            if is_dir and start:
+                (self._deleted_dirs if deleted else self._live_dirs).add(start)
             name = long_name or sname
             entries.append({
                 "name": name, "short_name": sname, "path": path.rstrip("/") + "/" + name,
@@ -306,6 +417,8 @@ class FatFS:
                 "entry_offset": base + i,
                 "id": "%d:%d" % (cluster, i),
             })
+            if places != 1 or not certain:
+                entries[-1]["start_cluster_places"] = places
         return entries
 
     @staticmethod
@@ -343,8 +456,14 @@ class FatFS:
         if entry.get("deleted"):
             return self.source.read_at(
                 self.cluster_offset(entry["start_cluster"]) + off, length)
-        return read_runs(self.source,
-                         self.runs(entry["start_cluster"], size), off, length)
+        # Kept, or a file read in pieces walks its whole chain for each.
+        key = (entry["start_cluster"], size)
+        runs = self._runs.get(key)
+        if runs is None:
+            if len(self._runs) >= 64:
+                self._runs.clear()
+            runs = self._runs[key] = self.runs(*key)
+        return read_runs(self.source, runs, off, length)
 
     def slack(self, entry):
         if entry["is_dir"] or not entry["start_cluster"] or not entry["size"]:
@@ -371,6 +490,26 @@ class FatFS:
                 info["recovery"] = ("FAT chain released. Content assumed "
                                     "contiguous from the start cluster; "
                                     "verify before relying on it.")
+                used = self._in_use(entry)
+                if used:
+                    info["recovery"] += (
+                        " %d of those %d clusters belong to other files "
+                        "now: the file was in pieces, or has been partly "
+                        "or wholly written over."
+                        % (used, len(self._clusters(entry))))
+                places = entry.get("start_cluster_places")
+                if places:
+                    info["recovery"] += (
+                        " Windows cleared the upper half of the start "
+                        "cluster when it deleted the file, and %d places on "
+                        "this volume fit what is left; the one nearest the "
+                        "entry before it was taken." % places)
+                elif places == 0:
+                    info["recovery"] += (
+                        " Windows cleared the upper half of the start "
+                        "cluster when it deleted the file, and every place "
+                        "that fits what is left is in use by other files, "
+                        "so what is read here is not this file.")
         return info
 
     def info(self):

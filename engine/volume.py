@@ -139,6 +139,13 @@ def _fat_label(source, offset):
     boot = source.read_at(offset, 512)
     if len(boot) < 512:
         return None
+    try:
+        from .ewf import OffsetReader
+        from .fs.fat import FatFS
+        size = max(0, getattr(source, "size", 0) - offset)
+        return _clean_label(FatFS(OffsetReader(source, offset, size)).label)
+    except Exception:       # not whole enough to open: what the boot has
+        pass
     if boot[0x52:0x5A] == b"FAT32   ":
         return _clean_label(boot[0x47:0x52].decode("latin-1"))
     if boot[0x36:0x3B] in (b"FAT12", b"FAT16", b"FAT  "):
@@ -215,8 +222,6 @@ def probe_vbr(source, offset):
                 return "ext4"
             return "ext3" if compat & 0x04 else "ext2"
         return "ext2/3/4"
-    if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
-        return "Btrfs"
     if source.read_at(offset + 32, 4) == b"NXSB":
         return "APFS"
     hfs = source.read_at(offset + 1024, 2)
@@ -231,6 +236,9 @@ def probe_vbr(source, offset):
         got = hfs_mod.detect(OffsetReader(source, offset, size))
         if got:
             return got
+    # Last, as its mark is 64 KB in and can outlive a later format.
+    if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
+        return "Btrfs"
     if d[510:512] == b"\x55\xAA":
         return BOOTABLE_UNKNOWN
     return None

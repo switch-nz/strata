@@ -3,7 +3,7 @@ import struct
 import datetime
 import threading
 
-from . import lznt1
+from . import lznt1, wof
 from .. import native
 
 STANDARD_INFORMATION = 0x10
@@ -12,6 +12,7 @@ FILE_NAME = 0x30
 VOLUME_NAME = 0x60
 DATA = 0x80
 BITMAP = 0xB0
+REPARSE_POINT = 0xC0
 
 ATTR_NAMES = {
     0x10: "$STANDARD_INFORMATION", 0x20: "$ATTRIBUTE_LIST", 0x30: "$FILE_NAME",
@@ -334,6 +335,15 @@ class MftRecord:
                     records[ref] = None
 
         for (type_id, name), entries in wanted.items():
+            if type_id == FILE_NAME:
+                # One attribute per name the file has, not pieces of one.
+                for ref in dict.fromkeys(ref for _vcn, ref in entries):
+                    rec = records.get(ref)
+                    for a in rec.attrs if rec else ():
+                        if a.type_id == FILE_NAME:
+                            self.attrs.append(a)
+                            self._interpret(a)
+                continue
             have = next((a for a in self.attrs
                          if a.type_id == type_id and a.name == name), None)
             pieces = []
@@ -387,17 +397,28 @@ class MftRecord:
                                "fn_created": filetime(c), "fn_modified": filetime(m),
                                "fn_mft_modified": filetime(mft),
                                "fn_accessed": filetime(acc)})
-            if self.parent is None or namespace != 2:
-                self.parent = parent
+            self.parent = self._best()["parent"]
 
-    def best_name(self):
-        if not self.names:
-            return _unnamed(self.number)
+    def _best(self):
         for ns in (3, 1, 0, 2):
             for n in self.names:
                 if n["namespace"] == ns:
-                    return n["name"]
-        return self.names[0]["name"]
+                    return n
+        return self.names[0]
+
+    def best_name(self):
+        return self._best()["name"] if self.names else _unnamed(self.number)
+
+    def links(self):
+        """Every (folder, name) the file is listed under, when there is more
+        than one: a hard link is another name for the same record. A name's
+        short (8.3) form is not one of them."""
+        out = list(dict.fromkeys((n["parent"], n["name"]) for n in self.names
+                                 if n["namespace"] != 2))
+        if len(out) < 2:
+            return []
+        first = (self.parent, self.best_name())
+        return [first] + [x for x in out if x != first]
 
     def data_attrs(self):
         return [a for a in self.attrs if a.type_id == DATA]
@@ -673,10 +694,39 @@ class NtfsFS:
                                            min(span, need))
         return bytes(out[:limit])
 
+    def _compact_os(self, rec):
+        """The content of a file Windows compressed with Compact OS, or None
+        when it is not one (see wof.py)."""
+        for a in rec.attrs:
+            if a.type_id == REPARSE_POINT:
+                body = a.body if a.resident else self.read_attr(a, 64)
+                alg = wof.algorithm(body)
+                break
+        else:
+            return None
+        if alg is None:
+            return None
+        got = getattr(rec, "_wof", None)
+        if got is None:
+            data = {a.name: a for a in rec.data_attrs()}
+            packed = data.get(wof.STREAM)
+            if packed is None or "" not in data:
+                return None
+            size = len(packed.body) if packed.resident else packed.real_size
+            got = rec._wof = wof.WofFile(
+                alg, data[""].real_size, size,
+                lambda off, n: self.read_attr_range(packed, off, n),
+                lambda text: _note(self.findings, text))
+        return got
+
     def read_file(self, entry, max_bytes=None, stream=""):
         rec = self.record(entry["mft"])
         if not rec:
             return b""
+        packed = None if stream else self._compact_os(rec)
+        if packed is not None:
+            return packed.read(0, packed.size if max_bytes is None
+                               else max_bytes)
         for a in rec.data_attrs():
             if a.name == stream:
                 return self.read_attr(a, max_bytes)
@@ -689,6 +739,9 @@ class NtfsFS:
         rec = self.record(entry["mft"])
         if not rec:
             return b""
+        packed = None if stream else self._compact_os(rec)
+        if packed is not None:
+            return packed.read(off, length)
         for a in rec.data_attrs():
             if a.name == stream:
                 return self.read_attr_range(a, off, length)
@@ -864,8 +917,12 @@ class NtfsFS:
         if rec.names:
             node["fn_created"] = rec.names[0].get("fn_created")
             node["fn_modified"] = rec.names[0].get("fn_modified")
+        links = rec.links()
+        if links:
+            node["links"] = [list(x) for x in links]
         nodes[n] = node
-        children.setdefault(node["parent"], []).append(n)
+        for parent in dict.fromkeys(p for p, _ in links) or [node["parent"]]:
+            children.setdefault(parent, []).append(n)
 
     def listdir(self, mft_number=5, path="/"):
         nodes, children = self.build_tree()
@@ -873,9 +930,14 @@ class NtfsFS:
         for n in sorted(children.get(mft_number, [])):
             if n == mft_number:
                 continue
-            node = dict(nodes[n])
-            node["path"] = path.rstrip("/") + "/" + node["name"]
-            out.append(node)
+            for parent, name in nodes[n].get("links") or \
+                    [(mft_number, nodes[n]["name"])]:
+                if parent != mft_number:
+                    continue
+                node = dict(nodes[n])
+                node["name"], node["parent"] = name, parent
+                node["path"] = path.rstrip("/") + "/" + name
+                out.append(node)
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         return out
 
@@ -936,8 +998,21 @@ class NtfsFS:
             if a.name == want and a.encrypted:
                 info["note"] = ("Attribute is EFS encrypted. The runs point at "
                                 "ciphertext; this build does not decrypt.")
+        try:
+            packed = None if stream else self._compact_os(rec)
+        except ValueError as exc:
+            packed, info["note"] = None, str(exc)
+        if packed is not None:
+            info["compact_os"] = packed.name
+            info["note"] = (
+                "Compressed by Windows (Compact OS, %s): the content is in "
+                "the stream %s, and what is shown and exported here is that "
+                "decompressed, as Windows returns it." % (
+                    packed.name, wof.STREAM))
+        if len(rec.links()) > 1:
+            info["hard_links"] = [n for _, n in rec.links()]
         for a in rec.data_attrs():
-            if a.name == want and not a.resident and \
+            if a.name == want and not a.resident and packed is None and \
                     a.init_size < a.real_size:
                 info["valid_data_length"] = a.init_size
                 info["note"] = ((info["note"] + " ") if info.get("note")
@@ -1017,17 +1092,17 @@ def open_fs(source):
             return exfat.ExfatFS(source)
     if source.read_at(1024 + 56, 2) == b"\x53\xEF":
         return ext4.Ext4FS(source)
-    kind = volume.identify_fs(source, 0)
-    if kind in volume.NOT_READ:
-        raise ValueError("This is a volume of the type %s, which Strata does "
-                         "not read. Its raw bytes can be viewed, searched "
-                         "and carved." % kind)
     if hfsplus.detect(source):
         return hfsplus.open_volume(source)
     if hfs.detect(source):
         return hfs.open_volume(source)
     if apfs.looks_like_apfs(source):
         return apfs.ApfsContainer(source).default_volume()
+    kind = volume.identify_fs(source, 0)
+    if kind in volume.NOT_READ:
+        raise ValueError("This is a volume of the type %s, which Strata does "
+                         "not read. Its raw bytes can be viewed, searched "
+                         "and carved." % kind)
     try:
         return fat.FatFS(source)
     except Exception:
