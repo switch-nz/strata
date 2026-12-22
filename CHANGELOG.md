@@ -21,6 +21,12 @@ records, not how the code changed.
   was used. **Hashes and exports of such files made with earlier versions
   are wrong**; a file affected has a stream called `WofCompressedData`.
 
+- **The examiner validation pack for 0.14.1**
+  ([docs/validation/0.14.1.md](docs/validation/0.14.1.md)), from
+  cross-check runs on the release tag. New in it: the first comparison
+  with a machine whose state was recorded (one Windows 11 virtual
+  machine), and what fuzzing the readers with damaged input found.
+
 ### Fixed
 
 - **Deleted files on FAT32**: when Windows deletes a file on FAT32 it clears
