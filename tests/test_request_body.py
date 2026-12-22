@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import threading
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -117,10 +118,9 @@ class Bodies(unittest.TestCase):
         got = self.exchange("Transfer-Encoding: chunked", body)
         self.assertTrue(got.startswith(b"HTTP/1.1 411 "), got[:60])
 
-    def test_discarding_a_refused_body_is_bounded(self):
-        # A client that never stops sending, or never sends, is cut off.
-        for name in ("_LINGER_BYTES", "_LINGER_SECONDS"):
-            self.addCleanup(setattr, server, name, getattr(server, name))
+    def test_client_that_never_sends_the_body_is_refused_and_closed(self):
+        self.addCleanup(setattr, server, "_LINGER_SECONDS",
+                        server._LINGER_SECONDS)
         server._LINGER_SECONDS = 0.2
         with socket.create_connection(("127.0.0.1", self.port), 10) as c:
             c.sendall(("POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
@@ -133,9 +133,50 @@ class Bodies(unittest.TestCase):
                     break
                 got += piece
         self.assertTrue(got.startswith(b"HTTP/1.1 413 "), got[:60])
-        server._LINGER_SECONDS, server._LINGER_BYTES = 5, 1024
-        with self.assertRaises(OSError):
-            self.exchange("Content-Length: %d" % (64 << 20), b"x" * (64 << 20))
+
+
+class Endless:
+    """A client that never stops sending. Counts what is read from it."""
+
+    def __init__(self):
+        self.taken = 0
+
+    def read1(self, n):
+        self.taken += n
+        return b"x" * n
+
+
+class DiscardLimits(unittest.TestCase):
+    """What the server reads is measured on its own side. What the client
+    sees when it is cut off depends on timing: the end of the connection or
+    a reset, whichever it reads first."""
+
+    def discard(self, length=None):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        h = types.SimpleNamespace(connection=ours, rfile=Endless())
+        server._discard_unread_body(h, length)
+        return h.rfile.taken
+
+    def limits(self, size, seconds):
+        for name, value in (("_LINGER_BYTES", size),
+                            ("_LINGER_SECONDS", seconds)):
+            self.addCleanup(setattr, server, name, getattr(server, name))
+            setattr(server, name, value)
+
+    def test_stops_at_the_byte_limit(self):
+        self.limits(100000, 60)
+        self.assertEqual(self.discard(), 100000)
+        self.assertEqual(self.discard(1 << 40), 100000)
+
+    def test_stops_at_the_length_the_client_gave(self):
+        self.limits(100000, 60)
+        self.assertEqual(self.discard(70000), 70000)
+
+    def test_stops_at_the_time_limit(self):
+        self.limits(1 << 60, 0.2)
+        self.assertGreater(self.discard(), 0)       # and returns at all
 
 
 if __name__ == "__main__":
