@@ -257,6 +257,20 @@ class PfnDatabase:
         return struct.unpack_from("<Q", raw, self.orig_at)[0]
 
 
+def attach_layout(phys, ident, layout):
+    """Everything about reading this image that needs the kernel's exact
+    layout, for every address space over it: the invalid-entry mask, the
+    entries a hibernation file's kernel converted, and the page frame
+    database (used with page files, for standby pages a hibernation file
+    leaves out)."""
+    attach_invalid_mask(phys, layout, invalid_pte_mask(phys, ident, layout))
+    attach_hiber_converted(phys, layout)
+    try:
+        attach_pfn(phys, PfnDatabase(phys, ident, layout))
+    except (Unavailable, ValueError, KeyError, struct.error):
+        attach_pfn(phys, None)
+
+
 def attach_hiber_converted(phys, layout):
     """In a hibernation file, the kernel's hibernation code has turned
     valid kernel entries into entries that are not valid but keep their
@@ -439,12 +453,17 @@ class Paging:
         return None
 
     def _standby_copy(self, base, index, nxt):
-        """("pagefile", number, offset) of the page file copy of a page in
-        transition whose frame the image does not hold, or None."""
+        """("standby", number, offset, frame) for the page file copy of a
+        page in transition whose frame the image does not hold, or None.
+        `base` is the table the entry was read from: a frame, or a
+        ("standby", ...) table, whose entries are those of its frame."""
         if self.pfn is None or nxt[1] != "transition" or \
-                isinstance(base, tuple) or \
                 sum(n for _, n in self.phys.present(nxt[0], PAGE)) == PAGE:
             return None
+        if isinstance(base, tuple):
+            if base[0] != "standby":
+                return None
+            base = base[3]
         if self._plain is None:
             self._plain = Paging(self.phys, self.dtb, self.mode, pfn=False)
         orig = self.pfn.original(nxt[0] >> 12, base + index * self.width,
@@ -454,7 +473,17 @@ class Paging:
         where = self.pagefiles.locate(orig)
         if where is None or self.pagefiles.files.get(where[0]) is None:
             return None
-        return ("pagefile", where[0], where[1])
+        return ("standby", where[0], where[1], nxt[0])
+
+    @staticmethod
+    def _stale(base, nxt):
+        """True for an entry naming a page in memory in a table read from
+        the page file (STALE_PAGEFILE_TABLE). A table on the standby list
+        (read from its page file copy through the page frame database) is
+        the table as it is, but no valid entry is left in a table that
+        leaves the working set."""
+        return nxt is not None and isinstance(base, tuple) and (
+            base[0] != "standby" or nxt[1] == "valid")
 
     def _large(self, entry, depth):
         """True if this valid entry maps a large page (block) itself."""
@@ -497,11 +526,11 @@ class Paging:
                                        index * self.width)[0]
             nxt = self._next(entry, depth)
             last = depth == len(self.levels) - 1
-            if nxt is not None and isinstance(base, tuple):
+            if self._stale(base, nxt):
                 raise Unavailable(self.canonical(va), STALE_PAGEFILE_TABLE,
                                   entry)
             if nxt is None and last and self.store is not None and \
-                    not isinstance(base, tuple):
+                    (not isinstance(base, tuple) or base[0] == "standby"):
                 key = self.store.owns(entry)
                 if key is not None:
                     return ("store", key, va & 0xFFF), PAGE, "compressed"
@@ -679,12 +708,12 @@ class Paging:
                 continue
             nxt = self._next(entry, depth)
             va = prefix + (index << shift)
-            if nxt is not None and isinstance(base, tuple):
+            if self._stale(base, nxt):
                 self.stale_pagefile_entries += 1
                 continue
             if nxt is None and self.store is not None and \
                     depth == len(self.levels) - 1 and \
-                    not isinstance(base, tuple):
+                    (not isinstance(base, tuple) or base[0] == "standby"):
                 key = self.store.owns(entry)
                 if key is not None:
                     if lo <= va < hi:
@@ -711,7 +740,8 @@ class Paging:
             if copy is not None:
                 if final:
                     if lo <= va < hi:
-                        yield va, copy, span, "pagefile"
+                        yield va, ("pagefile", copy[1], copy[2]), span, \
+                            "pagefile"
                     continue
                 for r in self._walk_below(copy, depth + 1, va, lo, hi,
                                           state, empty):

@@ -42,6 +42,15 @@ Checked:
   STORE_PINNED (a self-check: Windows reports nothing about what it
   compressed, so the pages' contents have no ground truth). Every check
   above is made with the store attached, as the app reads the image;
+- page files and the pager: a hibernated machine's sample carries its
+  page files, which are read beside the image (each matched to the
+  kernel's own list of page files). The pager helper's numbered pages
+  (capture.ps1, Fill) are all read, from memory or the page file, and
+  every page read must hold exactly what the helper wrote;
+- with --image hiberfil.sys, the hibernation file is checked against the
+  same record. It was written just after the record was taken, so a
+  process off the list that the scan still finds (it ended in between)
+  is noted, not counted;
 - network: the listener, the established connection and the UDP socket
   with their owners, and every socket Windows listed both before and
   after the capture (owner, addresses, ports, state, creation time to the
@@ -308,7 +317,6 @@ def attach_pagefiles(c, sample, img, ident, layout, truth):
     if c("page files", "read with this build's layout", not pf.why_not,
          pf.why_not or ""):
         memvirt.attach_pagefiles(img, pf)
-        memvirt.attach_pfn(img, memvirt.PfnDatabase(img, ident, layout))
 
 
 def pager_page(marker, n):
@@ -403,6 +411,7 @@ def check_sample(sample, image=None):
     name = os.path.basename(image) if image else "memory.mem"
     image = image or os.path.join(sample, name)
     c = Check()
+    c.image = name
     sums = os.path.join(sample, "SHA256SUMS.txt")
     if os.path.exists(sums):
         with open(sums) as fh:
@@ -424,7 +433,7 @@ def check_sample(sample, image=None):
         c("kernel", "structure layout for %s" % k["symbol_key"], False,
           exc.message)
         return truth, c, k["symbol_key"]
-    memvirt.attach_hiber_converted(img, layout)
+    memvirt.attach_layout(img, ident, layout)
     build = str(truth["os"]["build"])
     ver = ident.get("windows_version") or ""
     got = re.search(r"build (\d+)", ver)
@@ -625,7 +634,14 @@ def write_results(path, truth, c, key):
         "captured %s to %s with %s." % (
             o["caption"], o["version"], o["build"], o["architecture"], key,
             truth["marker"], truth["capture"]["started"],
-            truth["capture"]["finished"], truth["capture"]["tool"]), "",
+            truth["capture"]["finished"], truth["capture"]["tool"]), ""]
+    if getattr(c, "image", "memory.mem") != "memory.mem":
+        lines += [
+            "Image read: `%s`, which the machine wrote when it hibernated "
+            "just after Windows' record was taken, with its page files "
+            "beside it. A process that ended in between is noted, not "
+            "counted." % c.image, ""]
+    lines += [
         "| Area | Agree | Differ | Noted, not counted |", "|---|---|---|---|"]
     areas = []
     for r in c.rows:

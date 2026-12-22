@@ -98,7 +98,8 @@ def header_layouts(table_dir=None):
 def is_modern(head):
     """A hibernation file header that is not the Windows XP layout (whose
     page size is at 0x14)."""
-    return head[:4] in SIGNATURES and len(head) >= 0x18 and \
+    from .memimage import HIBER_SIGNATURES
+    return head[:4] in HIBER_SIGNATURES and len(head) >= 0x18 and \
         struct.unpack_from("<I", head, 0x14)[0] != PAGE
 
 

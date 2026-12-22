@@ -62,7 +62,7 @@ class Modules(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def build(self, names, bad_back=None, missing_name=None, ldr=True,
-              env_size=None):
+              env_size=None, params_header=None):
         """The kernel's module list and one process's DLL list, both holding
         `names` in order. bad_back: index whose back link is wrong;
         missing_name: index whose name strings are on a page not in the
@@ -87,6 +87,8 @@ class Modules(unittest.TestCase):
                 "<HHIQ", len(data), len(data), 0, text))
             text += len(data) + 0x10
         p.write_virtual(PEB + 0x20, struct.pack("<Q", params))
+        if params_header:       # MaximumLength, Length, Flags
+            p.write_virtual(params, struct.pack("<III", *params_header))
         # The environment block, on a page of its own, ended by an empty
         # string; EnvironmentSize left 0 (as on XP) unless env_size.
         env = "=C:=C:\\Users\0PATH=C:\\Windows\0TEMP=C:\\t\0\0"
@@ -180,6 +182,31 @@ class Modules(unittest.TestCase):
         r = memmod.process_parameters(self.img, self.ident, self.layout,
                                       dict(self.process, peb=None))
         self.assertIn("no PEB", r["unavailable"])
+
+    def test_parameters_block_that_holds_other_data(self):
+        # With the build's MaximumLength, Length and Flags, a block that
+        # does not have them as Windows writes them is not read: here the
+        # values a capture showed for a page that changed while memory was
+        # being captured.
+        f = lambda off: {"offset": off, "size": 4,  # noqa: E731
+                         "type": "unsigned long"}
+        self.build(["a.dll"], params_header=(0x800, 0x800, 1))
+        t = self.layout["types"]["_RTL_USER_PROCESS_PARAMETERS"]
+        t["fields"].update(MaximumLength=f(0), Length=f(4), Flags=f(8))
+        r = memmod.process_parameters(self.img, self.ident, self.layout,
+                                      self.process)
+        self.assertEqual(r["image_path"], "C:\\Windows\\x.exe")
+        self.assertTrue(memmod.process_environment(
+            self.img, self.ident, self.layout, self.process)["variables"])
+        for header in ((0x80C4E898, 0x2CA, 0x80C4E938), (0x800, 0x800, 0),
+                       (0x80, 0x80, 1)):
+            self.build(["a.dll"], params_header=header)
+            t = self.layout["types"]["_RTL_USER_PROCESS_PARAMETERS"]
+            t["fields"].update(MaximumLength=f(0), Length=f(4), Flags=f(8))
+            for fn in (memmod.process_parameters,
+                       memmod.process_environment):
+                r = fn(self.img, self.ident, self.layout, self.process)
+                self.assertIn("holds other data", r["unavailable"], header)
 
     def test_environment(self):
         want = [["=C:", "C:\\Users"], ["PATH", "C:\\Windows"],
