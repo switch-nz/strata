@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
 ### Added
 
 - **Windows 11 memory (build 26300, x64)**: this kernel build is now in
@@ -2197,7 +2199,10 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/switch-nz/strata/compare/v0.13.1...v0.14.0
+[0.13.1]: https://github.com/switch-nz/strata/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/switch-nz/strata/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/switch-nz/strata/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/switch-nz/strata/compare/v0.10.0...v0.11.0

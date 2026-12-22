@@ -7,7 +7,7 @@ list; see the script's docstring for setup; point `STRATA_EWFTOOLS_DIR` at a lib
 
 **Status.** The first run of this audit (kept below as the history in "Findings") found 8 gaps in EWF handling. All are
 fixed in the engine: the table below is the current run (libewf 20260924 and 20140814, every scenario) with **no
-disagreement left for any E01 or Ex01 scenario**; only the two AFF4 format limits remain in `KNOWN`. Strata never
+disagreement left for any E01 or Ex01 scenario**; only one AFF4 format limit (a zeroed map) remains in `KNOWN`. Strata never
 refuses to open a damaged EWF image for these defects: the damage is surfaced as an English entry in
 `info()["findings"]`, and `verify()` returns those findings together with a single `verdict`.
 
@@ -178,9 +178,9 @@ read it all); Strata's verify() flags; number of findings after verify; codes.
 | ad1_truncate_file | known-content | - | - | refused | - | - | container truncated inside the big.bin chunks |
 | aff4_good | known-content | - | - | md5_match=True sha1_match=True -> verified | 0 | - | DiskImage->Map->ImageStream, MD5+SHA1 stored |
 | aff4_flip_compressed | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 2 | - | flip a byte inside a compressed chunk |
-| aff4_flip_uncompressed | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 0 | MISMATCH_UNFLAGGED | flip a byte in an uncompressed (stored) chunk |
-| aff4_zero_bevy | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 8 | - | first bevy zeroed |
-| aff4_index_stored_len_flip | known-content | - | - | md5_match=True sha1_match=True -> verified | 0 | - | first bevy index: stored-length field altered |
+| aff4_flip_uncompressed | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 1 | - | flip a byte in an uncompressed (stored) chunk |
+| aff4_zero_bevy | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 5 | - | first bevy zeroed |
+| aff4_index_stored_len_flip | known-content | - | - | md5_match=True sha1_match=True -> verified | 1 | - | first bevy index: stored-length field altered |
 | aff4_map_zeroed | known-content | - | - | md5_match=False sha1_match=False -> mismatch | 0 | MISMATCH_UNFLAGGED | map member zeroed (all ranges lost) |
 | aff4_stored_md5_wrong | known-content | - | - | md5_match=False sha1_match=True -> mismatch | 0 | - | stored MD5 wrong, SHA1 right |
 | aff4_stored_md5_other_sha_ok | known-content | - | - | md5_match=False sha1_match=True -> mismatch | 0 | - | stored MD5 of something else, SHA1 right |
@@ -254,8 +254,8 @@ for table and descriptor checksums now name their segment so they no longer merg
     `Ad1Image.verify()` (ad1.py:479) is just the container's MD5/SHA1 with `md5_match None`, and equals md5sum of the .ad1 file.
     A truncated container is refused.
 
-11. **AFF4** (against builder content): no false match. A flipped *uncompressed* chunk is only caught by the image hash (the format has no
-    per-chunk checksum). A zeroed map reads as the gap pattern with no finding (aff4.py:684-705; only the stored hash notices). A wrong stored
+11. **AFF4** (against builder content): no false match. A flipped *uncompressed* chunk was only caught by the image hash until 0.14.1,
+    which checks each bevy (block of chunks) against the CRC-32 recorded for it in the AFF4 file and reports it. A zeroed map reads as the gap pattern with no finding (aff4.py:684-705; only the stored hash notices). A wrong stored
     MD5 with right SHA1 gives `md5_match False sha1_match True`. A truncated file is refused; junk after the zip end record is accepted.
 
 No case was found where Strata reports a match (md5_match and sha1_match True) over bytes that differ from the acquired bytes

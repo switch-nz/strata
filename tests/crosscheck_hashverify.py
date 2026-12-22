@@ -70,7 +70,6 @@ SEG_MAGIC = b"EVF\x09\x0d\x0a\xff\x00"
 # honest.
 # =========================================================================
 KNOWN = {
-    ("aff4_flip_uncompressed", "MISMATCH_UNFLAGGED"): "AFF4 stores no per-chunk checksum: only the image hash can notice a damaged stored chunk (format limit, not a Strata bug)",
     ("aff4_map_zeroed", "MISMATCH_UNFLAGGED"): "a map that no longer covers the image reads as the gap pattern (zeros) with no finding (engine/aff4.py:684-705); AFF4 maps are legitimately sparse, so only the stored hash can tell",
 }
 
