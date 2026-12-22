@@ -67,6 +67,13 @@ records, not how the code changed.
 
 - Reading a large FAT file in parts is faster.
 
+- **The reason for refusing an oversized request now reaches the
+  browser.** Strata refuses a request body over 16 MB, or one of unknown
+  length, without acting on it. It then closed the connection while the
+  body was still arriving, so the browser could report a lost connection
+  instead of the reason. The rest of the body is now discarded first,
+  within a limit of size and time.
+
 ## [0.14.1] - 2026-12-23
 
 ### Added

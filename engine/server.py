@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 import secrets
+import socket
 import tempfile
 import threading
 import time
@@ -96,6 +97,10 @@ MAX_BODY = 16 * 1024 * 1024
 # A refused request's body is read and discarded up to this size, so the
 # refusal reaches the client (see _close_after_refusal).
 _REFUSED_BODY_DRAIN = 64 * 1024
+# How much of a body refused for its size or length is discarded after the
+# refusal has been sent, and for how long (see _discard_unread_body).
+_LINGER_BYTES = 256 * 1024 * 1024
+_LINGER_SECONDS = 5
 
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -1337,6 +1342,33 @@ def _close_after_refusal(handler):
             except OSError:
                 pass
 
+def _discard_unread_body(handler, length=None):
+    """After a refusal has been sent, read and throw away what the client is
+    still sending, so that it gets to read the refusal: closing with unread
+    data resets the connection (see _close_after_refusal). For bodies too
+    large, or of unknown length, to read before answering. Never kept in
+    memory, and bounded in bytes and in time; a client still sending after
+    that is cut off."""
+    conn = getattr(handler, "connection", None)
+    rfile = getattr(handler, "rfile", None)
+    if conn is None or rfile is None:
+        return
+    left = _LINGER_BYTES if length is None else min(length, _LINGER_BYTES)
+    end = time.monotonic() + _LINGER_SECONDS
+    try:
+        conn.shutdown(socket.SHUT_WR)
+        while left > 0:
+            wait = end - time.monotonic()
+            if wait <= 0:
+                return
+            conn.settimeout(min(wait, 1))
+            got = rfile.read1(min(left, 65536))
+            if not got:
+                return
+            left -= len(got)
+    except OSError:
+        pass
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Strata/0.1"
@@ -1461,9 +1493,9 @@ class Handler(BaseHTTPRequestHandler):
         Bodies are read whole into memory, so the length is checked before
         anything is read: a missing length is an empty body, a chunked or
         unreadable length is refused, and anything over MAX_BODY is refused
-        unread. A body that is not a JSON object is refused rather than
-        treated as empty, so a request is never acted on with defaults it
-        did not ask for."""
+        on its length alone (what arrives of it is discarded). A body that is
+        not a JSON object is refused rather than treated as empty, so a
+        request is never acted on with defaults it did not ask for."""
         if (self.headers.get("Transfer-Encoding") or "").strip():
             return self._refuse_body(411, "server.body.length_required")
         raw = (self.headers.get("Content-Length") or "").strip()
@@ -1473,25 +1505,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._refuse_body(400, "server.body.bad_length")
         n = int(raw)
         if n > MAX_BODY:
-            return self._refuse_body(413, "server.body.too_large")
+            return self._refuse_body(413, "server.body.too_large", n)
         if not n:
             return {}
         data = self.rfile.read(n)
         try:
             got = json.loads(data)
         except ValueError:
-            return self._refuse_body(400, "server.body.not_json")
+            return self._refuse_body(400, "server.body.not_json", 0)
         if not isinstance(got, dict):
-            return self._refuse_body(400, "server.body.not_json")
+            return self._refuse_body(400, "server.body.not_json", 0)
         return got
 
-    def _refuse_body(self, code, key):
+    def _refuse_body(self, code, key, unread=None):
+        """Refuse a request for its body. `unread` is how much of the body
+        has not been read: 0 for none, None when its length is not known."""
         # The body may be left unread, so this connection cannot be reused.
         self.close_connection = True
         msg = _t(key)
         if code == 413:
             msg = msg % fmt_bytes(MAX_BODY)
         self._send(code, {"error": msg})
+        if unread != 0:
+            _discard_unread_body(self, unread)
         return None
 
     def _q(self, key, default=None, cast=None):
