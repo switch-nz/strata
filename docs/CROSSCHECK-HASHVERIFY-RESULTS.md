@@ -255,7 +255,7 @@ for table and descriptor checksums now name their segment so they no longer merg
     A truncated container is refused.
 
 11. **AFF4** (against builder content): no false match. A flipped *uncompressed* chunk was only caught by the image hash until 0.14.1,
-    which checks each chunk against the checksum recorded for its bevy and reports it. A zeroed map reads as the gap pattern with no finding (aff4.py:684-705; only the stored hash notices). A wrong stored
+    which checks each bevy (block of chunks) against the CRC-32 recorded for it in the AFF4 file and reports it. A zeroed map reads as the gap pattern with no finding (aff4.py:684-705; only the stored hash notices). A wrong stored
     MD5 with right SHA1 gives `md5_match False sha1_match True`. A truncated file is refused; junk after the zip end record is accepted.
 
 No case was found where Strata reports a match (md5_match and sha1_match True) over bytes that differ from the acquired bytes
