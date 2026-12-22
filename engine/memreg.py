@@ -29,6 +29,11 @@ MAX_HIVES = 1 << 12
 HIVE_SIGNATURE = 0xBEE0BEE0
 PAGE = 0x1000
 MAX_HIVE = 1 << 31
+TABLE_SPAN = 512 * PAGE         # hive bytes one cell map table covers
+# A rebuilt hive bigger than SPARSE_HIVE is refused when fewer than one in
+# SPARSE_RATIO of its pages were in memory.
+SPARSE_HIVE = 256 << 20
+SPARSE_RATIO = 256
 
 
 class _Hives:
@@ -84,9 +89,9 @@ def _entry_address(r, entry):
     return None if v is None else (r.paging.canonical(v) if v else 0)
 
 
-def _map_lookup(r, dual, cell):
-    """The address holding hive offset `cell` (within one storage), 0 if
-    the map has no entry for it, None if the map is not in memory."""
+def _map_table(r, dual, cell):
+    """The cell map table covering hive offset `cell` (within one storage),
+    0 if the map has none, None if the map is not in memory."""
     m = r.value(dual, "_DUAL", "Map")
     if m is None:
         return None
@@ -94,9 +99,11 @@ def _map_lookup(r, dual, cell):
         return 0
     m = r.paging.canonical(m)
     d = r.field("_HMAP_DIRECTORY", "Directory")
-    table = r.pointer(m + d["offset"] + ((cell >> 21) & 0x3FF) * r.ptr)
-    if not table:
-        return table
+    return r.pointer(m + d["offset"] + ((cell >> 21) & 0x3FF) * r.ptr)
+
+
+def _map_entry(r, table, cell):
+    """The address holding hive offset `cell`, by its map table's entry."""
     t = r.field("_HMAP_TABLE", "Table")
     esize = r.layout["types"]["_HMAP_ENTRY"]["size"]
     at = _entry_address(r, table + t["offset"] +
@@ -199,8 +206,36 @@ def _pages(reader, cmhive, size, storage=0):
     (0 stable, 1 volatile)."""
     hhive = cmhive + reader.offset("_CMHIVE", "Hive")
     dual = _dual(reader, hhive, storage)
-    for cell in range(0, min(size, MAX_HIVE) & ~0xFFF, PAGE):
-        yield cell, _map_lookup(reader, dual, cell)
+    end = min(size, MAX_HIVE) & ~0xFFF
+    for first in range(0, end, TABLE_SPAN):
+        table = _map_table(reader, dual, first)
+        for cell in range(first, min(first + TABLE_SPAN, end), PAGE):
+            yield cell, _map_entry(reader, table, cell) if table else table
+
+
+def _storage(reader, cmhive, size, storage=0):
+    """One storage's bytes, zeros where a page was not in memory, up to the
+    last page that was, and the offsets of every page that was not. The
+    recorded size is not trusted with memory: a damaged one can say 2 GB
+    for a hive of a few pages."""
+    found, missing = [], []
+    for cell, at in _pages(reader, cmhive, size, storage):
+        data = reader.raw(at, PAGE) if at else None
+        if data is None:
+            missing.append(cell)
+        else:
+            found.append((cell, data))
+    end = found[-1][0] + PAGE if found else 0
+    if end > SPARSE_HIVE and len(found) * PAGE * SPARSE_RATIO < end:
+        raise memproc.ProcessListError(
+            "The hive at 0x%X says its size is %d bytes, but only %d of its "
+            "4 KB pages are in memory, one of them %d bytes in. Its cell "
+            "map is damaged, or too little of it was captured to rebuild "
+            "it." % (cmhive, size, len(found), end - PAGE))
+    out = bytearray(end)
+    for cell, data in found:
+        out[cell:cell + PAGE] = data
+    return bytes(out), missing
 
 
 def _coverage(reader, cmhive, size):
@@ -266,24 +301,12 @@ def read_hive(phys, ident, layout, cmhive):
     bb, _info = _base_block(r, hhive)
     head = r.raw(bb, PAGE) if bb else None
     reader, _pid = h.bins_reader()
-    parts = [head if head is not None else bytes(PAGE)]
-    missing = []
-    for cell, at in _pages(reader, cm, size):
-        data = reader.raw(at, PAGE) if at else None
-        if data is None:
-            missing.append(cell)
-            data = bytes(PAGE)
-        parts.append(data)
+    bins, missing = _storage(reader, cm, size)
+    data = (head if head is not None else bytes(PAGE)) + bins
     # The volatile storage: keys that exist only while the system runs
     # (cell indexes with bit 31 set), never written to the hive file.
     vsize = r.value(_dual(r, hhive, 1), "_DUAL", "Length") or 0
-    vparts, vmissing = [], []
-    for cell, at in _pages(reader, cm, vsize, 1):
-        data = reader.raw(at, PAGE) if at else None
-        if data is None:
-            vmissing.append(cell)
-            data = bytes(PAGE)
-        vparts.append(data)
+    volatile, vmissing = _storage(reader, cm, vsize, 1)
     root = None
     if head is None:
         # The kernel's own record of the hive's root key: its control
@@ -297,13 +320,13 @@ def read_hive(phys, ident, layout, cmhive):
             # Newer Windows leaves that pointer empty. The hive format
             # itself marks its root key (the KEY_HIVE_ENTRY flag); use it
             # only when exactly one key in the captured bins carries it.
-            found = root_keys(b"".join(parts), missing)
+            found = root_keys(data, missing)
             if len(found) == 1:
                 root, source = found[0], "flag"
     else:
         source = "base block"
-    return {"data": b"".join(parts), "missing": missing,
+    return {"data": data, "missing": missing,
             "base_block_from_memory": head is not None, "root_cell": root,
             "root_source": source,
-            "stable_size": size, "volatile": b"".join(vparts),
+            "stable_size": size, "volatile": volatile,
             "volatile_missing": vmissing}

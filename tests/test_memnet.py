@@ -156,6 +156,15 @@ class Network(unittest.TestCase):
         self.assertNotIn("connections", r)
         self.assertIn("not in Strata's network table", r["unavailable"])
 
+    def test_module_address_not_captured(self):
+        img, ident, _owners = self.build()
+        with mock.patch.object(memnet.memmod, "kernel_modules",
+                               return_value={"modules": [
+                                   {"name": "tcpip.sys", "base": None}]}):
+            r = memnet.tcpip_build(img, ident, None)
+        self.assertIsNone(r["key"])
+        self.assertIn("not in the captured memory", r["why"])
+
     def test_shipped_table_is_well_formed(self):
         for key, t in memnet.load_table().items():
             self.assertRegex(key, r"^tcpip\.pdb/[0-9A-F]{32}[0-9A-F]+$")

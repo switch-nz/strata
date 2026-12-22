@@ -407,16 +407,16 @@ class CrashDump(_FileBacked):
                 % (bits, first),
                 "The header is damaged; this file cannot be read as memory.")
         nbytes = (bits + 7) // 8
+        if self.header_size + 0x38 + nbytes > self.file_size:
+            raise MemImageError("The file ends inside the page bitmap.",
+                                "The file is truncated; obtain a complete "
+                                "copy.")
         if self.header_size + 0x38 + nbytes > first:
             raise MemImageError(
                 "The bitmap (%d bytes) runs into the page data at 0x%X."
                 % (nbytes, first),
                 "The header is damaged; this file cannot be read as memory.")
         bitmap = self._fh.read(nbytes)
-        if len(bitmap) < nbytes:
-            raise MemImageError("The file ends inside the page bitmap.",
-                                "The file is truncated; obtain a complete "
-                                "copy.")
         # Only the first `bits` bits are pages; anything after them in the
         # last byte is padding and places nothing.
         if bits % 8:
@@ -722,6 +722,10 @@ class HiberFile(_FileBacked):
         super().__init__(path, fh)
         self._fh.seek(0)
         head = self._fh.read(PAGE)
+        if len(head) < PAGE:
+            raise MemImageError(
+                "The file ends inside the hibernation file's header page.",
+                "The file is truncated; obtain a complete copy.")
         u32 = lambda d, o: struct.unpack_from("<I", d, o)[0]  # noqa: E731
         d = self.details
         sig = head[:4]
@@ -751,6 +755,9 @@ class HiberFile(_FileBacked):
         self._cache = {}
         self._cache_order = []
         self.bad_blocks = 0
+        self._bad = set()
+        self._bad_pages = 0
+        self._first_bad = None
         self._read_tables(first)
         pages = sorted(self._pages)
         runs = []
@@ -847,6 +854,27 @@ class HiberFile(_FileBacked):
                 break
             table = next_table
 
+    def _note_bad_block(self, off, count):
+        """Report a block that does not decompress, once however often it
+        is read. Blocks are only decompressed when their pages are read, so
+        the finding counts those met so far."""
+        if off in self._bad:
+            return
+        self._bad.add(off)
+        self.bad_blocks = len(self._bad)
+        self._bad_pages += count
+        text = ("%d compressed block(s) read so far do not decompress (the "
+                "first at file offset 0x%X); their %d pages read as absent. "
+                "The file is damaged there." % (
+                    self.bad_blocks, self._first_bad or off,
+                    self._bad_pages))
+        if self._first_bad is None:
+            self._first_bad = off
+            self._bad_at = len(self.findings)
+            self.findings.append(text)
+        else:
+            self.findings[self._bad_at] = text
+
     def _page(self, pn):
         """The 4 KiB page, or None if its block does not decompress."""
         where = self._pages.get(pn)
@@ -856,10 +884,14 @@ class HiberFile(_FileBacked):
         pages = self._cache.get(off)
         if pages is None:
             count, size = self._block(off)
-            with self._io_lock:
-                self._fh.seek(off + 0x20)
-                raw = self._fh.read(size)
             want = count * PAGE
+            # Windows stores a block that does not shrink as it is, so one
+            # recorded as bigger than its pages is damaged.
+            raw = b""
+            if size <= want:
+                with self._io_lock:
+                    self._fh.seek(off + 0x20)
+                    raw = self._fh.read(size)
             try:
                 if size == want:
                     data = raw
@@ -869,7 +901,7 @@ class HiberFile(_FileBacked):
             except ValueError:
                 data = b""
             if len(data) < want:
-                self.bad_blocks += 1
+                self._note_bad_block(off, count)
                 pages = b""
             else:
                 pages = data

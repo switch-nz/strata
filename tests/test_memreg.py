@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, memreg, memvirt  # noqa: E402
+from engine import ewf, memproc, memreg, memvirt  # noqa: E402
 import imagebuild_memory as build  # noqa: E402
 from test_memmod import mod_layout  # noqa: E402
 
@@ -75,7 +75,7 @@ class Hives(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, bin_style=False):
+    def build(self, bin_style=False, length=0x3000, far=False):
         p, kbase, _ = build.windows_like("x64")
         for i in range(4):
             p.map(AREA + i * 0x1000)
@@ -103,8 +103,10 @@ class Hives(unittest.TestCase):
         p.write_virtual(bb + 0x30, "SYSTEM".encode("utf-16-le"))
         dual = h + 0x100
         directory, table = MAPS, MAPS + 0x2000
-        p.write_virtual(dual, struct.pack("<IIQ", 0x3000, 0, directory))
+        p.write_virtual(dual, struct.pack("<IIQ", length, 0, directory))
         p.write_virtual(directory, struct.pack("<Q", table))
+        if far:         # the last table of the map: 2 GiB into the hive
+            p.write_virtual(directory + 0x1FF8, struct.pack("<Q", table))
         blocks = [BINS, 0xFFFF800000F00000, BINS + 0x1000]
         for i, at in enumerate(blocks):
             if bin_style:
@@ -163,6 +165,20 @@ class Hives(unittest.TestCase):
             self.assertEqual(data[0x3000:0x4000], b"B" * 0x1000)
             self.assertEqual(out["missing"], [0x1000])
             self.assertTrue(out["base_block_from_memory"])
+
+    def test_damaged_length_does_not_size_the_hive(self):
+        r = self.build(length=0x7FFFF000)
+        out = memreg.read_hive(self.img, self.ident, self.layout,
+                               r["hives"][0]["cmhive"])
+        self.assertEqual(len(out["data"]), 0x4000)
+        self.assertEqual(len(out["missing"]), 0x7FFFF - 2)
+
+    def test_hive_of_almost_nothing_but_gaps_is_refused(self):
+        r = self.build(length=0x7FFFF000, far=True)
+        with self.assertRaises(memproc.ProcessListError) as cm:
+            memreg.read_hive(self.img, self.ident, self.layout,
+                             r["hives"][0]["cmhive"])
+        self.assertIn("only 4 of its", str(cm.exception))
 
     def test_not_a_hive_is_refused(self):
         r = self.build()

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -293,6 +294,72 @@ class Resilience(unittest.TestCase):
         self.assertEqual(got[1024:], b"B" * 1024)  # second chunk unaffected
         self.assertNotEqual(got[:1024], b"A" * 1024)
         self.assertTrue(any("decompress" in f for f in img.findings))
+        img.close()
+
+    def test_changed_byte_in_a_stored_chunk_is_reported(self):
+        data = os.urandom(4096)
+        raw = build.build_bare_image_stream(
+            data, chunk_size=1024, chunks_per_segment=2, compress=False)
+        img = _open(raw, "good.aff4")
+        self.assertEqual(img.read_at(0, img.size), data)
+        self.assertEqual(img.findings, [])
+        img.close()
+        bad = bytearray(raw)
+        bad[raw.index(data[3000:3100]) + 5] ^= 1
+        img = _open(bytes(bad), "changed.aff4")
+        for _ in range(2):
+            self.assertEqual(img.read_at(0, 2048), data[:2048])
+            img.read_at(2048, 2048)
+        self.assertEqual(len(img.findings), 1)
+        self.assertIn("00000001 does not match the checksum",
+                      img.findings[0])
+        self.assertIn("0x800", img.findings[0])
+        img.close()
+
+    def test_short_chunk_does_not_move_the_bytes_after_it(self):
+        """A chunk stored shorter than it should be leaves zeros; every
+        later byte keeps its own address."""
+        data = bytes(range(256)) * 16
+        chunks = []
+
+        def compress(chunk, real=zlib.compress):
+            chunks.append(chunk)
+            return real(chunk[:1000] if len(chunks) == 2 else chunk)
+        with mock.patch.object(build.zlib, "compress", compress):
+            raw = build.build_bare_image_stream(
+                data, chunk_size=1024, chunks_per_segment=4)
+        img = _open(raw, "short.aff4")
+        want = data[:2024] + bytes(24) + data[2048:]
+        self.assertEqual(img.read_at(0, img.size), want)
+        self.assertEqual(img.read_at(2048, 512), data[2048:2560])
+        self.assertEqual(len([f for f in img.findings if "1000" in f]), 1)
+        img.close()
+
+    def test_map_past_the_end_of_its_stream(self):
+        """A map entry longer than what its stream holds: zeros for the
+        rest, and the next entry's bytes at their own address."""
+        raw = build.build_disk_image([(0, b"A" * 1024), (4096, b"B" * 1024)],
+                                     compress=False, chunk_size=1024)
+        entry = struct.pack("<QQQI", 0, 1024, 0, 0)
+        self.assertEqual(raw.count(entry), 1)
+        damaged = struct.pack("<QQQI", 0, 2048, 1024, 0)
+        img = _open(raw.replace(entry, damaged), "past.aff4")
+        self.assertEqual(img.read_at(0, img.size),
+                         b"B" * 1024 + bytes(3072) + b"B" * 1024)
+        self.assertEqual(len([f for f in img.findings
+                              if "past the end" in f]), 1)
+        img.close()
+
+    def test_memory_runs_clip_overlaps_and_what_is_not_stored(self):
+        raw = build.build_pmem_memory([(0, b"A" * 8192), (8192, b"B" * 8192)],
+                                      compress=False, chunk_size=1024)
+        entry = struct.pack("<QQQI", 8192, 8192, 8192, 0)
+        self.assertEqual(raw.count(entry), 1)
+        damaged = struct.pack("<QQQI", 4096, 16384, 8192, 0)
+        img = _open(raw.replace(entry, damaged), "overlap.aff4")
+        self.assertEqual(img.memory_runs()[0], [(0, 12288)])
+        self.assertTrue(any("0x1000" in f for f in img.findings))
+        self.assertEqual(img.read_at(0, 12288), b"A" * 8192 + b"B" * 4096)
         img.close()
 
     def test_malformed_bevy_index_zero_fills_that_bevy(self):

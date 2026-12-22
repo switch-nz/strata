@@ -19,6 +19,58 @@ records, not how the code changed.
   Windows 10 compressed store and page file entries on the public
   Windows 10 image (no other tool reads the store to compare with), and
   the limits of the new AFF4 memory, ARM64 and known-state work.
+- **AFF4 data that has changed since it was imaged is reported.** Each
+  block of an AFF4 file (disk or memory) is now checked against the
+  checksum recorded when the image was made. Before, a changed byte in data
+  stored uncompressed was shown without any warning.
+- **Memory images and the native library are now fuzzed.** The readers for
+  memory images, page tables, processes, handles, regions, cached files,
+  network connections, registry hives, page files, the Windows 10
+  compressed store and symbol files are run on thousands of damaged copies
+  in CI, and the native library's decoders are compared with the Python
+  ones on the same damaged input. The entries under Fixed came from this.
+  The native library gave no different answer.
+
+### Fixed
+
+All of these are in 0.14.0 and earlier; most need a damaged or altered image to show.
+The four public Windows memory images were read with the old and new
+versions, and the differences are the ones described here.
+
+- **A damaged AFF4 image could show data at the wrong address.** Where a
+  block held fewer bytes than it should, or the image's map pointed past
+  the end of its data, everything after it in the same read moved forward
+  into the gap. The gap now reads as zeros, what follows keeps its own
+  address, and a finding says where. AFF4 images whose blocks are whole are
+  not affected; the AFF4 reference images read exactly as before.
+- **Possible injected code in very large memory regions was missed.** Only
+  the first 256 MB of a region was looked at, and a larger one with its
+  code further in was left out without a word. The pages actually in memory
+  are now followed however large the region is, and a region not checked to
+  its end is named.
+- **A process's region tree or handle table that loops is reported.** Links
+  that lead back to a region already read were skipped silently. This
+  happens in real captures, as the tree changes while memory is being
+  copied: two processes in the public Windows XP image have it. The process
+  view now says that regions may be missing. Handles listed twice through a
+  repeated table page are now listed once.
+- **Damaged blocks in an XP hibernation file are reported.** Their pages
+  were already read as absent, but nothing told the examiner so.
+- **Exporting a file from memory no longer cuts or overfills it silently.**
+  Files are written in pieces, so a large one no longer has to fit in
+  memory; pages too far into the file to export (past 16 GB) are named in
+  the note beside the copy. The list also says when a section is bigger
+  than Strata follows, and when pages counted as in memory lie at addresses
+  the image does not hold.
+- **Windows is found when old page tables come first in memory.** Without a
+  crash dump header, Strata tried only the first eight tables that looked
+  like the kernel's. Leftover tables from exited processes could use those
+  up, and the image was then reported as having no Windows kernel.
+- **Damaged memory images no longer stall Strata or exhaust its memory.**
+  Page tables that point at each other, a hive or bitmap with an impossible
+  size, a hibernation file with a damaged block length or cut-off header,
+  and a symbol file that repeats its blocks are each refused or read as far
+  as they go, with the reason.
 
 ## [0.14.0] - 2026-12-21
 

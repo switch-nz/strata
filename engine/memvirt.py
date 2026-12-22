@@ -302,7 +302,7 @@ class Paging:
 
     # --- table reads ----------------------------------------------------------
 
-    def _table(self, base):
+    def _table(self, base, depth=1):
         if isinstance(base, tuple):             # a table in the page file
             t = self._tables.get(base)
             if t is None:
@@ -310,18 +310,22 @@ class Paging:
                 if t is not None:
                     self._tables[base] = t
             return t
-        t = self._tables.get(base)
+        # PAE's top table is 32 bytes. The same address can also be named as
+        # an ordinary table further down, which is a whole page.
+        top = self.mode == PAE and depth == 0
+        key = ("top", base) if top else base
+        t = self._tables.get(key)
         if t is None:
-            size = 32 if (self.mode == PAE and base == self.top) else PAGE
+            size = 32 if top else PAGE
             present = self.phys.present(base, size)
             if sum(n for _, n in present) != size:
                 return None
             t = self.phys.read_at(base, size)
-            self._tables[base] = t
+            self._tables[key] = t
             if len(self._tables) > 4096:
                 self._tables.popitem(last=False)
         else:
-            self._tables.move_to_end(base)
+            self._tables.move_to_end(key)
         return t
 
     def _next(self, entry, depth=None):
@@ -372,7 +376,7 @@ class Paging:
         base = self.top
         state = "valid"
         for depth, (shift, bits, large_ok) in enumerate(self.levels):
-            table = self._table(base)
+            table = self._table(base, depth)
             if table is None:
                 raise Unavailable(self.canonical(va),
                                   "page table at physical 0x%X was not "
@@ -429,7 +433,7 @@ class Paging:
         va &= (1 << self.va_bits) - 1
         base = self.top
         for depth, (shift, bits, large_ok) in enumerate(self.levels):
-            table = self._table(base)
+            table = self._table(base, depth)
             if table is None:
                 return None
             index = (va >> shift) & ((1 << bits) - 1)
@@ -511,7 +515,7 @@ class Paging:
             return
         run = None
         for va, pa, size, state in self._walk(self.top, 0, 0, lo, hi,
-                                              "valid"):
+                                              "valid", set()):
             if run and run[0] + run[2] == va and run[3] == state and (
                     run[1] + run[2] == pa if not isinstance(pa, tuple) else
                     run[1][:2] == pa[:2] and run[1][2] + run[2] == pa[2]):
@@ -523,9 +527,25 @@ class Paging:
         if run:
             yield (self.canonical(run[0]), run[1], run[2], run[3])
 
-    def _walk(self, base, depth, prefix, lo, hi, state):
+    def _walk_below(self, base, depth, prefix, lo, hi, state, empty):
+        """_walk of the table under one entry. A table that maps nothing is
+        remembered and not walked again: in damaged or altered memory a few
+        tables can point at each other, which at four levels is billions of
+        visits that yield nothing."""
+        if (base, depth) in empty:
+            return
+        stale, found = self.stale_pagefile_entries, False
+        for r in self._walk(base, depth, prefix, lo, hi, state, empty):
+            found = True
+            yield r
+        if not found and stale == self.stale_pagefile_entries and \
+                lo <= prefix and \
+                prefix + (1 << self.levels[depth - 1][0]) <= hi:
+            empty.add((base, depth))
+
+    def _walk(self, base, depth, prefix, lo, hi, state, empty):
         shift, bits, large_ok = self.levels[depth]
-        table = self._table(base)
+        table = self._table(base, depth)
         if table is None:
             return
         span = 1 << shift
@@ -564,7 +584,8 @@ class Paging:
                     if lo <= va < hi:
                         yield va, where, span, "pagefile"
                     continue
-                for r in self._walk(where, depth + 1, va, lo, hi, state):
+                for r in self._walk_below(where, depth + 1, va, lo, hi,
+                                          state, empty):
                     yield r
                 continue
             st = "transition" if nxt[1] == "transition" else state
@@ -578,7 +599,8 @@ class Paging:
             elif final:
                 yield va, nxt[0], span, st
             else:
-                for r in self._walk(nxt[0], depth + 1, va, lo, hi, st):
+                for r in self._walk_below(nxt[0], depth + 1, va, lo, hi, st,
+                                          empty):
                     yield r
 
 
@@ -591,12 +613,15 @@ class Paging:
         lo &= (1 << self.va_bits) - 1
         targets = sorted(set(t & ~0xFFF for t in targets))
         out = []
-        self._find(self.top, 0, 0, lo, hi, targets, out, limit)
+        self._find(self.top, 0, 0, lo, hi, targets, out, limit, set())
         return [(self.canonical(va), pa) for va, pa in out]
 
-    def _find(self, base, depth, prefix, lo, hi, targets, out, limit):
+    def _find(self, base, depth, prefix, lo, hi, targets, out, limit,
+              without):
+        """`without`: tables already searched whole that hold none of the
+        targets, so tables that point at each other are searched once."""
         shift, bits, large_ok = self.levels[depth]
-        table = self._table(base)
+        table = self._table(base, depth)
         if table is None or len(out) >= limit:
             return
         final = depth == len(self.levels) - 1
@@ -636,9 +661,15 @@ class Paging:
                     if frame <= t < frame + span:
                         out.append((va + (t - frame), t))
                 continue
-            self._find(nxt[0], depth + 1, va, lo, hi, targets, out, limit)
+            if (nxt[0], depth + 1) in without:
+                continue
+            before = len(out)
+            self._find(nxt[0], depth + 1, va, lo, hi, targets, out, limit,
+                       without)
             if len(out) >= limit:
                 return
+            if len(out) == before and lo <= va and va + span <= hi:
+                without.add((nxt[0], depth + 1))
 
 
 # --- finding the directory table base ---------------------------------------------
@@ -654,7 +685,7 @@ def _self_ref(page, pa, width, indexes, arm=False):
     # them is ruled out by one search.
     needle = struct.pack(fmt, pa)[2:6] if width == 8 else \
         struct.pack(fmt, pa)[2:4]
-    if needle not in page:
+    if needle not in page or len(page) < PAGE:
         return None
     hits = []
     for i in range(PAGE // width):
@@ -690,11 +721,12 @@ def is_self_referencing(phys, dtb, mode):
     return _self_ref(page, pd3, 8, (3,)) is not None
 
 
-def find_dtbs(phys, limit=8):
-    """Candidate (dtb, mode) pairs found by scanning physical memory for a
-    self-referencing top-level table, most likely first. Each is only a
-    candidate until a kernel is found through it."""
-    found = []
+def find_dtbs(phys, limit=64):
+    """Candidate (dtb, mode) pairs, found by scanning physical memory for a
+    self-referencing top-level table, in address order and as they are
+    asked for. Each is only a candidate until a kernel is found through it:
+    tables of processes that have exited, partly reused, look the same."""
+    count = 0
     for start, length in phys.runs_present():
         pa = start + (-start % PAGE)
         while pa + PAGE <= start + length:
@@ -711,6 +743,7 @@ def find_dtbs(phys, limit=8):
                         (PAE, 8, (3,))):
                     if _self_ref(page, here, width, indexes) is None:
                         continue
+                    found = []
                     if mode == X64:
                         entries = struct.unpack("<512Q", page)
                         # A valid entry with bit 7 set is reserved in a
@@ -734,10 +767,12 @@ def find_dtbs(phys, limit=8):
                                    struct.unpack("<4Q", pdpt)]
                             if got == want:
                                 found.append((top, PAE))
-                    if len(found) >= limit:
-                        return found
+                    for candidate in found:
+                        yield candidate
+                    count += len(found)
+                    if count >= limit:
+                        return
             pa += chunk_len
-    return found
 
 
 # --- identifying the kernel -----------------------------------------------------
@@ -918,24 +953,28 @@ def identify(phys):
     d = getattr(phys, "details", {}) or {}
     out = {"os": None, "findings": []}
     records = scan_codeview(phys)
-    candidates = []
+    headers = []
     header_dtb = d.get("directory_table_base")
     if header_dtb:
         mode = _header_mode(d)
         dtb = int(header_dtb, 16)
         if mode and is_self_referencing(phys, dtb, mode):
-            candidates.append((dtb, mode, "dump header"))
+            headers.append((dtb, mode, "dump header"))
         else:
             out["findings"].append(
                 "The dump header's page table base (%s) is not a "
                 "self-referencing %s table in this image; it was not used."
                 % (header_dtb, MODES.get(mode, "page")))
-    if records:
-        candidates += [(dtb, mode, "found by scan")
-                       for dtb, mode in find_dtbs(phys)
-                       if (dtb, mode) not in [(c[0], c[1])
-                                              for c in candidates]]
-    for dtb, mode, source in candidates:
+
+    def candidates():
+        for c in headers:
+            yield c
+        if records:
+            for dtb, mode in find_dtbs(phys):
+                if (dtb, mode) not in [c[:2] for c in headers]:
+                    yield dtb, mode, "found by scan"
+
+    for dtb, mode, source in candidates():
         paging = Paging(phys, dtb, mode)
         kernels = identify_kernel(phys, paging, records)
         if not kernels:

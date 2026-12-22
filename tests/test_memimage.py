@@ -102,6 +102,21 @@ class MemoryImages(unittest.TestCase):
         self.check_placed(img, [r for r in ranges if r[0] < 300 * PAGE])
         img.close()
 
+    def test_bitmap_bigger_than_the_file_is_refused_unread(self):
+        """A damaged page count can claim a bitmap of any size; it is
+        checked against the file before anything is read."""
+        p = os.path.join(self.tmp, "huge.dmp")
+        build.write_bitmap_dump(p, pattern, [(0, PAGE)], 0x1000)
+        with open(p, "r+b") as fh:
+            head = fh.read(0x2040)
+            at = head.index(struct.pack("<Q", 0x1000), 0x2000)
+            for off, v in ((at, 1 << 40), (0x2020, 1 << 50)):
+                fh.seek(off)
+                fh.write(struct.pack("<Q", v))
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("ends inside the page bitmap", str(cm.exception))
+
     def test_bits_past_bitmap_size_place_nothing(self):
         p = self.path("odd.dmp")
         build.write_bitmap_dump(p, pattern, [(0, 8 * PAGE)], 5)
@@ -276,6 +291,11 @@ class HibernationFiles(unittest.TestCase):
         self.assertEqual(img.read_at(0x1000, PAGE), b"\0" * PAGE)
         self.assertEqual(img.present(0x1000, PAGE), [])
         self.assertEqual(img.bad_blocks, 1)
+        self.assertEqual([f for f in img.findings if "decompress" in f],
+                         ["1 compressed block(s) read so far do not "
+                          "decompress (the first at file offset 0x%X); "
+                          "their %d pages read as absent. The file is "
+                          "damaged there." % (at, img._bad_pages)])
         self.assertEqual(img.read_at(0x800000, 0x3000),
                          pattern(0x800000, 0x3000))
         img.close()
@@ -294,6 +314,14 @@ class HibernationFiles(unittest.TestCase):
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
             ewf.open_image(p)
         self.assertIn("No page table", str(cm.exception))
+        p = os.path.join(self.tmp, "short.sys")
+        with open(self.write("s.sys"), "rb") as fh:
+            head = fh.read(0x40)
+        with open(p, "wb") as fh:
+            fh.write(head)
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("header page", str(cm.exception))
 
     def test_kernel_found_through_the_file(self):
         from engine import memvirt

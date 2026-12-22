@@ -23,13 +23,20 @@ memory are left as zeros in an exported copy and listed, never filled in
 from anywhere else.
 """
 
+import struct
+
 from . import memhandle, memproc, memvad, memvirt
 from .memmod import _check, _string
 
 PAGE = 0x1000
 FILE_DEVICE_DISK = 0x07
 FILE_DEVICE_NETWORK_FILE_SYSTEM = 0x14
-MAX_PAGES = 1 << 20           # 4 GiB of one section
+MAX_PAGES = 1 << 20           # 4 GiB of one section in memory
+MAX_ENTRIES = 1 << 26         # page entries of one section: 256 GiB of file
+# The most of one section written to an exported copy: enough for any file
+# whose pages are in memory near each other; past it, a damaged offset
+# could ask for terabytes of zeros.
+MAX_EXPORT = 16 << 30
 MAX_SUBSECTIONS = 1 << 16
 SECTIONS = (("DataSectionObject", "data"), ("ImageSectionObject", "image"))
 
@@ -50,6 +57,7 @@ class _Files:
         ref = t.get("_EX_FAST_REF", {}).get("fields", {}).get("RefCnt")
         self.ref_mask = ~((1 << ref["bits"][1]) - 1) if ref and \
             "bits" in ref else ~0
+        self.cut = set()        # control areas not read to their end
 
     def name(self, fo):
         r = self.r
@@ -109,6 +117,7 @@ class _Files:
         out, missing = [], 0
         sub = ca + self.ca_size
         seen = set()
+        entries = 0
         while sub and sub not in seen and len(seen) < MAX_SUBSECTIONS:
             seen.add(sub)
             owner = r.value(sub, "_SUBSECTION", "ControlArea")
@@ -116,30 +125,44 @@ class _Files:
                 break
             base = r.value(sub, "_SUBSECTION", "SubsectionBase")
             count = r.value(sub, "_SUBSECTION", "PtesInSubsection") or 0
+            here = 0
             start = (r.value(sub, "_SUBSECTION", "StartingSector") or 0) \
                 * unit
-            if base and count <= MAX_PAGES:
+            if entries + count > MAX_ENTRIES:
+                self.cut.add(ca)
+                return out, missing
+            entries += count
+            if base:
                 base = p.canonical(base)
-                for i in range(count):
-                    pa = self._prototype(base + i * self.pte_size)
-                    if pa is None:
-                        missing += 1
-                    else:
-                        out.append((start + i * PAGE, pa))
+                for i, pa in self._prototypes(base, count):
+                    out.append((start + i * PAGE, pa))
                     if len(out) >= MAX_PAGES:
+                        self.cut.add(ca)
                         return out, missing
+                    here += 1
+            missing += count - here
             nxt = r.value(sub, "_SUBSECTION", "NextSubsection")
             sub = p.canonical(nxt) if nxt else 0
         return out, missing
 
-    def _prototype(self, at):
-        """The physical page a prototype entry names (valid, or in
-        transition and so still in memory), else None."""
-        p = self.paging
-        pte = self.r.unsigned(at, self.pte_size)
-        if pte is None:
-            return None
-        return p.page_of(pte)
+    def _prototypes(self, base, count):
+        """(index, physical page) for each of `count` prototype entries at
+        `base` that names a page still in memory (valid, or in
+        transition). Entries are read a page of them at a time, so the
+        parts of a big file's array that are not in memory cost one look
+        each."""
+        fmt = "<I" if self.pte_size == 4 else "<Q"
+        i = 0
+        while i < count:
+            at = base + i * self.pte_size
+            n = min(count - i, max(1, (PAGE - at % PAGE) // self.pte_size))
+            raw = self.r.raw(at, n * self.pte_size)
+            if raw is not None and raw.count(0) != len(raw):
+                for k, (pte,) in enumerate(struct.iter_unpack(fmt, raw)):
+                    pa = self.paging.page_of(pte) if pte else None
+                    if pa is not None:
+                        yield i + k, pa
+            i += n
 
 
 def file_objects(phys, ident, layout, procs, progress=None):
@@ -171,7 +194,7 @@ def cached_files(phys, ident, layout, procs, progress=None):
     f = _Files(phys, ident, layout)
     found = file_objects(phys, ident, layout, procs, progress)
     out, findings = [], []
-    skipped = 0
+    skipped = uncaptured = 0
     done_ca = set()
     for fo, how in sorted(found.items()):
         if not f.is_file(fo) or not f.on_disk(fo):
@@ -185,6 +208,10 @@ def cached_files(phys, ident, layout, procs, progress=None):
             pages, missing = f.pages(ca)
             if not pages:
                 continue
+            if ca not in done_ca:
+                uncaptured += sum(
+                    1 for _off, pa in pages
+                    if phys.present(pa, PAGE) != [(pa, PAGE)])
             sections.append({
                 "kind": kind, "control_area": "0x%X" % ca,
                 "size": f.segment_size(ca),
@@ -199,6 +226,16 @@ def cached_files(phys, ident, layout, procs, progress=None):
             "%d file objects were left out: not readable as a file object, "
             "or not on a disk or network file system (pipes, sockets and "
             "devices)." % skipped)
+    if uncaptured:
+        findings.append(
+            "%d pages counted as in memory were at physical addresses this "
+            "image does not hold. An exported copy has zeros there, and its "
+            "note does not list them." % uncaptured)
+    if f.cut:
+        findings.append(
+            "%d section(s) are bigger than Strata follows (%d page entries, "
+            "or %d pages in memory); their counts here stop there."
+            % (len(f.cut), MAX_ENTRIES, MAX_PAGES))
     findings.append(
         "Only pages the file's sections held in memory are listed. The "
         "file manager's own cache (its shared cache map) is not read, so a "
@@ -207,10 +244,12 @@ def cached_files(phys, ident, layout, procs, progress=None):
     return {"files": out, "findings": findings}
 
 
-def read_section(phys, ident, layout, file_object, kind):
-    """One file section's bytes as far as its last page in memory, with
-    zeros for pages not in memory: (bytes, [(file offset, length) in
-    memory], file name) or None if the section is not there."""
+def find_section(phys, ident, layout, file_object, kind):
+    """One file section's pages in memory, or None if the section is not
+    there: {"name", "size" (as far as its last page in memory), "pages"
+    [(file offset, physical address, length)], "have" [(file offset, length) in
+    memory], "left_out" [the offsets of pages too far into the file to
+    export (MAX_EXPORT)]}. section_bytes() gives its contents."""
     f = _Files(phys, ident, layout)
     fo = int(file_object, 16)
     member = dict((k, m) for m, k in SECTIONS).get(kind)
@@ -219,22 +258,58 @@ def read_section(phys, ident, layout, file_object, kind):
     ca = f.control_area(fo, member)
     if ca is None:
         return None
-    pages, _missing = f.pages(ca)
-    if not pages:
+    found, _missing = f.pages(ca)
+    if not found:
         return None
-    end = max(off for off, _ in pages) + PAGE
-    data = bytearray(end)
-    have = []
-    for off, pa in sorted(pages):
-        chunk = phys.read_at(pa, PAGE)
-        if len(chunk) != PAGE or phys.present(pa, PAGE) != [(pa, PAGE)]:
+    found.sort()
+    pages, have = [], []
+    left_out = [off for off, _ in found if off + PAGE > MAX_EXPORT]
+    found = found[:len(found) - len(left_out)]
+    size = found[-1][0] + PAGE if found else 0
+    # A page can have been in memory at a physical address the image does
+    # not hold: it counts towards the size, and reads as zeros.
+    found = [(off, pa) for off, pa in found
+             if phys.present(pa, PAGE) == [(pa, PAGE)]]
+    for i, (off, pa) in enumerate(found):
+        # A program's sections are packed closer in the file than in
+        # memory, so a section's last page can run past the start of the
+        # next one, whose own page holds the file's bytes from there on.
+        n = PAGE if i + 1 == len(found) else min(PAGE, found[i + 1][0] - off)
+        if not n:
             continue
-        data[off:off + PAGE] = chunk
-        if have and have[-1][0] + have[-1][1] == off:
-            have[-1] = (have[-1][0], have[-1][1] + PAGE)
+        pages.append((off, pa, n))
+        if have and sum(have[-1]) == off:
+            have[-1] = (have[-1][0], have[-1][1] + n)
         else:
-            have.append((off, PAGE))
-    return bytes(data), have, f.name(fo)
+            have.append((off, n))
+    return {"name": f.name(fo), "pages": pages, "have": have,
+            "size": size, "left_out": left_out}
+
+
+def section_bytes(phys, section):
+    """The section's contents in pieces, in order, with zeros for the pages
+    not in memory: a file of gigabytes is never held whole."""
+    pos = 0
+    for off, pa, length in section["pages"]:
+        while pos < off:
+            n = min(off - pos, 1 << 20)
+            yield bytes(n)
+            pos += n
+        yield phys.read_at(pa, length)
+        pos = off + length
+    while pos < section["size"]:
+        n = min(section["size"] - pos, 1 << 20)
+        yield bytes(n)
+        pos += n
+
+
+def read_section(phys, ident, layout, file_object, kind):
+    """(bytes, [(file offset, length) in memory], file name) of one file
+    section held whole, or None if it is not there."""
+    s = find_section(phys, ident, layout, file_object, kind)
+    if s is None:
+        return None
+    return b"".join(section_bytes(phys, s)), s["have"], s["name"]
 
 
 def export_name(name, file_object, kind):
@@ -246,7 +321,8 @@ def export_name(name, file_object, kind):
     return "%s.%s.%s" % (base, file_object.lower(), kind)
 
 
-def coverage_note(name, file_object, kind, size, have, source):
+def coverage_note(name, file_object, kind, size, have, source,
+                  left_out=()):
     """The text written beside an exported section: which byte ranges came
     from memory; everything else in the file is zeros."""
     lines = [
@@ -263,4 +339,9 @@ def coverage_note(name, file_object, kind, size, have, source):
         "",
         "Ranges from memory (offset, length, hexadecimal):"]
     lines += ["0x%X 0x%X" % (o, n) for o, n in have]
+    if left_out:
+        lines += ["", "In memory but not exported, because they lie more "
+                  "than %d bytes into the file (4 KB pages, offsets in "
+                  "hexadecimal):" % MAX_EXPORT]
+        lines += ["0x%X" % o for o in left_out]
     return "\n".join(lines) + "\n"

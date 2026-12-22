@@ -361,7 +361,7 @@ def _repeated_stream(pattern, offset, length):
 
 class _ZipEntry:
     __slots__ = ("name", "method", "compressed", "size", "local_offset",
-                 "data_offset")
+                 "data_offset", "crc")
 
 
 class _Zip:
@@ -446,7 +446,7 @@ class _Zip:
         pos = 0
         seen = 0
         while pos + 46 <= len(central) and central[pos:pos + 4] == CENTRAL_SIG:
-            (_, _ver, _need, flags, method, _mtime, _mdate, _crc, csize,
+            (_, _ver, _need, flags, method, _mtime, _mdate, crc, csize,
              usize, nlen, elen, clen2, _d, _ia, _ea, loff) = \
                 struct.unpack_from("<IHHHHHHIIIHHHHHII", central, pos)
             name = central[pos + 46:pos + 46 + nlen].decode("utf-8", "replace")
@@ -454,6 +454,7 @@ class _Zip:
             e = _ZipEntry()
             e.name = name
             e.method = method
+            e.crc = crc
             e.compressed = csize
             e.size = usize
             e.local_offset = loff
@@ -492,6 +493,13 @@ class _Zip:
             nlen, elen = struct.unpack_from("<HH", head, 26)
             e.data_offset = e.local_offset + 30 + nlen + elen
         return e.data_offset
+
+    def crc_ok(self, name, data):
+        """False if a member's contents are not what its writer's CRC-32
+        says. A CRC of 0 on other data is a writer that recorded none."""
+        e = self._entry(name)
+        return e is None or not e.crc or \
+            zlib.crc32(data) & 0xFFFFFFFF == e.crc
 
     def read_member(self, name, max_bytes=None):
         e = self._entry(name)
@@ -569,8 +577,15 @@ class _ImageStream:
         # refused rather than read as zeroes.
         if not zf.has_member(self._bevy_name(0) + ".index"):
             raise Aff4Error(_t("aff4.map_target_not_in_volume") % urn)
+        self._noted = set()
         self._bevy_cache = []  # [(bevy_id, [(off, length), ...] or None, bevy_bytes)]
         self._lock = threading.Lock()
+
+    def _note(self, text):
+        """A finding, once however often the same bytes are read."""
+        if text not in self._noted:
+            self._noted.add(text)
+            self.findings.append(text)
 
     def _bevy_name(self, bevy_id):
         return "%s/%08d" % (self.rel, bevy_id)
@@ -587,8 +602,7 @@ class _ImageStream:
             name = self._bevy_name(bevy_id)
             index_raw = self.zf.read_member(name + ".index")
             if len(index_raw) % 12:
-                self.findings.append(
-                    _t("aff4.bevy_index_malformed") % name)
+                self._note(_t("aff4.bevy_index_malformed") % name)
                 index = None
                 bevy_bytes = b""
             else:
@@ -596,6 +610,13 @@ class _ImageStream:
                 fields = struct.unpack("<" + "III" * n, index_raw)
                 index = [(fields[i * 3], fields[i * 3 + 2]) for i in range(n)]
                 bevy_bytes = self.zf.read_member(name)
+                # A chunk stored as it is has no check of its own, so
+                # without this a changed byte in it would go unnoticed.
+                if not self.zf.crc_ok(name, bevy_bytes) or \
+                        not self.zf.crc_ok(name + ".index", index_raw):
+                    self._note(_t("aff4.bevy_crc_mismatch") % (
+                        name, bevy_id * self.chunks_per_segment *
+                        self.chunk_size))
             entry = (bevy_id, index, bevy_bytes)
             self._bevy_cache.append(entry)
             if len(self._bevy_cache) > BEVY_CACHE:
@@ -608,8 +629,7 @@ class _ImageStream:
         if index is None:
             return bytes(self.chunk_size)
         if local >= len(index):
-            self.findings.append(
-                _t("aff4.bevy_chunk_missing") % (local, bevy_id))
+            self._note(_t("aff4.bevy_chunk_missing") % (local, bevy_id))
             return bytes(self.chunk_size)
         off, length = index[local]
         raw = bevy_bytes[off:off + length]
@@ -621,8 +641,8 @@ class _ImageStream:
             if self.codec == "lz4":
                 return snappy.lz4_block_decompress(raw, self.chunk_size)
         except snappy.CorruptStream:
-            self.findings.append(
-                _t("aff4.chunk_decompress_failed") % (chunk_id, self.urn))
+            self._note(_t("aff4.chunk_decompress_failed")
+                       % (chunk_id, self.urn))
             return bytes(self.chunk_size)
         try:
             d = zlib.decompressobj()
@@ -633,8 +653,8 @@ class _ImageStream:
                 raise zlib.error("chunk is truncated")
             return out
         except zlib.error:
-            self.findings.append(
-                _t("aff4.chunk_decompress_failed") % (chunk_id, self.urn))
+            self._note(_t("aff4.chunk_decompress_failed")
+                       % (chunk_id, self.urn))
             return bytes(self.chunk_size)
 
     def read_at(self, offset, length):
@@ -647,6 +667,15 @@ class _ImageStream:
         while remaining > 0:
             chunk_id, within = divmod(pos, self.chunk_size)
             chunk = self._read_chunk(chunk_id)
+            # Every chunk but the stream's last is whole. One that comes
+            # back short must not pull the bytes after it forward to the
+            # wrong addresses.
+            want = min(self.chunk_size,
+                       self.size - chunk_id * self.chunk_size)
+            if len(chunk) < want:
+                self._note(_t("aff4.chunk_short")
+                           % (chunk_id, self.urn, len(chunk), want))
+                chunk = chunk.ljust(want, b"\0")
             take = min(remaining, self.chunk_size - within)
             out += chunk[within:within + take]
             pos += take
@@ -672,6 +701,7 @@ class _Map:
         self.rel = _volume_relative(volume_urn, urn)
         self.graph = graph
         self.streams = streams
+        self._short = set()
         self.size = _int(_first(graph, urn, P_SIZE)) or 0
         gap = _uri(_first(graph, urn, P_MAP_GAP_DEFAULT))
         self.gap_pattern = _symbolic_pattern(gap) if gap else b"\x00"
@@ -738,7 +768,22 @@ class _Map:
         stream = self.streams.get(target)
         if stream is None:
             raise Aff4Error(_t("aff4.map_target_not_in_volume") % target)
-        return stream.read_at(offset, length)
+        data = stream.read_at(offset, length)
+        if len(data) < length:
+            # The map asks for bytes past the end of the stream. They are
+            # not in the image; what follows them keeps its own address.
+            if target not in self._short:
+                self._short.add(target)
+                stream._note(_t("aff4.map_past_stream") % target)
+            data = data.ljust(length, b"\0")
+        return data
+
+    def stored(self, r):
+        """How many bytes of a range the image really holds."""
+        stream = self.streams.get(self._target_stream(r.target_id))
+        if stream is None:
+            return r.length
+        return max(0, min(r.length, stream.size - r.target_offset))
 
 
 # --- the volume ------------------------------------------------------------
@@ -870,6 +915,7 @@ class Aff4Image:
         if not isinstance(self._root, _Map):
             return [(0, self.size)], []
         kept, unreadable = [], []
+        reached = 0
         for r in self._root.ranges:
             if not r.length:
                 continue
@@ -877,8 +923,15 @@ class Aff4Image:
             tail = re.split(r"[#:/]", target)[-1]
             dest = unreadable if tail in ("UnreadableData", "UnknownData") \
                 else kept
-            start = r.map_offset
-            end = min(r.map_offset + r.length, self.size)
+            # Where two entries give the same address the first is the one
+            # read, as in _Map.read_at.
+            start = max(r.map_offset, reached)
+            if r.map_offset < reached:
+                text = _t("aff4.map_overlap") % r.map_offset
+                if text not in self.findings:
+                    self.findings.append(text)
+            reached = max(reached, r.map_offset + r.length)
+            end = min(r.map_offset + self._root.stored(r), self.size)
             if end <= start:
                 continue
             if dest and dest[-1][0] + dest[-1][1] == start:

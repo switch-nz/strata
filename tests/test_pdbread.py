@@ -5,6 +5,7 @@ import json
 import os
 import random
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -125,6 +126,18 @@ class PdbReaderTests(unittest.TestCase):
         with self.assertRaises(pdbread.PdbError) as ctx:
             pdbread.read(self.data[:len(self.data) // 3])
         self.assertTrue(ctx.exception.message)
+
+    def test_stream_bigger_than_the_file_is_refused(self):
+        """A stream that repeats blocks could otherwise ask for far more
+        memory than the file's size."""
+        raw = bytearray(self.data)
+        bs = struct.unpack_from("<I", raw, 32)[0]
+        directory_map = struct.unpack_from("<I", raw, 52)[0] * bs
+        directory = struct.unpack_from("<I", raw, directory_map)[0] * bs
+        struct.pack_into("<I", raw, directory + 8, len(raw) + 1)
+        with self.assertRaises(pdbread.PdbError) as cm:
+            pdbread.read(bytes(raw))
+        self.assertIn("more than the file holds", str(cm.exception))
 
     def test_damage_only_ever_raises_pdb_error(self):
         rng = random.Random(64)

@@ -68,6 +68,11 @@ def tcpip_build(phys, ident, layout):
     for m in mods.get("modules", []):
         if (m.get("name") or "").lower() != "tcpip.sys":
             continue
+        if m["base"] is None:
+            return {"base": None, "key": None,
+                    "why": "tcpip.sys's address on the module list was not "
+                           "in the captured memory, so its exact build is "
+                           "not known."}
         base = int(m["base"], 16)
         pe = memvirt.parse_pe(read, base)
         if pe is None:

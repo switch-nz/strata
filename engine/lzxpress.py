@@ -215,6 +215,9 @@ def decompress_plain(data, expected):
         length += 3
         if offset > len(out):
             raise CorruptStream("match reaches before the output at %d" % i)
+        # Nothing past `expected` is kept or read again, so it is never
+        # made: a damaged length field can ask for up to 4 GiB.
+        length = min(length, expected - len(out))
         start = len(out) - offset
         if offset >= length:
             out += out[start:start + length]
