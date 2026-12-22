@@ -38,6 +38,7 @@ VBR_SIGS = [
     (3, b"EXFAT   ", "exFAT"),
     (3, b"-FVE-FS-", "BitLocker"),
     (0, b"LUKS\xba\xbe", "LUKS"),
+    (0, b"XFSB", "XFS"),
     (32, b"NXSB", "APFS"),
     (54, b"FAT12   ", "FAT12"),
     (54, b"FAT16   ", "FAT16"),
@@ -49,6 +50,9 @@ def _guid_le(b):
     return str(uuid.UUID(bytes_le=b))
 
 BOOTABLE_UNKNOWN = "Unknown (bootable)"
+
+# Recognised, so an examiner is told what is there, but not read.
+NOT_READ = ("XFS", "Btrfs")
 
 def _clean_label(text):
     if not text:
@@ -170,6 +174,23 @@ def volume_label(source, offset, detected):
         return None
     return None
 
+def _volume_note(source, offset, detected):
+    """What to say of a volume Strata names but does not read, and of an
+    ext volume whose journal was never replayed."""
+    if detected in NOT_READ:
+        return ("Strata does not read %s. The volume's raw bytes can be "
+                "viewed, searched and carved." % detected)
+    if not (detected or "").startswith("ext"):
+        return None
+    sb = source.read_at(offset + 1024, 100)
+    if len(sb) < 100 or not struct.unpack("<I", sb[96:100])[0] & 0x04:
+        return None
+    return ("This %s volume was not unmounted cleanly: its last changes are "
+            "in the journal and were never written to their places. Strata "
+            "shows the volume as it is on disk, without them, so recent "
+            "files, renames and deletions can be missing here that Linux "
+            "would show once it mounts the volume." % detected)
+
 def identify_fs(source, offset):
     got = probe_vbr(source, offset)
     return None if got == BOOTABLE_UNKNOWN else got
@@ -194,6 +215,8 @@ def probe_vbr(source, offset):
                 return "ext4"
             return "ext3" if compat & 0x04 else "ext2"
         return "ext2/3/4"
+    if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
+        return "Btrfs"
     if source.read_at(offset + 32, 4) == b"NXSB":
         return "APFS"
     hfs = source.read_at(offset + 1024, 2)
@@ -726,9 +749,11 @@ def scan(source):
                 "offset": 0, "size": source.size, "allocated": True,
                 "label": volume_label(source, 0, at_zero),
             }
-            short = _short_fat_note(source, 0, source.size, at_zero)
-            if short:
-                whole["note"] = short
+            notes = [n for n in (
+                _short_fat_note(source, 0, source.size, at_zero),
+                _volume_note(source, 0, at_zero)) if n]
+            if notes:
+                whole["note"] = " ".join(notes)
             return {"scheme": "None (unpartitioned)",
                     "findings": gpt_findings, "partitions": [whole]}
         scheme, parts = parse_mbr(source, ss, gpt_findings)
@@ -797,9 +822,12 @@ def scan(source):
                          % (detected, p["type"]))
         elif not detected and p["type"] not in GENERIC_TYPES:
             p["note"] = _absent_fs_note(source, p)
-        short = _short_fat_note(source, p["offset"], p["size"], detected)
-        if short:
-            p["note"] = (p["note"] + " " + short) if p.get("note") else short
+        for extra in (_short_fat_note(source, p["offset"], p["size"],
+                                      detected),
+                      _volume_note(source, p["offset"], detected)):
+            if extra:
+                p["note"] = (p["note"] + " " + extra) if p.get("note") \
+                    else extra
 
     regions = sorted(parts, key=lambda p: p["offset"])
     containers = [(p["offset"], p["offset"] + p["size"]) for p in parts

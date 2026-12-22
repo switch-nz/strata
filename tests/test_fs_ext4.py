@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_ext4 as build                                   # noqa: E402
 from engine.ewf import OffsetReader, open_image, RawImage         # noqa: E402
+from engine import volume                                         # noqa: E402
 from engine.fs import ext4                                        # noqa: E402
 from engine.fs.ntfs import open_fs                                # noqa: E402
 
@@ -279,6 +280,116 @@ class FileContent(Ext4Fixture):
                          build.CONTENT["sparse.bin"]
                          + bytes(size - len(build.CONTENT["sparse.bin"])))
         self.assertNotIn("slack", fs.stat(grown))
+
+
+class BlockMaps(unittest.TestCase):
+    """ext2/ext3's block map, over a volume of numbered 1024-byte blocks."""
+
+    def fs(self, tables):
+        data = bytearray(1024 * 64)
+        for block, ptrs in tables.items():
+            for i, p in ptrs.items():
+                struct.pack_into("<I", data, block * 1024 + i * 4, p)
+        fs = ext4.Ext4FS.__new__(ext4.Ext4FS)
+        fs.block_size, fs.source = 1024, MemImage(bytes(data))
+        return fs
+
+    def area(self, **at):
+        return struct.pack("<15I", *[at.get("p%d" % i, 0) for i in range(15)])
+
+    def test_a_missing_pointer_block_is_a_hole_of_its_whole_span(self):
+        fs = self.fs({30: {1: 31}, 31: {2: 40, 3: 41}})
+        # Block 0, then nothing until the second table of the double map.
+        runs = fs._indirect_runs(self.area(p0=20, p13=30), 1000)
+        self.assertEqual(runs, [[0, 20, 1], [12 + 256 + 256 + 2, 40, 2]])
+
+    def test_triple_map(self):
+        fs = self.fs({30: {1: 31}, 31: {0: 32}, 32: {5: 50}})
+        runs = fs._indirect_runs(self.area(p14=30), 1 << 24)
+        self.assertEqual(runs, [[12 + 256 + 65536 + 65536 + 5, 50, 1]])
+
+    def test_a_map_that_points_at_itself_is_read_once(self):
+        fs = self.fs({30: {i: 30 for i in range(256)}})
+        fs._indirect_runs(self.area(p12=30, p13=30, p14=30), 1 << 30)
+        self.assertLess(fs.source.reads, 4)
+
+    def test_nothing_past_the_file_size(self):
+        fs = self.fs({})
+        self.assertEqual(fs._indirect_runs(self.area(p0=20, p1=21, p2=22), 2),
+                         [[0, 20, 2]])
+
+
+class InodeFields(unittest.TestCase):
+    def inode(self, mode=0o100644, size=256, extra=32, **at):
+        raw = bytearray(size)
+        struct.pack_into("<H", raw, 0, mode)
+        if size > 128:
+            struct.pack_into("<H", raw, 128, extra)
+        for key, (fmt, v) in at.items():
+            struct.pack_into(fmt, raw, int(key[1:]), v)
+        return ext4.Inode(12, bytes(raw), None)
+
+    def test_owner_and_group_above_65535(self):
+        ino = self.inode(_2=("<H", 4464), _120=("<H", 1), _24=("<H", 65534),
+                         _122=("<H", 65535))
+        self.assertEqual((ino.uid, ino.gid), (70000, 4294967294))
+
+    def test_times_before_1970_and_after_2038(self):
+        for sec, extra, want in (
+                (-1, 0, "1969-12-31T23:59:59Z"),
+                (0, 0, "1970-01-01T00:00:00Z"),
+                (-2147483648, 1, "2038-01-19T03:14:08Z"),
+                (-2147483648, 0, "1901-12-13T20:45:52Z"),
+                (5, 123456789 << 2, "1970-01-01T00:00:05.123456Z"),
+                (5, 0xFFFFFFFC, "1970-01-01T00:00:05Z")):
+            with self.subTest(want):
+                ino = self.inode(_16=("<i", sec), _136=("<I", extra))
+                self.assertEqual(ino.mtime, want)
+
+    def test_a_short_inode_has_no_extra_time_or_birth(self):
+        ino = self.inode(size=128, _16=("<i", -5))
+        self.assertEqual(ino.mtime, "1969-12-31T23:59:55Z")
+        self.assertIsNone(ino.crtime)
+        # Past the inode's own fields come attributes, not times.
+        ino = self.inode(extra=4, _16=("<i", 5), _136=("<I", 3),
+                         _144=("<I", 0xEA020000))
+        self.assertEqual(ino.mtime, "1970-01-01T00:00:05Z")
+        self.assertIsNone(ino.crtime)
+
+    def test_every_mode(self):
+        for mode, want in ((0o104755, "-rwsr-xr-x"), (0o041777, "drwxrwxrwt"),
+                           (0o010640, "prw-r-----"), (0o140755, "srwxr-xr-x"),
+                           (0o020600, "crw-------"), (0o060660, "brw-rw----"),
+                           (0o106640, "-rwSr-S---")):
+            self.assertEqual(ext4._mode_string(mode), want)
+
+
+class NotUnmountedCleanly(unittest.TestCase):
+    def test_a_journal_not_replayed_is_said_so(self):
+        image = bytearray(build.build_ext4())
+        self.assertNotIn("note", volume.scan(MemImage(bytes(image)))
+                         ["partitions"][0])
+        image[1024 + 96] |= 0x04
+        part = volume.scan(MemImage(bytes(image)))["partitions"][0]
+        self.assertIn("not unmounted cleanly", part["note"])
+        info = mount(bytes(image)).info()
+        self.assertTrue(info["needs_recovery"])
+        self.assertFalse(info["clean"])
+
+
+class NotRead(unittest.TestCase):
+    """XFS and Btrfs are named, and refused with the reason."""
+
+    def test_xfs_and_btrfs(self):
+        for name, at, magic in (("XFS", 0, b"XFSB"),
+                                ("Btrfs", 0x10040, b"_BHRfS_M")):
+            with self.subTest(name):
+                image = bytearray(1 << 18)
+                image[at:at + len(magic)] = magic
+                part = volume.scan(MemImage(bytes(image)))["partitions"][0]
+                self.assertEqual(part["detected"], name)
+                with self.assertRaisesRegex(ValueError, name):
+                    mount(bytes(image))
 
 
 class Journal(Ext4Fixture):

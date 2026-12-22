@@ -32,6 +32,44 @@ records, not how the code changed.
 
 ### Fixed
 
+- **LUKS2 volumes with 4096-byte sectors were decrypted wrongly.**
+  Everything after the first 4096 bytes came out as noise, although the
+  passphrase was accepted, so such a volume looked empty or damaged.
+  cryptsetup makes volumes this way on disks with 4096-byte physical
+  sectors without being asked. Listings, searches, carving and hashes of
+  the decrypted contents of such a volume need redoing. LUKS1 volumes, and
+  LUKS2 volumes with 512-byte sectors, were right.
+- **Sparse files on ext2 and ext3 could be read wrongly.** Where a
+  hole in a file was long enough to leave out a whole block of its block
+  map (256 blocks or more), what came after was moved down into the hole
+  and the file came out short. Hashes and exports of such
+  files need redoing. ext4 files that use extents, as nearly all do, were
+  right.
+- **Owners on ext2, ext3 and ext4 above 65,535** were shown as another
+  user: 70000 as 4464.
+- **Times on ext2, ext3 and ext4** before 1970 were shown 136 years
+  late, and times on ext4 after February 2106 136 years early; a time of
+  exactly 1970-01-01 00:00:00 was shown as none. Times are now also shown to the
+  microsecond where the volume keeps them.
+- **Permissions on ext2, ext3 and ext4** now show set-user-ID,
+  set-group-ID and sticky, and what a device, pipe or socket is. POSIX
+  access lists have their names.
+- **Deleted ext3 files recovered from the journal** could be given the
+  wrong blocks when the block that mapped them had been used again. The
+  journal's own copy of that block is now used where it has one.
+
+### Changed
+
+- **An ext volume that was not unmounted cleanly now says so.** Its last
+  changes are only in the journal, and Strata shows the volume without
+  them. Before, it was shown as clean.
+- **XFS and Btrfs volumes are now named** instead of being shown as
+  unknown. Strata does not read them, and says so.
+- **LUKS volumes Strata cannot decrypt are refused before a passphrase is
+  tried**, with the reason: ciphers other than AES, integrity tags, and a
+  re-encryption that was never finished. An unfinished re-encryption, or a
+  volume with integrity tags, was reported as unlocked before.
+
 - **The reason for refusing an oversized request now reaches the
   browser.** Strata refuses a request body over 16 MB, or one of unknown
   length, without acting on it. It then closed the connection while the
