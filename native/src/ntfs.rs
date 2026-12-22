@@ -6,7 +6,8 @@
 //! read by the Python code instead: a record with an $ATTRIBUTE_LIST (its
 //! attributes continue in other records), a run list that points outside
 //! the volume, or an attribute header cut off by the end of the record
-//! (Python records a finding for both). So the wording of findings and errors, and their
+//! (Python records a finding for both), or a file with more than one name
+//! (hard links). So the wording of findings and errors, and their
 //! order, always come from the Python code. tests/test_native_ntfs.py checks
 //! that the two agree.
 //!
@@ -141,6 +142,7 @@ impl Times {
 }
 
 struct Name {
+    parent: u64,
     text: String,
     namespace: u8,
     created: u64,
@@ -160,7 +162,6 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
 
     let mut si = [0u64; 4];
     let mut names: Vec<Name> = Vec::new();
-    let mut parent: Option<u64> = None;
     let mut size: Option<u64> = None;
     let mut resident = true;
     let mut streams: Vec<(String, u64)> = Vec::new();
@@ -213,10 +214,8 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
             }
             FILE_NAME if !non_resident && body.len() >= 66 => {
                 let namespace = body[65];
-                if parent.is_none() || namespace != 2 {
-                    parent = Some(u64_at(body, 0)? & REF_MASK);
-                }
                 names.push(Name {
+                    parent: u64_at(body, 0)? & REF_MASK,
                     text: utf16_replace(slice(body, 66, body[64] as usize * 2)),
                     namespace,
                     created: u64_at(body, 8)?,
@@ -236,6 +235,10 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
             _ => {}
         }
         off = end;
+    }
+    // Hard links: Python lists the file under each of its names.
+    if !extension && names.iter().filter(|n| n.namespace != 2).count() > 1 {
+        return Err(HandBack);
     }
     // Only now: an extension record's run lists can carry findings too.
     if extension {
@@ -267,7 +270,7 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
     // $STANDARD_INFORMATION holds created, modified, record changed, accessed.
     let _ = write!(
         out, ",{},{},{},{},{},{},{},{},{},[",
-        flags, size.unwrap_or(0), parent.unwrap_or(ROOT),
+        flags, size.unwrap_or(0), best.map_or(ROOT, |n| n.parent),
         times.put(si[0]), times.put(si[1]), times.put(si[3]), times.put(si[2]),
         times.put(fn_created), times.put(fn_modified),
     );
