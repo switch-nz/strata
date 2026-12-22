@@ -31,6 +31,19 @@ records, not how the code changed.
   ones on the same damaged input. The entries under Fixed came from this.
   The native library gave no different answer.
 
+### Changed
+
+- **NTFS volumes are listed about three times faster** when the native
+  library is installed. The master file table is now read and decoded in
+  blocks of 1,024 records by the native library. On a public Windows XP
+  disk image (23,888 records, E01) the first listing went from about 0.65
+  to 0.22 seconds; with its file table repeated to half a million records,
+  from about 10 to 3 seconds.
+  The listing itself is the same: records that need more than their own
+  contents, and damaged ones, still go through the Python code, and the
+  two were compared on public NTFS images and on thousands of damaged
+  records with no difference. Without the native library nothing changes.
+
 ### Fixed
 
 All of these are in 0.14.0 and earlier; most need a damaged or altered image to show.
