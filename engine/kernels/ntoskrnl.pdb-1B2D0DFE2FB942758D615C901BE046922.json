@@ -1427,10 +1427,25 @@
      "size": 4,
      "type": "pointer"
     },
+    "Flags": {
+     "offset": 8,
+     "size": 4,
+     "type": "unsigned long"
+    },
     "ImagePathName": {
      "offset": 56,
      "size": 8,
      "type": "_UNICODE_STRING"
+    },
+    "Length": {
+     "offset": 4,
+     "size": 4,
+     "type": "unsigned long"
+    },
+    "MaximumLength": {
+     "offset": 0,
+     "size": 4,
+     "type": "unsigned long"
     }
    },
    "size": 656
