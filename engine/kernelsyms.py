@@ -143,6 +143,14 @@ FIELDS = {
     "_MMVAD_FLAGS1": ["CommitCharge", "MemCommit"],
     # Where a page that is not in memory went: which page file and where
     # in it (engine/memvirt.py, the page file).
+    # Hibernation files of Windows 8 and later (engine/hiberfile.py).
+    "_PO_MEMORY_IMAGE": ["Signature", "ImageType", "LengthSelf", "PageSelf",
+                         "PageSize", "SystemTime", "InterruptTime",
+                         "HiberFlags", "NumPagesForLoader",
+                         "FirstSecureRestorePage", "FirstBootRestorePage",
+                         "FirstKernelRestorePage", "PerfInfo"],
+    "_PO_HIBER_PERF": ["SecurePagesProcessed", "BootPagesProcessed",
+                       "KernelPagesProcessed"],
     "_MMPTE_SOFTWARE": ["Valid", "PageFileLow", "Protection", "Prototype",
                         "Transition", "PageFileHigh", "InStore",
                         "SwizzleBit", "PageFileReserved",
