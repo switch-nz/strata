@@ -2582,7 +2582,7 @@ class Handler(BaseHTTPRequestHandler):
                          if p.get("allocated") and p.get("detected")]
                 kinds = {p.get("detected") for p in parts}
                 has_ntfs = "NTFS" in kinds
-                has_fs = bool(parts)
+                has_fs = bool(kinds - set(volume_mod.NOT_READ))
                 for a in artifacts_mod.CATALOGUE:
                     ok, reason = True, None
                     if "NTFS" in a["needs"] and not has_ntfs:
@@ -6207,7 +6207,7 @@ def _triage(s):
                             "type": det, "part": p["offset"],
                             "evidence": ev.evidence_id,
                             "unlocked": p["offset"] in ev.unlocked})
-            elif not det:
+            elif not det or det in volume_mod.NOT_READ:
                 blind.append({"exhibit": ev.label, "slot": p["slot"],
                               "note": p.get("note"), "size": p.get("size")})
 

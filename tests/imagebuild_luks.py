@@ -115,11 +115,13 @@ def _metadata(kdf_fields, salt, mk_digest_b64, d_salt_b64, area_size):
 
 def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
                 payload_sectors=64, corrupt_primary_json=False,
-                no_backup=False):
+                no_backup=False, sector_size=SECTOR, segment=None):
     """Return (image_bytes, master_key) for a LUKS2 volume with one
     active keyslot using `kdf`.  With `corrupt_primary_json` the primary
     metadata area is garbage; the backup copy (offset HDR_SIZE) holds
-    the real JSON unless `no_backup` is also set."""
+    the real JSON unless `no_backup` is also set. The payload is
+    encrypted `sector_size` bytes at a time; `segment` is merged into the
+    segment's metadata."""
     from engine.crypto import argon2
     if isinstance(password, str):
         password = password.encode("utf-8")
@@ -144,6 +146,8 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
     mk_digest = hashlib.pbkdf2_hmac("sha256", mk, d_salt, DIGEST_ITER, 32)
     meta = _metadata(kdf_fields, salt, _b64(mk_digest), _b64(d_salt),
                      area_size)
+    meta["segments"]["0"].update({"sector_size": sector_size},
+                                 **(segment or {}))
 
     material = _af_split(mk, STRIPES)
     material += bytes(area_size - len(material))
@@ -154,12 +158,14 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
         for i in range(0, len(material), SECTOR))
 
     payload_offset = SLOT_AREA_OFFSET + area_size
-    payload_plain = (b"STRATA-LUKS2-PLAINTEXT-" * 64)[:payload_sectors
-                                                      * SECTOR]
+    size = payload_sectors * SECTOR
+    payload_plain = (b"STRATA-LUKS2-PLAINTEXT-" * (size // 23 + 1))[:size]
     xts_mk = mk  # segment key: 32-byte volume key -> 2 x AES-128
     payload = b"".join(
-        _xts_encrypt(xts_mk, i // SECTOR, payload_plain[i:i + SECTOR])
-        for i in range(0, len(payload_plain), SECTOR))
+        # The IV counts 512-byte sectors however long the encrypted unit
+        # is, as dm-crypt does and real cryptsetup volumes show.
+        _xts_encrypt(xts_mk, i // SECTOR, payload_plain[i:i + sector_size])
+        for i in range(0, len(payload_plain), sector_size))
 
     good = json.dumps(meta, sort_keys=True).encode("utf-8")
     bin_hdr = bytearray(BINARY_HDR)

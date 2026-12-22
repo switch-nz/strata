@@ -1078,7 +1078,7 @@ ENCRYPTED_SIGS = (
 
 def open_fs(source):
     from . import fat, exfat, ext4, apfs, hfs, hfsplus, ad1fs
-    from .. import ad1 as ad1_mod
+    from .. import ad1 as ad1_mod, volume
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
         return ad1fs.Ad1FS(source)
@@ -1098,6 +1098,11 @@ def open_fs(source):
         return hfs.open_volume(source)
     if apfs.looks_like_apfs(source):
         return apfs.ApfsContainer(source).default_volume()
+    kind = volume.identify_fs(source, 0)
+    if kind in volume.NOT_READ:
+        raise ValueError("This is a volume of the type %s, which Strata does "
+                         "not read. Its raw bytes can be viewed, searched "
+                         "and carved." % kind)
     try:
         return fat.FatFS(source)
     except Exception:

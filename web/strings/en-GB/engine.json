@@ -147,6 +147,8 @@
   "luks.no_digest_slot": "Slot %d has no digest to verify a recovered key against; it was not used.",
   "luks.kdf_slot_d_unsupported": "Slot %d names KDF %r, which is not supported here.",
   "luks.header_truncated": "The LUKS1 header is cut short: the image ends before the key slot table.",
+  "luks.reencryption": "This volume was being re-encrypted and that was never finished: part of it is under one key and part under another. Strata does not read such a volume.",
+  "luks.integrity": "This volume keeps an integrity tag with each sector (authenticated encryption). Strata does not read that layout.",
   "luks.metadata_malformed": "The LUKS2 metadata is JSON, but not in the shape LUKS2 gives it (%s). It cannot be used to unlock the volume.",
   "nativedialog.dialog_could_not_open": "The file dialog could not be opened.",
   "nativedialog.file_dialog_open_d": "The file dialog was open for %d seconds without an answer. If the interface is not on the same machine as the engine, the dialog opened on the engine's screen.",
