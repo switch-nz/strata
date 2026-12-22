@@ -1541,6 +1541,26 @@
    },
    "size": 16
   },
+  "_PO_HIBER_PERF": {
+   "fields": {
+    "BootPagesProcessed": {
+     "offset": 416,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "KernelPagesProcessed": {
+     "offset": 424,
+     "size": 8,
+     "type": "unsigned long long"
+    },
+    "SecurePagesProcessed": {
+     "offset": 408,
+     "size": 8,
+     "type": "unsigned long long"
+    }
+   },
+   "size": 504
+  },
   "_RTL_AVL_TREE": {
    "fields": {
     "Root": {

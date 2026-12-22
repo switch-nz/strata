@@ -1397,6 +1397,10 @@
    },
    "size": 8
   },
+  "_PO_HIBER_PERF": {
+   "fields": {},
+   "size": 96
+  },
   "_RTL_USER_PROCESS_PARAMETERS": {
    "fields": {
     "CommandLine": {
