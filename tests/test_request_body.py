@@ -6,6 +6,7 @@ rather than treated as an empty request."""
 import http.client
 import json
 import os
+import socket
 import sys
 import threading
 import unittest
@@ -86,6 +87,55 @@ class Bodies(unittest.TestCase):
         self.assertNotIn(r.status, (400, 413))
         r, _ = self.post(json.dumps({"pad": "x" * 60}).encode())
         self.assertEqual(r.status, 413)
+
+    def exchange(self, headers, body):
+        """Send everything, then read to the end of the connection. A reset
+        at any point raises."""
+        with socket.create_connection(("127.0.0.1", self.port), 10) as c:
+            c.sendall(("POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                       "Content-Type: application/json\r\n%s\r\n\r\n"
+                       % (self.port, headers)).encode())
+            c.sendall(body)
+            c.shutdown(socket.SHUT_WR)
+            got = b""
+            while True:
+                piece = c.recv(65536)
+                if not piece:
+                    return got
+                got += piece
+
+    def test_refusal_reaches_a_client_that_sends_the_whole_body(self):
+        # Closing with the body unread resets the connection, and the client
+        # sees that instead of the reason.
+        size = server.MAX_BODY + 1
+        got = self.exchange("Content-Length: %d" % size, b"x" * size)
+        self.assertTrue(got.startswith(b"HTTP/1.1 413 "), got[:60])
+        self.assertIn(b"larger than", got)
+
+    def test_refusal_of_a_chunked_body_reaches_the_client(self):
+        body = b"800000\r\n" + b"x" * 0x800000 + b"\r\n0\r\n\r\n"
+        got = self.exchange("Transfer-Encoding: chunked", body)
+        self.assertTrue(got.startswith(b"HTTP/1.1 411 "), got[:60])
+
+    def test_discarding_a_refused_body_is_bounded(self):
+        # A client that never stops sending, or never sends, is cut off.
+        for name in ("_LINGER_BYTES", "_LINGER_SECONDS"):
+            self.addCleanup(setattr, server, name, getattr(server, name))
+        server._LINGER_SECONDS = 0.2
+        with socket.create_connection(("127.0.0.1", self.port), 10) as c:
+            c.sendall(("POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                       "Content-Length: %d\r\n\r\n"
+                       % (self.port, server.MAX_BODY + 1)).encode())
+            got = b""
+            while True:
+                piece = c.recv(65536)
+                if not piece:
+                    break
+                got += piece
+        self.assertTrue(got.startswith(b"HTTP/1.1 413 "), got[:60])
+        server._LINGER_SECONDS, server._LINGER_BYTES = 5, 1024
+        with self.assertRaises(OSError):
+            self.exchange("Content-Length: %d" % (64 << 20), b"x" * (64 << 20))
 
 
 if __name__ == "__main__":
