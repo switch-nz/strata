@@ -253,8 +253,17 @@ $netBefore = @(Net)
 # .mem: the extension Strata (and other tools) take for a raw memory image.
 $image = Join-Path $Out 'memory.mem'
 Write-Host "Capturing memory to $image ..."
+Remove-Item -LiteralPath $image -ErrorAction SilentlyContinue
 & $WinPmem $image | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "WinPmem exited with $LASTEXITCODE." }
+# winpmem_mini returns 1 when it has written the image, but also when its
+# driver did not load, so the exit code alone does not say: the image must
+# also be at least as large as the memory Windows reports.
+$code = $LASTEXITCODE
+$size = if (Test-Path -LiteralPath $image) { (Get-Item -LiteralPath $image).Length } else { 0 }
+$need = [int64]$os.TotalVisibleMemorySize * 1KB
+if ($code -notin 0, 1 -or $size -lt $need) {
+    throw "WinPmem exited with $code and wrote $size bytes (at least $need expected)."
+}
 $after = (Get-Date).ToUniversalTime().ToString('o')
 $procsAfter = @(Procs)
 $netAfter = @(Net)
