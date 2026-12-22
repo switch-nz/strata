@@ -13,6 +13,17 @@ records, not how the code changed.
 
 ### Added
 
+- **Windows 11 memory (build 26300, x64)**: this kernel build is now in
+  Strata's structure table, built from Microsoft's public symbols, so
+  its processes, modules, handles, regions, hives and cached files are
+  read. A memory image of a Windows 11 machine, made by the known-state
+  script, was checked against what Windows itself reported at capture.
+  All 552 checks agree, covering processes, command lines, loaded
+  modules, environment, a held file, memory regions and registry values
+  ([docs/CROSSCHECK-KNOWNSTATE-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-RESULTS.md)).
+  Network connections and compressed memory are not read for this build
+  yet.
+
 - **The examiner validation pack for 0.14.0**
   ([docs/validation/0.14.0.md](docs/validation/0.14.0.md)), from
   cross-check runs on the release tag. New in it: a self-check of the

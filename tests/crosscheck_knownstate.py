@@ -14,16 +14,25 @@ Checked:
 - the kernel build and Windows build number;
 - processes: every process Windows listed both before and after the
   capture (same PID and creation time) must be on Strata's list with the
-  same name (as the kernel keeps it, 15 characters), parent PID and
-  creation time (to the second); a process seen only before or only after
-  may or may not be there;
+  same name (as the kernel keeps it: the first characters, one fewer than
+  the build's ImageFileName field holds, as the field ends in a NUL), parent
+  PID and creation time (to the second); a process seen only before or
+  only after may or may not be there. Windows lists the memory compression
+  process as "Memory Compression"; its kernel name is "MemCompression";
 - command lines: the same processes' command lines, where Strata could
-  read them (a page not in memory is reported, not counted);
+  read them (a page not in memory is reported, not counted). Windows
+  reports a command line only up to its first NUL; Strata keeps what the
+  kernel holds after it, which is noted, not counted;
 - the helpers: their environment variables, loaded modules (base and
   name), the file the child holds open (a File handle ending in its
   path), the child's read-write-execute region at its address with the
   known pattern and flagged as possible injected code, the read-write
   region's marker string;
+- files: the three files the script wrote, where Strata finds them in
+  memory: every range read from memory must hold the file's bytes (the
+  two text files are rebuilt from the marker; the random file is
+  compared by SHA-256 only when all of it is in memory); a file not in
+  memory is noted, not counted;
 - registry: the marker key and its three values in the user's hive as
   the kernel held it;
 - network: the listener, the established connection and the UDP socket
@@ -45,8 +54,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from engine import (ewf, kernelsyms, memhandle, memmod, memnet,  # noqa: E402
-                    memproc, memreg, memvad, memvirt, registry)
+from engine import (ewf, kernelsyms, memfiles, memhandle,  # noqa: E402
+                    memmod, memnet, memproc, memreg, memvad, memvirt,
+                    registry)
+
+
+# Names Windows' own process list gives that are not the kernel's.
+KERNEL_NAMES = {"Memory Compression": "MemCompression"}
 
 
 def sha256(path):
@@ -94,6 +108,50 @@ class Check:
         return [r for r in self.rows if r[2] is False]
 
 
+def known_text(path, marker):
+    """The bytes capture.ps1 wrote to its text files (ASCII, CRLF)."""
+    name = path.rsplit("\\", 1)[-1]
+    for letter, times in (("A", 50), ("B", 2000)):
+        if name == "known-%s-%s.txt" % (marker, letter.lower()):
+            return ("Strata known-state file %s, marker %s.\r\n"
+                    % (letter, marker)).encode("ascii") * times
+    return None
+
+
+def check_files(c, img, ident, layout, truth, procs):
+    found = memfiles.cached_files(img, ident, layout, procs)["files"]
+    for f in truth["files"]:
+        tail = f["path"].split(":", 1)[-1].lower()
+        short = f["path"].rsplit("\\", 1)[-1]
+        hits = [x for x in found if (x.get("name") or "").lower()
+                .endswith(tail) and any(s["kind"] == "data"
+                                        for s in x["sections"])]
+        if not hits:
+            c.note("files", short, "not in memory as a file section")
+            continue
+        want = known_text(f["path"], truth["marker"])
+        got = memfiles.read_section(img, ident, layout,
+                                    hits[0]["file_object"], "data")
+        if got is None:
+            c.note("files", short, "section not readable")
+            continue
+        data, have, _name = got
+        size = f["size"]
+        ranges = [(o, min(n, size - o)) for o, n in have if o < size]
+        if want is not None:
+            bad = [o for o, n in ranges if data[o:o + n] != want[o:o + n]]
+            c("files", "%s: %d of %d bytes in memory match" % (
+                short, sum(n for _, n in ranges), size), not bad,
+              "differ at %s" % ", ".join("0x%X" % o for o in bad[:8]))
+        elif sum(n for _, n in ranges) == size:
+            c("files", "%s: all %d bytes in memory, SHA-256" % (short, size),
+              hashlib.sha256(data[:size]).hexdigest() == f["sha256"].lower())
+        else:
+            c.note("files", short, "%d of %d bytes in memory; its content "
+                   "is random, so only a whole copy can be checked" % (
+                       sum(n for _, n in ranges), size))
+
+
 def check_sample(sample):
     with open(os.path.join(sample, "ground-truth.json"), encoding="utf-8-sig") \
             as fh:
@@ -127,6 +185,8 @@ def check_sample(sample):
     c("kernel", "Windows build %s" % build,
       got is not None and got.group(1) == build, ver)
 
+    field = layout["types"]["_EPROCESS"]["fields"]["ImageFileName"]
+    keep = field["size"] - 1
     r = memproc.processes(img, ident, layout)
     listed = {p["pid"]: p for p in r["processes"] if p["on_list"]}
     before = {(p["pid"], p["created"]): p for p in truth["processes_before"]}
@@ -140,8 +200,9 @@ def check_sample(sample):
         if not c("processes", item, s is not None, "not on the list"
                  if s is None else ""):
             continue
-        c("processes", item + " name", (s["name"] or "") ==
-          p["name"][:15], "%r vs %r" % (s["name"], p["name"]))
+        want = KERNEL_NAMES.get(p["name"], p["name"])[:keep]
+        c("processes", item + " name", (s["name"] or "") == want,
+          "%r vs %r" % (s["name"], want))
         if p["pid"] != 4:
             c("processes", item + " parent", s["ppid"] == p["ppid"],
               "%s vs %s" % (s["ppid"], p["ppid"]))
@@ -155,9 +216,13 @@ def check_sample(sample):
                 c.note("command lines", item, got.get("unavailable") or
                        "not readable")
             else:
-                c("command lines", item, got["command_line"] ==
-                  p["command_line"], "%r vs %r" % (got["command_line"],
-                                                    p["command_line"]))
+                line = got["command_line"]
+                c("command lines", item, line.split("\x00")[0] ==
+                  p["command_line"], "%r vs %r" % (line, p["command_line"]))
+                if "\x00" in line:
+                    c.note("command lines", item + " after the NUL",
+                           "Strata also shows %r, after a NUL Windows' own "
+                           "report stops at" % line.split("\x00", 1)[1])
 
     h = truth["helpers"]
     for role in ("parent", "child"):
@@ -204,6 +269,9 @@ def check_sample(sample):
         c("regions", "marker string in the RW region", data == want,
           "not in memory" if data is None else repr(data))
 
+    check_files(c, img, ident, layout, truth,
+                [p for p in r["processes"] if p["on_list"]])
+
     reg = truth["registry"]
     hl = memreg.hive_list(img, ident, layout)
     sid = reg["user_sid"].lower()
@@ -235,6 +303,8 @@ def check_sample(sample):
         got = (found.get("KnownBinary") or {}).get("value")
         if isinstance(got, (bytes, bytearray)):
             got = bytes(got).hex()
+        elif isinstance(got, str):      # shown as hex bytes, "4F 58 ..."
+            got = got.replace(" ", "").lower()
         c("registry", "KnownBinary", got == vals["KnownBinary"], repr(got))
 
     net = memnet.connections(img, ident, layout)
@@ -268,12 +338,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     truth, c, key = check_sample(args.sample)
     ok = sum(1 for r in c.rows if r[2])
-    print("%s (%s, marker %s): %d checks agree, %d differ, %d not read" % (
+    print("%s (%s, marker %s): %d checks agree, %d differ, %d noted" % (
         truth["os"]["caption"], key, truth["marker"], ok, len(c.failed),
         sum(1 for r in c.rows if r[2] is None)))
     for area, item, good, detail in c.rows:
         if not good:
-            print("  %s %s: %s %s" % ("NOT READ" if good is None else "DIFF",
+            print("  %s %s: %s %s" % ("NOTED" if good is None else "DIFF",
                                       area, item, detail))
     if args.results:
         write_results(args.results, truth, c, key)
@@ -292,7 +362,7 @@ def write_results(path, truth, c, key):
             o["caption"], o["version"], o["build"], o["architecture"], key,
             truth["marker"], truth["capture"]["started"],
             truth["capture"]["finished"], truth["capture"]["tool"]), "",
-        "| Area | Agree | Differ | Not read |", "|---|---|---|---|"]
+        "| Area | Agree | Differ | Noted, not counted |", "|---|---|---|---|"]
     areas = []
     for r in c.rows:
         if r[0] not in areas:
@@ -304,8 +374,9 @@ def write_results(path, truth, c, key):
             sum(1 for r in rs if r[2] is None)))
     bad = [r for r in c.rows if not r[2]]
     if bad:
-        lines += ["", "## Differences and items not read", ""]
-        lines += ["- %s: %s %s: %s" % ("not read" if r[2] is None
+        lines += ["", "## Differences, and what is noted but not counted",
+                  ""]
+        lines += ["- %s: %s %s: %s" % ("noted" if r[2] is None
                                        else "DIFFERS", r[0], r[1], r[3])
                   for r in bad]
     with open(path, "w") as fh:
