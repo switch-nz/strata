@@ -8,6 +8,8 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 |---|---|---|---|
 | sample | 1 | 0 | 0 |
 | kernel | 2 | 0 | 0 |
+| compressed store | 2 | 0 | 5 |
+| compressed store (self-check) | 1 | 0 | 0 |
 | processes | 378 | 0 | 0 |
 | command lines | 78 | 0 | 2 |
 | helpers | 5 | 0 | 0 |
@@ -20,6 +22,11 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 
 ## Differences, and what is noted but not counted
 
+- noted: compressed store 337 pages not read: its compressed data did not decompress to one page
+- noted: compressed store 2068 pages not read: not in the store's index
+- noted: compressed store 743 pages not read: its page record could not be read
+- noted: compressed store 783 pages not read: its compressed data's region could not be found
+- noted: compressed store 219 pages not read: its compressed data was itself not in memory (most often in the page file)
 - noted: command lines PID 6820 WmiPrvSE.exe after the NUL: Strata also shows '-secured\x00-Embedding', after a NUL Windows' own report stops at
 - noted: command lines PID 1724 WmiPrvSE.exe after the NUL: Strata also shows '-Embedding', after a NUL Windows' own report stops at
 - noted: files known-4f585abcfa22c8b7-a.txt: not in memory as a file section
