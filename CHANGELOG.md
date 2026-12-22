@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Strata is checked against what a Linux machine reported about
+  itself**: ext4, ext3, ext2 and LUKS volumes it wrote
+  ([results](docs/CROSSCHECK-KNOWNLINUX-RESULTS.md)), and its memory,
+  captured with LiME
+  ([results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). It is the first
+  real LiME image Strata has been checked on, and the first check that a
+  LUKS2 volume's key is found in the memory of the machine that had it
+  open. The check runs whenever these readers change.
+
 - **Compressed memory on Windows 11 (build 26300, x64)**: pages Windows
   had compressed in memory are now read for this kernel build, through
   the same store table as Windows 10, labelled as not from Microsoft's

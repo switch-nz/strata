@@ -1,0 +1,53 @@
+# Known-state Linux samples
+
+Two kinds: volumes (ext4, ext3, ext2, XFS, Btrfs and LUKS) and a memory
+image. As with the Windows ones ([README.md](README.md)), the reference is
+the machine itself, not another tool.
+
+Both scripts run as root on a throwaway virtual machine. Ours is Debian 13
+from its published cloud image, with 1 GB of memory for the memory image.
+
+    apt install e2fsprogs xfsprogs btrfs-progs cryptsetup acl attr zip \
+        build-essential linux-headers-amd64 git
+
+## Volumes
+
+    python3 linux_filesystems.py /root/out
+
+It works on image files through loop devices and touches no disk. It takes
+about three minutes. `tests/crosscheck_knownlinux.py` compares Strata with
+the result, and its opening comment says what is checked. The volumes cover
+long, Unicode and invalid names, times from 1901 to 2300, holes and
+preallocated space, links, devices, owners above 65,535, extended
+attributes, deletions, and a volume that lost power. Thirteen LUKS volumes
+cover the key derivations, ciphers and sector sizes cryptsetup makes, three
+of which Strata must refuse.
+
+Strata does not read XFS or Btrfs. Their volumes are recorded the same way
+for when it does.
+
+## Memory
+
+Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel
+(ours is commit 7511bffe) and give the script the module:
+
+    make -C LiME/src
+    python3 linux_memory.py LiME/src/lime-$(uname -r).ko /root/out
+
+`tests/crosscheck_knownlinuxmem.py` compares Strata with the result. The
+memory image holds everything on the machine, so disconnect its network and
+start it afresh first.
+
+Strata does not read Linux page tables, processes, modules or sockets yet.
+What it would need to be checked against is in the sample: the process list,
+modules and sockets, the helper's memory map with the physical address of
+each known page, the symbol table (`kallsyms.txt`) and the kernel's type
+information (`vmlinux.btf`).
+
+## Handing over
+
+Zip what is in each output folder. The samples in use are on the draft
+release, with their hashes in `.github/workflows/crosscheck-knownlinux.yml`.
+
+Under VirtualBox on a Windows computer that uses Hyper-V, give the machine
+one processor: ours stopped during start-up with two and with four.

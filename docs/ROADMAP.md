@@ -122,6 +122,14 @@ recognised and refused by name today; these entries are about *reading* it.
       read too (cross-checked against libvsapm and The Sleuth Kit).
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
+- [ ] **ext4, what is left** — live files are checked against Linux itself
+      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Not done: listing deleted
+      files by name (Linux 5.13 and later wipe the name from the folder, so
+      it has to come from the journal's older copies of the folder), and
+      showing a volume that lost power as it is once its journal is
+      replayed. Such a volume is flagged.
+- [ ] **XFS and Btrfs** — named, not read. Known-state volumes of both are
+      made and recorded, ready to check a reader against.
 
 ### Encryption
 
@@ -137,10 +145,11 @@ recognised and refused by name today; these entries are about *reading* it.
       cross-checked against dislocker's independent implementation; a real
       diffuser-encrypted volume from actual Windows-run BitLocker still
       needs to be confirmed before this can be called done.
-- [ ] **LUKS2 with Argon2 against real cryptsetup images** — implemented and
-      verified against synthetic images built to cryptsetup's layout; real
-      cryptsetup-written volumes still need to be confirmed before this can
-      be called done.
+- [x] **LUKS2 with Argon2 against real cryptsetup images** — checked on
+      volumes cryptsetup 2.7.5 made, against the keys and plaintext it
+      reported (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Left: ciphers other
+      than AES, integrity tags, and unfinished re-encryption, all refused
+      with the reason.
 - [x] **FileVault 2** (APFS and Core Storage). Not covered: Fusion Drives
       (Core Storage over several disks), and volumes whose key is held by
       the T2 or Apple silicon Secure Enclave and not wrapped by a password.
@@ -278,8 +287,9 @@ In the order each step depends on the last:
 - [x] **Keys and secrets** — BitLocker FVEK and LUKS master keys, under the
       same rule as today: session-lifetime only, never written to the case.
       Done: AES keys found by their key schedules and tried on locked
-      volumes in the case. Checked on synthetic volumes only; no public
-      memory image with a matching encrypted disk was found.
+      volumes in the case. LUKS2 is checked on a real machine's memory with
+      its own volumes (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md). BitLocker
+      is checked on synthetic volumes only.
 - [ ] **Files cached in memory**, and the page file examined together with the
       image it came from. Done: files held open or mapped, read through
       their prototype page tables and exportable with a note of the ranges
@@ -305,6 +315,10 @@ registry values and network sockets all agree with what Windows itself
 reported (docs/CROSSCHECK-KNOWNSTATE-RESULTS.md). Its compressed store is
 read and self-checked (pinned counts; Windows reports nothing about what it
 compressed, so those pages have no ground truth).
+A Linux one is made too (`tests/knownstate/linux_memory.py`): the LiME
+reader, physical addresses and LUKS2 key search agree with what Linux
+reported (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md), and its processes,
+modules, sockets and symbols are recorded for when Strata reads them.
 
 ---
 
