@@ -1,0 +1,81 @@
+name: Known-state file systems
+
+# Compares what Strata reads from NTFS, exFAT and FAT32 disks with what
+# Windows itself reported about them: the sample tests/knownstate/
+# filesystems.ps1 made, once, on a throwaway Windows 11 VM. It is an asset
+# of a draft release, not public. See tests/knownstate/README.md.
+#
+# On a branch other than main the results are written and committed back to
+# the branch. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/**"
+      - "engine/ewf.py"
+      - "engine/volume.py"
+      - "engine/lzx.py"
+      - "engine/lzxpress.py"
+      - "engine/usnjrnl.py"
+      - "engine/recyclebin.py"
+      - "tests/crosscheck_knownfs.py"
+      - ".github/workflows/crosscheck-knownfs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownfs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownfs:
+    name: Known-state NTFS, exFAT and FAT32
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release the
+      # sample is kept on, and commit the results.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownfs && cd ~/knownfs
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-fs-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "@ZIPSHA@  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what the machine reported
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_knownfs.py --sample ~/knownfs \
+            --results docs/CROSSCHECK-KNOWNFS-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-KNOWNFS-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Known-state file system results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0

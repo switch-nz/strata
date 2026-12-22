@@ -39,6 +39,12 @@
     9. Stops the helpers, writes ground-truth.json, and the SHA-256 of every
        output file to SHA256SUMS.txt.
 
+  With -Hibernate, the machine hibernates at the end instead, with the
+  helpers still running, so hiberfil.sys and pagefile.sys on its disk go
+  with memory.mem and the record. A third helper then also fills -PagedMB of
+  memory with numbered pages and gives them up, so that many are moved to
+  the page file. Take the two files from the disk while the machine is off.
+
   Nothing is sent anywhere. Everything it creates is under C:\StrataKnown,
   HKCU\Software\StrataKnown and <out>; -Cleanup removes the first two.
 
@@ -47,6 +53,13 @@
 
 .PARAMETER Out
   Folder for the output (created). Needs free space a little over the RAM size.
+
+.PARAMETER Hibernate
+  Hibernate at the end, leaving the helpers running (see above). Turn
+  hibernation on first (powercfg /h on; powercfg /h /size 100).
+
+.PARAMETER PagedMB
+  With -Hibernate, how much memory the third helper fills.
 
 .PARAMETER Cleanup
   Remove C:\StrataKnown and HKCU\Software\StrataKnown and exit.
@@ -58,6 +71,8 @@
 param(
     [string]$WinPmem,
     [string]$Out,
+    [switch]$Hibernate,
+    [int]$PagedMB = 1536,
     [switch]$Cleanup
 )
 
@@ -146,6 +161,25 @@ public static class StrataKnownHelper {
     [DllImport("kernel32.dll")]
     static extern IntPtr VirtualAlloc(IntPtr a, UIntPtr s, uint t, uint p);
 
+    [DllImport("psapi.dll")]
+    static extern bool EmptyWorkingSet(IntPtr process);
+
+    // Page n: "STRATA-PAGE-<marker>-<n>" padded to 64 bytes with '#', then
+    // to 2,048 bytes a xorshift64 sequence started from n + 1 (little-endian
+    // 64-bit values), then zeros. Any page found anywhere can be checked.
+    static void Fill(IntPtr at, string m, int pages) {
+        byte[] page = new byte[4096];
+        for (int n = 0; n < pages; n++) {
+            Encoding.ASCII.GetBytes(("STRATA-PAGE-" + m + "-" + n).PadRight(64, '#')).CopyTo(page, 0);
+            ulong x = (ulong)n + 1;
+            for (int i = 64; i < 2048; i += 8) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                for (int k = 0; k < 8; k++) page[i + k] = (byte)(x >> (8 * k));
+            }
+            Marshal.Copy(page, 0, new IntPtr(at.ToInt64() + 4096L * n), 4096);
+        }
+    }
+
     static void Wait(string stop) { while (!File.Exists(stop)) Thread.Sleep(500); }
 
     public static int Main(string[] args) {
@@ -168,6 +202,17 @@ public static class StrataKnownHelper {
             GC.KeepAlive(conn);
             return 0;
         }
+        if (role == "pager") {
+            int pages = int.Parse(args[4]) * 256;
+            IntPtr at = VirtualAlloc(IntPtr.Zero, (UIntPtr)(4096UL * (ulong)pages), 0x3000, 0x04);
+            if (at == IntPtr.Zero) return 1;
+            Fill(at, m, pages);
+            EmptyWorkingSet(Process.GetCurrentProcess().Handle);
+            File.WriteAllText(Path.Combine(dir, "pager.json"), string.Format(
+                "{{\"base\": \"0x{0:X}\", \"pages\": {1}}}", at.ToInt64(), pages));
+            Wait(stop);
+            return 0;
+        }
         IntPtr rwx = VirtualAlloc(IntPtr.Zero, (UIntPtr)65536, 0x3000, 0x40);
         byte[] pat = Encoding.ASCII.GetBytes(("STRATA-RWX-" + m + "-").PadRight(64, '#'));
         Marshal.Copy(pat, 0, rwx, 64);
@@ -183,7 +228,7 @@ public static class StrataKnownHelper {
             "{{\"rwx\": \"0x{0:X}\", \"rw\": \"0x{1:X}\", \"local_port\": {2}}}",
             rwx.ToInt64(), rw.ToInt64(), ((IPEndPoint)c.Client.LocalEndPoint).Port));
         Wait(stop);
-        GC.KeepAlive(fh); GC.KeepAlive(u);
+        GC.KeepAlive(fh); GC.KeepAlive(u); GC.KeepAlive(c);
         return 0;
     }
 }
@@ -207,6 +252,22 @@ $deadline = (Get-Date).AddSeconds(60)
 while (-not ((Test-Path $ready) -and (Test-Path (Join-Path $dir 'child.json')))) {
     if ((Get-Date) -gt $deadline) { throw 'The helper processes did not start within 60 seconds.' }
     Start-Sleep -Milliseconds 300
+}
+$pager = $null
+if ($Hibernate) {
+    $pagerExe = Join-Path $dir "strata-known-pager-$M.exe"
+    Copy-Item -LiteralPath $parentExe -Destination $pagerExe
+    $pagerProc = Start-Process -PassThru -WindowStyle Hidden -FilePath $pagerExe -WorkingDirectory $dir `
+        -ArgumentList 'pager', $M, "`"$dir`"", $port, $PagedMB
+    $pagerFile = Join-Path $dir 'pager.json'
+    $deadline = (Get-Date).AddSeconds(180)
+    while (-not (Test-Path $pagerFile)) {
+        if ($pagerProc.HasExited -or (Get-Date) -gt $deadline) { throw 'The page helper did not finish.' }
+        Start-Sleep -Milliseconds 300
+    }
+    Start-Sleep -Seconds 20  # let Windows write the pages out
+    $got = Get-Content $pagerFile -Raw | ConvertFrom-Json
+    $pager = [ordered]@{ pid = $pagerProc.Id; image = $pagerExe; base = $got.base; pages = $got.pages }
 }
 Start-Sleep -Seconds 3      # let the connection and regions settle
 $childPid = [int](Get-Content $ready)
@@ -289,7 +350,11 @@ $truth = [ordered]@{
         notepad = [ordered]@{ pid = $note.Id; file = (Join-Path $dir "known-$M-a.txt") }
         tcp = [ordered]@{ listen_port = $port; child_local_port = [int]$child.local_port }
         udp_port = $port + 1
+        pager = $pager
     }
+    page_files = @(Get-CimInstance Win32_PageFileUsage | ForEach-Object {
+        [ordered]@{ path = $_.Name; allocated_mb = [int]$_.AllocatedBaseSize; used_mb = [int]$_.CurrentUsage } })
+    memory_compression = [bool](Get-MMAgent).MemoryCompression
     modules = [ordered]@{ parent = @(Modules $parent.Id); child = @(Modules $childPid) }
     files = $files
     registry = [ordered]@{ key = "HKCU\Software\StrataKnown\$M"
@@ -303,11 +368,16 @@ $truth = [ordered]@{
 }
 
 # 9. Stop the helpers and write the results.
-Set-Content -LiteralPath $stop -Value 'stop'
-Start-Sleep -Seconds 2
-Stop-Process -Id $note.Id -ErrorAction SilentlyContinue
+if (-not $Hibernate) {
+    Set-Content -LiteralPath $stop -Value 'stop'
+    Start-Sleep -Seconds 2
+    Stop-Process -Id $note.Id -ErrorAction SilentlyContinue
+}
 $truth | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Out 'ground-truth.json') -Encoding UTF8
-Get-ChildItem -LiteralPath $Out -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+# Hashing the image takes minutes, in which the machine would move on from
+# it, so before hibernating only the record is hashed.
+$skip = @('SHA256SUMS.txt') + $(if ($Hibernate) { 'memory.mem' })
+Get-ChildItem -LiteralPath $Out -File | Where-Object Name -notin $skip | ForEach-Object {
     "{0}  {1}" -f (Sha256File $_.FullName), $_.Name
 } | Set-Content -LiteralPath (Join-Path $Out 'SHA256SUMS.txt') -Encoding ASCII
 
@@ -315,3 +385,8 @@ Write-Host ''
 Write-Host "Done. Marker $M. Output in ${Out}:"
 Get-ChildItem -LiteralPath $Out | Format-Table Name, Length -AutoSize | Out-Host
 Write-Host 'Upload memory.mem (compressed), ground-truth.json and SHA256SUMS.txt; see README.md.'
+if ($Hibernate) {
+    Write-Host 'Hibernating. Take hiberfil.sys and pagefile.sys from the disk before starting the machine again.'
+    & shutdown.exe /h
+    if ($LASTEXITCODE -ne 0) { throw "shutdown /h exited with $LASTEXITCODE." }
+}
