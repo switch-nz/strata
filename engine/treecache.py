@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 
-VERSION = 4
+VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -21,14 +21,15 @@ CREATE TABLE IF NOT EXISTS node (
   fn_modified TEXT,
   resident INTEGER,
   fixup_ok INTEGER,
-  streams TEXT
+  streams TEXT,
+  links TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_node_parent ON node(parent);
 """
 
 _COLS = ("mft", "parent", "name", "is_dir", "deleted", "size", "created",
          "modified", "accessed", "mft_modified", "fn_created", "fn_modified",
-         "resident", "fixup_ok", "streams")
+         "resident", "fixup_ok", "streams", "links")
 
 def stamp(image_path, offset, snap=None, parents=(), extra=""):
     """What a cached tree was built from. A differencing disk shows mostly
@@ -111,7 +112,8 @@ def _row(n, d):
             d.get("fn_modified"),
             None if d.get("resident") is None else int(d["resident"]),
             None if d.get("fixup_ok") is None else int(d["fixup_ok"]),
-            json.dumps(streams) if streams else None)
+            json.dumps(streams) if streams else None,
+            json.dumps(d["links"]) if d.get("links") else None)
 
 def load(path, want_stamp):
     if not want_stamp or not os.path.isfile(path):
@@ -128,7 +130,7 @@ def load(path, want_stamp):
         nodes, children = {}, {}
         for (mft, parent, name, is_dir, deleted, size, created, modified,
              accessed, mft_modified, fn_created, fn_modified, resident,
-             fixup_ok, streams) in db.execute(
+             fixup_ok, streams, links) in db.execute(
                 "SELECT %s FROM node" % ",".join(_COLS)):
             nodes[mft] = {
                 "mft": mft, "name": name, "is_dir": bool(is_dir),
@@ -145,7 +147,12 @@ def load(path, want_stamp):
                 nodes[mft]["fn_created"] = fn_created
             if fn_modified is not None:
                 nodes[mft]["fn_modified"] = fn_modified
-            children.setdefault(parent, []).append(mft)
+            where = [parent]
+            if links:
+                nodes[mft]["links"] = json.loads(links)
+                where = dict.fromkeys(p for p, _ in nodes[mft]["links"])
+            for p in where:
+                children.setdefault(p, []).append(mft)
         if not nodes:
             return None
         return nodes, children
