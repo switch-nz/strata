@@ -53,6 +53,9 @@ KERNELS = {
         "jo-2009-12-11.winddramimage (Windows XP x86)",
     "ntkrnlmp.pdb/79682A989AB049B491E4E18B258C7A1C2":
         "terry-2009-12-07.winddramimage (Windows Vista x86)",
+    "ntkrnlmp.pdb/C29EBFB06B78B3C020DCA66D99713F9E1":
+        "known-state-win11-26300 memory.mem (Windows 11 x64, build 26300; "
+        "tests/knownstate)",
 }
 
 

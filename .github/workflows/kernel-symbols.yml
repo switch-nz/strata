@@ -36,6 +36,7 @@ on:
       - "engine/memstore.py"
       - "engine/storetables.json"
       - "tests/crosscheck_store.py"
+      - "tests/crosscheck_knownstate.py"
       - "tests/crosscheck_pagefile.py"
       - "tests/crosscheck_pagefile_vol.py"
       - ".github/workflows/kernel-symbols.yml"
@@ -279,6 +280,60 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Page file cross-check results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0
+
+  knownstate:
+    name: Known-state Windows 11 sample
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release the
+      # sample is kept on, and commit the results.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # tests/knownstate/capture.ps1, run once on a throwaway Windows 11
+      # VM (build 26300); kept as an asset of a draft release, not public.
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownstate && cd ~/knownstate
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-state-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          unzip -q -o sample.zip && rm sample.zip
+          echo "36c037de518f3617c8adfa39192646ed427fbde38ec94d3a8908224dda93f20b  memory.mem" | sha256sum -c
+          echo "6e8eaa722048b1efed534d1e765c5ac5d61324e3bb7cf467727c26386cfa8270  ground-truth.json" | sha256sum -c
+      - name: Check against what the machine reported
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_knownstate.py --sample ~/knownstate \
+            --results docs/CROSSCHECK-KNOWNSTATE-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-KNOWNSTATE-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Known-state check results [skip ci]"
             git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi
