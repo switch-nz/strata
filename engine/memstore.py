@@ -25,19 +25,24 @@ Two kinds of facts are used, and they are kept apart:
     Everything read through it carries that label.
 
 How one page is read, given its entry's key (page file number in the top
-four bits, offset below):
-  1. The global key-to-store tree gives the store's index.
+four bits, offset below; Windows 11 24H2 and later key by the offset
+alone, "key_has_page_file": false in the table):
+  1. The global key-to-store tree gives the store's index. (On Windows 11
+     24H2 and later the symbol SmGlobals holds a pointer into a pool
+     allocation that holds the rest; the table's "moved" says where.)
   2. A two-level array in SmGlobals gives the store.
   3. The store's own tree gives the page's region key.
   4. Chunk metadata gives the page record: where the page starts in its
      region, and its compressed size. A record may redirect to another
      region key.
   5. The region pointer array gives the region's address in MemCompression.
-  6. The bytes there are Xpress-decompressed (plain LZ77, [MS-XCA] 2.4).
+  6. The bytes there are decompressed with the build's algorithm: Xpress
+     (plain LZ77, [MS-XCA] 2.4) on Windows 10, LZ4 blocks on Windows 11
+     24H2 and later.
 
 A page counts only when:
   * the store's owner is the MemCompression process found in this image;
-  * the store says Xpress;
+  * on builds whose store records its algorithm, it says Xpress;
   * the data decompresses to exactly one 4096-byte page (a stored size of
     4096 means the page was kept uncompressed).
 Anything else is a reason the page was not read, and the reasons are
@@ -50,9 +55,11 @@ import struct
 import threading
 from collections import Counter, OrderedDict
 
-from . import lzxpress, memvirt
+from . import lzxpress, memvirt, snappy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DECOMPRESS = {"xpress": lzxpress.decompress_plain,
+              "lz4": snappy.lz4_block_decompress}
 TABLE_PATH = os.path.join(HERE, "storetables.json")
 PAGE = 0x1000
 XPRESS = 3
@@ -132,7 +139,7 @@ class Store:
                 "in memory are not read. Offsets are never borrowed from "
                 "another build." % kernel["symbol_key"])
         if build.get("mode") != self.mode or \
-                build.get("compression") != "xpress":
+                build.get("compression") not in DECOMPRESS:
             raise _NotRead("The store table's entry for this build is for "
                            "another processor mode or compression.")
         self.build = build
@@ -168,6 +175,15 @@ class Store:
         self.holder = memvirt.Paging(
             phys, int(dtb, 16) if isinstance(dtb, str) else dtb, self.mode)
         self.sm_globals = base + sm_rva
+        moved = build["sm_globals"].get("moved")
+        if moved:
+            # Windows 11 keeps most of SmGlobals in a pool allocation that
+            # SmGlobals points into.
+            at = self._ptr(self.sm_globals + moved["pointer"])
+            if not at:
+                raise _NotRead("The compressed store's globals could not be "
+                               "found from SmGlobals in this image.")
+            self.sm_globals = at - moved["back"]
         tree = self._ptr(self.sm_globals +
                          build["sm_globals"]["key_to_store_tree"])
         if not tree or tree & 0xFFF:
@@ -234,7 +250,12 @@ class Store:
             # All ones names no page: Windows looks it up in the region
             # description (VAD) when it is touched.
             return None
-        return (number << 28) | (offset & 0x0FFFFFFF)
+        offset &= 0x0FFFFFFF
+        # Windows 10 keys the store's index by page file number and offset;
+        # Windows 11 24H2 and later by the offset alone.
+        if self.build.get("key_has_page_file", True):
+            return (number << 28) | offset
+        return offset
 
     def _search(self, tree, key, depth=0):
         """The value stored under `key` in one of the store manager's
@@ -313,8 +334,10 @@ class Store:
         P = "<Q" if self.ptr == 8 else "<I"
         if struct.unpack_from(P, raw, st["owner_process"])[0] != self.owner:
             return "owner", None
-        if struct.unpack_from("<H", raw, st["compression_algorithm"])[0] \
-                != XPRESS:
+        # Builds that keep the store's algorithm (Windows 10) must say
+        # Xpress; Windows 11 24H2 and later have one algorithm, LZ4.
+        if st.get("compression_algorithm") is not None and struct.unpack_from(
+                "<H", raw, st["compression_algorithm"])[0] != XPRESS:
             return "algorithm", None
         rkey = self._search(struct.unpack_from(P, raw, st["pages_tree"])[0],
                             key)
@@ -382,7 +405,7 @@ class Store:
         if length == PAGE:
             return None, data
         try:
-            out = lzxpress.decompress_plain(data, PAGE)
+            out = DECOMPRESS[b["compression"]](data, PAGE)
         except Exception:
             return "decompress", None
         if len(out) != PAGE:

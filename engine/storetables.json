@@ -1,5 +1,5 @@
 {
- "about": "Offsets inside the Windows compressed store (the SM/ST store manager that keeps pages compressed in the MemCompression process), one entry per exact kernel build (ntoskrnl PDB name/GUID+age). Microsoft's public symbols for the kernel name SmGlobals but do not define these structures, so these offsets are not from Microsoft's symbols: they come from published research on Windows 10 memory compression (FireEye, 'Finding Evil in Windows 10 Compressed Memory', 2019) and the open-source MemProcFS reader, and each entry was checked against memory from a machine running that build (checked_on): every page read must decompress to exactly one 4096-byte page, from a store whose owner is the MemCompression process. Where the store is, and which page file number it uses, come from the kernel's public symbols (engine/kernels). See engine/memstore.py.",
+ "about": "Offsets inside the Windows compressed store (the SM/ST store manager that keeps pages compressed in the MemCompression process), one entry per exact kernel build (ntoskrnl PDB name/GUID+age). Microsoft's public symbols for the kernel name SmGlobals but do not define these structures, so these offsets are not from Microsoft's symbols: they come from published research on Windows 10 memory compression (FireEye, 'Finding Evil in Windows 10 Compressed Memory', 2019) and the open-source MemProcFS reader (used only as a starting point; every offset was confirmed on data), and each entry was checked against memory from a machine running that build (checked_on): every page read must decompress to exactly one 4096-byte page (Xpress on Windows 10, LZ4 on Windows 11 24H2 and later), from a store whose owner is the MemCompression process. Where the store is, and which page file number it uses, come from the kernel's public symbols (engine/kernels). See engine/memstore.py.",
  "builds": {
   "ntkrnlmp.pdb/167FE94B5641C005AC3036212A01F8DC1": {
    "checked_on": "win-10_19041-2025_03.dmp (volatility3-test-data v0.0.1)",
@@ -24,6 +24,36 @@
     "compression_algorithm": 1072,
     "region_ptr_array": 6216,
     "owner_process": 6584
+   }
+  },
+  "ntkrnlmp.pdb/C29EBFB06B78B3C020DCA66D99713F9E1": {
+   "checked_on": "known-state-win11-26300.zip (Strata's known-state Windows 11 capture, tests/knownstate)",
+   "label": "Windows 11 build 26300 x64 (kernel 10.0.26100.9457)",
+   "mode": "x64",
+   "compression": "lz4",
+   "key_has_page_file": false,
+   "sm_globals": {
+    "key_to_store_tree": 448,
+    "store_metadata_size": 40,
+    "moved": {
+     "pointer": 16,
+     "back": 3120
+    }
+   },
+   "smkm_store": {
+    "read_size": 8192,
+    "pages_tree": 80,
+    "chunk_metadata": 272,
+    "chunk_ptr_count": 32,
+    "chunk_bit_value": 264,
+    "chunk_records_mask": 268,
+    "chunk_record_size": 272,
+    "chunk_header_size": 280,
+    "region_size_mask": 888,
+    "region_index_mask": 892,
+    "compression_algorithm": null,
+    "region_ptr_array": 7016,
+    "owner_process": 7424
    }
   }
  }
