@@ -21,8 +21,16 @@ records, not how the code changed.
   All 552 checks agree, covering processes, command lines, loaded
   modules, environment, a held file, memory regions and registry values
   ([docs/CROSSCHECK-KNOWNSTATE-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-RESULTS.md)).
-  Network connections and compressed memory are not read for this build
-  yet.
+  Compressed memory is not read for this build yet.
+
+- **Network connections on Windows 11 (build 26300)**: this build's
+  tcpip.sys is now in Strata's network table. Like the others, it is
+  labelled as not from Microsoft's symbols. On this build Windows 11
+  tags TCP connections with a new pool tag (TTcb), so the table now
+  records a build's own tag. Every listening socket, connection and UDP
+  socket that Windows listed both before and after the known-state
+  capture was found: 22 sockets, with the same owner, addresses, ports,
+  state and creation time.
 
 - **The examiner validation pack for 0.14.0**
   ([docs/validation/0.14.0.md](docs/validation/0.14.0.md)), from

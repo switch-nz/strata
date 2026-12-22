@@ -216,6 +216,145 @@
      "size": 176
     }
    }
+  },
+  "tcpip.pdb/9092DFA9D344D13F79219B6F102D88F21": {
+   "checked_on": "known-state-win11-26300 memory.mem (tests/knownstate): every listener, connection and UDP socket Windows itself listed at capture",
+   "label": "Windows 11 (build 26300) x64, tcpip.sys of that build",
+   "mode": "x64",
+   "pointer_size": 8,
+   "pool_tag_offset": 4,
+   "pool_unit": 16,
+   "tags": {
+    "_TCP_ENDPOINT": "TTcb"
+   },
+   "types": {
+    "_ADDRINFO": {
+     "fields": {
+      "Local": {
+       "offset": 0,
+       "size": 8
+      },
+      "Remote": {
+       "offset": 16,
+       "size": 8
+      }
+     },
+     "size": 24
+    },
+    "_INETAF": {
+     "fields": {
+      "AddressFamily": {
+       "offset": 24,
+       "size": 2
+      }
+     },
+     "size": 26
+    },
+    "_LOCAL_ADDRESS": {
+     "deref": 2,
+     "fields": {
+      "pData": {
+       "offset": 16,
+       "size": 8
+      }
+     },
+     "size": 24
+    },
+    "_LOCAL_ADDRESS_WIN10_UDP": {
+     "deref": 1,
+     "fields": {
+      "pData": {
+       "offset": 0,
+       "size": 8
+      }
+     },
+     "size": 8
+    },
+    "_TCP_ENDPOINT": {
+     "fields": {
+      "AddrInfo": {
+       "offset": 32,
+       "size": 8
+      },
+      "CreateTime": {
+       "offset": 864,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 24,
+       "size": 8
+      },
+      "LocalPort": {
+       "offset": 116,
+       "size": 2
+      },
+      "Owner": {
+       "offset": 848,
+       "size": 8
+      },
+      "RemotePort": {
+       "offset": 118,
+       "size": 2
+      },
+      "State": {
+       "offset": 112,
+       "size": 4
+      }
+     },
+     "size": 872
+    },
+    "_TCP_LISTENER": {
+     "fields": {
+      "CreateTime": {
+       "offset": 64,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 40,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 96,
+       "size": 8
+      },
+      "Owner": {
+       "offset": 48,
+       "size": 8
+      },
+      "Port": {
+       "offset": 114,
+       "size": 2
+      }
+     },
+     "size": 116
+    },
+    "_UDP_ENDPOINT": {
+     "fields": {
+      "CreateTime": {
+       "offset": 88,
+       "size": 8
+      },
+      "InetAF": {
+       "offset": 32,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 168,
+       "size": 8
+      },
+      "Owner": {
+       "offset": 40,
+       "size": 8
+      },
+      "Port": {
+       "offset": 160,
+       "size": 2
+      }
+     },
+     "local_address": "_LOCAL_ADDRESS_WIN10_UDP",
+     "size": 176
+    }
+   }
   }
  }
 }
