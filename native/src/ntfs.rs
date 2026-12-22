@@ -5,8 +5,8 @@
 //! have put in the file tree. Anything unusual is handed back (`null`) and
 //! read by the Python code instead: a record with an $ATTRIBUTE_LIST (its
 //! attributes continue in other records), a run list that points outside
-//! the volume (Python records a finding), and a record so damaged that
-//! Python would raise. So the wording of findings and errors, and their
+//! the volume, or an attribute header cut off by the end of the record
+//! (Python records a finding for both). So the wording of findings and errors, and their
 //! order, always come from the Python code. tests/test_native_ntfs.py checks
 //! that the two agree.
 //!

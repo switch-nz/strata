@@ -89,6 +89,11 @@ MFT_RECORDS_CLAMPED = ("The $MFT's run list claims more records than the "
                        "image holds. The record count was clamped to the "
                        "image — records beyond it are not read here.")
 
+ATTR_CUT_OFF = ("An MFT record holds an attribute whose header runs past the "
+                "end of the record. That attribute and any after it in the "
+                "same record were not read — those files may be incomplete "
+                "here.")
+
 def _note(findings, text):
     if findings is not None and text not in findings:
         findings.append(text)
@@ -228,6 +233,9 @@ class MftRecord:
             if length < 16 or off + length > len(buf):
                 break
             non_res = buf[off + 8]
+            if off + (56 if non_res else 22) > len(buf):
+                _note(getattr(self.fs, "findings", None), ATTR_CUT_OFF)
+                break
             name_len = buf[off + 9]
             name_off = struct.unpack("<H", buf[off + 10:off + 12])[0]
             attr_flags = struct.unpack("<H", buf[off + 12:off + 14])[0]

@@ -502,5 +502,19 @@ class NameLongerThanItsContent(unittest.TestCase):
         rec = ntfs.MftRecord(40, raw, Fs(), follow_list=False)
         self.assertEqual([n["name"] for n in rec.names], ["win98.c"])
 
+class CutOffAttribute(unittest.TestCase):
+
+    def test_one_damaged_record_does_not_lose_the_listing(self):
+        vol = bytearray(build.build_ntfs())
+        at = build.MFT_LCN * C + REC["deleted"] * build.RECORD
+        struct.pack_into("<H", vol, at + 20, build.RECORD - 24)
+        struct.pack_into("<IIBB", vol, at + build.RECORD - 24, 0x80, 16, 1, 0)
+        fs = ntfs.NtfsFS(BytesImage(vol))
+        names = by_name(fs.listdir(5))
+        self.assertIn("hello.txt", names)
+        self.assertIn("<%d>" % REC["deleted"], names)
+        self.assertIn(ntfs.ATTR_CUT_OFF, fs.findings)
+
+
 if __name__ == "__main__":
     unittest.main()

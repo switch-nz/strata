@@ -172,7 +172,10 @@ class Listing(unittest.TestCase):
                 struct.pack_into("<H", rec, 20, at)       # first attribute
                 struct.pack_into("<IIBB", rec, at, 0x80, 16, non_resident, 0)
                 data = good + bytes(rec) + good
-                self.same(lambda: Records(data))
+                (_, numbers, _), findings = self.same(lambda: Records(data))
+                self.assertEqual(numbers, [0, 1, 2])
+                cut = at + (56 if non_resident else 22) > REC
+                self.assertEqual(findings, [ntfs.ATTR_CUT_OFF] if cut else [])
 
     def test_file_times(self):
         rng = random.Random(7)
