@@ -50,6 +50,11 @@ All of these are in 0.14.0 and earlier; most need a damaged or altered image to 
 The four public Windows memory images were read with the old and new
 versions, and the differences are the ones described here.
 
+- **One damaged file record no longer stops a whole NTFS volume from being
+  listed.** If the last attribute in a record had its header cut off by the
+  end of the record, listing the volume failed with an error. The rest of
+  that record is now skipped, every other file is listed, and a finding
+  says what was not read.
 - **A damaged AFF4 image could show data at the wrong address.** Where a
   block held fewer bytes than it should, or the image's map pointed past
   the end of its data, everything after it in the same read moved forward
