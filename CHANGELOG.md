@@ -11,6 +11,8 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
 ### Added
 
 - **Windows 11 memory (build 26300, x64)**: this kernel build is now in
