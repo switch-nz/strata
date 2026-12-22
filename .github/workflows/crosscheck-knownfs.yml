@@ -55,7 +55,7 @@ jobs:
           curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/octet-stream" -o sample.zip \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
-          echo "@ZIPSHA@  sample.zip" | sha256sum -c
+          echo "86fe485747d820151e1780037222f47897750bdb1fb2551ff444306502ed0564  sample.zip" | sha256sum -c
           unzip -q -o sample.zip && rm sample.zip
       - name: Check against what the machine reported
         id: compare
