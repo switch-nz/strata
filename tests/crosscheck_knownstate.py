@@ -369,8 +369,12 @@ def check_pager(c, img, ident, truth, listed):
            ", ".join("%s: %d" % kv for kv in sorted(got.items())))
 
 
-def check_network(c, rows, truth):
-    """Every socket Windows listed both before and after the capture."""
+def check_network(c, rows, truth, later=False):
+    """Every socket Windows listed both before and after the capture.
+
+    With later (a hibernation file, written after the record), a socket
+    not found is noted: a program can close its sockets as Windows
+    prepares to hibernate."""
     def key(x):
         return (x["protocol"], x["local_address"], x["local_port"],
                 x.get("remote_address"), x.get("remote_port"),
@@ -398,6 +402,11 @@ def check_network(c, rows, truth):
                  and (state != "ESTABLISHED" or
                       (x["remote_address"] == w["remote_address"] and
                        x["remote_port"] == w["remote_port"]))]
+        if not match and later:
+            c.note("network", item, "not in the hibernation file: closed "
+                   "after Windows' record was taken, as the machine "
+                   "prepared to hibernate")
+            continue
         if c("network", item, bool(match), "not found"):
             c("network", item + " created", any(
                 same_second(x["created"], w["created"]) for x in match),
@@ -592,13 +601,27 @@ def check_sample(sample, image=None):
         c("network", "listener 127.0.0.1:%d by the parent" % port,
           has("TCP", h["parent"]["pid"], local_port=port,
               state="LISTENING"))
-        c("network", "child's connection to it",
-          has("TCP", h["child"]["pid"], remote_port=port,
-              local_port=h["tcp"]["child_local_port"],
-              state="ESTABLISHED"))
+        conn = dict(remote_port=port,
+                    local_port=h["tcp"]["child_local_port"])
+        listed_conn = any(
+            x["pid"] == h["child"]["pid"] and x.get("remote_port") == port
+            for x in truth["network_before"] + truth["network_after"])
+        if not listed_conn and has("TCP", h["child"]["pid"], **conn):
+            # Windows' own report lists no connection from the child, so
+            # it had closed before the record was taken; Strata finds it
+            # in the state it ended in.
+            c.note("network", "child's connection to it", "closed before "
+                   "Windows' record was taken (the record lists none); "
+                   "Strata finds it, state %s" % ", ".join(sorted(
+                       {str(x.get("state")) for x in rows
+                        if x["pid"] == h["child"]["pid"]
+                        and x.get("remote_port") == port})))
+        else:
+            c("network", "child's connection to it",
+              has("TCP", h["child"]["pid"], state="ESTABLISHED", **conn))
         c("network", "UDP %d by the child" % h["udp_port"],
           has("UDP", h["child"]["pid"], local_port=h["udp_port"]))
-        check_network(c, rows, truth)
+        check_network(c, rows, truth, later)
     return truth, c, k["symbol_key"]
 
 

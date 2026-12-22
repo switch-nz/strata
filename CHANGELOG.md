@@ -13,6 +13,18 @@ records, not how the code changed.
 
 ### Added
 
+- **Hibernation files of Windows 8 and later** (`hiberfil.sys`) now open
+  as memory images. Where the header's fields are comes from the exact
+  kernel build's public symbols: a file is read only when a build in
+  Strata's table describes its header, and is not analysed if the kernel
+  in its memory turns out to be another build. Windows leaves pages that
+  are already safe in the page file out of a hibernation file; add the
+  machine's page file and they are read from it, where the kernel's own
+  page records say they are. Checked on a hibernated Windows 11 machine
+  against what Windows itself reported: every one of 393,216 pages of
+  known content reads back exactly
+  ([docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md)).
+
 - **Files compressed by Windows with Compact OS** (`compact /exe`, which
   Windows also uses for its own files on some machines) are now read. They
   were read, hashed and exported as zeros of the right length. All four
@@ -47,6 +59,12 @@ records, not how the code changed.
   system reader.
 
 ### Fixed
+
+- **A process's command line could show as empty when the page holding
+  it changed while memory was being captured.** Strata now checks that
+  the block it reads is a process parameters block and, when it is not,
+  says the parameters could not be read instead of showing an empty
+  command line or environment.
 
 - **Deleted files on FAT32**: when Windows deletes a file on FAT32 it clears
   the upper half of the file's first cluster number. On a volume with more
