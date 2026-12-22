@@ -32,7 +32,8 @@ MAX_REGIONS = 1 << 18
 MAX_DEPTH = 256
 PAGE = 0x1000
 PREVIEW = 64
-# Pages of a region checked for content before it is called empty.
+# Pages in memory checked in one region before giving up on it; a region
+# not checked to the end is reported.
 MAX_CHECK_PAGES = 1 << 16
 
 # The documented page protection constants (winnt.h), as MmProtectToValue
@@ -104,10 +105,12 @@ class _Tree:
                 r.value(vad, "_MMVAD_SHORT", "RightChild"))
 
     def walk(self, root):
-        """VAD addresses in address order, and the count of tree links
-        that could not be followed (not in the captured memory)."""
+        """VAD addresses in address order, the count of tree links that
+        could not be followed (not in the captured memory), and the count
+        not followed because no real tree has them (back to a VAD already
+        read, or deeper or more than Windows makes)."""
         r = self.r
-        out, unread, seen = [], 0, set()
+        out, unread, odd, seen = [], 0, 0, set()
         stack = [(root, 0, False)]
         while stack:
             vad, depth, visited = stack.pop()
@@ -119,6 +122,7 @@ class _Tree:
             vad = r.paging.canonical(vad)
             if vad in seen or depth > MAX_DEPTH or \
                     len(seen) >= MAX_REGIONS:
+                odd += 1
                 continue
             seen.add(vad)
             left, right = self.children(vad)
@@ -128,7 +132,7 @@ class _Tree:
             stack.append((right, depth + 1, False))
             stack.append((vad, depth, True))
             stack.append((left, depth + 1, False))
-        return out, unread
+        return out, unread, odd
 
     def flags(self, vad):
         r = self.r
@@ -210,6 +214,15 @@ class _Tree:
         return _string(r, fo + r.offset("_FILE_OBJECT", "FileName")), fo
 
 
+def _mapped_pages(paging, start, end):
+    """The addresses of a region's pages that are in memory, in order.
+    Regions can be terabytes of which almost nothing is mapped, so the page
+    tables are followed instead of trying every address."""
+    for va, _pa, length, _state in paging.walk(start, end + 1):
+        for off in range(0, length, PAGE):
+            yield va + off
+
+
 def _why_suspicious(paging, value, private, start, end):
     """("writable", None) for a region reserved writable and executable
     (EXECUTE_READWRITE; for private memory EXECUTE_WRITECOPY too);
@@ -222,22 +235,24 @@ def _why_suspicious(paging, value, private, start, end):
     if value & 0x40 or (private and value & 0x80):
         return "writable", None
     if value & 0x30 and not value & 0xCC:
-        pages = (end + 1 - start) // PAGE
-        for i in range(min(pages, MAX_CHECK_PAGES)):
-            if paging.dirty(start + i * PAGE):
-                return "written", start + i * PAGE
+        for n, va in enumerate(_mapped_pages(paging, start, end)):
+            if n >= MAX_CHECK_PAGES:
+                return "unchecked", None
+            if paging.dirty(va):
+                return "written", va
     return None, None
 
 
 def _has_content(r, start, end):
     """(True if a captured page of the region is not all zeros, True if
-    every page was checked)."""
-    pages = (end + 1 - start) // PAGE
-    for i in range(min(pages, MAX_CHECK_PAGES)):
-        data = r.raw(start + i * PAGE, PAGE)
+    every captured page needed for that answer was checked)."""
+    for n, va in enumerate(_mapped_pages(r.paging, start, end)):
+        if n >= MAX_CHECK_PAGES:
+            return False, False
+        data = r.raw(va, PAGE)
         if data is not None and data.count(0) != PAGE:
             return True, True
-    return False, pages <= MAX_CHECK_PAGES
+    return False, True
 
 
 def process_regions(phys, ident, layout, process):
@@ -273,8 +288,8 @@ def process_regions(phys, ident, layout, process):
     if tree.protect is None:
         findings.append("This build's symbols give no MmProtectToValue, so "
                         "protections are shown as the kernel's index only.")
-    vads, unread = tree.walk(root)
-    regions, suspicious = [], []
+    vads, unread, odd = tree.walk(root)
+    regions, suspicious, unchecked = [], [], []
     for vad in vads:
         start, end = tree.span(vad)
         if start is None:
@@ -301,8 +316,13 @@ def process_regions(phys, ident, layout, process):
         reason, dirty = _why_suspicious(paging, value, private, start, end)
         if reason is None:
             continue
+        if reason == "unchecked":
+            unchecked.append(reg["start"])
+            continue
         content, whole = _has_content(r, start, end)
         if not content:
+            if not whole:
+                unchecked.append(reg["start"])
             continue
         head = r.raw(start, PREVIEW)
         suspicious.append(dict(reg, reason=reason,
@@ -317,6 +337,21 @@ def process_regions(phys, ident, layout, process):
             "%d part(s) of this process's region tree are not in the "
             "captured memory; the regions under them are not listed."
             % unread)
+    if odd:
+        findings.append(
+            "%d link(s) of this process's region tree lead back to a region "
+            "already read, or further than any real tree goes; they were not "
+            "followed, and regions may be missing here. A tree looks like "
+            "this when it was changing while the memory was captured, or "
+            "when it is damaged or was altered." % odd)
+    if unchecked:
+        findings.append(
+            "%d region(s) that may run code hold more pages than Strata "
+            "checks (%d each), and nothing was found in those checked: %s. "
+            "They are not listed as possible injected code, but were not "
+            "ruled out." % (len(unchecked), MAX_CHECK_PAGES,
+                            ", ".join(unchecked[:8]) +
+                            (" ..." if len(unchecked) > 8 else "")))
     if len(vads) >= MAX_REGIONS:
         findings.append("Stopped after %d regions." % MAX_REGIONS)
     return {"regions": regions, "suspicious": suspicious,

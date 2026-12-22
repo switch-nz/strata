@@ -171,8 +171,11 @@ class Msf:
             if size == 0xFFFFFFFF:
                 self.streams.append(None)
                 continue
-            if size > MAX_STREAM:
-                raise PdbError("A PDB stream claims %d bytes." % size)
+            # Every block belongs to one stream, so none is bigger than the
+            # file; one that says so repeats blocks.
+            if size > min(MAX_STREAM, len(data)):
+                raise PdbError("A PDB stream claims %d bytes, more than the "
+                               "file holds." % size)
             n = -(-size // bs)
             if pos + 4 * n > len(directory):
                 raise PdbError("The PDB's stream directory is cut short.")

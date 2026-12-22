@@ -366,6 +366,7 @@ Agreeing with another tool is agreement, not verification.
   Agreement between tools is not proof: nobody independent of the project
   has reviewed these results.
 - **Fuzz corpus growth.** The corpus is kept between CI runs and grows with
-  coverage feedback (`tests/fuzz.py --corpus`); what is left is a person
-  to triage what it finds.
+  coverage feedback (`tests/fuzz.py --corpus`). Memory images and the
+  native sidecar have their own targets (`tests/fuzz_memory.py`); what is
+  left is a person to triage what it finds.
 

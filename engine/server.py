@@ -4856,12 +4856,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error":
                                         _t("server.memory.file_bad")})
             from . import memfiles as memfiles_mod
-            got = memfiles_mod.read_section(s.image, s.memory_ident, layout,
-                                            fo, kind)
-            if got is None:
+            section = memfiles_mod.find_section(
+                s.image, s.memory_ident, layout, fo, kind)
+            if section is None:
                 return self._send(404, {"error":
                                         _t("server.memory.file_gone")})
-            data, have, name = got
+            have, name = section["have"], section["name"]
+            size = section["size"]
             # Always the case's own exports folder; the name is made from
             # the file's last name part and the checked object address.
             out_dir = os.path.abspath(os.path.join(_default_export_dir(s),
@@ -4877,30 +4878,36 @@ class Handler(BaseHTTPRequestHandler):
                                                     "manifest.csv")):
                 _refuse_evidence_write(s, target)
             os.makedirs(out_dir, exist_ok=True)
+            md5, sha1, sha256 = (hashlib.md5(), hashlib.sha1(),
+                                 hashlib.sha256())
             with open(safe, "wb") as f:
-                f.write(data)
+                for piece in memfiles_mod.section_bytes(s.image, section):
+                    f.write(piece)
+                    for h in (md5, sha1, sha256):
+                        h.update(piece)
             with open(note, "w", encoding="utf-8") as f:
-                f.write(memfiles_mod.coverage_note(name, fo, kind, len(data),
-                                                   have, s.current.label))
-            digest = hashlib.sha256(data).hexdigest()
+                f.write(memfiles_mod.coverage_note(
+                    name, fo, kind, size, have, s.current.label,
+                    section["left_out"]))
+            digest = sha256.hexdigest()
             in_mem = sum(n for _, n in have)
             s.case.log("export.memory_file", {
                 "evidence_id": s.evidence_id, "file_object": fo,
                 "kind": kind, "name": name, "dest": safe,
-                "bytes": len(data), "bytes_in_memory": in_mem,
+                "bytes": size, "bytes_in_memory": in_mem,
                 "sha256": digest})
             rec = {"source": "%s (%s section, file object %s, from memory)"
                              % (name, kind, fo),
                    "exported_to": os.path.relpath(safe, out_dir),
-                   "bytes": len(data),
-                   "md5": hashlib.md5(data).hexdigest(),
-                   "sha1": hashlib.sha1(data).hexdigest(),
+                   "bytes": size,
+                   "md5": md5.hexdigest(),
+                   "sha1": sha1.hexdigest(),
                    "sha256": digest, "deleted": False, "modified": None,
                    "exported_at": casedb_mod.utcnow(),
                    "examiner": s.case.examiner, "snapshot": ""}
             _append_manifest(out_dir, rec, s)
             return self._send(200, {"path": safe, "note": note,
-                                    "bytes": len(data),
+                                    "bytes": size,
                                     "bytes_in_memory": in_mem,
                                     "sha256": digest})
 

@@ -10,6 +10,8 @@ What counts as a finding:
 
   hang       a single case ran past --case-timeout
   memory     the worker died or raised MemoryError under --memory-mb
+  mismatch   two answers that must agree did not: a reader against itself, or
+             the native sidecar against its Python reference (fuzz_memory.py)
   exception  anything other than a clean error (ValueError and the engine's
              own exception classes).  Reported, but only fails the run with
              --strict, since the server turns these into a 500 rather than
@@ -63,6 +65,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
+
+import fuzz_memory  # noqa: E402
 
 # Hard caps inside each case, so a finding is about the parser rather than
 # about the harness asking for too much.
@@ -241,6 +245,7 @@ def run_ewf(data, _dir=[], name="case.E01"):
         step = max(1, min(img.size, 1 << 20) // 64)
         for off in range(0, min(img.size, 1 << 20), step):
             img.read_at(off, 4096)
+        fuzz_memory.check_addresses(img)
         # A mutated header can claim an enormous disk; hashing all of it
         # would be a hang, not a finding.
         if img.size <= (64 << 20):
@@ -647,6 +652,9 @@ def targets():
                                lambda d, ext=ext: run_carve(d, ext))
     # An AD1 opens through the filesystem dispatcher, like a volume.
     out["ad1"] = (lambda: imagebuild_ad1.build_ad1()[0], run_fs)
+    # Memory images, and the native sidecar against its Python reference
+    # (the latter only where the sidecar has been built).
+    out.update(fuzz_memory.targets())
     return out
 
 
@@ -686,10 +694,12 @@ def mutate(seed, rng):
 
 def _clean_types():
     """Exception classes a parser may raise to say "this input is bad"."""
-    from engine import aff4, bitlocker, ewf, ewf2, luks, vhdx
+    from engine import (aff4, bitlocker, ewf, ewf2, luks, lzxpress,
+                        memimage, vhdx)
     from engine.fs import ntfs
     types = [ValueError]
-    for mod in (ewf, ntfs, aff4, ewf2, vhdx, luks, bitlocker):
+    for mod in (ewf, ntfs, aff4, ewf2, vhdx, luks, bitlocker, memimage,
+                lzxpress):
         for obj in vars(mod).values():
             if (isinstance(obj, type) and issubclass(obj, Exception)
                     and obj.__module__.startswith("engine")):
@@ -847,6 +857,12 @@ def worker(args):
     for line in sys.stdin:
         name, case_seed, base = json.loads(line)
         run = table[name][1]
+        if name not in inputs.seeds:
+            inputs.base(name, None)
+            if fresh is not None:
+                # Building a seed can run the parser it is for (the memory
+                # targets do); what that reached must count again.
+                sys.monitoring.restart_events()
         data = inputs.case(name, base, case_seed)
         if fresh is not None:
             del fresh[:]    # seed building and imports are not the case
@@ -857,6 +873,10 @@ def worker(args):
             run(data)
         except clean:
             pass
+        except fuzz_memory.Mismatch as exc:
+            result = {"ok": False, "kind": "mismatch",
+                      "type": "Mismatch", "message": str(exc)[:400],
+                      "where": str(exc).split(":")[0]}
         except MemoryError:
             result = {"ok": False, "kind": "memory", "type": "MemoryError",
                       "where": _where(sys.exc_info()[2])}
@@ -1138,7 +1158,7 @@ def fuzz(args):
     with open(os.path.join(args.out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)
     kinds = report(args, summary, history)
-    fatal = kinds.get("hang", 0) + kinds.get("memory", 0)
+    fatal = sum(kinds.get(k, 0) for k in ("hang", "memory", "mismatch"))
     if args.strict:
         fatal += kinds.get("exception", 0)
     return 1 if fatal else 0

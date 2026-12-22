@@ -97,7 +97,8 @@ class Handles(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def build(self, new=True, levels=0, missing_page=False, limit=None,
-              stale_entry=False, count=6, unaligned=False):
+              stale_entry=False, count=6, unaligned=False,
+              repeat=False):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, TABLE, TABLE + 0x1000, TABLE + 0x2000,
                    TABLE + 0x3000, OBJ, OBJ + 0x1000, TYPES, KEYS):
@@ -217,6 +218,9 @@ class Handles(unittest.TestCase):
             top = TABLE + 0x3000
             second = 0xFFFF800000900000 if missing_page else pages[1]
             p.write_virtual(top, struct.pack("<QQ", pages[0], second))
+            if repeat:
+                p.write_virtual(top + 16, struct.pack("<QQ", pages[0],
+                                                      top))
             code = top | 1
         if unaligned:
             code += 0x10
@@ -286,6 +290,13 @@ class Handles(unittest.TestCase):
         self.assertEqual([h["handle"] for h in r["handles"]], [4, 8, 12])
         self.assertTrue(any("not in the captured memory" in f
                             for f in r["findings"]))
+
+    def test_table_page_named_twice_is_read_once(self):
+        r = self.build(levels=1, repeat=True)
+        self.check(r, [4, 8, 12, 1028, 1032, 1036])
+        self.assertEqual(len(r["findings"]), 1)
+        self.assertIn("2 entries of this process's handle table",
+                      r["findings"][0])
 
     def test_handles_past_the_tables_end_are_not_read(self):
         r = self.build(limit=16)

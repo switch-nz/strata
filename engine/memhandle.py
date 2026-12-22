@@ -247,9 +247,15 @@ def _entry_header(r, entry):
     return r.paging.canonical(v & ~7), r.value(entry, t, "GrantedAccess")
 
 
-def _bottom_pages(r, code, levels):
+def _bottom_pages(r, code, levels, seen):
     """(first handle index, page address or None) for each bottom page of
-    the table, in handle order."""
+    the table, in handle order. A page already in `seen` is given as 0:
+    Windows never puts one page in a table twice, so reading it again would
+    list handles that do not exist."""
+    if code in seen:
+        yield 0, 0
+        return
+    seen.add(code)
     per = PAGE // r.ptr
     entries = PAGE // r.layout["types"]["_HANDLE_TABLE_ENTRY"]["size"]
     if levels == 0:
@@ -265,11 +271,8 @@ def _bottom_pages(r, code, levels):
                 yield i * span, None
                 continue
             return
-        if levels == 1:
-            yield i * span, p
-        else:
-            for first, page in _bottom_pages(r, p, levels - 1):
-                yield i * span + first, page
+        for first, page in _bottom_pages(r, p, levels - 1, seen):
+            yield i * span + first, page
 
 
 def process_handles(phys, ident, layout, process):
@@ -327,12 +330,15 @@ def process_handles(phys, ident, layout, process):
     objects = _Objects(r, kernel, layout)
     out = []
     findings = []
-    missing = 0
-    for first, page in _bottom_pages(r, code, levels):
+    missing = repeated = 0
+    for first, page in _bottom_pages(r, code, levels, set()):
         if limit is not None and first * 4 >= limit:
             break
         if page is None:
             missing += 1
+            continue
+        if not page:
+            repeated += 1
             continue
         page = paging.canonical(page)
         if page % PAGE:
@@ -366,6 +372,12 @@ def process_handles(phys, ident, layout, process):
             if len(out) >= MAX_HANDLES:
                 findings.append("Stopped after %d handles." % MAX_HANDLES)
                 return {"handles": out, "findings": findings}
+    if repeated:
+        findings.append(
+            "%d entries of this process's handle table name a page the "
+            "table already uses, which Windows never does; each page is "
+            "read once. The table was changing while the memory was "
+            "captured, or is damaged or was altered." % repeated)
     if missing:
         findings.append(
             "%d page(s) of this process's handle table are not in the "

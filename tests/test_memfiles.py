@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -61,7 +62,8 @@ class CachedFiles(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, device_type=7, broken_segment=False):
+    def build(self, device_type=7, broken_segment=False, last=None,
+              start=2, count=2):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, FILES + 0x1000, TYPES):
             p.map(va)
@@ -102,14 +104,15 @@ class CachedFiles(unittest.TestCase):
         pages = [p.alloc() for _ in range(4)]
         for i, pa in enumerate(pages):
             p.write(pa, bytes([0x41 + i]) * 0x1000)
-        entries = [pages[0] | 0x1, 0, pages[2] | 0x800, pages[3] | 0x1]
+        entries = [pages[0] | 0x1, 0, pages[2] | 0x800,
+                   (pages[3] if last is None else last) | 0x1]
         p.write_virtual(protos, struct.pack("<4Q", *entries))
         p.write_virtual(sub1, struct.pack("<QQQ", ca, protos, sub2))
         p.write_virtual(sub1 + 0x2C, struct.pack("<I", 2))
         p.write_virtual(sub1 + 0x34, struct.pack("<I", 0))
         p.write_virtual(sub2, struct.pack("<QQQ", ca, protos + 16, 0))
-        p.write_virtual(sub2 + 0x2C, struct.pack("<I", 2))
-        p.write_virtual(sub2 + 0x34, struct.pack("<I", 2))
+        p.write_virtual(sub2 + 0x2C, struct.pack("<I", count))
+        p.write_virtual(sub2 + 0x34, struct.pack("<I", start))
         # The process maps the file: one VAD whose subsection is sub1.
         at = VADS + 0x110
         p.write_virtual(at - 12, b"Vad ")
@@ -158,6 +161,58 @@ class CachedFiles(unittest.TestCase):
         self.assertIn("0x0 0x1000\n0x2000 0x2000\n", note)
         self.assertIsNone(memfiles.read_section(img, ident, layout, fo,
                                                 "image"))
+
+    def test_page_at_an_address_the_image_does_not_hold(self):
+        img, ident, layout, proc, fo = self.build(last=0x7F000000)
+        data, have, _name = memfiles.read_section(img, ident, layout, fo,
+                                                  "data")
+        self.assertEqual(len(data), 0x4000)
+        self.assertEqual(data[0x3000:], bytes(0x1000))
+        self.assertEqual(have, [(0, 0x1000), (0x2000, 0x1000)])
+        r = memfiles.cached_files(img, ident, layout, [proc])
+        self.assertTrue(any("1 pages counted as in memory" in f
+                            for f in r["findings"]))
+
+    def test_far_offsets_are_streamed_or_named(self):
+        """A subsection far into the file: the copy is made in pieces, and
+        pages past the export limit are named, not silently dropped."""
+        img, ident, layout, proc, fo = self.build(start=0x1000)
+        s = memfiles.find_section(img, ident, layout, fo, "data")
+        self.assertEqual(s["size"], 0x1002000)
+        self.assertEqual(s["left_out"], [])
+        pieces = list(memfiles.section_bytes(img, s))
+        self.assertLessEqual(max(map(len, pieces)), 1 << 20)
+        self.assertEqual(sum(map(len, pieces)), s["size"])
+        self.assertEqual(pieces[-1], b"D" * 0x1000)
+        with mock.patch.object(memfiles, "MAX_EXPORT", 0x1001000):
+            s = memfiles.find_section(img, ident, layout, fo, "data")
+        self.assertEqual(s["size"], 0x1001000)
+        self.assertEqual(s["left_out"], [0x1001000])
+        note = memfiles.coverage_note("n", fo, "data", s["size"], s["have"],
+                                      "mem.lime", s["left_out"])
+        self.assertIn("In memory but not exported", note)
+        self.assertIn("\n0x1001000\n", note)
+
+    def test_overlapping_pages_end_where_the_next_begins(self):
+        img, ident, layout, proc, fo = self.build()
+        pages = memfiles._Files.pages
+
+        def closer(files, ca):
+            got, missing = pages(files, ca)
+            return [(off if off < 0x3000 else 0x2200, pa)
+                    for off, pa in got], missing
+        with mock.patch.object(memfiles._Files, "pages", closer):
+            data, have, _name = memfiles.read_section(img, ident, layout, fo,
+                                                      "data")
+        self.assertEqual(data[0x2000:], b"C" * 0x200 + b"D" * 0x1000)
+        self.assertEqual(have, [(0, 0x1000), (0x2000, 0x1200)])
+
+    def test_section_with_impossibly_many_entries_is_reported(self):
+        img, ident, layout, proc, fo = self.build(count=0xFFFFFFFF)
+        r = memfiles.cached_files(img, ident, layout, [proc])
+        self.assertEqual(r["files"][0]["sections"][0]["pages_in_memory"], 1)
+        self.assertTrue(any("bigger than Strata follows" in f
+                            for f in r["findings"]))
 
     def test_device_that_is_not_a_disk_is_left_out(self):
         img, ident, layout, proc, fo = self.build(device_type=0x11)

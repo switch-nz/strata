@@ -177,6 +177,82 @@ class PagingModes(unittest.TestCase):
         finally:
             img.close()
 
+    def test_pae_top_table_also_named_as_a_directory(self):
+        """PAE's 32-byte top table named by a directory entry too, where a
+        table is a whole page."""
+        p, _, _ = build.windows_like("pae")
+        slot = p._slot(0x70000000, 1)
+        p._set(slot, p.dtb | 0x63)
+        # As a page table, entry 8 (past the 32 bytes) maps a page.
+        target = p.alloc()
+        p._set(p.dtb + 8 * 8, target | 0x63)
+        img = self.image(p, "alias.lime")
+        try:
+            paging = memvirt.Paging(img, p.dtb, "pae")
+            paging.translate(0x10000)                 # reads the top table
+            self.assertEqual(paging.translate(0x70008000)[0], target)
+            self.assertIn((0x70008000, target),
+                          [r[:2] for r in paging.walk(0x70008000,
+                                                      0x70009000)])
+        finally:
+            img.close()
+
+    def test_tables_that_point_at_themselves(self):
+        """A table every entry of which leads to itself, at each level but
+        the last: 512 ** 3 paths that map nothing, walked and searched once
+        each."""
+        p = build.PagedMemory("x64")
+        loop, empty = p.alloc(), p.alloc()
+        for i in range(256):
+            p._set(p.dtb + i * 8, loop | 0x63)
+        for i in range(512):
+            p._set(loop + i * 8, loop | 0x63)
+        img = self.image(p, "loop.lime")
+        try:
+            paging = memvirt.Paging(img, p.dtb, "x64")
+            reads = []
+            table = paging._table
+
+            def counted(base, depth=1):
+                reads.append(base)
+                return table(base, depth)
+            paging._table = counted
+            self.assertEqual(paging.find_va([empty], 0, 1 << 47), [])
+            self.assertLess(len(reads), 100)
+        finally:
+            img.close()
+        for i in range(512):
+            p._set(loop + i * 8, empty | 0x63)      # leads on to nothing
+        for i in range(512):
+            p._set(empty + i * 8, empty | 0x62)     # nothing valid
+        img = self.image(p, "loop2.lime")
+        try:
+            paging = memvirt.Paging(img, p.dtb, "x64")
+            self.assertEqual(list(paging.walk(0, 1 << 47)), [])
+        finally:
+            img.close()
+
+    def test_kernel_found_past_many_stale_tables(self):
+        """Leftover top-level tables of processes that have exited look
+        like the real one and can come before it in memory."""
+        p, kbase, _ = build.windows_like("x64")
+        top = p.dtb
+        real = p.alloc(13)
+        for i in range(12):                 # empty but for the self-entry
+            at = real + i * PAGE
+            p._set(at + 0x1ED * 8, at | 0x63)
+        last = real + 12 * PAGE
+        p.mem[last:last + PAGE] = p.mem[top:top + PAGE]
+        p._set(last + 0x1ED * 8, last | 0x63)
+        p.mem[top:top + PAGE] = bytes(PAGE)
+        img = self.image(p, "stale.lime")
+        try:
+            ident = memvirt.identify(img)
+            self.assertEqual(ident["dtb"], "0x%X" % last)
+            self.assertEqual(ident["kernel"]["base"], kbase)
+        finally:
+            img.close()
+
     def test_header_dtb_checked(self):
         p, kbase, _ = build.windows_like("x64")
         path = os.path.join(self.tmp, "d.dmp")

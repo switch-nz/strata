@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -25,6 +26,7 @@ EP = 0xFFFF800000400000
 VADS = 0xFFFF800000700000        # one VAD per 0x100, pool header before
 FILES = 0xFFFF800000710000       # control area, subsection, file object
 USER = 0x7FF600000000            # the regions' own pages
+BIG = 0x7FF700000000
 
 # winnt.h values by the kernel's protection index (as MmProtectToValue).
 PROTECT = [0x01, 0x02, 0x10, 0x20, 0x04, 0x08, 0x40, 0x80] * 4
@@ -74,7 +76,7 @@ class Regions(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, lost_branch=False):
+    def build(self, lost_branch=False, loop=False, big=False):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, TYPES):
             p.map(va)
@@ -137,6 +139,16 @@ class Regions(unittest.TestCase):
         f = vad(6, clean, 1, 3, 1, 1, b"VadS")
         e = vad(5, written, 1, 3, 1, 1, b"VadS", right=f)
         d = vad(4, far, 1, 6, 1, 1, b"VadS", right=e)
+        if loop:
+            # The last region's right link leads back to the root.
+            p.write_virtual(f + 8, struct.pack("<Q", VADS + 0x210))
+        if big:
+            # 8 GiB reserved, one page of it in memory near its end: past
+            # the first 65,536 pages, where a page-by-page look gave up.
+            g = vad(7, BIG, 1 << 21, 6, 1, 1, b"VadS")
+            p.write_virtual(f + 8, struct.pack("<Q", g))
+            p.map(BIG + (6 << 30))
+            p.write_virtual(BIG + (6 << 30), b"\xe9\x00\x00")
         c = vad(3, empty, 1, 6, 1, 1, b"VadS",
                 right=0xFFFF800000990000 if lost_branch else d)
         b = vad(2, code, 2, 6, 1, 2, b"VadS", left=a, right=c)
@@ -187,6 +199,24 @@ class Regions(unittest.TestCase):
         r = self.build(lost_branch=True)
         self.assertEqual(len(r["regions"]), 3)
         self.assertIn("not in the captured memory", r["findings"][0])
+
+    def test_link_back_into_the_tree_is_reported(self):
+        r = self.build(loop=True)
+        self.assertEqual(len(r["regions"]), 6)
+        self.assertIn("1 link(s) of this process's region tree lead back",
+                      r["findings"][0])
+
+    def test_content_deep_in_a_large_region_is_found(self):
+        r = self.build(big=True)
+        self.assertEqual(r["findings"], [])
+        self.assertIn(("0x%X" % BIG, "writable"),
+                      [(g["start"], g["reason"]) for g in r["suspicious"]])
+
+    def test_region_not_checked_to_its_end_is_reported(self):
+        with mock.patch.object(memvad, "MAX_CHECK_PAGES", 0):
+            r = self.build()
+        self.assertEqual(r["suspicious"], [])
+        self.assertIn("5 region(s) that may run code", r["findings"][0])
 
     def test_protection_names(self):
         self.assertEqual(memvad.protection_name(0x40),
