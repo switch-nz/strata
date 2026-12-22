@@ -144,13 +144,21 @@ FIELDS = {
     # Where a page that is not in memory went: which page file and where
     # in it (engine/memvirt.py, the page file).
     # Hibernation files of Windows 8 and later (engine/hiberfile.py).
-    "_PO_MEMORY_IMAGE": ["Signature", "ImageType", "LengthSelf", "PageSelf",
+    # (The public symbols name this structure without the underscore.)
+    "PO_MEMORY_IMAGE": ["Signature", "ImageType", "LengthSelf", "PageSelf",
                          "PageSize", "SystemTime", "InterruptTime",
                          "HiberFlags", "NumPagesForLoader",
                          "FirstSecureRestorePage", "FirstBootRestorePage",
                          "FirstKernelRestorePage", "PerfInfo"],
     "_PO_HIBER_PERF": ["SecurePagesProcessed", "BootPagesProcessed",
                        "KernelPagesProcessed"],
+    # Pages a hibernation file leaves out: the page frame database says
+    # where their page file copy is (memvirt.PfnDatabase), and kernel
+    # entries the hibernation code converted (HiberVerifyConverted).
+    "_MMPFN": ["PteAddress", "OriginalPte", "u1", "u2", "u3", "u4"],
+    "_MMPTE_PROTOTYPE": ["Valid", "DemandFillProto", "HiberVerifyConverted",
+                         "ReadOnly", "SwizzleBit", "Protection",
+                         "Prototype", "Combined", "ProtoAddress"],
     "_MMPTE_SOFTWARE": ["Valid", "PageFileLow", "Protection", "Prototype",
                         "Transition", "PageFileHigh", "InStore",
                         "SwizzleBit", "PageFileReserved",
