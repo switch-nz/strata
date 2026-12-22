@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Strata is checked against what a Linux machine reported about
+  itself**: ext4, ext3, ext2 and LUKS volumes it wrote
+  ([results](docs/CROSSCHECK-KNOWNLINUX-RESULTS.md)), and its memory,
+  captured with LiME
+  ([results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). It is the first
+  real LiME image Strata has been checked on, and the first check that a
+  LUKS2 volume's key is found in the memory of the machine that had it
+  open. The check runs whenever these readers change.
+
 - **Files compressed by Windows with Compact OS** (`compact /exe`, which
   Windows also uses for its own files on some machines) are now read. They
   were read, hashed and exported as zeros of the right length. All four

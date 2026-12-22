@@ -1,0 +1,101 @@
+name: Known-state Linux samples
+
+# Compares what Strata reads from ext and LUKS volumes and from a LiME
+# memory image with what Linux itself reported about them: the samples
+# tests/knownstate/linux_filesystems.py and linux_memory.py made, once, on
+# a throwaway Debian 13 VM. They are assets of a draft release, not public.
+# See tests/knownstate/LINUX.md.
+#
+# On a branch other than main the results are written and committed back to
+# the branch. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/ext4.py"
+      - "engine/fs/jbd2.py"
+      - "engine/fs/ranges.py"
+      - "engine/ewf.py"
+      - "engine/volume.py"
+      - "engine/luks.py"
+      - "engine/crypto/**"
+      - "engine/memimage.py"
+      - "engine/memkeys.py"
+      - "engine/memvirt.py"
+      - "tests/crosscheck_knownlinux*.py"
+      - ".github/workflows/crosscheck-knownlinux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownlinux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownlinux:
+    name: Known-state Linux volumes and memory
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Write is what lets the job's token see the draft release the
+      # samples are kept on, and commit the results.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build Strata's native sidecar
+        # One LUKS2 volume has cryptsetup's own Argon2id cost.
+        run: |
+          ./native/build.sh
+          python3 -c "from engine import native; assert native.available(), 'sidecar did not load'"
+      - name: Download the samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fetch() {
+            asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[].assets[] | select(.name == \"$1\")][0].id")
+            test -n "$asset" && test "$asset" != null
+            mkdir -p "$2"
+            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/octet-stream" -o "$2/sample.zip" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+            echo "$3  $2/sample.zip" | sha256sum -c
+            unzip -q -o "$2/sample.zip" -d "$2" && rm "$2/sample.zip"
+          }
+          fetch known-linux-fs-debian13.zip ~/fs \
+            62769e5ebb272b1fd84f7a754230e4fd9c6b7c74a13eebcd8a065c2bf620366a
+          fetch known-linux-memory-debian13.zip ~/memory \
+            9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
+      - name: Check against what the machine reported
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_knownlinux.py --sample ~/fs \
+            --results docs/CROSSCHECK-KNOWNLINUX-RESULTS.md
+          a=$?
+          python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
+            --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
+          echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-KNOWNLINUX-RESULTS.md \
+            docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Known-state Linux results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0
