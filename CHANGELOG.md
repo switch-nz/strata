@@ -11,6 +11,14 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.14.1**
+  ([docs/validation/0.14.1.md](docs/validation/0.14.1.md)), from
+  cross-check runs on the release tag. New in it: the first comparison
+  with a machine whose state was recorded (one Windows 11 virtual
+  machine), and what fuzzing the readers with damaged input found.
+
 ## [0.14.1] - 2026-12-23
 
 ### Added
