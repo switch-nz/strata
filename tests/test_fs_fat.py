@@ -9,6 +9,7 @@ filesystem dispatcher).
 import os
 import random
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -548,6 +549,113 @@ class LowerCaseFlags(unittest.TestCase):
     def test_non_ascii_bytes_are_left_alone(self):
         got = self.names(self.entry(b"CAF\xc9    TXT", 0x18))
         self.assertIn("caf\xc9.txt", got)
+
+
+class DeletedOnFat32(unittest.TestCase):
+    """Windows clears the upper half of a FAT32 entry's first cluster when
+    it deletes (tests/crosscheck_knownfs.py found it on a real disk)."""
+
+    COUNT = 140000                       # clusters: three places per number
+    RESERVED, FATS = 32, 1
+    FAT_SECTORS = (COUNT + 2) * 4 // 512 + 1
+
+    def setUp(self):
+        self.fat = {0: 0x0FFFFFF8, 1: 0x0FFFFFFF, 2: 0x0FFFFFFF}
+        self.clusters = {}
+
+    def volume(self):
+        boot = bytearray(512)
+        boot[0:3], boot[3:11] = b"\xEB\x58\x90", b"MSDOS5.0"
+        first = self.RESERVED + self.FAT_SECTORS
+        struct.pack_into("<HBHBHHBH", boot, 11, 512, 1, self.RESERVED,
+                         self.FATS, 0, 0, 0xF8, 0)
+        struct.pack_into("<I", boot, 32, first + self.COUNT)
+        struct.pack_into("<I", boot, 36, self.FAT_SECTORS)
+        struct.pack_into("<I", boot, 44, 2)
+        boot[71:82], boot[82:90] = b"NO NAME    ", b"FAT32   "
+        boot[510:] = b"\x55\xAA"
+        data = bytearray((first + self.COUNT) * 512)
+        data[:512] = boot
+        for n, v in self.fat.items():
+            struct.pack_into("<I", data, self.RESERVED * 512 + n * 4, v)
+        for n, body in self.clusters.items():
+            at = (first + n - 2) * 512
+            data[at:at + len(body)] = body
+        return fat.FatFS(BytesImage(data))
+
+    @staticmethod
+    def entry(name, attr, cluster, size=0, deleted=False):
+        e = bytearray(build.short_entry(name, attr, cluster & 0xFFFF, size))
+        if not deleted:
+            struct.pack_into("<H", e, 20, cluster >> 16)
+        else:
+            e[0] = 0xE5
+        return bytes(e)
+
+    def folder(self, own, parent, *entries):
+        dots = self.entry(b".          ", 0x10, own) + \
+            self.entry(b"..         ", 0x10, parent)
+        return dots + b"".join(entries)
+
+    def test_the_only_free_place_is_taken(self):
+        self.clusters[2] = self.entry(b"GONE    BIN", 0x20, 70000, 600, True)
+        self.clusters[70000] = b"A" * 600
+        for n in (4464, 4464 + 131072):
+            self.fat[n] = 0x0FFFFFFF
+        fs = self.volume()
+        e, = fs.listdir(0)
+        self.assertEqual(e["start_cluster"], 70000)
+        self.assertEqual(fs.read_file(e), b"A" * 600)
+        self.assertNotIn("start_cluster_places", e)
+
+    def test_of_several_places_the_nearest_is_taken_and_said(self):
+        self.fat[69990] = 0x0FFFFFFF
+        self.clusters[2] = self.entry(b"KEPT    BIN", 0x20, 69990, 10) + \
+            self.entry(b"GONE    BIN", 0x20, 70000, 600, True)
+        fs = self.volume()
+        e = by_name(fs.listdir(0))["_ONE.BIN"]
+        self.assertEqual((e["start_cluster"], e["start_cluster_places"]),
+                         (70000, 3))
+        self.assertIn("3 places", fs.stat(e)["recovery"])
+
+    def test_no_free_place_is_said(self):
+        self.clusters[2] = self.entry(b"GONE    BIN", 0x20, 70000, 600, True)
+        for n in (4464, 70000, 4464 + 131072):
+            self.fat[n] = 0x0FFFFFFF
+        fs = self.volume()
+        e, = fs.listdir(0)
+        self.assertIn("is not this file", fs.stat(e)["recovery"])
+        self.assertIn("belong to other files", fs.stat(e)["recovery"])
+
+    def test_a_folder_is_found_by_its_own_entry(self):
+        self.clusters[2] = self.entry(b"FOLDER     ", 0x10, 70000, 0, True)
+        self.clusters[70000] = self.folder(
+            70000, 0, self.entry(b"INSIDE  TXT", 0x20, 70001, 5))
+        self.clusters[70001] = b"hello"
+        fs = self.volume()
+        d, = fs.listdir(0)
+        self.assertEqual(d["start_cluster"], 70000)
+        # Still written as there, but its folder is gone, and so is it.
+        inside, = fs.listdir(d["start_cluster"], d["path"])
+        self.assertEqual((inside["name"], inside["deleted"]),
+                         ("INSIDE.TXT", True))
+        self.assertEqual(fs.read_file(inside), b"hello")
+
+    def test_a_deleted_folder_written_over_lists_nothing(self):
+        self.clusters[2] = self.entry(b"FOLDER     ", 0x10, 70000, 0, True)
+        self.clusters[4464] = b"file content, not a folder. " * 18
+        self.fat[4464] = 0x0FFFFFFF
+        fs = self.volume()
+        d, = fs.listdir(0)
+        self.assertEqual(fs.listdir(d["start_cluster"], d["path"]), [])
+
+    def test_the_label_is_the_root_folders(self):
+        self.assertEqual(self.volume().label, "NO NAME")
+        self.clusters[2] = self.entry(b"HOLIDAY    ", 0x08, 0)
+        fs = self.volume()
+        self.assertEqual(fs.label, "HOLIDAY")
+        self.assertEqual(volume.volume_label(fs.source, 0, "FAT32"),
+                         "HOLIDAY")
 
 
 if __name__ == "__main__":

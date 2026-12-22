@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **Files compressed by Windows with Compact OS** (`compact /exe`, which
+  Windows also uses for its own files on some machines) are now read. They
+  were read, hashed and exported as zeros of the right length. All four
+  methods (XPRESS4K, XPRESS8K, XPRESS16K and LZX) are read, checked against
+  the content Windows itself returns. The file's details say which method
+  was used. **Hashes and exports of such files made with earlier versions
+  are wrong**; a file affected has a stream called `WofCompressedData`.
+
 - **Compressed memory on Windows 11 (build 26300, x64)**: pages Windows
   had compressed in memory are now read for this kernel build, through
   the same store table as Windows 10, labelled as not from Microsoft's
@@ -30,7 +38,45 @@ records, not how the code changed.
   with a machine whose state was recorded (one Windows 11 virtual
   machine), and what fuzzing the readers with damaged input found.
 
+- **A known-state check for file systems**: NTFS, exFAT and FAT32 disks
+  written by Windows 11 are compared with what Windows itself reported about
+  them: names, sizes, times, streams, content, positions on the disk, and
+  deleted files
+  ([docs/CROSSCHECK-KNOWNFS-RESULTS.md](docs/CROSSCHECK-KNOWNFS-RESULTS.md)).
+  It found the problems fixed below, and runs with every change to a file
+  system reader.
+
 ### Fixed
+
+- **Deleted files on FAT32**: when Windows deletes a file on FAT32 it clears
+  the upper half of the file's first cluster number. On a volume with more
+  than 65,536 clusters, which is most of them, Strata took what was left as
+  the whole number, and so could show another file's content as the deleted
+  file's. It now works out where the file can have been. A folder names its
+  own place and is found for certain while it has not been written over. For
+  a file, where more than one place fits, the nearest to the entry before it
+  is taken, and the file's details say that it was a choice and between how
+  many places. **Content recovered from FAT32 with earlier versions should
+  be checked again.** The details also say when some of the clusters a
+  deleted file is assumed to be in belong to other files now.
+
+- **Deleted folders on FAT and exFAT**: a deleted folder whose clusters had
+  been used again was listed from whatever they hold now, which could give
+  a very large number of made-up entries. Such a folder is now shown empty.
+  What a deleted folder still lists as present is now marked as deleted:
+  Windows does not always write out that a folder was emptied first.
+
+- **Hard links on NTFS**: a file with more than one name was listed once,
+  and could be listed with the name of one link in the folder of another, a
+  path that never existed. It is now listed under every name it has, and its
+  details give them all. Folder listings and file counts can be higher than
+  before for this reason. Windows system volumes have many hard links.
+
+- **The label of a FAT volume** is now the one in its root folder, which
+  Windows shows, not the copy in the boot sector, which Windows leaves as
+  "NO NAME".
+
+- Reading a large FAT file in parts is faster.
 
 - **The reason for refusing an oversized request now reaches the
   browser.** Strata refuses a request body over 16 MB, or one of unknown

@@ -135,6 +135,13 @@ def _fat_label(source, offset):
     boot = source.read_at(offset, 512)
     if len(boot) < 512:
         return None
+    try:
+        from .ewf import OffsetReader
+        from .fs.fat import FatFS
+        size = max(0, getattr(source, "size", 0) - offset)
+        return _clean_label(FatFS(OffsetReader(source, offset, size)).label)
+    except Exception:       # not whole enough to open: what the boot has
+        pass
     if boot[0x52:0x5A] == b"FAT32   ":
         return _clean_label(boot[0x47:0x52].decode("latin-1"))
     if boot[0x36:0x3B] in (b"FAT12", b"FAT16", b"FAT  "):
