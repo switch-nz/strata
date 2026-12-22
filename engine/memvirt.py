@@ -197,6 +197,88 @@ def attach_invalid_mask(phys, layout, invalid_mask):
         if sw and invalid_mask else None
 
 
+class PfnDatabase:
+    """The kernel's page frame database (MmPfnDatabase, _MMPFN from the
+    exact build's symbols), for one question: where in the page file is
+    the copy of a page that is in transition but whose frame the image
+    does not hold?
+
+    A hibernation file leaves out pages on the standby list: they are
+    clean copies of pages already written to the page file, which Windows
+    can read again. An entry in transition still names their frame, and
+    the frame's _MMPFN.OriginalPte says where the copy is. It is used only
+    when that _MMPFN's PteAddress is the very entry that names the frame
+    (read back through the kernel's tables) and OriginalPte is a page file
+    entry; otherwise the page stays not read."""
+
+    def __init__(self, phys, ident, layout):
+        self.why_not = None
+        types = (layout or {}).get("types", {})
+        pfn = types.get("_MMPFN", {})
+        f = pfn.get("fields", {})
+        sym = (layout or {}).get("symbols", {}).get("MmPfnDatabase")
+        kernel = (ident or {}).get("kernel") or {}
+        if not all(n in f for n in ("PteAddress", "OriginalPte")) or \
+                not pfn.get("size") or sym is None or \
+                not kernel.get("base") or ident.get("mode") != X64:
+            self.why_not = ("This build's layout does not describe the "
+                            "page frame database.")
+            return
+        self.size = pfn["size"]
+        self.pte_at = f["PteAddress"]["offset"]
+        self.orig_at = f["OriginalPte"]["offset"]
+        dtb = ident["dtb"]
+        self.kernel = Paging(phys, int(dtb, 16) if isinstance(dtb, str)
+                             else dtb, ident["mode"], pfn=False)
+        raw = self.kernel.read_present(kernel["base"] + sym, 8)
+        self.base = struct.unpack("<Q", raw)[0] if raw else None
+        if not self.base:
+            self.why_not = "The page frame database's address was not read."
+
+    def original(self, frame, entry_pa, paging):
+        """The OriginalPte of page `frame` if its _MMPFN says the entry at
+        physical `entry_pa` names it, else None. The entry's address is a
+        virtual one in the page tables' own mapping of themselves, which
+        for user space is each process's own: `paging` is the address space
+        the entry was met in (one that does not use this database)."""
+        if self.why_not:
+            return None
+        raw = self.kernel.read_present(self.base + frame * self.size,
+                                       self.size)
+        if raw is None:
+            return None
+        pte_va, = struct.unpack_from("<Q", raw, self.pte_at)
+        try:
+            pa, _, _ = paging.translate(pte_va)
+        except Unavailable:
+            return None
+        if isinstance(pa, tuple) or pa != entry_pa:
+            return None
+        return struct.unpack_from("<Q", raw, self.orig_at)[0]
+
+
+def attach_hiber_converted(phys, layout):
+    """In a hibernation file, the kernel's hibernation code has turned
+    valid kernel entries into entries that are not valid but keep their
+    frame, marked by _MMPTE_PROTOTYPE.HiberVerifyConverted (with Prototype
+    set), from the exact build's symbols. Let every address space over
+    this image read such an entry as the valid one it was. Only for an
+    image that is a hibernation file (engine/hiberfile.py)."""
+    f = (layout or {}).get("types", {}).get("_MMPTE_PROTOTYPE", {}) \
+        .get("fields", {})
+    conv = f.get("HiberVerifyConverted", {}).get("bits")
+    proto = f.get("Prototype", {}).get("bits")
+    phys.strata_hiber_converted = (1 << conv[0]) | (1 << proto[0]) \
+        if conv and proto and getattr(phys, "header_builds", None) \
+        else None
+
+
+def attach_pfn(phys, pfn):
+    """Let every address space over this image find the page file copy of
+    standby pages the image left out (a PfnDatabase, or None)."""
+    phys.strata_pfn = pfn if pfn is not None and not pfn.why_not else None
+
+
 def software_pte_reason(entry, mode, unswizzle=None):
     """Why a Windows page table entry that is not valid holds no page.
     `unswizzle` is (SwizzleBit, invalid-entry mask) for builds that set
@@ -243,7 +325,7 @@ class Paging:
     """Translation for one address space: a mode and a directory table base
     (the CR3 value) over a physical memory image (engine/memimage.py)."""
 
-    def __init__(self, phys, dtb, mode, pagefiles=None):
+    def __init__(self, phys, dtb, mode, pagefiles=None, pfn=True):
         self.phys = phys
         self.mode = mode
         self.dtb = dtb
@@ -260,6 +342,13 @@ class Paging:
         # read from it, as state "compressed".
         store = getattr(phys, "strata_store", None)
         self.store = store if store is not None and mode != ARM64 else None
+        # The page frame database (PfnDatabase): for entries in transition
+        # whose frame the image does not hold, used with the page files.
+        self.pfn = getattr(phys, "strata_pfn", None) \
+            if pfn and self.pagefiles is not None else None
+        self._plain = None
+        conv = getattr(phys, "strata_hiber_converted", None)
+        self.converted = conv if conv and mode == X64 else None
         self._tables = OrderedDict()
         # Entries naming a page in memory found in page tables read from
         # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
@@ -342,14 +431,36 @@ class Paging:
             return entry & self.valid_mask, "valid"
         if entry & VALID:
             return entry & self.valid_mask, "valid"
+        if self.converted and entry & self.converted == self.converted:
+            # Valid before the machine hibernated (attach_hiber_converted).
+            return entry & self.valid_mask, "valid"
         if entry & TRANS and not entry & PROTO:
             return entry & self.trans_mask, "transition"
         return None
 
+    def _standby_copy(self, base, index, nxt):
+        """("pagefile", number, offset) of the page file copy of a page in
+        transition whose frame the image does not hold, or None."""
+        if self.pfn is None or nxt[1] != "transition" or \
+                isinstance(base, tuple) or \
+                sum(n for _, n in self.phys.present(nxt[0], PAGE)) == PAGE:
+            return None
+        if self._plain is None:
+            self._plain = Paging(self.phys, self.dtb, self.mode, pfn=False)
+        orig = self.pfn.original(nxt[0] >> 12, base + index * self.width,
+                                 self._plain)
+        if orig is None or orig & (VALID | TRANS | PROTO):
+            return None
+        where = self.pagefiles.locate(orig)
+        if where is None or self.pagefiles.files.get(where[0]) is None:
+            return None
+        return ("pagefile", where[0], where[1])
+
     def _large(self, entry, depth):
         """True if this valid entry maps a large page (block) itself."""
         shift, bits, large_ok = self.levels[depth]
-        if not large_ok or not entry & VALID:
+        if not large_ok or not (entry & VALID or self.converted and
+                                entry & self.converted == self.converted):
             return False
         if self.mode == ARM64:
             return not entry & ARM_TABLE
@@ -413,6 +524,13 @@ class Paging:
                                           self.phys, "strata_unswizzle",
                                           None)),
                                   entry)
+            copy = self._standby_copy(base, index, nxt)
+            if copy is not None:
+                if last:
+                    return ("pagefile", copy[1], copy[2] | (va & 0xFFF)), \
+                        PAGE, "pagefile"
+                base = copy
+                continue
             if nxt[1] == "transition":
                 state = "transition"
             if not last and self._large(entry, depth):
@@ -588,8 +706,18 @@ class Paging:
                                           state, empty):
                     yield r
                 continue
-            st = "transition" if nxt[1] == "transition" else state
             final = depth == len(self.levels) - 1
+            copy = self._standby_copy(base, index, nxt)
+            if copy is not None:
+                if final:
+                    if lo <= va < hi:
+                        yield va, copy, span, "pagefile"
+                    continue
+                for r in self._walk_below(copy, depth + 1, va, lo, hi,
+                                          state, empty):
+                    yield r
+                continue
+            st = "transition" if nxt[1] == "transition" else state
             if not final and self._large(entry, depth):
                 frame = entry & self.valid_mask & ~(span - 1)
                 if self.mode == X86:
@@ -987,6 +1115,18 @@ def identify(phys):
                 "More than one kernel image is mapped (%s); each is "
                 "listed, and none is chosen for analysis."
                 % ", ".join(sorted({k["symbol_key"] for k in kernels})))
+            out["kernel"] = None
+        builds = getattr(phys, "header_builds", None)
+        if builds is not None and out["kernel"] and \
+                out["kernel"]["symbol_key"] not in builds:
+            # A hibernation file's header was read with the offsets of the
+            # builds in `builds`; another build's kernel wrote it.
+            out["findings"].append(
+                "The container's header was read with the layout of "
+                "kernel build %s, but the kernel in this memory is %s, so "
+                "the header was read with another build's offsets and "
+                "nothing in this image is analysed." % (
+                    ", ".join(builds), out["kernel"]["symbol_key"]))
             out["kernel"] = None
         v = kuser_version(paging)
         if v:

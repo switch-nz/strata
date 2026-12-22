@@ -307,7 +307,9 @@ class HibernationFiles(unittest.TestCase):
             fh.write(struct.pack("<I", 0))
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
             ewf.open_image(p)
-        self.assertIn("page size", str(cm.exception))
+        # Not the XP layout: read as a later one, whose header layout no
+        # kernel build in the table gives.
+        self.assertIn("does not match the layout", str(cm.exception))
         p = os.path.join(self.tmp, "hiberfil.sys")
         with open(p, "wb") as fh:
             fh.write(b"\0" * (PAGE * 4))

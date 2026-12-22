@@ -82,8 +82,10 @@ def pagefile_sizes(img, ident, layout):
             continue
         num = (word >> f["PageFileNumber"]["bits"][0]) & \
             ((1 << f["PageFileNumber"]["bits"][1]) - 1)
-        out[num] = struct.unpack("<Q", k.read_present(
-            p + f["Size"]["offset"], 8))[0]
+        # 64 bits on Windows 10, 32 on Windows 11 24H2.
+        size = f["Size"].get("size", 8)
+        out[num] = struct.unpack("<Q" if size == 8 else "<I", k.read_present(
+            p + f["Size"]["offset"], size))[0]
     return out
 
 

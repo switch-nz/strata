@@ -56,12 +56,14 @@ import argparse
 import datetime
 import hashlib
 import json
+import ntpath
 import os
 import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 
 from engine import (ewf, kernelsyms, memfiles, memhandle,  # noqa: E402
                     memmod, memnet, memproc, memreg, memstore, memvad,
@@ -188,6 +190,12 @@ def check_store(c, img, ident, layout, truth, procs):
                "this kernel build is not in Strata's store table")
         return
     store = memstore.Store(img, ident, layout, procs)
+    if truth.get("memory_compression") is False:
+        # Windows said memory compression was off: no store to find.
+        c("compressed store", "none, as Windows reported memory "
+          "compression off", store.why_not is not None and
+          "virtual store" in store.why_not, store.why_not or "found")
+        return
     if not c("compressed store", "found for this build",
              store.why_not is None, store.why_not or ""):
         return
@@ -216,6 +224,141 @@ def check_store(c, img, ident, layout, truth, procs):
     for reason, n in sorted(got["not_read"].items()):
         c.note("compressed store", "%d pages not read" % n,
                memstore.REASONS[reason])
+
+
+class _PageFile:
+    """A page file the sample holds, read by offset."""
+
+    def __init__(self, path):
+        self._fh = open(path, "rb")
+        self.size = os.fstat(self._fh.fileno()).st_size
+
+    def read_at(self, offset, n):
+        self._fh.seek(offset)
+        return self._fh.read(n)
+
+
+def kernel_pagefiles(img, ident, layout):
+    """{page file number: file name} of the real page files, as the
+    kernel's own list names them."""
+    types = layout["types"]
+    f = types["_MMPAGING_FILE"]["fields"]
+    us = types["_UNICODE_STRING"]["fields"]
+    k = memvirt.Paging(img, int(ident["dtb"], 16), ident["mode"])
+    at = ident["kernel"]["base"] + layout["symbols"]["MiSystemPartition"] \
+        + types["_MI_PARTITION"]["fields"]["Vp"]["offset"] \
+        + types["_MI_VISIBLE_PARTITION"]["fields"]["PagingFile"]["offset"]
+    raw = k.read_present(at, 16 * 8) or bytes(128)
+    out = {}
+    for i in range(16):
+        p = int.from_bytes(raw[i * 8:i * 8 + 8], "little")
+        word = p and k.read_present(p + f["PageFileNumber"]["offset"], 4)
+        if not word:
+            continue
+        word = int.from_bytes(word, "little")
+        if (word >> f["VirtualStorePagefile"]["bits"][0]) & 1:
+            continue
+        num = (word >> f["PageFileNumber"]["bits"][0]) & \
+            ((1 << f["PageFileNumber"]["bits"][1]) - 1)
+        name = p + f["PageFileName"]["offset"]
+        head = k.read_present(name, 16)
+        if head is None:
+            continue
+        length = int.from_bytes(head[us["Length"]["offset"]:][:2], "little")
+        buf = int.from_bytes(head[us["Buffer"]["offset"]:][:8], "little")
+        text = k.read_present(buf, length) if length else None
+        if text is not None:
+            out[num] = text.decode("utf-16-le", "replace")
+    return out
+
+
+def attach_pagefiles(c, sample, img, ident, layout, truth):
+    """Read the sample's page files beside the image (a hibernated
+    machine's sample has them), each matched by name to the kernel's own
+    list of page files."""
+    have = {n.lower(): os.path.join(sample, n) for n in os.listdir(sample)
+            if n.lower() in ("pagefile.sys", "swapfile.sys")}
+    if not have:
+        return
+    names = kernel_pagefiles(img, ident, layout)
+    if len(names) < len(have):
+        # The names are in paged pool, which a hibernated machine may have
+        # left in the page file itself. Then the page file Windows reported
+        # is the one of its size (in MB); the swap file is the other one.
+        import crosscheck_store
+        sizes = crosscheck_store.pagefile_sizes(img, ident, layout)
+        names = {}
+        for p in truth.get("page_files") or []:
+            nums = [n for n, size in sizes.items()
+                    if size == p.get("allocated_mb", -1) * 256]
+            if len(nums) == 1:
+                names[nums[0]] = p["path"]
+        rest = [n for n in sizes if n not in names]
+        if len(rest) == 1:
+            names[rest[0]] = "swapfile.sys"
+    files = {}
+    for name, path in sorted(have.items()):
+        nums = [n for n, full in names.items()
+                if ntpath.basename(full).lower() == name]
+        if c("page files", "%s is in the kernel's list of page files" %
+             name, len(nums) == 1, "the kernel's list: %r" % names):
+            files[nums[0]] = _PageFile(path)
+    pf = memvirt.PageFiles(files, layout,
+                           memvirt.invalid_pte_mask(img, ident, layout))
+    if c("page files", "read with this build's layout", not pf.why_not,
+         pf.why_not or ""):
+        memvirt.attach_pagefiles(img, pf)
+        memvirt.attach_pfn(img, memvirt.PfnDatabase(img, ident, layout))
+
+
+def pager_page(marker, n):
+    """Page n of the pager helper (capture.ps1, Fill): its label padded
+    with '#' to 64 bytes, then to 2,048 bytes a xorshift64 sequence started
+    from n + 1, then zeros."""
+    out = bytearray(("STRATA-PAGE-%s-%d" % (marker, n)).ljust(64, "#")
+                    .encode("ascii"))
+    x = n + 1
+    M = (1 << 64) - 1
+    while len(out) < 2048:
+        x ^= (x << 13) & M
+        x ^= x >> 7
+        x ^= (x << 17) & M
+        out += x.to_bytes(8, "little")
+    return bytes(out) + bytes(memvirt.PAGE - 2048)
+
+
+def check_pager(c, img, ident, truth, listed):
+    """Every page of the pager helper that Strata reads, from memory or
+    the page file, must hold exactly what the helper wrote there."""
+    h = truth["helpers"].get("pager")
+    if not h:
+        return
+    p = listed.get(h["pid"])
+    if not c("pager", "PID %d listed" % h["pid"], p is not None):
+        return
+    paging = memvirt.Paging(img, int(p["dtb"], 16), ident["mode"])
+    base = int(h["base"], 16)
+    where = {}
+    wrong = []
+    for va, at, n, state in paging.walk(base, base + h["pages"] *
+                                        memvirt.PAGE):
+        for k in range(0, n, memvirt.PAGE):
+            where[va + k] = state
+    got = {}
+    for i in range(h["pages"]):
+        va = base + i * memvirt.PAGE
+        state = where.get(va, "not mapped")
+        data = paging.read_present(va, memvirt.PAGE)
+        key = state if data is not None else "%s, not read" % state
+        got[key] = got.get(key, 0) + 1
+        if data is not None and data != pager_page(truth["marker"], i):
+            wrong.append(i)
+    c("pager", "every page read holds what the helper wrote (%s)" % ", ".join(
+        "%s %d" % kv for kv in sorted(got.items())), not wrong,
+      "%d pages differ, the first page %s" % (len(wrong), wrong[:1]))
+    read = sum(v for k, v in got.items() if not k.endswith("not read"))
+    c.note("pager", "%d of %d pages read" % (read, h["pages"]),
+           ", ".join("%s: %d" % kv for kv in sorted(got.items())))
 
 
 def check_network(c, rows, truth):
@@ -253,19 +396,20 @@ def check_network(c, rows, truth):
               "%s vs %s" % ([x["created"] for x in match], w["created"]))
 
 
-def check_sample(sample):
+def check_sample(sample, image=None):
     with open(os.path.join(sample, "ground-truth.json"), encoding="utf-8-sig") \
             as fh:
         truth = json.load(fh)
-    image = os.path.join(sample, "memory.mem")
+    name = os.path.basename(image) if image else "memory.mem"
+    image = image or os.path.join(sample, name)
     c = Check()
     sums = os.path.join(sample, "SHA256SUMS.txt")
     if os.path.exists(sums):
         with open(sums) as fh:
             want = dict(reversed(line.split()) for line in fh if line.strip())
-        if "memory.mem" in want:
-            c("sample", "memory.mem SHA-256",
-              sha256(image) == want["memory.mem"].lower())
+        if name in want:
+            c("sample", "%s SHA-256" % name,
+              sha256(image) == want[name].lower())
     M = truth["marker"]
     img = ewf.open_image(image)
     ident = memvirt.identify(img)
@@ -280,6 +424,7 @@ def check_sample(sample):
         c("kernel", "structure layout for %s" % k["symbol_key"], False,
           exc.message)
         return truth, c, k["symbol_key"]
+    memvirt.attach_hiber_converted(img, layout)
     build = str(truth["os"]["build"])
     ver = ident.get("windows_version") or ""
     got = re.search(r"build (\d+)", ver)
@@ -290,15 +435,29 @@ def check_sample(sample):
     keep = field["size"] - 1
     r = memproc.processes(img, ident, layout)
     listed = {p["pid"]: p for p in r["processes"] if p["on_list"]}
+    attach_pagefiles(c, sample, img, ident, layout, truth)
     check_store(c, img, ident, layout, truth, list(listed.values()))
+    check_pager(c, img, ident, truth, listed)
     before = {(p["pid"], p["created"]): p for p in truth["processes_before"]}
     after = {(p["pid"], p["created"]): p for p in truth["processes_after"]}
     stable = [before[key] for key in before if key in after]
+    # The image was written after Windows' record (a hibernation file).
+    later = bool(getattr(img, "header_builds", None))
     for p in stable:
         if p["pid"] in (0,):
             continue                    # the idle process has no object
         s = listed.get(p["pid"])
         item = "PID %d %s" % (p["pid"], p["name"])
+        if s is None and later and any(
+                x["pid"] == p["pid"] and not x["on_list"]
+                for x in r["processes"]):
+            # A hibernation file is written after the record was taken:
+            # a process that ended in between is off the list, its object
+            # still found by the scan.
+            c.note("processes", item, "off the list when the machine "
+                   "hibernated, found by the scan: it ended after Windows' "
+                   "record was taken")
+            continue
         if not c("processes", item, s is not None, "not on the list"
                  if s is None else ""):
             continue
@@ -437,9 +596,11 @@ def check_sample(sample):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sample", required=True)
+    ap.add_argument("--image", help="the memory image to check, if not "
+                    "the sample's memory.mem (e.g. its hiberfil.sys)")
     ap.add_argument("--results")
     args = ap.parse_args(argv)
-    truth, c, key = check_sample(args.sample)
+    truth, c, key = check_sample(args.sample, args.image)
     ok = sum(1 for r in c.rows if r[2])
     print("%s (%s, marker %s): %d checks agree, %d differ, %d noted" % (
         truth["os"]["caption"], key, truth["marker"], ok, len(c.failed),
