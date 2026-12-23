@@ -11,25 +11,6 @@ records, not how the code changed.
 
 ## [Unreleased]
 
-## [0.14.2] - 2026-12-23
-
-**Some results from 0.14.1 and earlier were wrong and should be redone.**
-If a case includes any of the following, process that evidence again with
-this version, and redo any hashes, exports and searches that rest on it:
-
-- **Windows files compressed with Compact OS** (`compact /exe`, NTFS): read,
-  hashed and exported as zeros.
-- **Deleted files on FAT32** volumes with more than 65,536 clusters: could
-  show another file's content.
-- **LUKS2 volumes with 4096-byte sectors**: everything after the first 4096
-  bytes was decrypted to noise.
-- **Sparse files on ext2 and ext3**, where a hole is 256 blocks or longer:
-  could be read short, with the content after the hole in the wrong place.
-
-Details of each are below, with smaller corrections to owners, times and
-permissions on ext volumes, hard links on NTFS, and deleted folders on FAT
-and exFAT.
-
 ### Added
 
 - **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
@@ -50,6 +31,27 @@ and exFAT.
   how much was applied, as tools that do not replay the journal show such
   a volume differently. **Listings of such volumes made with earlier
   versions can lack recent files, renames and deletions.**
+
+## [0.14.2] - 2026-12-23
+
+**Some results from 0.14.1 and earlier were wrong and should be redone.**
+If a case includes any of the following, process that evidence again with
+this version, and redo any hashes, exports and searches that rest on it:
+
+- **Windows files compressed with Compact OS** (`compact /exe`, NTFS): read,
+  hashed and exported as zeros.
+- **Deleted files on FAT32** volumes with more than 65,536 clusters: could
+  show another file's content.
+- **LUKS2 volumes with 4096-byte sectors**: everything after the first 4096
+  bytes was decrypted to noise.
+- **Sparse files on ext2 and ext3**, where a hole is 256 blocks or longer:
+  could be read short, with the content after the hole in the wrong place.
+
+Details of each are below, with smaller corrections to owners, times and
+permissions on ext volumes, hard links on NTFS, and deleted folders on FAT
+and exFAT.
+
+### Added
 
 - **Strata is checked against what a Linux machine reported about
   itself**: ext4, ext3, ext2 and LUKS volumes it wrote
