@@ -283,15 +283,16 @@ class TransactionLog(unittest.TestCase):
         self.assertEqual(report["log_sequences"], [12])
         self.assertTrue(any("overwritten" in f for f in report["findings"]))
 
-    def test_a_reused_log_is_followed_on_from(self):
-        # stale is at 10; the log that held entry 10 has been used again
+    def test_a_log_one_entry_too_late_is_refused(self):
+        # stale is at 10; the log that held entry 10 has been used again, as
+        # on the running machine in the known-state sample. Even one missing
+        # entry is a gap, and nothing is replayed across a gap.
         entry = build.log_entry(11, len(self.fresh_bins),
                                 [(0, self.fresh_bins)])
         new, report = reglog.recover(self.stale, [build.build_log([entry])])
-        self.assertIsNotNone(new)
-        self.assertEqual(report["applied"], [11])
-        self.assertTrue(any("entry 10 is gone" in f
-                            for f in report["findings"]))
+        self.assertIsNone(new)
+        self.assertEqual(report["applied"], [])
+        self.assertTrue(any("overwritten" in f for f in report["findings"]))
 
     def test_entries_beyond_gap_are_reported(self):
         e10 = build.log_entry(10, len(self.fresh_bins), [(0, self.fresh_bins)])

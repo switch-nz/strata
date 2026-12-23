@@ -176,18 +176,7 @@ def recover(hive, logs):
             "from this evidence.")
         return None, report
 
-    # The first change not in the hive has the hive's secondary number. A
-    # machine caught while it was writing the hive out can have reused the
-    # log that one was in, and the next follows on from it: seen on a running
-    # Windows 11 machine, where the hive then held what the logs did.
     start = seq2
-    if start not in entries and start + 1 in entries:
-        start += 1
-        report["findings"].append(
-            "Log entry %d is gone, because its log has been used again. "
-            "Windows does that once the hive holds what was in it, so the "
-            "entries after it were applied; if the hive looks damaged, "
-            "suspect this." % seq2)
     if start not in entries:
         oldest = min(entries)
         report["findings"].append(
