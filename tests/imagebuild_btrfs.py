@@ -322,4 +322,36 @@ def build(csum=0, devices=1, log=0):
                               (270, 272, b"nested")):
         img.roots[parent, 156, num] = struct.pack(
             "<QQH", 256, 1, len(name)) + name
+    if log == "changes":
+        log = changes(img, top, a, n)
     return img.finish(devices, log)
+
+
+def changes(img, top, spare, spare_length):
+    """A log with files that were made safe after the last full write:
+    /fresh.txt is new, /renamed.txt was inline.txt, /zstd.bin is deleted, a
+    block in the middle of plain.bin is new and its attribute is changed, and
+    set-aside.bin is shorter. Returns the log's address."""
+    log = Tree(GEN + 1)
+    log.index = 900
+    log.items[256, 1, 0] = inode(0, 0o40755, GEN + 1)
+    where = {name: key for key, v in top.items.items() if key[1] == 96
+             for name in (v[30:],)}
+    gone = where[b"zstd.bin"][2]
+    log.items[256, 72, gone] = struct.pack("<Q", gone)
+    log.items[256, 72, 901] = struct.pack("<Q", LAST)
+    log.file(256, b"fresh.txt", 600, 60, [(0, inline(CONTENT["new"]))])
+    log.file(256, b"renamed.txt", 258, 500, [
+        (0, inline(CONTENT["inline"]))])
+    a, n = img.store(b"\x4D" * BLOCK, GEN + 1)
+    log.items[257, 1, 0] = top.items[257, 1, 0]
+    log.items[257, 24, 5] = named(0, 0, b"user.comment", 8, b"changed")
+    log.items[257, 108, 4096] = extent(a, n, 0, n, gen=GEN + 1)
+    log.items[259, 1, 0] = inode(4096, 0o100600, GEN + 1)
+    for key in [k for k in log.items if k[1] == 84]:
+        del log.items[key]              # not logged any more
+    at, gen, level = img.tree(LAST - 5, log.items, GEN + 1)
+    top = img.tree(LAST - 5, {(LAST - 5, 132, 5): bytes(160) + struct.pack(
+        "<QQQQQQQI", gen, 0, at, 0, BLOCK, 0, 0, 1) + bytes(17)
+        + bytes([0, level]) + bytes(200)}, GEN + 1)
+    return top[0]

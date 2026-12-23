@@ -162,8 +162,38 @@ class Reads(unittest.TestCase):
         fs = mount(build.build(devices=3, log=0x1100000))
         note = volume.scan(fs.source)["partitions"][0]["note"]
         self.assertIn("3 devices", note)
-        self.assertIn("not unmounted cleanly", note)
+        self.assertIn("log that Strata could not read", note)
         self.assertIs(fs.info()["clean"], False)
+        self.assertEqual(set(named(fs)), set(self.root))
+
+
+class LogReplay(unittest.TestCase):
+    def test_changes_that_are_only_in_the_log(self):
+        fs = mount(build.build(log="changes"))
+        self.assertIs(fs.info()["clean"], False)
+        self.assertEqual(fs.replayed["subvolumes"], 1)
+        note = volume.scan(fs.source)["partitions"][0]["note"]
+        self.assertIn("replayed the log in memory", note)
+        was, now = named(mount(build.build())), named(fs)
+        self.assertEqual(set(was) ^ set(now), {
+            "inline.txt", "renamed.txt", "fresh.txt"})
+        c = build.CONTENT
+        self.assertEqual(fs.read_file(now["fresh.txt"]), c["new"])
+        self.assertEqual(fs.read_file(now["renamed.txt"]), c["inline"])
+        self.assertEqual(now["renamed.txt"]["links"], 1)
+        e = now["plain.bin"]
+        self.assertEqual(fs.read_file(e), c["plain"][:4096] + b"\x4D" * 4096
+                         + c["plain"][8192:])
+        self.assertEqual([base64.b64decode(a["value"])
+                          for a in fs.stat(e)["xattrs"]], [b"changed"])
+        e = now["set-aside.bin"]
+        self.assertEqual((e["size"], e["mode"]), (4096, "-rw-------"))
+        self.assertEqual(fs.read_file(e), c["aside"][:4096])
+        self.assertEqual(len(fs.stat(e)["runs"]), 1)
+        # Its items are still in the tree the log has not been written to.
+        e = now["zstd.bin"]
+        self.assertTrue(e["deleted"])
+        self.assertEqual(fs.read_file(e), c["zstd"])
 
 
 class Damaged(unittest.TestCase):

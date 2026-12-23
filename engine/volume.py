@@ -188,7 +188,7 @@ def _volume_note(source, offset, size, detected):
     """What to say of a volume with changes left in its journal or log, or
     with a part of it on another device."""
     if detected == "Btrfs":
-        return _btrfs_note(source, offset)
+        return _btrfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
     if not (detected or "").startswith("ext"):
@@ -223,21 +223,37 @@ def _volume_note(source, offset, size, detected):
                  "so the very last changes can be missing.")
     return text
 
+MISSING = (" The volume is shown as it is on disk, so recent files, renames "
+           "and deletions can be missing here that Linux would show once it "
+           "mounts the volume.")
+
 def _xfs_note(source, offset, size):
     from .ewf import OffsetReader
     from .fs.xfs import XfsFS
     try:
-        if XfsFS(OffsetReader(source, offset, size)).clean() is not False:
-            return None
+        fs = XfsFS(OffsetReader(source, offset, size))
     except (ValueError, OSError, struct.error):
         return None
-    return ("This XFS volume was not unmounted cleanly: its last changes may "
-            "be in its log and not in their places. Strata does not replay "
-            "the log and shows the volume as it is on disk, so recent files, "
-            "renames and deletions can be missing here that Linux would show "
-            "once it mounts the volume.")
+    if fs.clean() is not False:
+        return None
+    text = "This XFS volume was not unmounted cleanly"
+    did = fs.replayed
+    if did is None:
+        return (text + ": its last changes are in a log that Strata could "
+                "not read." + MISSING)
+    if not did["sectors"] and not did["damaged"]:
+        return text + ", but its log has no change waiting."
+    text += (": its last changes are in the log and were never written to "
+             "their places. Strata has replayed the log in memory (%d "
+             "transactions, %d sectors), as Linux does when it mounts the "
+             "volume. The evidence is not changed, and the raw bytes are "
+             "shown without them." % (did["transactions"], did["sectors"]))
+    if did["damaged"]:
+        text += (" Part of the log is damaged and was not used, so some "
+                 "changes can be missing.")
+    return text
 
-def _btrfs_note(source, offset):
+def _btrfs_note(source, offset, size):
     sb = source.read_at(offset + 0x10000, 4096)
     if len(sb) < 4096:
         return None
@@ -248,12 +264,21 @@ def _btrfs_note(source, offset):
                     "one of them. Files with a part on another cannot be "
                     "read." % devices)
     if struct.unpack_from("<Q", sb, 96)[0]:
-        said.append("This Btrfs volume was not unmounted cleanly: some of its "
-                    "last changes are in a log that Strata does not replay. "
-                    "The volume is shown as it was at its last full write, "
-                    "usually less than 30 seconds before, so files saved after "
-                    "that can be missing here that Linux would show once it "
-                    "mounts the volume.")
+        from .ewf import OffsetReader
+        from .fs.btrfs import BtrfsFS
+        try:
+            did = BtrfsFS(OffsetReader(source, offset, size)).replayed
+        except (ValueError, OSError, struct.error):
+            did = None
+        text = "This Btrfs volume was not unmounted cleanly"
+        if did is None:
+            said.append(text + ": files saved just before are in a log that "
+                        "Strata could not read." + MISSING)
+        else:
+            said.append(text + ": files saved just before are in its log. "
+                        "Strata has replayed the log in memory (%d items), as "
+                        "Linux does when it mounts the volume. The evidence "
+                        "is not changed." % did["items"])
     return " ".join(said) or None
 
 def identify_fs(source, offset):

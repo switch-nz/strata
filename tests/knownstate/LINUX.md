@@ -29,6 +29,12 @@ makes a second set: XFS version 4, XFS and Btrfs with other block sizes and
 options, large folders with 399 deletions, and an XFS and a Btrfs volume that
 lost power.
 
+    python3 linux_filesystems.py /root/crashed --crashed
+
+makes a third: seven ext4, XFS and Btrfs volumes that lost power in the middle
+of over a thousand changes. One has a small log that was written round several
+times.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel
