@@ -16,7 +16,7 @@ import copy
 import struct
 
 from ..snappy import CorruptStream, lz4_block_decompress
-from .zpool import START, ObjectSet, lzjb
+from .zpool import ObjectSet, lzjb
 
 FREE_READ = 2 << 30             # of free space is searched
 MAX_FOUND = 50000               # blocks of records that are kept
@@ -66,14 +66,15 @@ def free(pool):
     used = pool.allocated()
     if used is None:
         return None
-    end = START + (pool.config["vdev_tree"].get("asize") or 0)
-    out, at = [], START
-    for a, b in sorted(used):
-        if a > at:
-            out.append((at, a))
-        at = max(at, b)
-    if end > at:
-        out.append((at, end))
+    out, used = [], sorted(used)
+    for at, end, _ in pool.spaces():
+        for a, b in used:
+            if at <= a < end:
+                if a > at:
+                    out.append((at, a))
+                at = max(at, b)
+        if end > at:
+            out.append((at, end))
     # The gaps between what is in use come first, as old records are more
     # likely there than in the wide parts that may never have been used.
     return sorted(out, key=lambda s: (s[1] - s[0], s[0]))
@@ -82,10 +83,13 @@ def free(pool):
 def search(pool, spans):
     """({content of a block of records}, [object set], bytes searched, whether
     that was all)."""
-    step, blocks, sets = pool.sector, {}, {}
+    blocks, sets = {}, {}
     done = 0
     for start, end in spans:
         at = start
+        group = next((g for a, b, g in pool.spaces() if a <= start < b), None)
+        step = group.sector if group else pool.sector
+        rows = group if group and group.kind == "raidz" else None
         while at < end:
             if done >= FREE_READ or len(blocks) >= MAX_FOUND:
                 return list(blocks), list(sets), done, False
@@ -102,7 +106,8 @@ def search(pool, spans):
                 if not raw[off] and not raw[off + 1]:
                     n = raw[off + 2] << 8 | raw[off + 3]
                     if 16 < n <= BLOCK * 7 // 8:
-                        got = _lz4(raw, off, n, step)
+                        got = _lz4(raw, off, n, step) if not rows else \
+                            _lz4_in_rows(rows, at + off - rows.base, n, step)
                 if got is None and not raw[off] and raw[off + 1] in (
                         FILE, FOLDER) and raw[off + 5] in (17, 44):
                     # LZJB has no length, but starts with eight plain bytes.
@@ -119,6 +124,29 @@ def search(pool, spans):
                     sets[got] = True
             at += size
     return list(blocks), list(sets), done, True
+
+
+def _lz4_in_rows(group, at, n, step):
+    """The same in RAID-Z, where the block starts with its parity, before or
+    in one case after the first of its content, and goes on in columns."""
+    size = -(-(n + 4) // step) * step
+    for start in (at - group.parity * step, at):
+        if start < 0:
+            continue
+        try:
+            # It is not known when it was written, so how wide the group was
+            # then is not either.
+            for when in [1 << 62] + [t - 1 for t in group.grown]:
+                if group.where(start, size, when)[0][0] != group.base + at:
+                    continue
+                for raw in group.forms(start, size, when):
+                    got = _lz4(raw, 0, n, step)
+                    if got is not None:
+                        return got
+                    break
+        except (ValueError, IndexError):
+            continue
+    return None
 
 
 def _lz4(raw, off, n, step):

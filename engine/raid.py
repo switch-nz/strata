@@ -1,4 +1,5 @@
-"""RAID 0, 1 and 5 sets reassembled from member images.
+"""RAID 0, 1 and 5 sets reassembled from member images, and ZFS pools of
+several devices.
 
 A set is defined by an examiner (name, level, chunk size, RAID 5 layout, and
 the members in slot order, each with the offset where the array's data starts
@@ -14,19 +15,24 @@ Layout names and formulas follow Linux md:
   right-symmetric  parity moves from the first member forwards; data wraps
   right-asymmetric parity as above; data fills the other members in order
 Hardware controllers name these differently; the chunk placement is what
-matters, and the definition says it explicitly."""
+matters, and the definition says it explicitly.
+
+A ZFS pool says itself on each device how it is put together, so its
+definition is only the images, in any order (fs/zfsdisks.py)."""
 
 import hashlib
 import io
 import json
 import os
 import re
+import struct
 import threading
 
 from . import verdict as verdict_mod
 from .text import t as _t
 
-LEVELS = (0, 1, 5)
+ZFS = "zfs"
+LEVELS = (0, 1, 5, ZFS)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
 DEFAULT_LAYOUT = "left-symmetric"
@@ -100,17 +106,26 @@ def clean_definition(d):
     raw = d.get("members")
     if not isinstance(raw, list):
         _bad("raid.members_missing")
-    least = {0: 2, 1: 2, 5: 3}[level]
+    if level == ZFS:
+        # Which device is missing is for the pool to say, not the examiner.
+        raw = [m for m in raw if not isinstance(m, dict) or
+               m.get("path") not in (None, "")]
+    least = {0: 2, 1: 2, 5: 3, ZFS: 1}[level]
     if not least <= len(raw) <= MAX_MEMBERS:
+        if level == ZFS:
+            _bad("raid.zfs_member_count", MAX_MEMBERS)
         _bad("raid.member_count", level, least, MAX_MEMBERS)
     members, seen = [], set()
     for i, m in enumerate(raw, 1):
         if not isinstance(m, dict):
             _bad("raid.not_object")
         path = m.get("path")
-        off = m.get("offset", 0)
-        off = _whole(0 if off is None else off, "offset (member %d)" % i)
-        if not 0 <= off <= MAX_OFFSET:
+        off = m.get("offset", None if level == ZFS else 0)
+        if off is None and level == ZFS:
+            pass                        # looked for when the image is opened
+        else:
+            off = _whole(0 if off is None else off, "offset (member %d)" % i)
+        if off is not None and not 0 <= off <= MAX_OFFSET:
             _bad("raid.offset_range", i, MAX_OFFSET)
         if path in (None, ""):
             path = None
@@ -235,13 +250,36 @@ class RaidImage:
                     getattr(exc, "message", None) or str(exc)),
                 "Every member of the set must be an image file that can be "
                 "read.")
-        if getattr(img, "size", 0) <= m["offset"]:
+        if getattr(img, "size", 0) <= (m["offset"] or 0):
             getattr(img, "close", lambda: None)()
             raise RaidError(_t("raid.member_too_small") % (
                 i + 1, os.path.basename(m["path"]), m["offset"]))
         return img
 
+    def _pool(self):
+        """The devices of a ZFS pool, put together from their labels."""
+        from .fs import zfsdisks
+        rows = []
+        for i, (m, img) in enumerate(zip(self.definition["members"],
+                                         self._members)):
+            name = "Member %d (%s)" % (i + 1, os.path.basename(m["path"]))
+            try:
+                rows.append((name, zfsdisks.Device(img, m["offset"])))
+            except (ValueError, struct.error) as exc:
+                raise RaidError(_t("raid.zfs_member") % (name, exc))
+        try:
+            self.zfs_disks = zfsdisks.Disks(rows)
+        except (ValueError, struct.error) as exc:
+            raise RaidError(str(exc))
+        self.findings += self.zfs_disks.findings
+        self.size = self.zfs_disks.size
+        self._starts = [d.offset for _, d in rows]
+        self._per = None
+        self._missing = None
+
     def _geometry(self):
+        if self.level == ZFS:
+            return self._pool()
         d = self.definition
         n = len(self._members)
         self._n = n
@@ -339,6 +377,8 @@ class RaidImage:
         if offset < 0 or offset >= self.size or length <= 0:
             return b""
         length = min(length, self.size - offset)
+        if self.level == ZFS:
+            return self.zfs_disks.read_at(offset, length)
         out = bytearray()
         while length > 0:
             data, n = self._segment(offset, length)
@@ -391,7 +431,9 @@ class RaidImage:
         elif self.level == 5 and self._missing is None:
             r = self._check_parity(progress)
         else:
-            r = {"kind": None, "summary": _t("raid.nothing_to_compare")}
+            r = {"kind": None, "summary": _t(
+                "raid.zfs_checked" if self.level == ZFS else
+                "raid.nothing_to_compare")}
         self.consistency = r
         return r
 
@@ -493,6 +535,9 @@ class RaidImage:
 
     def _title(self):
         n = len(self._members)
+        if self.level == ZFS:
+            return "ZFS pool %s (%s)" % (
+                self.zfs_disks.name, "; ".join(self.zfs_disks.describe()))
         if self.level == 0:
             return "RAID 0 (%d members, %s chunk)" % (n, _human(self.chunk))
         if self.level == 1:
@@ -502,7 +547,8 @@ class RaidImage:
 
     def info(self):
         d = self.definition
-        acq = {"set name": d["name"], "level": "RAID %d" % self.level,
+        acq = {"set name": d["name"], "level": "ZFS pool"
+               if self.level == ZFS else "RAID %d" % self.level,
                "members": len(d["members"]),
                "members present": sum(1 for m in d["members"] if m["path"])}
         if self.chunk:
@@ -511,8 +557,15 @@ class RaidImage:
             acq["layout"] = self.layout
         if self.level == 1:
             acq["read from"] = "member %d" % (d["primary"] + 1)
-        acq["size per member used"] = self._per
+        if self.level == ZFS:
+            acq["layout"] = "; ".join(self.zfs_disks.describe())
+        else:
+            acq["size per member used"] = self._per
         for i, m in enumerate(d["members"], 1):
+            if self.level == ZFS:
+                acq["member %d" % i] = "%s (data starts at %d)" % (
+                    m["path"], self._starts[i - 1])
+                continue
             acq["member %d" % i] = (
                 "missing" if m["path"] is None else
                 "%s (data starts at %d)" % (m["path"], m["offset"]))

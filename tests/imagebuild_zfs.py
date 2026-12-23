@@ -144,6 +144,7 @@ class Image(object):
         self.device = device
         self.used = []
         self.written = {}
+        self.sides = [(self.data, 9)]   # the devices, and their numbers
 
     def store(self, raw):
         at = self.next
@@ -238,37 +239,39 @@ class Image(object):
     def finish(self, root, state=1, tree=None, children=1, txgs=(TXG,),
                earlier=None):
         label = bytearray(LABEL)
-        config = nvlist({
-            "version": 5000, "name": NAME, "state": state, "txg": TXG,
-            "pool_guid": GUID, "hostid": 0x1234, "hostname": "lab",
-            "top_guid": 7, "guid": 9, "vdev_children": children,
-            "vdev_tree": tree or {
-                "type": "mirror", "id": self.device, "guid": 7,
-                "ashift": self.ashift, "asize": SIZE - START - 2 * LABEL,
-                "children": [{"type": "disk", "id": i, "guid": 8 + i,
-                              "path": "/dev/sd%d1" % i} for i in (0, 1)]}})
-        first = config.ljust((112 << 10) - 40, b"\0") + struct.pack(
-            "<Q", 0x0210DA7AB10C7A11)
-        for at in (0, LABEL, SIZE - 2 * LABEL, SIZE - LABEL):
-            h = hashlib.sha256(first + struct.pack(
-                "<4Q", at + (16 << 10), 0, 0, 0))
-            label[16 << 10:128 << 10] = first + struct.pack(
-                "<4Q", *struct.unpack(">4Q", h.digest()))
-            self.data[at:at + LABEL] = label
+        for data, guid in self.sides:
+            config = nvlist({
+                "version": 5000, "name": NAME, "state": state, "txg": TXG,
+                "pool_guid": GUID, "hostid": 0x1234, "hostname": "lab",
+                "top_guid": 7, "guid": guid, "vdev_children": children,
+                "vdev_tree": tree or {
+                    "type": "mirror", "id": self.device, "guid": 7,
+                    "ashift": self.ashift, "asize": SIZE - START - 2 * LABEL,
+                    "children": [{"type": "disk", "id": i, "guid": 8 + i,
+                                  "path": "/dev/sd%d1" % i} for i in (0, 1)]}})
+            first = config.ljust((112 << 10) - 40, b"\0") + struct.pack(
+                "<Q", 0x0210DA7AB10C7A11)
             roots = dict(earlier or {})
             roots[TXG] = root
-            for txg in sorted(set(txgs) | set(roots)):
-                slot = 1 << max(10, self.ashift)
-                where = at + (128 << 10) + txg * slot % (128 << 10)
-                ub = struct.pack("<5Q", 0xBAB10C, 5000, txg, 0,
-                                 WHEN + txg - TXG) + roots.get(
-                    txg, bytes(24) + b"\1" * 104)
-                ub = ub.ljust(slot - 40, b"\0") + struct.pack(
-                    "<Q", 0x0210DA7AB10C7A11)
-                h = hashlib.sha256(ub + struct.pack("<4Q", where, 0, 0, 0))
-                self.data[where:where + slot] = ub + struct.pack(
+            for at in (0, LABEL, SIZE - 2 * LABEL, SIZE - LABEL):
+                h = hashlib.sha256(first + struct.pack(
+                    "<4Q", at + (16 << 10), 0, 0, 0))
+                label[16 << 10:128 << 10] = first + struct.pack(
                     "<4Q", *struct.unpack(">4Q", h.digest()))
-        return bytes(self.data)
+                data[at:at + LABEL] = label
+                for txg in sorted(set(txgs) | set(roots)):
+                    slot = 1 << max(10, self.ashift)
+                    where = at + (128 << 10) + txg * slot % (128 << 10)
+                    ub = struct.pack("<5Q", 0xBAB10C, 5000, txg, 0,
+                                     WHEN + txg - TXG) + roots.get(
+                        txg, bytes(24) + b"\1" * 104)
+                    ub = ub.ljust(slot - 40, b"\0") + struct.pack(
+                        "<Q", 0x0210DA7AB10C7A11)
+                    h = hashlib.sha256(ub + struct.pack("<4Q", where, 0, 0, 0))
+                    data[where:where + slot] = ub + struct.pack(
+                        "<4Q", *struct.unpack(">4Q", h.digest()))
+        out = [bytes(data) for data, _ in self.sides]
+        return out if len(out) > 1 else out[0]
 
 
 def attributes(kind, mode, size, xattr=0, link=None, uid=1000, parent=34,
@@ -285,6 +288,65 @@ def attributes(kind, mode, size, xattr=0, link=None, uid=1000, parent=34,
         out += when[a] if a < 4 else link if name == "SYMLINK" else \
             struct.pack("<Q", values[name])
     return struct.pack("<IHH", 0x2F505A, n | 1 << 10, len(link or b"")) + out
+
+
+class Rows(Image):
+    """A pool in RAID-Z, a sector at a time and with no tables, so that it
+    is not written by what reads it."""
+
+    def __init__(self, count, parity, ashift):
+        Image.__init__(self, 0, 7, ashift)
+        self.count, self.parity = count, parity
+        self.sides = [(bytearray(SIZE), 20 + i) for i in range(count)]
+        self.next = (1 << 20) - 4096        # some of it is past 1 MB
+
+    @staticmethod
+    def times(a, b):
+        out = 0
+        while b:
+            out ^= a if b & 1 else 0
+            a, b = a << 1 ^ (0x11D if a & 128 else 0), b >> 1
+        return out
+
+    def store(self, raw):
+        s, n, p = 1 << self.ashift, self.count, self.parity
+        rest = [raw[i:i + s].ljust(s, b"\0") for i in range(0, len(raw), s)]
+        full, over = divmod(len(rest), n - p)
+        columns = []
+        for c in range(n - p if full else over):
+            tall = full + (c < over)
+            columns.append(rest[:tall])
+            del rest[:tall]
+        at, first = self.next, self.next // s
+        for r in range(len(columns[0])):
+            row = [c[r] if r < len(c) else bytes(s) for c in columns]
+            sums = []
+            for which in range(p):
+                out = [0] * s
+                for data in row:
+                    # Each step multiplies what is there by 1, 2 or 4.
+                    out = [self.times(a, 1 << which) ^ b
+                           for a, b in zip(out, data)]
+                sums.append(bytes(out))
+            for c, data in enumerate(sums + row):
+                if c >= p and r >= len(columns[c - p]):
+                    continue
+                if p == 1 and at & 1 << 20 and c < 2:
+                    c = 1 - c
+                where = first + r * n + c
+                to = START + where // n * s
+                self.sides[where % n][0][to:to + s] = data
+        used = sum(len(c) for c in columns) + p * len(columns[0])
+        self.next += -(-used // (p + 1)) * (p + 1) * s
+        return at
+
+    def tree(self):
+        return {"type": "raidz", "id": 0, "guid": 7, "nparity": self.parity,
+                "ashift": self.ashift,
+                "asize": self.count * (SIZE - START - 2 * LABEL),
+                "children": [{"type": "disk", "id": i, "guid": g,
+                              "path": "/dev/sd%d1" % i}
+                             for i, (_, g) in enumerate(self.sides)]}
 
 
 def files(img, old=False, drop=()):
@@ -359,12 +421,15 @@ def files(img, old=False, drop=()):
 
 def build(old=False, state=1, log=False, device=0, children=1,
           txgs=(TXG,), tree=None, checksum=7, ashift=9, whole=True,
-          drop=(), forget=0):
+          drop=(), forget=0, rows=None):
     """With `drop`, those names were deleted after the state before this
     one, with a dataset and a snapshot. With `forget` 1 the pool has no way
     into that state any more, and with 2 the start of its file system has
     been written over as well."""
-    img = Image(device, checksum, ashift)
+    # With `rows`, (devices, parity), this is a list of the devices of a pool
+    # in RAID-Z.
+    img = Rows(*rows, ashift) if rows else Image(device, checksum, ashift)
+    tree = img.tree() if rows else tree
     record = bytes(128)
     if log:
         # One block of a log: the pointer has what its checksum starts from.
@@ -425,7 +490,7 @@ def build(old=False, state=1, log=False, device=0, children=1,
     # The pool's record of its space: one map, with some given back.
     config = nvlist({"vdev_tree": {"children": [{
         "id": device, "metaslab_shift": 23, "metaslab_array": 21,
-        "asize": 1 << 23, "com.delphix:vdev_zap_top": 25}]}})
+        "asize": 1 << 23, "ashift": ashift, "com.delphix:vdev_zap_top": 25}]}})
     mos[20] = img.dnode(3, config, 4096, struct.pack("<Q", len(config)), 4)
     mos[21] = img.dnode(6, struct.pack("<Q", 22))
     words = [2 << 62, 100 << 16 | 99, 1 << 15 | 120 << 16 | 9,
@@ -456,6 +521,8 @@ def build(old=False, state=1, log=False, device=0, children=1,
         if not forget:
             earlier[TXG - 1] = img.objects(1, mos)
     out = img.finish(root, state, tree, children, txgs, earlier)
+    if rows:
+        return out
     if forget > 1:
         at = (4 << 20) + struct.unpack_from("<Q", before, 8)[0] * 512
         out = out[:at] + bytes(512) + out[at + 512:]

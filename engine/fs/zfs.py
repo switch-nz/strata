@@ -961,8 +961,7 @@ class ZfsFS(object):
         bp = objects.log
         if bp.hole or bp.embedded or bp.checksum != 9 or bp.big:
             return False
-        for pieces in self.pool.pieces(bp):
-            raw = b"".join(self.source.read_at(at, n) for at, n in pieces)
+        for raw in self.pool.forms(bp):
             if len(raw) < 192 or struct.unpack_from("<Q", raw, 144)[0] != \
                     SELF_CHECKED:
                 continue
@@ -998,13 +997,14 @@ class ZfsFS(object):
         return {
             "type": self.name, "label": p.name, "uuid": "%d" % p.guid,
             "block_size": p.sector, "cluster_size": p.sector,
-            "size": p.config["vdev_tree"].get("asize"),
+            "size": p.size(),
             "version": p.version, "generation": p.txg,
             "last_written": _when(p.when),
             "earlier_states": len(p.states),
             "earliest_state": _when(p.states[-1][1]) if p.states else None,
-            "layout": p.layout, "device_groups": p.vdevs,
-            "device_path": p.device.get("path"),
+            "layout": "; ".join(p.disks.describe()) if p.disks else p.layout,
+            "device_groups": p.vdevs,
+            "device_path": None if p.disks else p.device.get("path"),
             "hostname": p.config.get("hostname"),
             "hostid": "%08x" % p.config["hostid"]
             if isinstance(p.config.get("hostid"), int) else None,

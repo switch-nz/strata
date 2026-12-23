@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **ZFS pools of several disks are read**: stripes, mirrors, and RAID-Z1, 2
+  and 3. Choose "ZFS pool" in "Assemble RAID set" and give the images you
+  have, in any order; ZFS records on each disk how they fit together. RAID-Z
+  is read with as many disks missing as it has parity, and where a disk has
+  damaged content the parity is used to put it right, which the checksum of
+  each block confirms. RAID-Z that was widened by a disk is read too, but not
+  if it stopped part way. Eight pools of 42 disks match what Linux reported
+  ([results](docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md)). dRAID is not read.
 - **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
   ZFS writes changes to new places and keeps a way into its last 32 to 128
   states, and Strata looks for what has gone since in each. It says between
@@ -40,13 +48,15 @@ records, not how the code changed.
   match is refused. The volume's details name the computer that last used
   the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
   in every one of over 121,000 checks
-  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: RAID-Z
-  and encrypted datasets.
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet:
+  encrypted datasets.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
 ### Fixed
 
+- **"Assemble RAID set" shows only what applies to the chosen level.** The
+  chunk size and layout stayed in view for a mirror, which has neither.
 - **A small FAT volume made over an old Btrfs volume opens as FAT.** In
   0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
   the files of the Btrfs volume that was there before. Listing and opening

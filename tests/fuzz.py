@@ -104,11 +104,13 @@ def _root_handle(fs):
 
 
 def run_fs(data):
-    from engine import filesearch
     from engine.ewf import OffsetReader
     from engine.fs import ntfs
-    src = OffsetReader(BytesImage(data), 0, len(data))
-    fs = ntfs.open_fs(src)
+    _walk_fs(ntfs.open_fs(OffsetReader(BytesImage(data), 0, len(data))))
+
+
+def _walk_fs(fs):
+    from engine import filesearch
     if hasattr(fs, "info"):
         fs.info()
     entries = filesearch.collect(fs, _root_handle(fs), budget=WALK_BUDGET,
@@ -627,6 +629,45 @@ def run_zfs(data):
     run_fs(bytes(whole))
 
 
+def _zfs_disks_seed():
+    import imagebuild_zfs as b
+    _zfs_whole["disks"] = b.build(rows=(4, 2))
+    return _zfs_whole["disks"][1][:1 << 20]
+
+
+def run_zfs_disks(data):
+    """One of four devices of a RAID-Z2 is anything at all, and one more is
+    not there."""
+    from engine.fs import zfsdisks
+    if "disks" not in _zfs_whole:
+        _zfs_disks_seed()
+
+    class Source(object):
+        bytes_per_sector = 512
+
+        def __init__(self, raw):
+            self.raw, self.size = raw, len(raw)
+
+        def read_at(self, at, n):
+            return self.raw[at:at + n]
+
+    whole = list(_zfs_whole["disks"][:3])
+    whole[1] = data[:1 << 20] + whole[1][len(data[:1 << 20]):]
+    try:
+        disks = zfsdisks.Disks([(str(i), zfsdisks.Device(Source(d), 0))
+                                for i, d in enumerate(whole)])
+    except (ValueError, struct.error):
+        return
+    disks.read_at(0, min(disks.size, 16 << 20))
+    disks.bytes_per_sector, disks.zfs_disks = 512, disks
+    from engine.fs import ntfs
+    try:
+        fs = ntfs.open_fs(disks)
+    except ValueError:
+        return
+    _walk_fs(fs)
+
+
 def targets():
     """name -> (seed builder, runner)."""
     import imagebuild_ad1
@@ -638,6 +679,7 @@ def targets():
     for name, build in _seeds_fs().items():
         out[name] = (build, run_fs)
     out["zfs"] = (_zfs_seed, run_zfs)
+    out["zfs-disks"] = (_zfs_disks_seed, run_zfs_disks)
     out["mbr"] = (lambda: imagebuild_fat.wrap_mbr(imagebuild_fat.build_fat(16)),
                   run_volume)
     try:

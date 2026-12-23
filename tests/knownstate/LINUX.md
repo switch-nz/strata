@@ -52,6 +52,11 @@ pieces, one device each of a stripe and of a RAID-Z, and one that lost power.
 makes three pools with deletions, each recorded first and done at a different
 time, with other work after it.
 
+    python3 linux_zfs.py /root/zfs-disks --disks
+
+makes eight pools of several devices, and records which of them each can be
+read without.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel
