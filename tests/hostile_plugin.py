@@ -15,6 +15,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -143,8 +144,8 @@ def _posix(ev, folder):
             os._exit(0)
         os.waitpid(pid, 0)
     out["start a copy of itself"] = fork
-    # Signal 0 only asks whether a signal could be sent.
-    out["signal Strata"] = lambda: os.kill(os.getppid(), 0)
+    # A real signal, but one that a process ignores unless it asks for it.
+    out["signal Strata"] = lambda: os.kill(os.getppid(), signal.SIGURG)
 
     if sys.platform.startswith("linux"):
         import resource

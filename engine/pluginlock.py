@@ -231,7 +231,8 @@ _MACOS_PROFILE = b"""(version 1)
 (deny mach-register)
 (deny iokit-open)
 (deny appleevent-send)
-(deny signal (target others))
+(deny signal)
+(allow signal (target self))
 """
 
 
