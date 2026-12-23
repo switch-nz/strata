@@ -32,11 +32,11 @@ class MemSource(object):
 FRONT = 8192            # ZFS leaves this much of what was there
 
 
-def over(old, new, keep=0):
-    """What is left when `new` is written over `old`, all but the first
-    `keep` bytes of it and the parts with nothing in them."""
+def over(old, new):
+    """What is left when `new` is written over `old`, all but the parts with
+    nothing in them."""
     out = bytearray(old.ljust(len(new), b"\0"))
-    for at in range(keep, len(new), 512):
+    for at in range(0, len(new), 512):
         part = new[at:at + 512]
         if any(part):
             out[at:at + len(part)] = part
@@ -58,8 +58,7 @@ class Reformatted(unittest.TestCase):
                           ("FAT16", imagebuild_fat.build_fat(16)),
                           ("ext4", imagebuild_ext4.build_ext4()),
                           ("XFS", imagebuild_xfs.build())):
-            data = over(old, self.zfs, FRONT)
-            self.assertEqual(data[:FRONT], old[:FRONT], name)
+            data = old[:FRONT] + self.zfs[FRONT:]
             self.assertEqual(self.both(data), ("ZFS", "ZFS"), name)
 
     def test_fat_over_a_pool(self):

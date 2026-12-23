@@ -37,6 +37,14 @@ records, not how the code changed.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
+### Fixed
+
+- **A small FAT volume made over an old Btrfs volume opens as FAT.** In
+  0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
+  the files of the Btrfs volume that was there before. Listing and opening
+  now agree, and show the newer one. This was tried on Linux with FAT12,
+  FAT16, FAT32, ext4, XFS, Btrfs and ZFS, each made over each of the others.
+
 ## [0.15.1] - 2026-12-23
 
 **Fixes one fault in 0.15.0: Windows XP memory images.** If you listed
