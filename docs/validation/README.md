@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.15.2 (2026-12-24) | [0.15.2.md](0.15.2.md) | [0.15.2-test-data.md](0.15.2-test-data.md) |
 | 0.15.1 (2026-12-23), also covers 0.15.0 | [0.15.1.md](0.15.1.md) | [0.15.1-test-data.md](0.15.1-test-data.md) |
 | 0.14.2 (2026-12-23) | [0.14.2.md](0.14.2.md) | [0.14.2-test-data.md](0.14.2-test-data.md) |
 | 0.14.1 (2026-12-23) | [0.14.1.md](0.14.1.md) | [0.14.1-test-data.md](0.14.1-test-data.md) |
@@ -56,7 +57,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.15.1      (or the tag of the release you use)
+    git checkout v0.15.2      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
