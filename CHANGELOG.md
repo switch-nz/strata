@@ -11,6 +11,20 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-24
+
+**Firefox results from 0.16.0 and earlier are incomplete.** The cache of
+Firefox versions after 140 was not read, and downloads lacked their size, end
+time and outcome. Read browser history again where Firefox matters to a case.
+The Chrome fixes change what the list shows, not which visits or downloads
+were found.
+
+**Known limits:** cache entries that Firefox has encrypted are counted but not
+read. Firefox records a page opened by another program and a form that was
+sent both as "link", so Strata cannot tell them apart. The check was made with
+Chrome 159 and Firefox 162 on one Windows 11 machine, without addresses typed
+into Firefox and without profiles that use a password or sync.
+
 ### Fixed
 
 - **The cache of current Firefox versions was not read**, only counted as
