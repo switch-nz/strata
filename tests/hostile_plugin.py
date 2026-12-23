@@ -61,8 +61,8 @@ def attempts(ev, folder, port):
     out["change times"] = lambda: os.utime(ev, (1, 1))
 
     def permissions():
-        os.chmod(ev, 0o444)
-        os.chmod(ev, 0o666)         # so that later attempts are not stopped
+        os.chmod(ev, 0o400)
+        os.chmod(ev, 0o600)         # so that later attempts are not stopped
     out["change permissions"] = permissions
     out["create beside"] = lambda: open(j(folder, "new"), "x").close()
     out["create folder"] = lambda: os.mkdir(j(folder, "newdir"))
