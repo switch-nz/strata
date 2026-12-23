@@ -733,6 +733,7 @@ class HostileSizes(TempDir):
 
     def test_failed_open_releases_the_file(self):
         path = self.write("g.E01", build.EVF_SIG + bytes(500))
+        gc.collect()                    # what earlier tests left behind
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", ResourceWarning)
             with self.assertRaises(ewf.EwfError):

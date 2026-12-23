@@ -31,6 +31,7 @@ on:
       - "engine/srum.py"
       - "engine/winsearch.py"
       - "tests/crosscheck_knownartefacts.py"
+      - "tests/crosscheck_knownbrowsers.py"
       - "tests/crosscheck_knownrecords.py"
       - ".github/workflows/crosscheck-knownartefacts.yml"
   workflow_dispatch:
@@ -120,3 +121,31 @@ jobs:
           unzip -q -o sample.zip && rm sample.zip
       - name: Check against what the machine reported
         run: python3 tests/crosscheck_knownrecords.py --sample ~/knownrecords
+
+  knownbrowsers:
+    # Chrome and Firefox (tests/knownstate/browsers.ps1).
+    name: Known-state Chrome and Firefox
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownbrowsers && cd ~/knownbrowsers
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-browsers-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "3c733de5d689134c9d42725296620228c8b2460b19eaa0a10aeb74c741429d44  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what was done
+        run: python3 tests/crosscheck_knownbrowsers.py --sample ~/knownbrowsers
