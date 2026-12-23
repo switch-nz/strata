@@ -372,11 +372,13 @@ class Running(unittest.TestCase):
         self.fail("the plugin's process outlived Strata")
 
     def test_the_python_level_block(self):
+        library = "ctypes.CDLL(%s)" % (     # Windows has no CDLL(None)
+            "'kernel32'" if sys.platform == "win32" else "None")
         tries = ["open('%s')" % __file__.replace("\\", "/"),
                  "open('new', 'w')",
                  "os.listdir('..')", "os.system('echo')", "os.remove('x')",
                  "subprocess.run(['x'])", "socket.socket()",
-                 "ctypes.CDLL(None)", "sqlite3.connect('x.db')",
+                 library, "sqlite3.connect('x.db')",
                  "io.open(0)", "pathlib.Path('/').read_text()"]
         out = self.run_one("""
             import ctypes, io, os, pathlib, socket, sqlite3, subprocess
