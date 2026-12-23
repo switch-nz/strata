@@ -185,7 +185,7 @@ class CrcPairs(unittest.TestCase):
 class ZipDirectory(Edges):
 
     def _many(self):
-        z = _document(4, count=40, size=900)
+        z = _document(4, count=70, size=900)
         cd = z.find(b"PK\x01\x02")
         return z, cd // S + 1, (len(z) - 22) // S
 
