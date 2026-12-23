@@ -180,6 +180,24 @@ class Journal:
         block = gds[group]["inode_table"] + byte // self.block_size
         return block, byte % self.block_size
 
+    def _reader_as_of(self, sequence):
+        """Reads a file system block as it was when transaction `sequence`
+        was written, if the journal has it, else as it is now. The blocks
+        that map a large file are freed with it and soon hold something
+        else, but the journal kept them too."""
+        def read(block):
+            best = None
+            for seq, jblock, escaped in self.block_index.get(block, ()):
+                if seq <= sequence and (best is None or seq >= best[0]):
+                    best = seq, jblock, escaped
+            if best:
+                raw = self._read_journal_block(best[1])
+                if len(raw) == self.block_size:
+                    return struct.pack(">I", JBD2_MAGIC) + raw[4:] \
+                        if best[2] else raw
+            return self.fs._read_block(block)
+        return read
+
     def inode_versions(self, num):
         if not self.valid:
             return []
@@ -215,7 +233,7 @@ class Journal:
                 "created": ino.crtime,
                 "mapping": "extent tree" if ino.uses_extents
                            else ("inline" if ino.inline else "indirect"),
-                "runs": self.fs.runs(ino),
+                "runs": self.fs.runs(ino, self._reader_as_of(seq)),
             })
         return out
 
@@ -253,7 +271,7 @@ class Journal:
             if len(out) >= limit:
                 break
             take = min(r["length"], limit - len(out))
-            if r["sparse"]:
+            if r["sparse"] or not r.get("initialised", True):
                 out += b"\x00" * take
             else:
                 out += self.fs.source.read_at(r["offset"], take)

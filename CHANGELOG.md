@@ -25,6 +25,44 @@ records, not how the code changed.
   known content reads back exactly
   ([docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md)).
 
+### Fixed
+
+- **A process's command line could show as empty when the page holding
+  it changed while memory was being captured.** Strata now checks that
+  the block it reads is a process parameters block and, when it is not,
+  says the parameters could not be read instead of showing an empty
+  command line or environment.
+
+## [0.14.2] - 2026-12-23
+
+**Some results from 0.14.1 and earlier were wrong and should be redone.**
+If a case includes any of the following, process that evidence again with
+this version, and redo any hashes, exports and searches that rest on it:
+
+- **Windows files compressed with Compact OS** (`compact /exe`, NTFS): read,
+  hashed and exported as zeros.
+- **Deleted files on FAT32** volumes with more than 65,536 clusters: could
+  show another file's content.
+- **LUKS2 volumes with 4096-byte sectors**: everything after the first 4096
+  bytes was decrypted to noise.
+- **Sparse files on ext2 and ext3**, where a hole is 256 blocks or longer:
+  could be read short, with the content after the hole in the wrong place.
+
+Details of each are below, with smaller corrections to owners, times and
+permissions on ext volumes, hard links on NTFS, and deleted folders on FAT
+and exFAT.
+
+### Added
+
+- **Strata is checked against what a Linux machine reported about
+  itself**: ext4, ext3, ext2 and LUKS volumes it wrote
+  ([results](docs/CROSSCHECK-KNOWNLINUX-RESULTS.md)), and its memory,
+  captured with LiME
+  ([results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). It is the first
+  real LiME image Strata has been checked on, and the first check that a
+  LUKS2 volume's key is found in the memory of the machine that had it
+  open. The check runs whenever these readers change.
+
 - **Files compressed by Windows with Compact OS** (`compact /exe`, which
   Windows also uses for its own files on some machines) are now read. They
   were read, hashed and exported as zeros of the right length. All four
@@ -58,13 +96,45 @@ records, not how the code changed.
   It found the problems fixed below, and runs with every change to a file
   system reader.
 
+### Changed
+
+- **An ext volume that was not unmounted cleanly now says so.** Its last
+  changes are only in the journal, and Strata shows the volume without
+  them. Before, it was shown as clean.
+- **XFS and Btrfs volumes are now named** instead of being shown as
+  unknown. Strata does not read them, and says so.
+- **LUKS volumes Strata cannot decrypt are refused before a passphrase is
+  tried**, with the reason: ciphers other than AES, integrity tags, and a
+  re-encryption that was never finished. An unfinished re-encryption, or a
+  volume with integrity tags, was reported as unlocked before.
+
 ### Fixed
 
-- **A process's command line could show as empty when the page holding
-  it changed while memory was being captured.** Strata now checks that
-  the block it reads is a process parameters block and, when it is not,
-  says the parameters could not be read instead of showing an empty
-  command line or environment.
+- **LUKS2 volumes with 4096-byte sectors were decrypted wrongly.**
+  Everything after the first 4096 bytes came out as noise, although the
+  passphrase was accepted, so such a volume looked empty or damaged.
+  cryptsetup makes volumes this way on disks with 4096-byte physical
+  sectors without being asked. Listings, searches, carving and hashes of
+  the decrypted contents of such a volume need redoing. LUKS1 volumes, and
+  LUKS2 volumes with 512-byte sectors, were right.
+- **Sparse files on ext2 and ext3 could be read wrongly.** Where a
+  hole in a file was long enough to leave out a whole block of its block
+  map (256 blocks or more), what came after was moved down into the hole
+  and the file came out short. Hashes and exports of such
+  files need redoing. ext4 files that use extents, as nearly all do, were
+  right.
+- **Owners on ext2, ext3 and ext4 above 65,535** were shown as another
+  user: 70000 as 4464.
+- **Times on ext2, ext3 and ext4** before 1970 were shown 136 years
+  late, and times on ext4 after February 2106 136 years early; a time of
+  exactly 1970-01-01 00:00:00 was shown as none. Times are now also shown to the
+  microsecond where the volume keeps them.
+- **Permissions on ext2, ext3 and ext4** now show set-user-ID,
+  set-group-ID and sticky, and what a device, pipe or socket is. POSIX
+  access lists have their names.
+- **Deleted ext3 files recovered from the journal** could be given the
+  wrong blocks when the block that mapped them had been used again. The
+  journal's own copy of that block is now used where it has one.
 
 - **Deleted files on FAT32**: when Windows deletes a file on FAT32 it clears
   the upper half of the file's first cluster number. On a volume with more
@@ -2291,7 +2361,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/switch-nz/strata/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/switch-nz/strata/compare/v0.13.0...v0.13.1

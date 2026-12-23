@@ -69,6 +69,26 @@ class Luks2Argon2id(unittest.TestCase):
         self.assertEqual(vol.master_key, self.mk)
         self.assertEqual(vol.read(0, 23), b"STRATA-LUKS2-PLAINTEXT-")
 
+    def test_sectors_of_4096_bytes(self):
+        blob, _mk = build.build_luks2(PW, sector_size=4096)
+        plain = (b"STRATA-LUKS2-PLAINTEXT-" * 1425)[:64 * 512]
+        vol = self.open(blob)
+        self.assertTrue(vol.unlock(PW)["unlocked"])
+        self.assertEqual(vol.read(0, len(plain)), plain)
+        self.assertEqual(vol.read(9000, 300), plain[9000:9300])
+
+    def test_what_cannot_be_read_is_refused_up_front(self):
+        for segment, word in (
+                ({"encryption": "serpent-xts-plain64"}, "serpent"),
+                ({"integrity": {"type": "hmac(sha256)"}}, "integrity")):
+            with self.subTest(word):
+                vol = self.open(build.build_luks2(PW, segment=segment)[0])
+                got = vol.unlock(PW)
+                self.assertFalse(got["unlocked"])
+                self.assertIn(word, got["reason"])
+                self.assertFalse(vol.restore_key(self.mk))
+                self.assertFalse(vol.info()["recoverable"])
+
     def test_wrong_password_refused(self):
         vol = self.open()
         res = vol.unlock(BAD_PW)

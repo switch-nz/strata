@@ -46,6 +46,10 @@ def af_merge(data, blocksize, stripes, hashname):
 
 def _decrypt_region(cipher_name, mode, key, data, start_sector=0,
                     sector_size=SECTOR):
+    # `start_sector`, and the number each sector's IV is made from, count
+    # 512 bytes whatever `sector_size` is: with 4096-byte sectors they go
+    # 0, 8, 16 (dm-crypt without iv_large_sectors, which LUKS never sets).
+    step = sector_size // SECTOR
     if cipher_name != "aes":
         raise Unsupported(_t("luks.cipher_r_supported_only")
                           % cipher_name)
@@ -54,7 +58,7 @@ def _decrypt_region(cipher_name, mode, key, data, start_sector=0,
         half = len(key) // 2
         k1, k2 = aes.AES(key[:half]), aes.AES(key[half:])
         for i in range(0, len(data), sector_size):
-            out += aes.xts_decrypt(k1, k2, start_sector + i // sector_size,
+            out += aes.xts_decrypt(k1, k2, start_sector + i // sector_size * step,
                                    data[i:i + sector_size],
                                    sector_size=sector_size)
         return bytes(out)
@@ -71,7 +75,7 @@ def _decrypt_region(cipher_name, mode, key, data, start_sector=0,
         c = aes.AES(key)
         ivmode = mode.split("-", 1)[1]
         for i in range(0, len(data), sector_size):
-            sec = start_sector + i // sector_size
+            sec = start_sector + i // sector_size * step
             if ivmode == "plain" or ivmode == "plain64":
                 iv = struct.pack("<Q", sec) + b"\x00" * 8 if ivmode == "plain64" \
                     else struct.pack("<I", sec & 0xFFFFFFFF) + b"\x00" * 12
@@ -122,6 +126,7 @@ class Luks:
         self.version = None
         self.valid = False
         self._slot_cache = {}
+        self.refusal = None         # why a right key would still not help
         self._parse()
 
     def _parse(self):
@@ -198,6 +203,10 @@ class Luks:
                 self.segment_size = int(seg_size)
             except ValueError:
                 pass
+        if len(segs) > 1:
+            self.refusal = _t("luks.reencryption")
+        elif seg.get("integrity"):
+            self.refusal = _t("luks.integrity")
         enc = seg.get("encryption") or "aes-xts-plain64"
         bits = enc.split("-")
         self.cipher_name = bits[0]
@@ -205,7 +214,7 @@ class Luks:
         self.sector_size = int(seg.get("sector_size") or SECTOR)
         if self.sector_size not in (512, 1024, 2048, 4096):
             raise ValueError("sector size %d" % self.sector_size)
-        # added to every sector number before it becomes the IV
+        # added to every (512-byte) sector number before it becomes the IV
         self.iv_tweak = int(seg.get("iv_tweak") or 0)
 
         digests = meta.get("digests") or {}
@@ -249,6 +258,11 @@ class Luks:
                               for s in self.slots] or [32])
         self.hash_spec = "sha256"
         self.valid = True
+        if self.cipher_name != "aes" and not self.refusal:
+            self.refusal = _t("luks.cipher_r_supported_only") \
+                % self.cipher_name
+        if self.refusal:
+            self.findings.append(self.refusal)
         if slow and not any(s.kdf_type == "pbkdf2" for s in self.slots):
             for index, memory, tm in slow:
                 self.findings.append(_t("luks.argon2_slow_note")
@@ -270,7 +284,7 @@ class Luks:
         """Unlock from a key kept by an earlier unlock. A v1 key is checked
         against the header's digest; v2 keys are checked against the digest
         in the header's digest area."""
-        if not self.valid or not key:
+        if not self.valid or not key or self.refusal:
             return False
         key = bytes(key)
         try:
@@ -298,6 +312,8 @@ class Luks:
     def unlock(self, password, progress=None):
         if not self.valid:
             return {"unlocked": False, "reason": _t("luks.usable_luks_header")}
+        if self.refusal:
+            return {"unlocked": False, "reason": self.refusal}
         if not password:
             return {"unlocked": False, "reason": _t("luks.password_supplied")}
         # A passphrase is bytes to LUKS: typed text is taken as UTF-8, the
@@ -453,7 +469,7 @@ class Luks:
         raw = self.source.read_at(self.payload_offset + start, n * ss)
         plain = _decrypt_region(self.cipher_name, self.cipher_mode,
                                 self.master_key, raw,
-                                start // ss + getattr(self, "iv_tweak", 0),
+                                start // SECTOR + getattr(self, "iv_tweak", 0),
                                 ss)
         head = offset - start
         return plain[head:head + length]
@@ -471,8 +487,8 @@ class Luks:
             "payload_offset": getattr(self, "payload_offset", 0),
             "slots": [s.info() for s in self.slots],
             "active_slots": len(active),
-            "recoverable": bool(active),
-            "accepts": ["password"] if active else [],
+            "recoverable": bool(active) and not self.refusal,
+            "accepts": ["password"] if active and not self.refusal else [],
             "findings": self.findings + (
                 [] if active else
                 ["No key slot on this volume holds a key. It cannot be "

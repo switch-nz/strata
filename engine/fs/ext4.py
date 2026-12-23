@@ -2,9 +2,11 @@ from .streams import UnsupportedStream
 from .ranges import read_runs
 import base64
 import datetime
+import stat
 import struct
 
 INCOMPAT_FILETYPE = 0x0002
+INCOMPAT_RECOVER = 0x0004
 INCOMPAT_EXTENTS = 0x0040
 INCOMPAT_64BIT = 0x0080
 INCOMPAT_INLINE_DATA = 0x8000
@@ -15,11 +17,13 @@ XATTR_MAGIC = 0xEA020000
 XATTR_SYSTEM = 7
 
 # e_name_index -> the attribute's namespace prefix, per the ext4 kernel
-# source (fs/ext4/xattr.h). Anything not listed here (e.g. 2/3, the POSIX
-# ACL indices, whose complete name is a fixed string rather than
-# prefix+suffix) is shown as "index:name" instead of guessed at.
-XATTR_PREFIX = {0: "", 1: "user.", 4: "trusted.", 6: "security.",
-               XATTR_SYSTEM: "system."}
+# source (fs/ext4/xattr.h). For the POSIX ACLs (2 and 3) it is the whole
+# name; their value is shown as it is on disk, which is not the form
+# getfattr prints. Anything not listed here is shown as "index:name"
+# instead of guessed at.
+XATTR_PREFIX = {0: "", 1: "user.", 2: "system.posix_acl_access",
+                3: "system.posix_acl_default", 4: "trusted.",
+                6: "security.", XATTR_SYSTEM: "system."}
 
 XATTR_VALUE_CAP = 4096
 
@@ -31,23 +35,32 @@ S_IFLNK = 0xA000
 FILE_TYPES = {1: "file", 2: "dir", 3: "chardev", 4: "blockdev",
               5: "fifo", 6: "socket", 7: "symlink"}
 
-def _time(sec, extra=0):
+EPOCH = datetime.datetime(1970, 1, 1)
+
+def _time(sec):
+    """A time kept as unsigned seconds, where 0 is "never" (the superblock's
+    times, and an inode's deletion time)."""
     if not sec:
         return None
-    sec |= (extra & 0x3) << 32
-    try:
-        return datetime.datetime.utcfromtimestamp(sec).isoformat() + "Z"
-    except (OSError, ValueError, OverflowError):
-        return None
+    return (EPOCH + datetime.timedelta(seconds=sec)).isoformat() + "Z"
+
+def _inode_time(raw, at, extra_at, limit):
+    """An inode's time: signed seconds at `at` and, where the inode is long
+    enough to have it, a second word at `extra_at` with two more bits of
+    seconds and the nanoseconds (cut to microseconds here)."""
+    sec = struct.unpack_from("<i", raw, at)[0]
+    nsec = 0
+    if extra_at + 4 <= limit:
+        extra = struct.unpack_from("<I", raw, extra_at)[0]
+        sec += (extra & 3) << 32
+        nsec = extra >> 2
+        if nsec >= 1000000000:          # not a time the kernel writes
+            nsec = 0
+    return (EPOCH + datetime.timedelta(
+        seconds=sec, microseconds=nsec // 1000)).isoformat() + "Z"
 
 def _mode_string(mode):
-    kind = {S_IFDIR: "d", S_IFREG: "-", S_IFLNK: "l"}.get(mode & S_IFMT, "?")
-    bits = ""
-    for shift in (6, 3, 0):
-        p = (mode >> shift) & 7
-        bits += ("r" if p & 4 else "-") + ("w" if p & 2 else "-") + \
-                ("x" if p & 1 else "-")
-    return kind + bits
+    return stat.filemode(mode)
 
 def _xattr_entries(buf, entries_start, value_base, limit, max_value, out):
     """Appends each ext4_xattr_entry found in buf[entries_start:limit] to
@@ -79,8 +92,12 @@ class Inode:
         self.num = num
         self.raw = raw
         self.fs = fs
-        (self.mode, self.uid, size_lo, atime, ctime, mtime, self.dtime,
-         self.gid, self.links) = struct.unpack("<HHIIIIIHH", raw[0:28])
+        (self.mode, self.uid, size_lo, self.dtime, self.gid,
+         self.links) = struct.unpack("<HHI12xIHH", raw[0:28])
+        # Owner and group are 32 bits, kept in two halves.
+        uid_hi, gid_hi = struct.unpack("<HH", raw[120:124])
+        self.uid |= uid_hi << 16
+        self.gid |= gid_hi << 16
         self.blocks_lo = struct.unpack("<I", raw[28:32])[0]
         self.flags = struct.unpack("<I", raw[32:36])[0]
         size_hi = struct.unpack("<I", raw[108:112])[0]
@@ -89,13 +106,14 @@ class Inode:
         self.block_area = raw[40:100]
         extra = raw[128:132] if len(raw) >= 132 else b"\0\0\0\0"
         self.extra_isize = struct.unpack("<H", extra[0:2])[0] if len(raw) > 129 else 0
-        self.atime = _time(atime)
-        self.ctime = _time(ctime)
-        self.mtime = _time(mtime)
+        # How far the inode's own fields reach; what follows is attributes.
+        limit = min(len(raw), 128 + self.extra_isize)
+        self.atime = _inode_time(raw, 8, 140, limit)
+        self.ctime = _inode_time(raw, 12, 132, limit)
+        self.mtime = _inode_time(raw, 16, 136, limit)
         self.crtime = None
-        if len(raw) >= 148:
-            crtime = struct.unpack("<I", raw[144:148])[0]
-            self.crtime = _time(crtime)
+        if limit >= 148 and any(raw[144:min(limit, 152)]):
+            self.crtime = _inode_time(raw, 144, 148, limit)
         self.deleted = bool(self.dtime) or self.links == 0
         self.dtime_iso = _time(self.dtime)
 
@@ -193,6 +211,8 @@ class Ext4FS:
         self.inode_size = struct.unpack("<H", sb[88:90])[0] if self.rev else 128
         self.feature_compat = struct.unpack("<I", sb[92:96])[0]
         self.feature_incompat = struct.unpack("<I", sb[96:100])[0]
+        # The journal holds changes that were never written to their places.
+        self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
         self.feature_ro = struct.unpack("<I", sb[100:104])[0]
         self.uuid = sb[104:120].hex()
         self.label = sb[120:136].split(b"\x00")[0].decode("utf-8", "replace")
@@ -286,8 +306,11 @@ class Ext4FS:
         self._inode_cache[num] = ino
         return ino
 
+    def _read_block(self, block):
+        return self.source.read_at(block * self.block_size, self.block_size)
+
     def _extent_runs(self, block_area, depth_guard=0, want_depth=None,
-                     seen=None):
+                     seen=None, read_block=None):
         if len(block_area) < 12 or block_area[0:2] != b"\x0A\xF3":
             return []
         entries = struct.unpack("<H", block_area[2:4])[0]
@@ -323,93 +346,94 @@ class Ext4FS:
                 if leaf in seen:
                     continue
                 seen.add(leaf)
-                node = self.source.read_at(leaf * self.block_size, self.block_size)
+                node = (read_block or self._read_block)(leaf)
                 out.extend(self._extent_runs(node, depth_guard + 1,
-                                             depth - 1, seen))
+                                             depth - 1, seen, read_block))
         return out
 
-    def _indirect_blocks(self, block_area, needed):
-        ptrs = struct.unpack("<15I", block_area[:60])
-        blocks = []
+    def _indirect_runs(self, block_area, needed, read_block=None):
+        """[logical block, block, count] for ext2/ext3's block map, holes
+        left out. A zero pointer to a block of pointers is a hole as long
+        as everything that block would have mapped, so each pointer's place
+        in the file comes from where it is in the map, never from how many
+        came before it."""
         per = self.block_size // 4
+        out = []
+        seen = set()
 
-        def read_ptr_block(b):
-            if not b:
-                return []
-            d = self.source.read_at(b * self.block_size, self.block_size)
-            return list(struct.unpack("<%dI" % (len(d) // 4), d[:len(d) // 4 * 4]))
+        def add(logical, ptrs, depth):
+            span = per ** depth
+            for b in ptrs:
+                if logical >= needed:
+                    return
+                if b and depth:
+                    # No map block is read twice: a damaged map that points
+                    # back at itself would cost per ** 3 reads.
+                    if b not in seen:
+                        seen.add(b)
+                        d = (read_block or self._read_block)(b)
+                        n = len(d) // 4
+                        add(logical, struct.unpack("<%dI" % n, d[:n * 4]),
+                            depth - 1)
+                elif b:
+                    if out and out[-1][0] + out[-1][2] == logical and \
+                            out[-1][1] + out[-1][2] == b:
+                        out[-1][2] += 1
+                    else:
+                        out.append([logical, b, 1])
+                logical += span
 
-        for b in ptrs[:12]:
-            if len(blocks) >= needed:
-                return blocks
-            blocks.append(b)
-        for b in read_ptr_block(ptrs[12]):
-            if len(blocks) >= needed:
-                return blocks
-            blocks.append(b)
-        for b1 in read_ptr_block(ptrs[13]):
-            for b in read_ptr_block(b1):
-                if len(blocks) >= needed:
-                    return blocks
-                blocks.append(b)
-        for b2 in read_ptr_block(ptrs[14]):
-            for b1 in read_ptr_block(b2):
-                for b in read_ptr_block(b1):
-                    if len(blocks) >= needed:
-                        return blocks
-                    blocks.append(b)
-        return blocks
+        ptrs = struct.unpack("<15I", block_area[:60])
+        add(0, ptrs[:12], 0)
+        at = 12
+        for depth in (1, 2, 3):
+            add(at, ptrs[11 + depth:12 + depth], depth)
+            at += per ** depth
+        return out
 
     def _hole(self, logical, count):
         return {"offset": 0, "length": count * self.block_size,
                 "block": 0, "blocks": count, "logical": logical,
                 "sparse": True, "initialised": True}
 
-    def runs(self, ino):
+    def runs(self, ino, read_block=None):
+        """Where the inode's data is. `read_block` reads the blocks of the
+        map itself, for a map as it was at some earlier time."""
         if ino.inline:
             return []
         out = []
+        size_blocks = (ino.size + self.block_size - 1) // self.block_size
         if ino.uses_extents:
             if ino.block_area[0:2] != b"\x0A\xF3":
                 return []
-            ext = self._extent_runs(ino.block_area)
+            ext = self._extent_runs(ino.block_area, read_block=read_block)
             ext.sort()
-            # Extents only cover what was written, and every reader walks
-            # the runs end to end, so a gap in logical block numbers has to
-            # become an explicit hole or later data shifts down into it.
-            # Directories are never sparse in ext4, and listing reads them
-            # whole, so a hole there is corruption and is not filled.
-            holes = not ino.is_dir
-            expected = 0
-            for logical, phys, count, initialised in ext:
-                if holes and logical > expected:
-                    out.append(self._hole(expected, logical - expected))
-                out.append({
-                    "offset": phys * self.block_size,
-                    "length": count * self.block_size,
-                    "block": phys, "blocks": count,
-                    "logical": logical, "sparse": False,
-                    "initialised": initialised,
-                })
-                expected = max(expected, logical + count)
-            size_blocks = (ino.size + self.block_size - 1) // self.block_size
-            if holes and size_blocks > expected:
-                out.append(self._hole(expected, size_blocks - expected))
         else:
-            needed = (ino.size + self.block_size - 1) // self.block_size
-            blocks = self._indirect_blocks(ino.block_area, needed)
-            run_start = None
-            run_len = 0
-            for b in blocks + [None]:
-                if run_start is not None and b == run_start + run_len:
-                    run_len += 1
-                    continue
-                if run_start is not None:
-                    out.append({"offset": run_start * self.block_size,
-                                "length": run_len * self.block_size,
-                                "block": run_start, "blocks": run_len,
-                                "sparse": run_start == 0, "initialised": True})
-                run_start, run_len = b, 1
+            ext = [(logical, phys, count, True) for logical, phys, count
+                   in self._indirect_runs(ino.block_area, size_blocks,
+                                          read_block)]
+            if not ext and ino.deleted:
+                return []           # a cleared map, not a file of zeros
+        # The map only covers what was written, and every reader walks
+        # the runs end to end, so a gap in logical block numbers has to
+        # become an explicit hole or later data shifts down into it.
+        # Directories are never sparse in ext4, and listing reads them
+        # whole, so a hole there is corruption and is not filled.
+        holes = not ino.is_dir
+        expected = 0
+        for logical, phys, count, initialised in ext:
+            if holes and logical > expected:
+                out.append(self._hole(expected, logical - expected))
+            out.append({
+                "offset": phys * self.block_size,
+                "length": count * self.block_size,
+                "block": phys, "blocks": count,
+                "logical": logical, "sparse": False,
+                "initialised": initialised,
+            })
+            expected = max(expected, logical + count)
+        if holes and size_blocks > expected:
+            out.append(self._hole(expected, size_blocks - expected))
         remaining = ino.size
         for r in out:
             r["used"] = max(0, min(r["length"], remaining))
@@ -604,7 +628,8 @@ class Ext4FS:
             "features": feats,
             "last_mounted": self.last_mounted,
             "last_write": self.wtime,
-            "clean": self.state == 1,
+            "clean": self.state == 1 and not self.needs_recovery,
+            "needs_recovery": self.needs_recovery,
             "journal_inode": self.journal_inum,
         }
 
