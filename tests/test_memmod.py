@@ -199,7 +199,8 @@ class Modules(unittest.TestCase):
         self.assertTrue(memmod.process_environment(
             self.img, self.ident, self.layout, self.process)["variables"])
         for header in ((0x80C4E898, 0x2CA, 0x80C4E938), (0x800, 0x800, 0),
-                       (0x80, 0x80, 1)):
+                       (0x80, 0x80, 1), (0x900, 0x800, 1),
+                       (0x1000, 0x1800, 1)):
             self.build(["a.dll"], params_header=header)
             t = self.layout["types"]["_RTL_USER_PROCESS_PARAMETERS"]
             t["fields"].update(MaximumLength=f(0), Length=f(4), Flags=f(8))
@@ -207,6 +208,20 @@ class Modules(unittest.TestCase):
                        memmod.process_environment):
                 r = fn(self.img, self.ident, self.layout, self.process)
                 self.assertIn("holds other data", r["unavailable"], header)
+
+    def test_parameters_block_as_windows_xp_writes_it(self):
+        # XP keeps the size of the allocated pages in MaximumLength, not
+        # the block's length: values from a public XP image.
+        f = lambda off: {"offset": off, "size": 4,  # noqa: E731
+                         "type": "unsigned long"}
+        self.build(["a.dll"], params_header=(0x1000, 0x7A0, 0x20001))
+        t = self.layout["types"]["_RTL_USER_PROCESS_PARAMETERS"]
+        t["fields"].update(MaximumLength=f(0), Length=f(4), Flags=f(8))
+        r = memmod.process_parameters(self.img, self.ident, self.layout,
+                                      self.process)
+        self.assertEqual(r["image_path"], "C:\\Windows\\x.exe")
+        self.assertTrue(memmod.process_environment(
+            self.img, self.ident, self.layout, self.process)["variables"])
 
     def test_environment(self):
         want = [["=C:", "C:\\Users"], ["PATH", "C:\\Windows"],

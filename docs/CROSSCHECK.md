@@ -286,6 +286,13 @@ by entry for x64, PAE and 32-bit paging. It needs `STRATA_VOL_PYTHON` naming a
 Python with `volatility3`. Results:
 [`CROSSCHECK-MEMORY-RESULTS.md`](CROSSCHECK-MEMORY-RESULTS.md).
 
+`tests/crosscheck_modules.py` also compares command lines and environments.
+One that only one tool could read is explained rather than counted, as the
+two do not reach the same pages. The exception is one Strata had in memory
+and refused as "other data" while Volatility read it: that is a difference
+and fails the run. Before this rule the check passed over 0.15.0 refusing
+nearly every Windows XP command line.
+
 `tests/kernel_table.py` builds the Windows kernel structure table
 (`engine/kernels/`) from Microsoft's public symbols and compares every
 structure, field offset, size and bit position, and every public symbol's

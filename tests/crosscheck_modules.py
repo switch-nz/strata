@@ -166,6 +166,11 @@ def _vol_args(v):
     return v
 
 
+def _refused(process, what):
+    return "holds other data" in (((process or {}).get(what) or {})
+                                  .get("unavailable") or "")
+
+
 def compare_cmdlines(ours, theirs, explained):
     """Command lines by PID: ours from process_parameters(), theirs from
     windows.cmdline. Where only one tool could read it, that is noted, not
@@ -187,6 +192,12 @@ def compare_cmdlines(ours, theirs, explained):
             explained.append("%s: Volatility stops at a NUL inside the "
                              "recorded length; Strata keeps the rest (%r)"
                              % (label, mine))
+            continue
+        if vol and mine is None and _refused(ours.get(pid), "parameters"):
+            # Not a page only one tool reaches: Strata had it and took it
+            # for something else.
+            diffs.append("%s: Strata says it is other data, Volatility "
+                         "reads %r" % (label, vol))
             continue
         if mine is None or vol is None:
             explained.append("%s: only %s could read it" % (
@@ -212,6 +223,10 @@ def compare_environments(ours, theirs, explained):
             continue
         label = "PID %s %s environment" % (pid, (ours.get(pid) or {})
                                            .get("name"))
+        if vol and _refused(ours.get(pid), "environment"):
+            diffs.append("%s: Strata says it is other data, Volatility "
+                         "reads %d variables" % (label, len(vol)))
+            continue
         notes = []
         # Volatility leaves out a variable whose name starts with "=" (the
         # per-drive current directories) and one with an empty value.
