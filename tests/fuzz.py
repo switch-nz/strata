@@ -589,6 +589,9 @@ def _seeds_fs():
         # With a checksum Strata does not check, or every change to a tree
         # block would only show that it is refused.
         "btrfs": lambda: imagebuild_btrfs.build(csum=1),
+        "btrfs-replay": lambda: imagebuild_btrfs.build(1, log="changes"),
+        # Version 4, whose log has no checksums, for the same reason.
+        "xfs-replay": lambda: imagebuild_xfs.needs_replay(False, 29)[0],
         "xfs-v4": lambda: imagebuild_xfs.build(v5=False),
         "apfs": imagebuild_apfs.build_apfs,
         "hfsplus": _hfsplus_seed,

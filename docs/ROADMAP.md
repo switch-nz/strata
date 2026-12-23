@@ -130,13 +130,12 @@ recognised and refused by name today; these entries are about *reading* it.
       device. Names left in a folder by Linux before 5.13 are tested on
       synthetic images only.
 - [~] **XFS, what is left** — versions 4 and 5 are read and checked against
-      Linux itself. Not done: replaying the log of a volume that lost power
-      (such a volume is flagged, and can lack a good deal: XFS leaves
-      changes in its log for longer than ext4 does), deleted inodes with no
+      Linux itself. A log left by lost power is
+      replayed in memory. Not done: deleted inodes with no
       name left for them, and files on a real-time device.
 - [~] **Btrfs, what is left** — volumes on one device are read and checked
-      against Linux itself. Not done: replaying the log of a volume that lost
-      power (such a volume is flagged), volumes striped over several devices,
+      against Linux itself. A log left by lost power is
+      replayed in memory. Not done: volumes striped over several devices,
       checking file content against the volume's own checksums, which could
       also say whether a deleted file's content is intact, and deleted files
       whose folder is no longer known.

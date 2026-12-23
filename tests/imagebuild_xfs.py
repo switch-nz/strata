@@ -20,6 +20,8 @@ zero; the reader does not use them.
 
 import struct
 
+from engine.vhdx import crc32c
+
 BLOCK = 1024
 AGBLOCKS = 100
 AGBLKLOG = 7
@@ -31,6 +33,7 @@ INO = {"root": 160, "plain": 161, "aside": 162, "tree": 163, "link": 164,
        "large": 170, "one": 171}
 FAR = "somewhere/" * 40
 LOG = 60            # block of the log, 16 blocks long
+LOG_SECTORS = 32
 
 
 def text(tag, n):
@@ -90,15 +93,84 @@ class Image(object):
         self.data[:512] = sb
 
     def log(self, clean):
-        """One record in the log's first pass: the one that says the volume
-        was unmounted, or one with a change."""
-        rec = bytearray(1024)
-        struct.pack_into(">IIII", rec, 0, 0xFEEDBABE, 1, 2, 512)
-        struct.pack_into(">I", rec, 40, 1)
-        struct.pack_into(">I", rec, 320, 32768)
-        struct.pack_into(">IIBB", rec, 512, 1, 8, 0xAA, 0x20 if clean else 2)
-        struct.pack_into(">I", rec, 512, 1)
-        self.put(LOG, rec)
+        """The log of a volume that was unmounted, or of one that lost power
+        with nothing left to do."""
+        self.records([[(1, 0x20 if clean else 2, b"" if not clean else
+                        b"nU\0\0\0\0\0\0")]])
+
+    def records(self, records, start=0, tail=None):
+        """Writes the log: `records` are lists of (transaction, flags,
+        content), one after another from the sector `start` of its second
+        pass, and round to the start of the third."""
+        at, cycle, prev = start, 2, 0
+        ring = bytearray(LOG_SECTORS * 512)
+        for n in range(LOG_SECTORS):
+            struct.pack_into(">I", ring, n * 512, 1 if n >= start else 2)
+
+        def put(sector, data):
+            sector %= LOG_SECTORS
+            ring[sector * 512:sector * 512 + 512] = data
+
+        for ops in records:
+            data = b"".join(struct.pack(">IIBBH", tid, len(region), 0x69,
+                                        flags, 0) + region
+                            for tid, flags, region in ops)
+            size = len(data)
+            body = bytearray(data.ljust(-(-size // 512) * 512, b"\0"))
+            head = bytearray(512)
+            struct.pack_into(">IIIIQQ", head, 0, 0xFEEDBABE, cycle, 2, size,
+                             cycle << 32 | at,
+                             2 << 32 | (start if tail is None else tail))
+            struct.pack_into(">II", head, 36, prev, len(ops))
+            for i in range(len(body) // 512):
+                head[44 + i * 4:48 + i * 4] = body[i * 512:i * 512 + 4]
+                struct.pack_into(">I", body, i * 512, cycle + (
+                    at + 1 + i >= LOG_SECTORS))
+            struct.pack_into(">I", head, 300, 1)
+            head[304:320] = UUID
+            struct.pack_into(">I", head, 320, 32768)
+            if self.v5:
+                struct.pack_into("<I", head, 32, crc32c(
+                    bytes(head[:328]) + bytes(body[:size])))
+            put(at, head)
+            for i in range(len(body) // 512):
+                put(at + 1 + i, body[i * 512:i * 512 + 512])
+            prev, at = at, at + 1 + len(body) // 512
+            if at >= LOG_SECTORS:
+                at, cycle = at - LOG_SECTORS, cycle + 1
+                for n in range(at, start):
+                    struct.pack_into(">I", ring, n * 512, 2)
+        self.put(LOG, ring)
+
+    def place(self, num):
+        block, slot = divmod(num, 1 << self.inoblog)
+        return self.at(block) + slot * self.isize
+
+    def logged_inode(self, num, fields, *forks):
+        """A log item that makes an inode what it is in this image."""
+        at = self.place(num)
+        raw, base = self.data[at:at + self.isize], 176 if self.v5 else 100
+        core = bytearray(176 if self.v5 else 96)
+        spec = [(0, "HHBBHIIIHH"), (32, "IIIIII"), (56, "QQIIHBBIHHI")]
+        spec += [(104, "QQQI"), (144, "II"), (152, "Q")] if self.v5 else []
+        for where, fmt in spec:
+            struct.pack_into("<" + fmt, core, where,
+                             *struct.unpack_from(">" + fmt, raw, where))
+        if self.v5:
+            core[160:176] = UUID
+        return [struct.pack("<HHIHHIQ16xqii", 0x123B, 2 + len(forks), fields,
+                            0, 0, 0, num, at // 512, 512, at % 512),
+                bytes(core)] + [bytes(raw[base + a:base + b])
+                                for a, b in forks]
+
+    def logged_block(self, block, flags=0):
+        """A log item with the whole of a block as it is in this image."""
+        at, sectors = self.at(block), BLOCK // 512
+        item = [struct.pack("<HHHHqII", 0x123C, 1 if flags & 2 else 2, flags,
+                            sectors, at // 512, 1,
+                            0 if flags & 2 else (1 << BLOCK // 128) - 1)]
+        return item if flags & 2 else item + [
+            bytes(self.data[at:at + BLOCK])]
 
     def inode(self, num, mode, fmt, fork, size=0, nextents=0, attr=None,
               nattr=0, aformat=1, links=1, gen=1, times=MTIME, flags2=0):
@@ -255,6 +327,65 @@ def build(v5=True, clean=True, ftype=True):
     img.put(fsb(0, 24), CONTENT["one"])
     img.file(INO["one"], [extent(0, fsb(0, 24), 1)], 60)
     return bytes(img.data)
+
+
+def transaction(tid, items, commit=True):
+    """The operations of a transaction."""
+    regions = [r for item in items for r in item]
+    return [(tid, 1, b""), (tid, 0, struct.pack("<IIII", 0x5452414E, 0, tid,
+                                                len(items)))] + [
+        (tid, 0, r) for r in regions] + ([(tid, 2, b"")] if commit else [])
+
+
+def needs_replay(v5=True, start=0, torn=False):
+    """A volume whose last changes are only in its log: plain.bin is shorter
+    and has another owner, new.txt is in /folder/ in place of kept.txt, and
+    /large/one.txt has a hole. Returns the image and the same one with those
+    changes in place."""
+    before = build(v5)
+    after = Image(v5)
+    after.data = bytearray(before)
+    at = after.place(INO["plain"])
+    struct.pack_into(">II", after.data, at + 8, 1234, 99)
+    struct.pack_into(">Q", after.data, at + 56, 700)
+    folder = after.at(fsb(0, 17))
+    block = bytes(after.data[folder:folder + BLOCK])
+    after.data[folder:folder + BLOCK] = block.replace(b"kept.txt", b"new1.txt")
+    one = after.place(INO["one"])
+    struct.pack_into(">QQ", after.data, one + (176 if v5 else 100),
+                     *struct.unpack(">QQ", extent(2, fsb(0, 24), 1)))
+    struct.pack_into(">Q", after.data, one + 56, 2108)
+    # Written over and then given back: must not be put on the volume, where
+    # the block is a file's now.
+    junk = Image(v5)
+    junk.put(fsb(0, 10), b"\xEE" * BLOCK)
+    never = Image(v5)
+    never.data = bytearray(before)
+    struct.pack_into(">Q", never.data, never.place(INO["kept"]) + 56, 1)
+
+    first = transaction(7, [junk.logged_block(fsb(0, 10)),
+                            after.logged_inode(INO["plain"], 1)])
+    second = transaction(8, [after.logged_block(fsb(0, 17)),
+                             junk.logged_block(fsb(0, 10), 2)])
+    third = transaction(9, [after.logged_inode(INO["one"], 5, (0, 16))])
+    # The block's content is split over two records.
+    cut = next(i for i, op in enumerate(second) if len(op[2]) == BLOCK)
+    tid, _, whole = second[cut]
+    records = [first + second[:cut] + [(tid, 4, whole[:300])],
+               [(tid, 8, whole[300:])] + second[cut + 1:] + third,
+               transaction(10, [never.logged_inode(INO["kept"], 1)], False)]
+    img = Image(v5)
+    img.data = bytearray(before)
+    if torn:
+        records.append(transaction(11, [never.logged_inode(INO["kept"], 1)]))
+    img.records(records, start)
+    if torn:
+        # The last record's content did not reach the disk.
+        sectors = sum(1 - (-sum(12 + len(op[2]) for op in ops) // 512)
+                      for ops in records)
+        at = img.at(LOG) + (start + sectors - 1) % LOG_SECTORS * 512
+        img.data[at:at + 4] = b"\0\0\0\1"
+    return bytes(img.data), bytes(after.data)
 
 
 def with_attributes(v5=True):

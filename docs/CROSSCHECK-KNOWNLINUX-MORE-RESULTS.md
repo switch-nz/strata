@@ -60,8 +60,20 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | btrfs-packed positions | 2302 | 0 | 0 |
 | btrfs-packed links | 7 | 0 | 0 |
 | btrfs-packed deleted files | 1970 | 0 | 1 |
-| xfs-crashed volume | 3 | 0 | 1 |
-| btrfs-crashed volume | 3 | 0 | 1 |
+| xfs-crashed volume | 3 | 0 | 0 |
+| xfs-crashed listing | 82 | 0 | 0 |
+| xfs-crashed owners and permissions | 41 | 0 | 0 |
+| xfs-crashed times | 164 | 0 | 0 |
+| xfs-crashed content | 39 | 0 | 0 |
+| xfs-crashed positions | 39 | 0 | 0 |
+| xfs-crashed deleted files | 0 | 0 | 1 |
+| btrfs-crashed volume | 3 | 0 | 0 |
+| btrfs-crashed listing | 84 | 0 | 0 |
+| btrfs-crashed owners and permissions | 42 | 0 | 0 |
+| btrfs-crashed times | 168 | 0 | 0 |
+| btrfs-crashed content | 40 | 0 | 0 |
+| btrfs-crashed positions | 40 | 0 | 0 |
+| btrfs-crashed deleted files | 0 | 0 | 1 |
 
 ## Differences, and what is noted but not counted
 
@@ -135,5 +147,5 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 - noted: xfs-v4 deleted files names: 302 of the 399 deleted are listed. The others' names are no longer in their folder
 - noted: xfs-small deleted files names: 297 of the 399 deleted are listed. The others' names are no longer in their folder
 - noted: btrfs-packed deleted files /gone/large.bin (content): part of its space is another file's now, as Strata says
-- noted: xfs-crashed volume files: Strata does not replay this volume's log: 40 of the 41 paths Linux shows are not listed, and 20 are that Linux does not show
-- noted: btrfs-crashed volume files: Strata does not replay this volume's log: 21 of the 42 paths Linux shows are not listed, and 0 are that Linux does not show
+- noted: xfs-crashed deleted files names: 2 listed, and not checked
+- noted: btrfs-crashed deleted files names: 0 listed, and not checked
