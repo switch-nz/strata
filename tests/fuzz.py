@@ -562,6 +562,7 @@ def _docx_seed():
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
+    import imagebuild_xfs
     import imagebuild_fat
     out = {
         "fat12": lambda: imagebuild_fat.build_fat(12),
@@ -570,7 +571,10 @@ def _seeds_fs():
         # empty space.  fat12 and fat16 drive the same FatFS code paths.
         "exfat": imagebuild_fat.build_exfat,
         "ext4": imagebuild_ext4.build_ext4,
+        "ext4-replay": imagebuild_ext4.build_ext4_needs_replay,
         "ext2": imagebuild_ext4.build_ext2_legacy,
+        "xfs": lambda: imagebuild_xfs.with_attributes()[0],
+        "xfs-v4": lambda: imagebuild_xfs.build(v5=False),
         "apfs": imagebuild_apfs.build_apfs,
         "hfsplus": _hfsplus_seed,
     }

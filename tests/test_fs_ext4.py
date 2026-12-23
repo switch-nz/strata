@@ -377,12 +377,265 @@ class NotUnmountedCleanly(unittest.TestCase):
         self.assertFalse(info["clean"])
 
 
-class NotRead(unittest.TestCase):
-    """XFS and Btrfs are named, and refused with the reason."""
+MAGIC = struct.pack(">I", build.JBD2_MAGIC)
 
-    def test_xfs_and_btrfs(self):
-        for name, at, magic in (("XFS", 0, b"XFSB"),
-                                ("Btrfs", 0x10040, b"_BHRfS_M")):
+
+class Replayed(unittest.TestCase):
+    """A volume that lost power: its last changes are only in the journal."""
+
+    def setUp(self):
+        self.image = build.build_ext4()
+        fs = mount(self.image)
+        self.root = fs.runs(fs.inode(2))[0]["block"]
+        self.file = fs.runs(fs.inode(build.INO_EXTENT))[0]["block"]
+        self.new_root = build.dir_block([
+            (2, ".", 2), (2, "..", 2), (build.INO_EXTENT, "renamed.txt", 1)])
+
+    def names(self, fs):
+        return {e["name"] for e in fs.listdir(2) if not e["deleted"]}
+
+    def test_a_change_only_in_the_journal_is_shown(self):
+        image = build.with_journal(
+            self.image, [{"blocks": [(self.root, self.new_root)]}])
+        fs = mount(image)
+        self.assertEqual(self.names(fs), {"renamed.txt"})
+        self.assertEqual(fs.info()["journal_replayed"],
+                         {"transactions": 1, "blocks": 1})
+        # The volume itself is as it was.
+        self.assertEqual(fs.disk.read_at(0, len(image)), image)
+        note = volume.scan(MemImage(image))["partitions"][0]["note"]
+        self.assertIn("1 blocks from 1 transactions", note)
+
+    def test_a_cleanly_unmounted_volume_is_not_replayed(self):
+        fs = mount(build.with_journal(
+            self.image, [{"blocks": [(self.root, self.new_root)]}],
+            recover=False))
+        self.assertIn("extent.txt", self.names(fs))
+        self.assertIsNone(fs.info()["journal_replayed"])
+
+    def test_a_transaction_cut_short_is_not_used(self):
+        fs = mount(build.with_journal(self.image, [
+            {"blocks": [(self.file, b"first")]},
+            {"blocks": [(self.root, self.new_root)], "commit": False}]))
+        self.assertIn("extent.txt", self.names(fs))
+        self.assertEqual(fs.read_file({"inode": 12})[:6], b"first\0")
+
+    def test_the_newest_copy_wins_and_the_ring_wraps(self):
+        fs = mount(build.with_journal(self.image, [
+            {"blocks": [(self.file, b"old"), (self.root, self.new_root)]},
+            {"blocks": [(self.file, b"new")]}], start=13))
+        self.assertEqual(self.names(fs), {"renamed.txt"})
+        self.assertEqual(fs.read_file({"inode": 12})[:4], b"new\0")
+
+    def test_a_block_that_starts_like_the_journals_own(self):
+        fs = mount(build.with_journal(
+            self.image, [{"blocks": [(self.file, MAGIC + b"rest")]}]))
+        self.assertEqual(fs.read_file({"inode": 12})[:8], MAGIC + b"rest")
+
+    def test_a_revoked_block_is_left_alone(self):
+        before = mount(self.image).read_file({"inode": 12})
+        fs = mount(build.with_journal(self.image, [
+            {"blocks": [(self.file, b"stale"), (self.root, self.new_root)]},
+            {"revoke": [self.file]}]))
+        self.assertEqual(fs.read_file({"inode": 12}), before)
+        self.assertEqual(self.names(fs), {"renamed.txt"})
+        # Written again after it was revoked, it counts.
+        fs = mount(build.with_journal(self.image, [
+            {"blocks": [(self.file, b"stale")]}, {"revoke": [self.file]},
+            {"blocks": [(self.file, b"again")]}]))
+        self.assertEqual(fs.read_file({"inode": 12})[:6], b"again\0")
+
+    def test_checksums(self):
+        changes = [{"blocks": [(self.file, b"one")]},
+                   {"blocks": [(self.file, b"two")]}]
+        image = build.with_journal(self.image, changes, checksums=True)
+        self.assertEqual(mount(image).read_file({"inode": 12})[:4], b"two\0")
+        at = build.journal_first_block(bytearray(image)) * 1024
+        # Journal blocks: 1 to 3 the first transaction, 4 to 6 the second.
+        for block, offset, want in ((5, 50, b"one\0"), (6, 50, b"one\0"),
+                                    (4, 50, b"one\0")):
+            with self.subTest(block):
+                bad = bytearray(image)
+                bad[at + block * 1024 + offset] ^= 1
+                fs = mount(bytes(bad))
+                self.assertEqual(fs.read_file({"inode": 12})[:4], want)
+                self.assertIn("checksum", " ".join(fs.journal.findings))
+
+
+class DeletedByName(unittest.TestCase):
+    """Deleted files, from the journal's older copies of their folder."""
+
+    INO = 25
+
+    def setUp(self):
+        self.image = bytearray(build.build_ext4())
+        fs = mount(bytes(self.image))
+        self.root = fs.runs(fs.inode(2))[0]["block"]
+        # A block nothing uses, with what the file held.
+        self.data = build.BLOCKS_COUNT - 1
+        self.image[self.data * 1024:self.data * 1024 + 7] = b"the old"
+        self.live = build.inode_bytes(
+            build.S_IFREG | 0o600, 7,
+            build.extent_area([build.extent(0, 1, self.data)]),
+            build.FL_EXTENTS)
+        self.dead = build.inode_bytes(
+            build.S_IFREG | 0o600, 0, build.extent_header(0, 4, 0),
+            build.FL_EXTENTS, links=0, dtime=build.DTIME)
+
+    def table(self, raw, generation):
+        return build.table_with(self.image, self.INO, raw, generation)
+
+    def root_with(self, *names):
+        return build.dir_block([(2, ".", 2), (2, "..", 2)] + [
+            (n, name, 1) for n, name in names])
+
+    def put(self, block, payload):
+        self.image[block * 1024:(block + 1) * 1024] = payload
+
+    def folder(self):
+        """The root's inode, which every change of the root journals."""
+        return build.table_with(
+            self.image, 2, self.image[build.Ext4Image.inode_offset(2):][:256])
+
+    def deleted(self, *transactions):
+        fs = mount(build.with_journal(bytes(self.image), [
+            {"blocks": [self.folder()] + list(t)} for t in transactions],
+            recover=False))
+        out = [e for e in fs.listdir(2) if e["deleted"]]
+        return fs, out
+
+    def check_file(self, fs, e, name="gone.txt"):
+        self.assertEqual((e["name"], e["size"], e["type"]), (name, 7, "file"))
+        self.assertEqual(fs.read_file(e), b"the old")
+        self.assertEqual(fs.read_range(e, 4, 10), b"old")
+        # By its node alone, as a tagged file is exported.
+        self.assertEqual(fs.read_file({"inode": e["inode"]}), b"the old")
+        self.assertEqual(fs.stat(e)["inode"], self.INO)
+
+    def test_name_from_the_folder_inode_from_the_table(self):
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with((12, "kept.txt")))
+        fs, got = self.deleted(
+            [self.table(self.live, 7), (self.root, self.root_with(
+                (12, "kept.txt"), (self.INO, "gone.txt")))],
+            [(block, now), (self.root, self.root_with((12, "kept.txt")))])
+        self.assertEqual(len(got), 1)
+        self.check_file(fs, got[0])
+        self.assertEqual(got[0]["deleted_at"], "2023-11-14T22:21:40Z")
+        st = fs.stat(got[0])
+        self.assertIn("None of its 1 blocks is in use", st["recovery"])
+
+    def test_the_inode_number_belongs_to_another_file_now(self):
+        block, now = self.table(build.inode_bytes(
+            build.S_IFREG | 0o644, 5, b"other", build.FL_INLINE_DATA), 8)
+        self.put(block, now)
+        self.put(self.root, self.root_with((self.INO, "gone.txt")))
+        fs, got = self.deleted(
+            [self.table(self.live, 7),
+             (self.root, self.root_with((self.INO, "gone.txt")))],
+            [self.table(self.dead, 7), (self.root, self.root_with())],
+            [(block, now),
+             (self.root, self.root_with((self.INO, "gone.txt")))])
+        self.assertEqual(len(got), 1)
+        self.check_file(fs, got[0])
+        # The one there now has the same name, and comes first.
+        both = [e for e in fs.listdir(2) if e["name"] == "gone.txt"]
+        self.assertEqual([e["deleted"] for e in both], [False, True])
+        self.assertEqual(fs.read_file(both[0]), b"other")
+
+    def test_blocks_in_use_again_are_said_to_be(self):
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with())
+        self.image[3 * 1024 + (self.data - 1) // 8] |= \
+            1 << (self.data - 1) % 8
+        fs, got = self.deleted([self.table(self.live, 7), (
+            self.root, self.root_with((self.INO, "gone.txt")))])
+        st = fs.stat(got[0])
+        self.assertEqual(st["blocks_reused"], 1)
+        self.assertIn("something else", st["recovery"])
+
+    def test_a_renamed_file_is_not_a_deleted_one(self):
+        block, now = self.table(self.live, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with((self.INO, "new.txt")))
+        _, got = self.deleted([(block, now), (
+            self.root, self.root_with((self.INO, "old.txt")))])
+        self.assertEqual(got, [])
+
+    def test_renamed_then_deleted_goes_by_its_last_name(self):
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with())
+        live = self.table(self.live, 7)
+        fs, got = self.deleted(
+            [live, (self.root, self.root_with((self.INO, "first.txt")))],
+            [live, (self.root, self.root_with((self.INO, "last.txt")))],
+            [(block, now), (self.root, self.root_with())])
+        self.assertEqual(len(got), 1)
+        self.check_file(fs, got[0], "last.txt")
+
+    def test_a_copy_from_before_the_folder_had_the_block(self):
+        # Nothing in that transaction says the root was changed, so the
+        # block was some other folder's then.
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with())
+        fs = mount(build.with_journal(bytes(self.image), [
+            {"blocks": [self.table(self.live, 7), (
+                self.root, self.root_with((self.INO, "gone.txt")))]}],
+            recover=False))
+        self.assertEqual([e for e in fs.listdir(2) if e["deleted"]], [])
+
+    def test_a_transaction_cut_short_gives_no_names(self):
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.root_with())
+        fs = mount(build.with_journal(bytes(self.image), [
+            {"blocks": [self.folder(), self.table(self.live, 7), (
+                self.root, self.root_with((self.INO, "gone.txt")))],
+             "commit": False}], recover=False))
+        self.assertEqual([e for e in fs.listdir(2) if e["deleted"]], [])
+
+    def left_behind(self):
+        """What Linux before 5.13 does: the entry before takes over the
+        space, and the name stays in it."""
+        block = bytearray(self.root_with((12, "kept.txt"),
+                                         (self.INO, "gone.txt")))
+        at = 24
+        size = struct.unpack_from("<H", block, at + 4)[0]
+        struct.pack_into("<H", block, at + 4, len(block) - at)
+        self.assertEqual(block[at + size + 8:][:8], b"gone.txt")
+        return bytes(block)
+
+    def test_a_name_left_in_the_folder(self):
+        block, now = self.table(self.dead, 7)
+        self.put(block, now)
+        self.put(self.root, self.left_behind())
+        fs, got = self.deleted([(12, b"")])
+        self.assertEqual([(e["name"], e["inode"]) for e in got],
+                         [("gone.txt", self.INO)])
+        self.assertEqual(got[0]["deleted_at"], "2023-11-14T22:21:40Z")
+        self.assertIn("carving", fs.stat(got[0])["recovery"])
+
+    def test_a_name_left_whose_inode_is_anothers(self):
+        block, now = self.table(self.live, 9)
+        self.put(block, now)
+        self.put(self.root, self.left_behind())
+        fs, got = self.deleted([(12, b"")])
+        self.assertEqual([(e["name"], e["size"]) for e in got],
+                         [("gone.txt", 0)])
+        # It must never open the file that has the number now.
+        self.assertEqual(fs.read_file(got[0]), b"")
+        self.assertIn("Only the name is left", fs.stat(got[0])["recovery"])
+
+
+class NotRead(unittest.TestCase):
+    """Btrfs is named, and refused with the reason."""
+
+    def test_btrfs(self):
+        for name, at, magic in (("Btrfs", 0x10040, b"_BHRfS_M"),):
             with self.subTest(name):
                 image = bytearray(1 << 18)
                 image[at:at + len(magic)] = magic

@@ -5657,7 +5657,7 @@ def _entry_from_body(fs, body):
     fsname = (fs.name or "").upper()
     if fsname.startswith("NTFS"):
         entry["mft"] = n
-    elif fsname.startswith("EXT"):
+    elif fsname.startswith(("EXT", "XFS")):
         entry["inode"] = n
     elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
         entry["oid"] = n
@@ -5989,8 +5989,11 @@ def _resolve_path(fs, path):
         hit = None
         for e in listing:
             if (e.get("name") or "").lower() == want.lower():
-                hit = e
-                break
+                # A deleted entry only when nothing there now has the name.
+                if hit is None or hit.get("deleted"):
+                    hit = e
+                if not hit.get("deleted"):
+                    break
         if hit is None:
             return None
         if i == len(parts) - 1:

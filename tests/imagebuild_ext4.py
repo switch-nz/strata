@@ -527,3 +527,121 @@ def build_ext4_xattrs():
                                  struct.pack("<15I", root, *([0] * 14)),
                                  links=2))
     return img.to_bytes()
+
+
+# --- a journal written to order --------------------------------------------------
+
+def crc32c(crc, data):
+    """CRC-32C as the kernel chains it: no inversion at either end."""
+    for byte in bytearray(data):
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82F63B78 if crc & 1 else 0)
+    return crc
+
+
+def with_journal(image, transactions, recover=True, start=1, sequence=5,
+                 checksums=False):
+    """`image` with its journal rewritten. Each transaction is a dict:
+    "blocks" [(file system block, bytes)], "revoke" [blocks], and
+    "commit" False for one that was cut short. They are laid out from
+    journal block `start`, round the ring. `checksums` writes version 3
+    tags, with every checksum the kernel would."""
+    data = bytearray(image)
+    first = journal_first_block(data)
+    for n in range(JOURNAL_BLOCKS):
+        data[(first + n) * BLOCK_SIZE:(first + n + 1) * BLOCK_SIZE] = \
+            bytes(BLOCK_SIZE)
+    seed = crc32c(0xFFFFFFFF, UUID)
+
+    def put(n, block):
+        at = (first + n) * BLOCK_SIZE
+        data[at:at + BLOCK_SIZE] = block.ljust(BLOCK_SIZE, b"\x00")
+
+    def sealed(block, at):
+        block = bytearray(block.ljust(BLOCK_SIZE, b"\x00"))
+        if checksums:
+            struct.pack_into(">I", block, at, crc32c(seed, block))
+        return bytes(block)
+
+    sb = bytearray(journal_superblock(sequence=sequence))
+    struct.pack_into(">I", sb, 28, start)
+    struct.pack_into(">I", sb, 40, 0x10 if checksums else 0)
+    put(0, bytes(sb))
+    pos = start
+
+    def after(n):
+        return n + 1 if n + 1 < JOURNAL_BLOCKS else 1
+
+    for t in transactions:
+        blocks = t.get("blocks", ())
+        if blocks:
+            desc = struct.pack(">III", JBD2_MAGIC, 1, sequence)
+            stored = []
+            for i, (b, payload) in enumerate(blocks):
+                payload = payload.ljust(BLOCK_SIZE, b"\x00")
+                flags = (2 if i else 0) | (8 if i == len(blocks) - 1 else 0)
+                if payload[:4] == struct.pack(">I", JBD2_MAGIC):
+                    flags |= 1
+                    payload = bytes(4) + payload[4:]
+                stored.append(payload)
+                if checksums:
+                    desc += struct.pack(">IIII", b, flags, 0, crc32c(crc32c(
+                        seed, struct.pack(">I", sequence)), payload))
+                else:
+                    desc += struct.pack(">IHH", b, 0, flags)
+                desc += b"" if i else UUID
+            put(pos, sealed(desc, BLOCK_SIZE - 4))
+            pos = after(pos)
+            for payload in stored:
+                put(pos, payload)
+                pos = after(pos)
+        if t.get("revoke"):
+            put(pos, sealed(struct.pack(
+                ">IIII", JBD2_MAGIC, 5, sequence, 16 + 4 * len(t["revoke"]))
+                + b"".join(struct.pack(">I", b) for b in t["revoke"]),
+                BLOCK_SIZE - 4))
+            pos = after(pos)
+        if t.get("commit", True):
+            put(pos, sealed(journal_commit(sequence), 16))
+            pos = after(pos)
+        sequence += 1
+    if recover:
+        data[1024 + 96] |= 0x04
+    return bytes(data)
+
+
+def block_of(image, block):
+    return bytes(image[block * BLOCK_SIZE:(block + 1) * BLOCK_SIZE])
+
+
+def table_with(image, num, raw, generation=0):
+    """(block, bytes) of the inode table block that has `num`, with that
+    inode replaced."""
+    raw = bytearray(raw)
+    struct.pack_into("<I", raw, 100, generation)
+    block, at = divmod(Ext4Image.inode_offset(num), BLOCK_SIZE)
+    out = bytearray(block_of(image, block))
+    out[at:at + INODE_SIZE] = raw
+    return block, bytes(out)
+
+
+def build_ext4_needs_replay():
+    """build_ext4() stopped with two changes only in its journal: the root
+    folder without "deleted.txt" and with a new name for inode 12, after a
+    copy of the root and of the inodes from before a file was deleted."""
+    image = build_ext4()
+    off = Ext4Image.inode_offset(INO_ROOT) + 40 + 12
+    root = struct.unpack_from("<I", image, off + 8)[0]
+    live = inode_bytes(S_IFREG | 0o600, 7, extent_area(
+        [extent(0, 1, BLOCKS_COUNT - 1)]), FL_EXTENTS)
+    dead = inode_bytes(S_IFREG | 0o600, 0, extent_header(0, 4, 0),
+                       FL_EXTENTS, links=0, dtime=DTIME)
+    folder = table_with(image, INO_ROOT, image[
+        Ext4Image.inode_offset(INO_ROOT):][:INODE_SIZE])
+    start = [(INO_ROOT, ".", 2), (INO_ROOT, "..", 2)]
+    return with_journal(image, [
+        {"blocks": [folder, table_with(image, 25, live, 7), (root, dir_block(
+            start + [(INO_EXTENT, "extent.txt", 1), (25, "gone.txt", 1)]))]},
+        {"blocks": [folder, table_with(image, 25, dead, 7), (root, dir_block(
+            start + [(INO_EXTENT, "renamed.txt", 1)]))]}], checksums=True)

@@ -1077,7 +1077,7 @@ ENCRYPTED_SIGS = (
 )
 
 def open_fs(source):
-    from . import fat, exfat, ext4, apfs, hfs, hfsplus, ad1fs
+    from . import fat, exfat, ext4, xfs, apfs, hfs, hfsplus, ad1fs
     from .. import ad1 as ad1_mod, volume
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
@@ -1090,6 +1090,8 @@ def open_fs(source):
             return NtfsFS(source)
         if b[3:11] == b"EXFAT   ":
             return exfat.ExfatFS(source)
+    if b[:4] == b"XFSB":
+        return xfs.XfsFS(source)
     if source.read_at(1024 + 56, 2) == b"\x53\xEF":
         return ext4.Ext4FS(source)
     if hfsplus.detect(source):

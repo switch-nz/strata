@@ -14,6 +14,8 @@ on:
     paths:
       - "engine/fs/ext4.py"
       - "engine/fs/jbd2.py"
+      - "engine/fs/extgone.py"
+      - "engine/fs/xfs.py"
       - "engine/fs/ranges.py"
       - "engine/ewf.py"
       - "engine/volume.py"
@@ -71,6 +73,8 @@ jobs:
           }
           fetch known-linux-fs-debian13.zip ~/fs \
             62769e5ebb272b1fd84f7a754230e4fd9c6b7c74a13eebcd8a065c2bf620366a
+          fetch known-linux-more-debian13.zip ~/more \
+            8627e2458f19c15fe673e026ffd6d16bfb38eb3f85deb9136cc37a7f5422f777
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -80,6 +84,9 @@ jobs:
           python3 tests/crosscheck_knownlinux.py --sample ~/fs \
             --results docs/CROSSCHECK-KNOWNLINUX-RESULTS.md
           a=$?
+          python3 tests/crosscheck_knownlinux.py --sample ~/more \
+            --results docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md
+          a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
@@ -87,6 +94,7 @@ jobs:
         if: github.ref != 'refs/heads/main'
         run: |
           git add docs/CROSSCHECK-KNOWNLINUX-RESULTS.md \
+            docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."

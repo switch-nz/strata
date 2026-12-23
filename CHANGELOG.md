@@ -25,6 +25,36 @@ records, not how the code changed.
   known content reads back exactly
   ([docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md)).
 
+- **XFS volumes are read**, versions 4 and 5: files, folders, links, owners,
+  permissions, times and extended attributes, with where each file is on the
+  volume. Four volumes match what Linux reported about them in every one of
+  over 90,000 checks
+  ([results](docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md)). Deleted files are
+  listed by name for as long as the name is still in their folder, with
+  their blocks where the inode still has them. XFS does not keep a deleted
+  file's length, so the size shown is that of its blocks. A volume that lost
+  power is flagged: Strata does not replay the XFS log, so its last changes
+  can be missing.
+
+- **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
+  the name and the file's block list when it deletes a file; Strata finds
+  them in the journal's older copies, for as long as the journal keeps
+  them, and says which transaction each came from and how many of the
+  file's blocks have been given to another file since. An inode number that
+  has been used again is not confused with the file that had it before.
+  Against Linux's own record, all 33 files and folders deleted on the
+  known-state ext3 and ext4 volumes are listed with the right name, size,
+  owner, times and blocks. A file moved from one folder to another before
+  it was deleted can be listed in both. ext2 has no journal, so there only
+  names left by Linux before 5.13 can be found.
+
+- **An ext volume that lost power is shown as Linux would show it.** Its
+  last changes are only in the journal, and Strata now applies them in
+  memory; the evidence is not written to. The volume's note says so, and
+  how much was applied, as tools that do not replay the journal show such
+  a volume differently. **Listings of such volumes made with earlier
+  versions can lack recent files, renames and deletions.**
+
 ### Fixed
 
 - **A process's command line could show as empty when the page holding

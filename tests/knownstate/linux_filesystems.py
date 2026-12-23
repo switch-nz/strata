@@ -7,7 +7,7 @@ is the sample for tests/crosscheck_knownlinux.py.
 Run as root, ONLY on a throwaway Linux virtual machine, with e2fsprogs,
 xfsprogs, btrfs-progs, cryptsetup, acl and attr installed:
 
-    python3 linux_filesystems.py OUT
+    python3 linux_filesystems.py OUT [--more]
 
 It works on image files under OUT through loop devices and touches no disk
 of the machine. For each volume, in order:
@@ -25,6 +25,11 @@ of the machine. For each volume, in order:
 
 One more ext4 volume is stopped as if power was lost, with its last changes
 only in the journal.
+
+--more makes a second set instead: XFS version 4 and with other block sizes,
+Btrfs with every block kept twice, small tree blocks and compression, many
+deletions from a large folder, and an XFS and a Btrfs volume stopped as if
+power was lost.
 
 Nothing is sent anywhere.
 """
@@ -319,6 +324,23 @@ VOLUMES = [
 ]
 
 
+MORE = [
+    ("ext4-more", 96, ["mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard"],
+     False, 4096, "loop"),
+    ("xfs-more", 300, ["mkfs.xfs", "-q", "-K"], False, 4096, "loop"),
+    ("xfs-v4", 300, ["mkfs.xfs", "-q", "-K", "-m",
+                     "crc=0,finobt=0,rmapbt=0,reflink=0"],
+     False, 4096, "loop"),
+    ("xfs-small", 300, ["mkfs.xfs", "-q", "-K", "-b", "size=1024", "-n",
+                        "size=8192", "-m", "bigtime=0"], False, 1024, "loop"),
+    ("btrfs-dup", 300, ["mkfs.btrfs", "-q", "-K", "-m", "dup", "-d", "dup",
+                        "-n", "4096", "--csum", "xxhash"],
+     False, 4096, "loop"),
+    ("btrfs-packed", 300, ["mkfs.btrfs", "-q", "-K"], False, 4096,
+     "loop,compress-force=zstd"),
+]
+
+
 def stale(path, size, marker):
     line = (b"STALE %s " % marker.encode()).ljust(64, b"~")
     with open(path, "wb") as fh:
@@ -326,7 +348,7 @@ def stale(path, size, marker):
             fh.write(line * (MB // 64))
 
 
-def make_volume(out, marker, name, mb, mkfs, small, B, opts):
+def make_volume(out, marker, name, mb, mkfs, small, B, opts, more=False):
     img, mnt = os.path.join(out, name + ".img"), "/mnt/" + name
     os.makedirs(mnt, exist_ok=True)
     stale(img, mb * MB, marker)
@@ -354,7 +376,7 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts):
     os.symlink("somewhere", m.p("gone/link"))
     m.write("gone/before-rename.txt", 4321)
     m.write("gone/shortened.bin", 200000)
-    if name == "btrfs":
+    if name.startswith("btrfs"):
         run("btrfs", "subvolume", "create", mnt + "/subvolume")
         m.write("subvolume/inside.txt", 6000)
         run("btrfs", "subvolume", "snapshot", "-r", mnt + "/subvolume",
@@ -365,7 +387,7 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts):
             open(m.p(n), "wb").close()
             run("btrfs", "property", "set", mnt + "/" + n, "compression", alg)
             m.write_at(n, [(0, 400000)])
-    if name == "xfs":
+    if name == "xfs" or name == "xfs-more":
         run("cp", "--reflink=always", mnt + "/sizes/100000.bin",
             mnt + "/sizes/reflink.bin")
     run("umount", mnt)
@@ -375,6 +397,21 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts):
     mount(False)
     start = time.time_ns()
     order = delete(m, B, name)
+    if more:
+        # From a folder too large to be kept in its inode, and then a whole
+        # tree of folders.
+        for i in range(3, 2500, 7):
+            n = "many/entry-%05d-%s" % (i, "abcdefghij"[:i % 11])
+            os.unlink(m.p(n))
+            order.append(n)
+        for i in range(60):
+            m.write("many/later-%d" % i, 100 + i)
+        for top, dirs, files in os.walk(m.p("deep"), topdown=False):
+            for n in files + dirs:
+                at = os.path.join(top, n)
+                (os.rmdir if n in dirs else os.unlink)(at)
+                order.append(os.fsdecode(os.path.relpath(at, m.root)))
+        os.sync()
     end = time.time_ns()
     run("umount", mnt)
     mount(True)
@@ -405,16 +442,17 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts):
     return vol
 
 
-def make_crashed(out, marker):
-    """An ext4 volume that stopped the way it does when power is lost: the
-    last changes are in its journal and not yet in their places. What Linux
-    shows of it, once it has replayed the journal, is taken from a copy."""
-    name, B = "ext4-crashed", 4096
+def make_crashed(out, marker, fs="ext4"):
+    """A volume that stopped the way it does when power is lost: the last
+    changes are in its journal or log and not yet in their places. What
+    Linux shows of it, once it has replayed that, is taken from a copy."""
+    name, B, mb = fs + "-crashed", 4096, 48 if fs == "ext4" else 300
     img, mnt = os.path.join(out, name + ".img"), "/mnt/" + name
     os.makedirs(mnt, exist_ok=True)
-    stale(img, 48 * MB, marker)
-    run("mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard", "-L",
-        "known-crash", img)
+    stale(img, mb * MB, marker)
+    run(*{"ext4": ["mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard"],
+          "xfs": ["mkfs.xfs", "-q", "-K"],
+          "btrfs": ["mkfs.btrfs", "-q", "-K"]}[fs], "-L", "known-crash", img)
     run("mount", "-o", "loop", img, mnt)
     m = Maker(marker, mnt)
     os.mkdir(m.p("before"))
@@ -429,8 +467,11 @@ def make_crashed(out, marker):
     os.unlink(m.p("before/new-7.bin"))
     fd = os.open(mnt, os.O_RDONLY)
     os.fsync(fd)
-    # EXT4_IOC_SHUTDOWN, flushing the journal and nothing else.
-    fcntl.ioctl(fd, 0x8004587D, struct.pack("<I", 1))
+    if fs != "btrfs":
+        # EXT4_IOC_SHUTDOWN, which XFS has too: flush the journal and
+        # nothing else. Btrfs has none, but writes no more until its next
+        # commit, up to 30 seconds away.
+        fcntl.ioctl(fd, 0x8004587D, struct.pack("<I", 1))
     os.close(fd)
     # Copied before it is unmounted, which would write the rest out.
     copy = "/root/crashed-copy.img"
@@ -532,7 +573,8 @@ def make_luks(out, marker, name, options, phrases):
 
 
 def main():
-    if os.geteuid() or len(sys.argv) != 2:
+    more = sys.argv[2:] == ["--more"]
+    if os.geteuid() or len(sys.argv) != 2 + more:
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -550,9 +592,11 @@ def main():
             "xfsprogs": run("mkfs.xfs", "-V").strip(),
             "btrfs-progs": run("mkfs.btrfs", "--version").splitlines()[0],
             "cryptsetup": run("cryptsetup", "--version").strip()}}
-    truth["volumes"] = [make_volume(out, marker, *v) for v in VOLUMES]
-    truth["volumes"].append(make_crashed(out, marker))
-    truth["luks"] = [make_luks(out, marker, *v) for v in LUKS]
+    truth["volumes"] = [make_volume(out, marker, *v, more=more)
+                        for v in (MORE if more else VOLUMES)]
+    for fs in ("xfs", "btrfs") if more else ("ext4",):
+        truth["volumes"].append(make_crashed(out, marker, fs))
+    truth["luks"] = [] if more else [make_luks(out, marker, *v) for v in LUKS]
     truth["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(os.path.join(out, "ground-truth.json"), "w") as fh:
         json.dump(truth, fh, indent=1)
