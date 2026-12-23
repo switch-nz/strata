@@ -298,10 +298,13 @@ def _zfs_note(source, offset, size):
     except (ValueError, OSError, struct.error) as exc:
         return str(exc) if isinstance(exc, ValueError) else None
     pool, said = fs.pool, []
-    if pool.vdevs > 1:
+    if pool.disks:
+        said += pool.disks.findings
+    elif pool.vdevs > 1:
         said.append("This ZFS pool is spread over %d devices or groups of "
                     "them, and this is one of them. Files with a part on "
-                    "another cannot be read." % pool.vdevs)
+                    "another cannot be read. Open all of them together, as a "
+                    "ZFS pool in Assemble RAID set." % pool.vdevs)
     if pool.txg != pool.newest:
         said.append("The newest state of this ZFS pool cannot be read. It is "
                     "shown as it was a little earlier.")

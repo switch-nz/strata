@@ -50,7 +50,8 @@ READ_FEATURES = {
     "com.klarasystems:large_microzap", "com.delphix:redacted_datasets",
     "com.delphix:bookmark_written", "com.klarasystems:fast_dedup",
     "com.truenas:block_cloning_endian", "org.zfsonlinux:longname",
-    "com.klarasystems:dynamic_gang_header"}
+    "com.klarasystems:dynamic_gang_header",
+    "org.openzfs:raidz_expansion"}
 
 
 class Unreadable(ValueError):
@@ -248,7 +249,7 @@ def self_checked(raw, verifier):
 class Pointer(object):
     __slots__ = ("raw", "hole", "embedded", "lsize", "psize", "compress",
                  "checksum", "level", "kind", "encrypted", "big", "birth",
-                 "places", "sum", "redacted")
+                 "places", "sum", "redacted", "written")
 
     def __init__(self, raw):
         w = struct.unpack("<16Q", raw)
@@ -260,6 +261,7 @@ class Pointer(object):
         self.compress = p >> 32 & 0x7F
         self.embedded = bool(p >> 39 & 1)
         self.birth = w[10]
+        self.written = w[9] or w[10]    # when these bytes were
         self.places = []
         self.redacted = False
         self.checksum, self.sum = p >> 40 & 0xFF, w[12:16]
@@ -325,12 +327,13 @@ class ObjectSet(object):
 class Pool(object):
     def __init__(self, source):
         self.source = source
+        self.disks = _disks(source)     # when there are several devices
         self.damaged = 0
         self._cache = collections.OrderedDict()
         self._cached = 0
         self._last = (None, b"")
         self.unchecked = set()          # checksums there is no code for
-        labels = self._labels()
+        labels = labels_of(source)
         if not labels:
             raise ValueError("No ZFS label in this volume.")
         self.config = max(labels, key=lambda c: c[1].get("txg") or 0)[1]
@@ -344,16 +347,18 @@ class Pool(object):
                              "pool, and holds no files.")
         self.layout = str(tree.get("type"))
         self.vdev, self.vdevs = tree.get("id") or 0, c.get("vdev_children", 1)
-        if tree.get("is_log"):
+        if tree.get("is_log") and self.disks is None:
             raise ValueError("This device holds only the log of the ZFS pool "
                              "%s." % self.name)
-        if self.layout in ("raidz", "draid"):
+        self.homes = {self.vdev: START} if self.disks is None else \
+            {n: g.base for n, g in self.disks.groups.items() if g.readable}
+        if self.layout in ("raidz", "draid") and self.disks is None:
             kids = tree.get("children")
             raise ValueError(
                 "This is one of %d devices of a ZFS pool in RAID-Z (%s). Its "
-                "files are spread over all of them, which Strata does not "
-                "read." % (len(kids) if isinstance(kids, list) else 0,
-                           self.name))
+                "files are spread over all of them. Open them together, as a "
+                "ZFS pool in Assemble RAID set." % (
+                    len(kids) if isinstance(kids, list) else 0, self.name))
         self.ashift = tree.get("ashift") or 9
         if not 9 <= self.ashift <= 16:
             raise ValueError("The ZFS label's sizes do not agree.")
@@ -379,9 +384,9 @@ class Pool(object):
             except ValueError as exc:
                 why = why or exc
         else:
-            raise ValueError("The ZFS pool's own objects cannot be read%s%s"
-                             % (": %s" % why if why else ".",
-                                self._elsewhere()))
+            raise ValueError("The ZFS pool's own objects cannot be read%s"
+                             % (": %s" % why if why else
+                                "." + self._elsewhere()))
         # The states before this one, the newest first. The space of what has
         # changed since may have been used again.
         self.states = [(ub[2], ub[4], Pointer(ub[5])) for _, ub in found
@@ -389,8 +394,24 @@ class Pool(object):
         self.features = self._features()
 
     def _elsewhere(self):
+        if self.disks is not None:
+            return " Not all of the pool's devices are here." \
+                if len(self.homes) < self.vdevs else ""
         return (" The pool is spread over %d devices or groups of them, and "
                 "this is one." % self.vdevs) if self.vdevs > 1 else ""
+
+    def size(self):
+        """The space the pool has on what is here."""
+        if self.disks is None:
+            return self.config["vdev_tree"].get("asize") or 0
+        return sum(g.size for g in self.disks.groups.values() if g.readable)
+
+    def spaces(self):
+        """[(start, end, group of devices or None)] of that space."""
+        if self.disks is None:
+            return [(START, START + self.size(), None)]
+        return [(g.base, g.base + g.size, g) for g in
+                self.disks.groups.values() if g.readable]
 
     def _device(self, tree):
         """What the label says of the device it is on."""
@@ -404,21 +425,6 @@ class Pool(object):
         return {}
 
     # --- labels -----------------------------------------------------------------
-
-    def _labels(self):
-        end = getattr(self.source, "size", 0) // LABEL * LABEL
-        out = []
-        for at in (0, LABEL, end - 2 * LABEL, end - LABEL):
-            if at < 0 or any(at == a for a, _ in out):
-                continue
-            raw = self.source.read_at(at + (16 << 10), 112 << 10)
-            if raw[:1] != b"\x01" or raw[20:32] != CONFIG_MARK:
-                continue
-            try:
-                out.append((at, nvlist(raw)[0]))
-            except ValueError:
-                pass
-        return out
 
     def _uberblocks(self, labels):
         """[(age, fields)], the newest first, and whether any are of the
@@ -451,39 +457,77 @@ class Pool(object):
 
     # --- blocks -----------------------------------------------------------------
 
-    def pieces(self, bp, depth=0):
-        """[(place on the device, length)] of each copy that is here."""
+    def _parts(self, bp, depth=0):
+        """[(device, address, pointer)] of each copy that is here. There is
+        one, or several when a block was written in pieces."""
         out = []
         for vdev, at, _, gang in bp.places:
-            if vdev != self.vdev:
+            if vdev not in self.homes:
                 continue
             if not gang:
-                out.append([(START + at, bp.psize)])
+                out.append([(vdev, at, bp)])
                 continue
             # In pieces: a block with pointers to them.
-            head = self.source.read_at(START + at, SECTOR)
-            if len(head) < SECTOR or depth > 6 or struct.unpack_from(
-                    "<Q", head, SECTOR - 40)[0] != SELF_CHECKED:
+            head = next((h for h in self._forms(vdev, at, SECTOR, bp)
+                         if len(h) == SECTOR and struct.unpack_from(
+                             "<Q", h, SECTOR - 40)[0] == SELF_CHECKED), None)
+            if head is None or depth > 6:
                 continue
             parts = []
             for n in range(3):
                 p = Pointer(head[n * 128:n * 128 + 128])
                 if p.hole or p.embedded:
                     continue
-                copies = self.pieces(p, depth + 1)
+                copies = self._parts(p, depth + 1)
                 if not copies:
                     parts = []
                     break
                 parts += copies[0]
-            if parts and sum(n for _, n in parts) == bp.psize:
+            if parts and sum(p.psize for _, _, p in parts) == bp.psize:
                 out.append(parts)
         return out
+
+    def _forms(self, vdev, at, size, bp):
+        """The bytes at an address, and then as they would be if some of the
+        devices they are on were wrong."""
+        if self.disks is None:
+            return [self.source.read_at(START + at, size)]
+        return self.disks.groups[vdev].forms(at, size, bp.written)
+
+    def pieces(self, bp):
+        """[(place on the device, length)] of each copy that is here."""
+        out = []
+        for parts in self._parts(bp):
+            runs = []
+            for vdev, at, p in parts:
+                runs += [(START + at, p.psize)] if self.disks is None else \
+                    self.disks.groups[vdev].where(at, p.psize, p.written)
+            out.append(runs)
+        return out
+
+    def forms(self, bp):
+        """A block as it is on disk, in every way it can be read."""
+        for parts in self._parts(bp):
+            if len(parts) == 1:
+                (vdev, at, _), = parts
+                for raw in self._forms(vdev, at, bp.psize, bp):
+                    yield raw
+                continue
+            raw = []
+            for vdev, at, p in parts:       # each has its own checksum
+                first = None
+                for one in self._forms(vdev, at, p.psize, p):
+                    first = one if first is None else first
+                    if checksum(p.checksum, one, p.big) in (None, p.sum):
+                        first = one
+                        break
+                raw.append(first or b"")
+            yield b"".join(raw)
 
     def packed(self, bp):
         """A block as it is on disk, from the first copy that is whole."""
         why = "its place is on another device." + self._elsewhere()
-        for pieces in self.pieces(bp):
-            raw = b"".join(self.source.read_at(at, n) for at, n in pieces)
+        for raw in self.forms(bp):
             if len(raw) < bp.psize:
                 why = "it lies past the end of the volume"
                 continue
@@ -769,15 +813,25 @@ class Pool(object):
         dn = self.object(self.mos, self.directory["config"])
         size, = struct.unpack_from("<Q", dn.bonus)
         config = nvlist(self.read(dn, 0, min(size, 64 << 20)))[0]
-        me = next(v for v in config["vdev_tree"]["children"]
-                  if v.get("id") == self.vdev)
+        out = []
+        for vdev, base in sorted(self.homes.items()):
+            got = self._used(next(v for v in config["vdev_tree"]["children"]
+                                  if v.get("id") == vdev), vdev, base)
+            if got is None:
+                return None
+            out += got
+        return out
+
+    def _used(self, me, home, base):
+        """The same for one group of devices, `me` in the pool's own list."""
         shift, number = me["metaslab_shift"], me["metaslab_array"]
         count = me["asize"] >> shift
         if not 20 <= shift < 60 or count > 1 << 20:
             return None
         maps = _words(self.read(self.object(self.mos, number), 0, count * 8),
                       "Q", False)
-        per = shift - self.ashift
+        ashift = me.get("ashift") or self.ashift
+        per = shift - ashift
         # Changes since a map was last written are in logs for all maps.
         logs, flushed = [], None
         zap = self.directory.get("com.delphix:log_spacemap_zap")
@@ -793,20 +847,20 @@ class Pool(object):
         for txg, n in logs:
             for kind, at, run, vdev in self._space_map(n):
                 # A log counts in 512 bytes, whatever the device's sectors.
-                at, run = at >> self.ashift - 9, run >> self.ashift - 9
+                at, run = at >> ashift - 9, run >> ashift - 9
                 slab = at >> per
-                if vdev == self.vdev and slab < count and (
+                if vdev == home and slab < count and (
                         flushed is None or txg >= flushed[slab]):
                     late.setdefault(slab, []).append((kind, at, run))
         out = []
         for slab in range(count):
-            base, spans = slab << per, Spans()
+            first, spans = slab << per, Spans()
             for kind, at, run, vdev in (
                     self._space_map(maps[slab]) if maps[slab] else ()):
-                (spans.cut if kind else spans.add)(base + at, run)
+                (spans.cut if kind else spans.add)(first + at, run)
             for kind, at, run in late.get(slab, ()):
                 (spans.cut if kind else spans.add)(at, run)
-            out += [(START + a * self.sector, START + b * self.sector)
+            out += [(base + (a << ashift), base + (b << ashift))
                     for a, b in spans.rows()]
         return out
 
@@ -845,6 +899,42 @@ class Spans(object):
 
     def rows(self):
         return list(zip(self.starts, self.ends))
+
+
+def labels_of(source):
+    """[(place, content)] of the labels of a device that can be read."""
+    end = getattr(source, "size", 0) // LABEL * LABEL
+    out = []
+    for at in (0, LABEL, end - 2 * LABEL, end - LABEL):
+        if at < 0 or any(at == a for a, _ in out):
+            continue
+        raw = source.read_at(at + (16 << 10), 112 << 10)
+        if raw[:1] != b"\x01" or raw[20:32] != CONFIG_MARK:
+            continue
+        try:
+            out.append((at, nvlist(raw)[0]))
+        except ValueError:
+            pass
+    return out
+
+
+def _disks(source):
+    """The devices behind a source that is a whole pool, or None."""
+    while source is not None:
+        got = getattr(source, "zfs_disks", None)
+        if got is not None:
+            return got
+        if getattr(source, "offset", 0):
+            return None
+        source = getattr(source, "source", None)
+    return None
+
+
+def label_of(source):
+    """What the newest label of a device says, or None."""
+    labels = labels_of(source)
+    return max(labels, key=lambda c: c[1].get("txg") or 0)[1] \
+        if labels else None
 
 
 def on_top(source, offset=0):

@@ -7,7 +7,7 @@ Run as root, ONLY on a throwaway Linux virtual machine, with OpenZFS (on
 Debian: zfs-dkms and zfsutils-linux from contrib), acl, attr and fdisk
 installed, and linux_filesystems.py beside this file:
 
-    python3 linux_zfs.py OUT [--gone]
+    python3 linux_zfs.py OUT [--gone | --disks]
 
 It works on image files under OUT and touches no disk of the machine. For
 each pool, in order: the images are filled with a stale pattern; the pool and
@@ -20,6 +20,8 @@ images are hashed. The last pool is stopped as if power was lost.
 --gone makes pools with deletions instead. Files, folders, a dataset and a
 snapshot are recorded and then deleted at different times, with other work in
 between, as ZFS keeps a way into its last states only.
+
+--disks makes pools of several devices, whose images are all kept.
 
 Nothing is sent anywhere.
 """
@@ -456,9 +458,98 @@ def make_gone(out, marker, pool, ashift, rounds, opts):
     return v
 
 
+def make_disks(out, marker, pool, count, mb, ashift, layout, opts=(),
+               then=None, lacks=(), refused=()):
+    """A pool of several devices, all kept. `layout` has the numbers of the
+    images. `lacks` are the sets of them it can be read without, and
+    `refused` those it cannot."""
+    folder, names = images(out, marker, pool, count, mb)
+    create(pool, "-o", "ashift=%d" % ashift, "-O", "atime=off", *opts, pool,
+           *[names[x] if isinstance(x, int) else x for x in layout])
+    m = Maker(marker, "/mnt/" + pool)
+    some(m, "")
+    for n, o in (("off", "compression=off"), ("large", "recordsize=1M"),
+                 ("small", "recordsize=4k"), ("copies", "copies=2")):
+        run("zfs", "create", "-o", o, pool + "/" + n)
+        some(m, n)
+    with open(m.p("off/big.bin"), "wb") as fh:
+        for _ in range(6):
+            fh.write(os.urandom(MB))
+    for i in range(300):
+        m.write("off/many-%d.txt" % i, i * 37)
+    if then:
+        then(m, pool, names)
+    run("zfs", "snapshot", pool + "/off@kept")
+    os.unlink(m.p("off/random.bin"))
+    gone = []
+    for i in range(12):
+        name = "off/gone-%d.bin" % i
+        m.write(name, i * 9000)
+        run("zpool", "sync", pool)
+        gone.append(record(os.fsencode(m.root), os.fsencode(m.p(name))))
+        start = time.time_ns()
+        os.unlink(m.p(name))
+        run("zpool", "sync", pool)
+        gone[-1]["deleted_between"] = [start, time.time_ns()]
+        gone[-1]["states_later"] = 12 - i
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {
+        "ashift": ashift, "disks": True, "lacks": [list(x) for x in lacks],
+        "refused_without": [list(x) for x in refused], "deleted": gone})
+    move(out, names)
+    return v
+
+
+def widen(m, pool, names):
+    """A device more in the RAID-Z group, and files from after it."""
+    run("zpool", "attach", pool, "raidz2-0", names[-1])
+    run("zpool", "wait", "-t", "raidz_expand", pool)
+    run("zfs", "create", "-o", "compression=off", pool + "/after")
+    some(m, "after")
+    with open(m.p("after/big.bin"), "wb") as fh:
+        for _ in range(4):
+            fh.write(os.urandom(MB))
+
+
+def in_pieces(m, pool, names):
+    """Blocks that are in pieces."""
+    base = "/sys/module/zfs/parameters/metaslab_force_ganging"
+    was = open(base).read(), open(base + "_pct").read()
+    open(base, "w").write("8192")
+    open(base + "_pct", "w").write("60")
+    run("zfs", "create", "-o", "compression=off", pool + "/pieces")
+    some(m, "pieces")
+    run("zpool", "sync", pool)
+    open(base, "w").write(was[0])
+    open(base + "_pct", "w").write(was[1])
+
+
+def make_all_disks():
+    def of(*a, **k):
+        return lambda out, marker: make_disks(out, marker, *a, **k)
+    return (
+        of("disks-stripe", 3, 100, 12, [0, 1, 2], refused=[[1]]),
+        of("disks-mirrors", 7, 100, 9, [
+            "mirror", 0, 1, "mirror", 2, 3, "log", 4, "cache", 5, "spare", 6],
+           lacks=[[0], [1, 2, 4, 5, 6]]),
+        of("disks-z1", 4, 100, 12, ["raidz1", 0, 1, 2, 3],
+           lacks=[[0], [1], [2], [3]], refused=[[0, 2]]),
+        of("disks-z1-small", 5, 100, 9, ["raidz1", 4, 2, 0, 1, 3],
+           then=in_pieces, lacks=[[0], [4]]),
+        of("disks-z2", 5, 100, 9, ["raidz2", 0, 1, 2, 3, 4],
+           lacks=[[1], [0, 1], [2, 4], [3, 0]]),
+        of("disks-z3", 7, 100, 12, ["raidz3", 0, 1, 2, 3, 4, 5, 6],
+           then=in_pieces, lacks=[[6], [0, 1, 2], [1, 3, 5], [4, 5, 6]]),
+        of("disks-two-z1", 6, 100, 12, ["raidz1", 0, 1, 2, "raidz1", 3, 4, 5],
+           lacks=[[1, 5]], refused=[[3, 4]]),
+        of("disks-widened", 5, 100, 12, ["raidz2", 0, 1, 2, 3], then=widen,
+           lacks=[[4], [0], [1, 2], [0, 4]]))
+
+
 def main():
     gone = sys.argv[2:] == ["--gone"]
-    if os.geteuid() or len(sys.argv) != 2 + gone:
+    disks = sys.argv[2:] == ["--disks"]
+    if os.geteuid() or len(sys.argv) != 2 + gone + disks:
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -472,7 +563,7 @@ def main():
                    .replace('"', "").splitlines() if "=" in x)["PRETTY_NAME"],
         "kernel": os.uname().release,
         "zfs": run("zfs", "version").split()[0], "pools": []}
-    for make in [lambda *a, v=v: make_gone(*a, *v) for v in (
+    for make in make_all_disks() if disks else [lambda *a, v=v: make_gone(*a, *v) for v in (
             ("zfs-gone", 12, 8, []),
             ("zfs-gone-small", 9, 12, ["-O", "compression=off"]),
             ("zfs-gone-old", 9, 4, ["-o", "version=28", "-O", "version=4"]))

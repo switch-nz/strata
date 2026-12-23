@@ -10682,8 +10682,9 @@ const RAID_LAYOUTS = ['left-symmetric', 'left-asymmetric', 'right-symmetric',
 const RAID = { members: [], focus: 0, primary: 0, dir: '/', add: false };
 
 const raidBlank = () => ({ path: '', offset: '', missing: false });
-const raidLevel = () => +$('#raid-level').value;
-const raidMin = level => (level === 5 ? 3 : 2);
+const raidLevel = () => ($('#raid-level').value === 'zfs' ? 'zfs'
+  : +$('#raid-level').value);
+const raidMin = level => (level === 'zfs' ? 1 : level === 5 ? 3 : 2);
 
 function raidDialog() {
   const dlg = $('#dlg-raid');
@@ -10724,12 +10725,12 @@ function raidDialog() {
 // RAID 5 has a layout, and a set needs enough members for its level.
 function raidSync() {
   const level = raidLevel();
-  $('#raid-chunk-field').hidden = level === 1;
+  $('#raid-chunk-field').hidden = level === 1 || level === 'zfs';
   $('#raid-layout-field').hidden = level !== 5;
   $('#raid-chunk-custom').hidden = $('#raid-chunk').value !== 'other';
   $('#raid-layout-hint').textContent = txt('ui.raid.layout_hint_' + level);
   while (RAID.members.length < raidMin(level)) RAID.members.push(raidBlank());
-  if (level === 0) RAID.members.forEach(m => { m.missing = false; });
+  if (level === 0 || level === 'zfs') RAID.members.forEach(m => { m.missing = false; });
 }
 
 function raidPicked(path) {
@@ -10758,9 +10759,9 @@ function renderRaidMembers() {
         aria-label="${esc(txt('ui.raid.member_path'))}"
         ${m.missing ? 'disabled' : ''}>
       <input type="text" data-k="offset" size="9" value="${esc(m.offset)}"
-        placeholder="0" title="${esc(txt('ui.raid.member_offset_title'))}"
+        placeholder="${level === 'zfs' ? esc(txt('ui.raid.offset_found')) : 0}" title="${esc(txt('ui.raid.member_offset_title'))}"
         aria-label="${esc(txt('ui.raid.member_offset'))}">
-      ${level !== 0 ? `<label class="check" title="${
+      ${level !== 0 && level !== 'zfs' ? `<label class="check" title="${
         esc(txt('ui.raid.missing_title'))}"><input type="checkbox"
         data-k="missing" ${m.missing ? 'checked' : ''}><span>${
         esc(txt('ui.raid.missing'))}</span></label>` : ''}
@@ -10832,14 +10833,16 @@ function raidDefinition() {
   const members = [];
   for (const [i, m] of RAID.members.entries()) {
     const path = m.missing ? null : m.path.trim();
+    if (level === 'zfs' && !path) continue;
     if (!m.missing && !path) {
       return { error: txt('ui.raid.member_no_path', { n: i + 1 }) };
     }
-    const off = m.offset.trim() ? tplNumber(m.offset) : 0;
+    const off = m.offset.trim() ? tplNumber(m.offset)
+      : level === 'zfs' ? null : 0;
     members.push({ path: path || null, offset: off });
   }
   const d = { name: $('#raid-name').value, level, members };
-  if (level !== 1) {
+  if (level === 0 || level === 5) {
     d.chunk = $('#raid-chunk').value === 'other'
       ? tplNumber($('#raid-chunk-custom').value) : +$('#raid-chunk').value;
   }
