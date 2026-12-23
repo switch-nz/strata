@@ -374,7 +374,7 @@ class Running(unittest.TestCase):
     def test_the_python_level_block(self):
         library = "ctypes.CDLL(%s)" % (     # Windows has no CDLL(None)
             "'kernel32'" if sys.platform == "win32" else "None")
-        tries = ["open('%s')" % __file__.replace("\\", "/"),
+        tries = ["open(%r)" % os.path.abspath(__file__),
                  "open('new', 'w')",
                  "os.listdir('..')", "os.system('echo')", "os.remove('x')",
                  "subprocess.run(['x'])", "socket.socket()",
