@@ -13,6 +13,13 @@ records, not how the code changed.
 
 ### Added
 
+- **The examiner validation pack for 0.14.2**
+  ([docs/validation/0.14.2.md](docs/validation/0.14.2.md)), from
+  cross-check runs on the release tag. New in it: file systems, LUKS
+  volumes and a Linux memory image checked against what the machines that
+  made them reported, and the results from earlier versions that need
+  redoing.
+
 - **XFS volumes are read**, versions 4 and 5: files, folders, links, owners,
   permissions, times and extended attributes, with where each file is on the
   volume. Four volumes match what Linux reported about them in every one of
