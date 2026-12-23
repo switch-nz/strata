@@ -1,0 +1,398 @@
+"""Builds small ZFS pools in memory, so the reader is tested without a real
+one. Only what the reader looks at is filled in."""
+
+import hashlib
+import struct
+import zlib
+
+SIZE = 8 << 20
+START, LABEL, TXG, SECTOR = 4 << 20, 256 << 10, 50, 512
+NAME, GUID = "tank", 0x1122334455667788
+WHEN = 1700000000
+CONTENT = {
+    "plain": b"".join(b"line %06d\n" % i for i in range(1000)),
+    "large": b"".join(b"%07d\n" % i for i in range(60000)),
+    "tiny": b"kept in the pointer",
+}
+ATTRS = [("ATIME", 16), ("MTIME", 16), ("CTIME", 16), ("CRTIME", 16),
+         ("GEN", 8), ("MODE", 8), ("SIZE", 8), ("PARENT", 8), ("LINKS", 8),
+         ("XATTR", 8), ("RDEV", 8), ("FLAGS", 8), ("UID", 8), ("GID", 8),
+         ("SYMLINK", 0), ("DXATTR", 0)]
+BASE = [5, 6, 4, 12, 13, 7, 11, 0, 1, 2, 3, 8]
+LAYOUTS = {2: BASE, 3: BASE + [14], 4: BASE + [9], 5: [15]}
+
+
+def fletcher4(data):
+    a = b = c = d = 0
+    for w in struct.unpack("<%dI" % (len(data) // 4), data):
+        a += w
+        b += a
+        c += b
+        d += c
+    return [x & (1 << 64) - 1 for x in (a, b, c, d)]
+
+
+def pad(data, n):
+    return data + bytes(-len(data) % n)
+
+
+# --- names and values ------------------------------------------------------------
+
+def nvlist(values):
+    def text(s):
+        s = s if isinstance(s, bytes) else s.encode()
+        return struct.pack(">I", len(s)) + pad(s, 4)
+
+    def body(values):
+        out = struct.pack(">II", 0, 1)
+        for name, v in values.items():
+            count = 1
+            if isinstance(v, bool):
+                kind, raw = 21, struct.pack(">I", v)
+            elif isinstance(v, int):
+                kind, raw = 8, struct.pack(">Q", v)
+            elif isinstance(v, str):
+                kind, raw = 9, text(v)
+            elif isinstance(v, bytes):
+                kind, raw, count = 10, pad(v, 4), len(v)
+            elif isinstance(v, dict):
+                kind, raw = 19, body(v)
+            else:
+                kind, count = 20, len(v)
+                raw = b"".join(body(x) for x in v)
+            pair = text(name) + struct.pack(">II", kind, count) + raw
+            out += struct.pack(">II", len(pair) + 8, 0) + pair
+        return out + bytes(8)
+    return b"\x01\x01\0\0" + body(values)
+
+
+def micro(values, size=512):
+    out = struct.pack("<QQ", 1 << 63 | 3, 1) + bytes(48)
+    for name, v in values.items():
+        out += struct.pack("<QIH50s", v, 0, 0, name.encode())
+    return pad(out, size)
+
+
+def fat(values, size=4096):
+    """A table in two leaves. A list is of 16-bit numbers."""
+    rows = list(values.items())
+    head = bytearray(size)
+    struct.pack_into("<QQQQQQQQQ", head, 0, 1 << 63 | 1, 0x2F52AB2AB, 0, 0, 1,
+                     0, 0, 3, 2)
+    struct.pack_into("<2Q", head, size // 2, 1, 2)
+    out = bytes(head)
+    for part in (rows[::2], rows[1::2]):
+        leaf = bytearray(size)
+        struct.pack_into("<QQQI", leaf, 0, 1 << 63, 0, 0, 0x2AB1EAF)
+        at, start = 0, 48 + size // 16
+
+        def chain(data):
+            nonlocal at
+            first, n = at, max(1, -(-len(data) // 21))
+            for i in range(n):
+                p = start + at * 24
+                leaf[p] = 251
+                piece = data[i * 21:i * 21 + 21]
+                leaf[p + 1:p + 1 + len(piece)] = piece
+                struct.pack_into("<H", leaf, p + 22,
+                                 at + 1 if i + 1 < n else 0xFFFF)
+                at += 1
+            return first
+        for name, v in part:
+            name = name.encode() + b"\0"
+            width = 8
+            if isinstance(v, bytes):
+                width, count, raw = 1, len(v), v
+            elif isinstance(v, list):
+                width, count = 2, len(v)
+                raw = struct.pack(">%dH" % count, *v)
+            else:
+                count, raw = 1, struct.pack(">Q", v)
+            n, val = chain(name), chain(raw)
+            struct.pack_into("<BBHHHHHIQ", leaf, start + at * 24, 252, width,
+                             0xFFFF, n, len(name), val, count, 0, 0)
+            at += 1
+        out += bytes(leaf)
+    return out
+
+
+# --- the pool ---------------------------------------------------------------------
+
+class Image(object):
+    def __init__(self, device=0, checksum=7, ashift=9):
+        self.checksum, self.ashift = checksum, ashift
+        self.data = bytearray(SIZE)
+        self.next = START + 4096
+        self.device = device
+        self.used = []
+
+    def store(self, raw):
+        at = self.next
+        self.data[at:at + len(raw)] = raw
+        self.next = at + len(raw)
+        self.used.append((at, len(raw)))
+        return at - START
+
+    def pointer(self, data, kind, level=0, how=None, checksum=None,
+                pieces=False, copies=1, device=None):
+        """Stores a block and returns the pointer to it. `how` is (method,
+        packed content)."""
+        if not any(data) and not level:
+            return bytes(128)
+        method, raw = how or (2, data)
+        checksum = checksum or self.checksum
+        if self.checksum == 2:
+            checksum = 2
+        raw = pad(raw, SECTOR)
+        s = fletcher4(raw) if checksum == 7 else list(struct.unpack(
+            ">4Q", hashlib.sha256(raw).digest())) if checksum == 8 \
+            else [1, 2, 3, 4]
+        words = [0] * 16
+        for i in range(copies):
+            if pieces:
+                cut = len(raw) // 1024 * 512
+                head = b"".join(self.pointer(x, kind) for x in (
+                    raw[:cut], raw[cut:])) + bytes(128 + 88)
+                at = self.store(head + struct.pack(
+                    "<5Q", 0x0210DA7AB10C7A11, 0, 0, 0, 0))
+            else:
+                at = self.store(raw)
+            words[i * 2] = (self.device if device is None else device) << 32 \
+                | len(raw) // 512
+            words[i * 2 + 1] = at // 512 | bool(pieces) << 63
+        words[6] = (len(data) // 512 - 1 | len(raw) // 512 - 1 << 16 |
+                    method << 32 | checksum << 40 | kind << 48 |
+                    level << 56 | 1 << 63)
+        words[10], words[11] = TXG, 1
+        words[12:16] = s
+        return struct.pack("<16Q", *words)
+
+    @staticmethod
+    def kept(data, kind, size):
+        """A pointer with the content in it."""
+        raw = zlib.compress(data.ljust(size, b"\0"))
+        assert len(raw) <= 112
+        raw = raw.ljust(112, b"\0")
+        prop = (size - 1 | 111 << 25 | 11 << 32 | 1 << 39 | kind << 48 |
+                1 << 63)
+        return raw[:48] + struct.pack("<Q", prop) + raw[48:72] + \
+            struct.pack("<Q", TXG) + raw[72:112]
+
+    def dnode(self, kind, data=b"", block=512, bonus=b"", bonus_kind=0,
+              spill=None, pointers=None, flags=1, **how):
+        blocks = [data[i:i + block].ljust(block, b"\0")
+                  for i in range(0, len(data), block)]
+        if pointers is None:
+            pointers = [self.pointer(b, kind, **how) for b in blocks]
+        last, levels = max(0, len(pointers) - 1), 1
+        if len(pointers) > 1:
+            levels = 2
+            pointers = [self.pointer(b"".join(pointers[i:i + 32]).ljust(
+                4096, b"\0"), kind, 1) for i in range(0, len(pointers), 32)]
+        top = (pointers or [bytes(128)])
+        out = struct.pack("<8BHHB3xQQ", kind, 12, levels, len(top),
+                          bonus_kind, 0, 0, flags | (4 if spill else 0),
+                          block // 512, len(bonus), 0, last, 0).ljust(64,
+                                                                      b"\0")
+        out = (out + b"".join(top) + bonus).ljust(384 if spill else 512,
+                                                   b"\0") + (spill or b"")
+        assert len(out) == 512, len(out)
+        return out
+
+    def objects(self, kind, dnodes, log=bytes(128)):
+        """The pointer to a set of objects."""
+        raw = b"".join(dnodes.get(i, bytes(512))
+                       for i in range(max(dnodes) + 1))
+        meta = self.dnode(10, raw, 4096)
+        return self.pointer(pad(meta + bytes(16) + log + bytes(48) +
+                                struct.pack("<Q", kind), 1024), 11)
+
+    def finish(self, root, state=1, tree=None, children=1, txgs=(TXG,)):
+        label = bytearray(LABEL)
+        config = nvlist({
+            "version": 5000, "name": NAME, "state": state, "txg": TXG,
+            "pool_guid": GUID, "hostid": 0x1234, "hostname": "lab",
+            "top_guid": 7, "guid": 9, "vdev_children": children,
+            "vdev_tree": tree or {
+                "type": "mirror", "id": self.device, "guid": 7,
+                "ashift": self.ashift, "asize": SIZE - START - 2 * LABEL,
+                "children": [{"type": "disk", "id": i, "guid": 8 + i,
+                              "path": "/dev/sd%d1" % i} for i in (0, 1)]}})
+        label[16 << 10:(16 << 10) + len(config)] = config
+        for at in (0, LABEL, SIZE - 2 * LABEL, SIZE - LABEL):
+            self.data[at:at + LABEL] = label
+            for txg in txgs:
+                slot = 1 << max(10, self.ashift)
+                where = at + (128 << 10) + txg * slot % (128 << 10)
+                ub = struct.pack("<5Q", 0xBAB10C, 5000, txg, 0, WHEN) + (
+                    root if txg == TXG else bytes(24) + b"\1" * 104)
+                ub = ub.ljust(slot - 40, b"\0") + struct.pack(
+                    "<Q", 0x0210DA7AB10C7A11)
+                h = hashlib.sha256(ub + struct.pack("<4Q", where, 0, 0, 0))
+                self.data[where:where + slot] = ub + struct.pack(
+                    "<4Q", *struct.unpack(">4Q", h.digest()))
+        return bytes(self.data)
+
+
+def attributes(kind, mode, size, xattr=0, link=None, uid=1000):
+    when = [struct.pack("<QQ", WHEN + i, 123456789) for i in range(4)]
+    values = {"MODE": kind << 12 | mode, "SIZE": size, "GEN": 5, "UID": uid,
+              "GID": 100, "PARENT": 34, "FLAGS": 0, "LINKS": 1,
+              "XATTR": xattr}
+    n = 3 if link is not None else 4 if xattr else 2
+    out = b""
+    for a in LAYOUTS[n]:
+        name = ATTRS[a][0]
+        out += when[a] if a < 4 else link if name == "SYMLINK" else \
+            struct.pack("<Q", values[name])
+    return struct.pack("<IHH", 0x2F505A, n | 1 << 10, len(link or b"")) + out
+
+
+def files(img, old=False):
+    """A file system's objects."""
+    c, d = CONTENT, {}
+    registry = {n: i | size << 24 for i, (n, size) in enumerate(ATTRS)}
+    d[1] = img.dnode(21, micro(dict({"ROOT": 34, "VERSION": 4 if old else 5},
+                                    **({} if old else {"SA_ATTRS": 2}))))
+    d[2] = img.dnode(45, micro({"REGISTRY": 3, "LAYOUTS": 4}))
+    d[3] = img.dnode(46, fat({"ZPL_" + n: v for n, v in registry.items()}),
+                     4096)
+    d[4] = img.dnode(47, fat({str(n): v for n, v in LAYOUTS.items()}), 4096)
+
+    def add(num, kind, mode, size, data=b"", block=512, link=None, xattr=0,
+            spill=None, **how):
+        if old:
+            bonus = b"".join(struct.pack("<QQ", WHEN + i, 123456789)
+                             for i in range(4)) + struct.pack(
+                "<10Q", 5, kind << 12 | mode, size, 34, 1, xattr, 0, 0, 1000,
+                100)
+            bonus = bonus.ljust(264, b"\0")[:264]
+            what = 17
+            if link:
+                if len(link) + 264 <= 320:
+                    bonus += link
+                else:
+                    data = link
+        else:
+            bonus = attributes(kind, mode, size, xattr, link)
+            what = 44
+        table = 20 if kind == 4 else 19
+        d[num] = img.dnode(how.pop("type", table), data, block, bonus, what,
+                           spill, **how)
+
+    root = {"plain.txt": 8 << 60 | 40, "large.bin": 8 << 60 | 41,
+            "tiny.txt": 8 << 60 | 42, "holes.bin": 8 << 60 | 43,
+            "folder": 4 << 60 | 44, "link": 10 << 60 | 45,
+            "pieces.bin": 8 << 60 | 47, "copies.bin": 8 << 60 | 48,
+            "child": 4 << 60 | 49, "lost.txt": 8 << 60 | 60,
+            "far.bin": 8 << 60 | 50}
+    add(34, 4, 0o755, 9, fat(root), 4096)
+    add(40, 8, 0o644, len(c["plain"]), c["plain"], len(pad(c["plain"], 512)),
+        how=(12, zlib.compress(pad(c["plain"], 512))), checksum=8,
+        xattr=0 if old else 51)
+    value = nvlist({"user.inline": b"small", "user.none": b""})
+    add(41, 8, 0o600, len(c["large"]), c["large"], 16384,
+        spill=None if old else img.pointer(pad(struct.pack(
+            "<IHH", 0x2F505A, 5 | 1 << 10, len(value)) + value, 512), 44))
+    add(42, 8, 0o644, len(c["tiny"]),
+        pointers=[img.kept(c["tiny"], 19, 512)])
+    add(43, 8, 0o644, 30000, bytes(8192) + c["plain"][:4096] + bytes(4096),
+        4096)
+    add(44, 4, 0o700, 3, micro({"inside.txt": 8 << 60 | 46}))
+    add(45, 10, 0o777, 60, link=b"to/" + b"x" * 57)
+    add(46, 8, 0o640, 5, b"hello")
+    add(47, 8, 0o644, 8192, c["plain"][:8192], 8192, pieces=True)
+    add(48, 8, 0o644, 4096, c["plain"][:4096], 4096, copies=2)
+    add(49, 4, 0o755, 2, micro({}))
+    add(50, 8, 0o644, 4096, c["plain"][:4096], 4096, device=5)
+    if not old:
+        add(51, 4, 0o755, 3, micro({"user.dir": 8 << 60 | 52}))
+        add(52, 8, 0o644, 700, b"v" * 700, 1024)
+    return img.objects(2, d)
+
+
+def build(old=False, state=1, log=False, device=0, children=1,
+          txgs=(TXG,), tree=None, checksum=7, ashift=9, whole=True):
+    img = Image(device, checksum, ashift)
+    record = bytes(128)
+    if log:
+        # One block of a log: the pointer has what its checksum starts from.
+        body = bytearray(4096)
+        struct.pack_into("<QQ", body, 136, 300, 0x0210DA7AB10C7A11)
+        seed = [11, 22, 3, 1]
+        struct.pack_into("<4Q", body, 152, *seed)
+        struct.pack_into("<4Q", body, 152, *fletcher4(bytes(body)))
+        at = img.store(bytes(body))
+        record = struct.pack("<16Q", device << 32 | 8, at // 512, 0, 0, 0, 0,
+                             7 | 7 << 16 | 2 << 32 | 9 << 40 | 9 << 48 |
+                             1 << 63, 0, 0, 0, TXG, 0, *seed)
+    main = files(img, old)
+    child = img.objects(2, {
+        1: img.dnode(21, micro({"ROOT": 34, "VERSION": 4})),
+        34: img.dnode(20, micro({"in-child.txt": 8 << 60 | 40}), bonus=(
+            bytes(64) + struct.pack("<10Q", 5, 4 << 12 | 0o755, 3, 34, 2, 0,
+                                    0, 0, 0, 0)).ljust(264, b"\0"),
+            bonus_kind=17),
+        40: img.dnode(19, b"child", bonus=(
+            bytes(64) + struct.pack("<10Q", 5, 8 << 12 | 0o644, 5, 34, 1, 0,
+                                    0, 0, 0, 0)).ljust(264, b"\0"),
+            bonus_kind=17)}, record)
+    disk = img.objects(3, {1: img.dnode(23, CONTENT["plain"], 8192),
+                           2: img.dnode(24, micro({"size": 16384}))})
+
+    def folder(head, kids=0, props=0):
+        return img.dnode(12, bonus_kind=12, bonus=struct.pack(
+            "<11Q", WHEN, head, 0, 0, kids, 0, 0, 0, 0, 0, props).ljust(
+                256, b"\0"))
+
+    def dataset(bp, snaps=0, txg=TXG, hidden=False):
+        if hidden:
+            w = list(struct.unpack("<16Q", bp))
+            w[6] |= 1 << 61
+            bp = struct.pack("<16Q", *w)
+        return img.dnode(16, bonus_kind=16, bonus=(struct.pack(
+            "<8Q", 2, 0, 0, 0, snaps, 0, WHEN + txg, txg) + bytes(8) +
+            struct.pack("<Q", 12345) + bytes(32) + struct.pack(
+                "<Q", 0xABCD)).ljust(128, b"\0") + bp + bytes(64))
+
+    mos = {
+        1: img.dnode(1, fat({"root_dataset": 2, "features_for_read": 5,
+                             "config": 20,
+                             "com.delphix:log_spacemap_zap": 23}), 4096),
+        2: folder(3, 4, 6), 3: dataset(main, 7),
+        4: img.dnode(15, micro({"child": 8, "disk": 10, "secret": 12,
+                                "$MOS": 14}, 1024), 1024),
+        5: img.dnode(1, micro({"org.illumos:lz4_compress": 1,
+                               "com.example:unused": 0})),
+        6: img.dnode(1, fat({"mountpoint": b"/srv\0", "x": 1}), 4096),
+        7: img.dnode(1, micro({"monday": 15})),
+        8: folder(9), 9: dataset(child), 10: folder(11), 11: dataset(disk),
+        12: folder(13), 13: dataset(child, hidden=True),
+        15: dataset(child, txg=40),
+    }
+    # The pool's record of its space: one map, with some given back.
+    config = nvlist({"vdev_tree": {"children": [{
+        "id": device, "metaslab_shift": 23, "metaslab_array": 21,
+        "asize": 1 << 23, "com.delphix:vdev_zap_top": 25}]}})
+    mos[20] = img.dnode(3, config, 4096, struct.pack("<Q", len(config)), 4)
+    mos[21] = img.dnode(6, struct.pack("<Q", 22))
+    words = [2 << 62, 100 << 16 | 99, 1 << 15 | 120 << 16 | 9,
+             3 << 62 | 7 << 24 | device, 500, 3 << 62 | 7 << 24 | device,
+             508]
+    mos[22] = img.dnode(8, struct.pack("<7Q", *words), 4096,
+                        struct.pack("<QQQ", 0, 56, 0), 7)
+    # And what changed since, which is counted in 512 bytes: the first is
+    # from before the map was written, and in it already.
+    unit = 1 << ashift - 9
+    mos[23] = img.dnode(1, micro({"2f": 24, "30": 26}))
+    old_, new = (struct.pack("<4Q", *(
+        x for kind, at, n in rows for x in (
+            3 << 62 | n * unit - 1 << 24 | device, kind << 63 | at * unit)))
+        for rows in (((0, 900, 8), (1, 100, 8)), ((1, 500, 4), (0, 700, 2))))
+    mos[24], mos[26] = (img.dnode(8, x, 4096, struct.pack(
+        "<QQQ", 0, 32, 0), 7) for x in (old_, new))
+    mos[25] = img.dnode(1, micro({"com.delphix:ms_unflushed_phys_txgs": 27}))
+    mos[27] = img.dnode(6, struct.pack("<Q", 0x30))
+    root = img.objects(1, mos)
+    out = img.finish(root, state, tree, children, txgs)
+    return out if whole else (out, img.next)

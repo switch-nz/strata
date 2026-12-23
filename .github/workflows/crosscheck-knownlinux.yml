@@ -19,6 +19,9 @@ on:
       - "engine/fs/xlog.py"
       - "engine/fs/btrfs.py"
       - "engine/fs/btrfslog.py"
+      - "engine/fs/zfs.py"
+      - "engine/fs/zpool.py"
+      - "engine/snappy.py"
       - "engine/lzo.py"
       - "engine/zstd.py"
       - "engine/fs/ranges.py"
@@ -30,6 +33,7 @@ on:
       - "engine/memkeys.py"
       - "engine/memvirt.py"
       - "tests/crosscheck_knownlinux*.py"
+      - "tests/crosscheck_knownzfs.py"
       - ".github/workflows/crosscheck-knownlinux.yml"
   workflow_dispatch:
 
@@ -82,6 +86,8 @@ jobs:
             8627e2458f19c15fe673e026ffd6d16bfb38eb3f85deb9136cc37a7f5422f777
           fetch known-linux-crashed-debian13.zip ~/crashed \
             df0e8c973f356cd5f7f8edf7cab4308cbc972cdb23e12cb78eb534ac58716f1b
+          fetch known-zfs-debian13.zip ~/zfs \
+            418ef4ce68e05fbf6a3450a3ae81c1674e87f730ecf22f5a70aeee893a68bb1a
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -97,6 +103,9 @@ jobs:
           python3 tests/crosscheck_knownlinux.py --sample ~/crashed \
             --results docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md
           a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs \
+            --results docs/CROSSCHECK-KNOWNZFS-RESULTS.md
+          a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
@@ -106,6 +115,7 @@ jobs:
           git add docs/CROSSCHECK-KNOWNLINUX-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md \
+            docs/CROSSCHECK-KNOWNZFS-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."

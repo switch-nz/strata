@@ -11,6 +11,22 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **ZFS pools on one device, or one side of a mirror, are read**: every
+  dataset and snapshot, files with their owners, permissions, times and
+  extended attributes, where each block is, and volumes (zvols), which are
+  shown as files. A dataset is a folder of its parent and snapshots are in
+  `.zfs/snapshot`, as on Linux. Each block is checked against the pool's own
+  checksum, except BLAKE3, Skein and Edon-R ones, and content that does not
+  match is refused. The volume's details name the computer that last used
+  the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
+  in every one of over 121,000 checks
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: deleted
+  files, except as they are in a snapshot; RAID-Z; and encrypted datasets.
+  Files that are only in the log of a pool that lost power are not shown, and
+  a note says so.
+
 ## [0.15.0] - 2026-12-23
 
 **Some results from 0.14.2 and earlier were wrong or incomplete and should
