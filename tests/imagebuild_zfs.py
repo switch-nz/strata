@@ -219,8 +219,13 @@ class Image(object):
                 "ashift": self.ashift, "asize": SIZE - START - 2 * LABEL,
                 "children": [{"type": "disk", "id": i, "guid": 8 + i,
                               "path": "/dev/sd%d1" % i} for i in (0, 1)]}})
-        label[16 << 10:(16 << 10) + len(config)] = config
+        first = config.ljust((112 << 10) - 40, b"\0") + struct.pack(
+            "<Q", 0x0210DA7AB10C7A11)
         for at in (0, LABEL, SIZE - 2 * LABEL, SIZE - LABEL):
+            h = hashlib.sha256(first + struct.pack(
+                "<4Q", at + (16 << 10), 0, 0, 0))
+            label[16 << 10:128 << 10] = first + struct.pack(
+                "<4Q", *struct.unpack(">4Q", h.digest()))
             self.data[at:at + LABEL] = label
             roots = dict(earlier or {})
             roots[TXG] = root

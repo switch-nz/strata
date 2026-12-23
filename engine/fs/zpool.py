@@ -842,6 +842,57 @@ class Spans(object):
         return list(zip(self.starts, self.ends))
 
 
+def on_top(source, offset=0):
+    """Whether there is a pool here that is newer than the file system whose
+    first sectors are still in front of it, as ZFS leaves the first 8 KB as
+    they were. A later format of most kinds writes over the first label, so
+    that is whole only when the pool is the newer one."""
+    first = offset + (16 << 10)
+    if source.read_at(first + 20, 12) != CONFIG_MARK or not self_checked(
+            source.read_at(first, 112 << 10), (16 << 10, 0, 0, 0)):
+        return False
+    boot = source.read_at(offset, 512)
+    if boot[3:11] == b"NTFS    ":
+        # Windows can leave the label, but NTFS says when it was made.
+        made = _ntfs_made(source, offset, boot)
+        ring = source.read_at(offset + (128 << 10), 128 << 10)
+        used = max((struct.unpack_from("<Q", ring, n + 32)[0]
+                    for n in range(0, len(ring) - 40, 1024)
+                    if ring[n:n + 8] == UBERBLOCK.to_bytes(8, "little")),
+                   default=0)
+        return made is None or made < used
+    if boot[3:11] in (b"EXFAT   ", b"-FVE-FS-") or boot[32:36] == b"NXSB" \
+            or source.read_at(offset + 1024, 2) in (b"H+", b"HX", b"BD"):
+        return False                    # these can leave it as well
+    if boot[82:90] == b"FAT32   ":
+        # So can a FAT32 with its tables further in, as Windows makes it.
+        size, reserved = struct.unpack_from("<H", boot, 11)[0], \
+            struct.unpack_from("<H", boot, 14)[0]
+        if size * reserved >= 128 << 10 and source.read_at(
+                offset + size * reserved + 1, 2) == b"\xff\xff":
+            return False
+    return True
+
+
+def _ntfs_made(source, offset, boot):
+    """When an NTFS volume was made, in seconds as ZFS counts them, or None
+    if its file table is not there."""
+    size, per = struct.unpack_from("<HB", boot, 11)
+    if per > 128:
+        per = 1 << 256 - per
+    raw = source.read_at(offset + size * per * struct.unpack_from(
+        "<Q", boot, 48)[0], 1024)
+    if raw[:4] != b"FILE" or len(raw) < 1024:
+        return None
+    at, = struct.unpack_from("<H", raw, 20)
+    if at > 512 or struct.unpack_from("<I", raw, at)[0] != 0x10:
+        return None
+    at += struct.unpack_from("<H", raw, at + 20)[0]
+    if at > 1000:
+        return None
+    return struct.unpack_from("<Q", raw, at)[0] // 10000000 - 11644473600
+
+
 def detect(source, offset=0):
     """Whether a ZFS label starts here, or its second copy is in place."""
     for at in (0, LABEL):

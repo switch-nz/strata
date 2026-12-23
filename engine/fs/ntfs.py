@@ -1083,9 +1083,19 @@ def open_fs(source):
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
         return ad1fs.Ad1FS(source)
+    # A pool leaves the start of what was here before it in place.
+    if zfs.on_top(source):
+        return zfs.ZfsFS(source)
     for at, sig, kind in ENCRYPTED_SIGS:
         if b[at:at + len(sig)] == sig:
             raise EncryptedVolume(kind)
+    # And FAT leaves what marks a Btrfs volume or a pool that was here
+    # before it, which lie further in.
+    if fat.marked(b):
+        try:
+            return fat.FatFS(source)
+        except Exception:
+            pass
     if len(b) >= 11:
         if b[3:11] == b"NTFS    ":
             return NtfsFS(source)
