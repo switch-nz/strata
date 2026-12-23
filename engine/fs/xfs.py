@@ -15,14 +15,13 @@ import datetime
 import stat as statmod
 import struct
 
+from . import xlog
 from .ranges import read_runs
 from .streams import UnsupportedStream
 
 FTYPE = 0x1             # sb_features_incompat
 BIGTIME = 0x8
 FEATURES2_FTYPE = 0x200
-RELOG_MAGIC = 0xFEEDBABE
-UNMOUNT = 0x20
 
 DEV, LOCAL, EXTENTS, BTREE = 0, 1, 2, 3
 F2_BIGTIME, F2_NREXT64 = 0x8, 0x10
@@ -98,7 +97,7 @@ class XfsFS(object):
     name = "XFS"
 
     def __init__(self, source):
-        self.source = source
+        self.source = self.disk = source
         sb = source.read_at(0, 512)
         if len(sb) < 264 or sb[:4] != b"XFSB":
             raise ValueError("No XFS superblock at the start of the volume.")
@@ -135,7 +134,10 @@ class XfsFS(object):
             raise ValueError("The XFS superblock's sizes do not agree.")
         self.dir_block = self.block_size << dirblklog
         self._inodes = {}
-        self._clean = None
+        self.meta_uuid = sb[248:264] if incompat & 4 and self.v5 \
+            else sb[32:48]
+        self._clean = self.replayed = None
+        self._replay()
 
     # --- places -----------------------------------------------------------------
 
@@ -637,43 +639,27 @@ class XfsFS(object):
     def clean(self):
         """Whether the volume was unmounted cleanly: the last thing in its
         log is then the record that says so. None if that cannot be told."""
-        if self._clean is None:
-            self._clean = (self._log_is_clean(),)
-        return self._clean[0]
+        return self._clean
 
-    def _log_is_clean(self):
+    def _replay(self):
+        """Reads the volume as it is once its log is replayed, if there is
+        anything in it that was not written to its place."""
         start = self._byte(self.logstart) if self.logstart else None
         if start is None:
-            return None                 # the log is on another device
-        total = self.logblocks * self.block_size // 512
-
-        def cycle(n):
-            b = self.source.read_at(start + n * 512, 8)
-            if len(b) < 8:
-                return None
-            a, second = struct.unpack(">II", b)
-            return second if a == RELOG_MAGIC else a
-
-        # Each pass over the log has a number, written in every sector, so
-        # the end of the newest pass is where the number drops.
-        first = cycle(0)
-        lo, hi = 0, total
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if cycle(mid) == first:
-                lo = mid
-            else:
-                hi = mid
-        for back in range(hi - 1, max(-1, hi - 1100), -1):
-            b = self.source.read_at(start + back * 512, 512)
-            if len(b) == 512 and b[:4] == b"\xfe\xed\xba\xbe":
-                version, = struct.unpack_from(">I", b, 8)
-                ops, = struct.unpack_from(">I", b, 40)
-                size, = struct.unpack_from(">I", b, 320)
-                heads = max(1, -(-size // 32768)) if version & 2 else 1
-                op = self.source.read_at(start + (back + heads) * 512, 12)
-                return ops == 1 and len(op) == 12 and bool(op[9] & UNMOUNT)
-        return None
+            return                      # the log is on another device
+        log = xlog.Log(self, start, self.logblocks * self.block_size // 512)
+        last = log.last()
+        if last is None:
+            # A log that was used, and no sound record at its end.
+            if self.source.read_at(start, 4) == xlog.MAGIC:
+                self._clean = False
+            return
+        self._clean = log.is_unmount(last)
+        if not self._clean:
+            try:
+                self.source, self.replayed = log.replay(last)
+            except (ValueError, struct.error):
+                pass
 
     def info(self):
         feats = [name for bit, name in (
@@ -687,6 +673,7 @@ class XfsFS(object):
             "inodes": self.inodes_count, "inode_size": self.inode_size,
             "groups": self.agcount, "features": feats,
             "realtime": bool(self.rblocks), "clean": self.clean(),
+            "log_replayed": self.replayed,
         }
 
     def allocated_extents(self):

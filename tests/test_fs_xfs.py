@@ -138,17 +138,64 @@ class Reads(unittest.TestCase):
             self.assertIn("Only the name", fs.stat(taken)["recovery"])
             self.assertEqual(fs.listdir(taken["inode"]), [])
 
-    def test_not_unmounted_cleanly(self):
-        fs = mount(build.build(clean=False))
-        self.assertIs(fs.info()["clean"], False)
-        note = volume.scan(fs.source)["partitions"][0]["note"]
-        self.assertIn("not unmounted cleanly", note)
-
     def test_allocated_extents(self):
         for fs, _ in self.each():
             got = fs.allocated_extents()
             self.assertIn((10 * 1024, 12 * 1024), got)
             self.assertNotIn(19 * 1024, [a for a, _ in got])
+
+
+class LogReplay(unittest.TestCase):
+    def same(self, fs, want):
+        """Every file reads as it does with the changes in place."""
+        def walk(fs, node=None, path="/"):
+            for e in fs.listdir(node, path):
+                yield e["path"], (e["type"], e["size"], e["uid"], e["deleted"],
+                                  fs.read_file(e))
+                if e["is_dir"]:
+                    yield from walk(fs, e["inode"], e["path"])
+        self.assertEqual(dict(walk(fs)), dict(walk(want)))
+
+    def test_changes_that_are_only_in_the_log(self):
+        for v5 in (True, False):
+            for start in (0, 5, 29):        # the last goes round the end
+                with self.subTest(v5=v5, start=start):
+                    image, after = build.needs_replay(v5, start)
+                    fs = mount(image)
+                    self.assertIs(fs.info()["clean"], False)
+                    self.assertEqual(
+                        fs.replayed["transactions"], 3)
+                    self.assertFalse(fs.replayed["damaged"])
+                    self.same(fs, mount(after))
+                    self.assertIn("new1.txt", named(
+                        fs, named(fs)["folder"]["inode"]))
+                    self.assertEqual(fs.disk.read_at(0, len(image)), image)
+                    note = volume.scan(fs.disk)["partitions"][0]["note"]
+                    self.assertIn("replayed the log in memory", note)
+
+    def test_a_last_record_that_was_not_all_written(self):
+        for v5 in (True, False):
+            image, after = build.needs_replay(v5, torn=True)
+            fs = mount(image)
+            self.assertEqual(fs.replayed["transactions"], 3)
+            self.same(fs, mount(after))
+
+    def test_nothing_to_replay(self):
+        fs = mount(build.build(clean=False))
+        self.assertIs(fs.info()["clean"], False)
+        note = volume.scan(fs.disk)["partitions"][0]["note"]
+        self.assertIn("no change waiting", note)
+
+    def test_a_log_that_cannot_be_read(self):
+        image, _ = build.needs_replay()
+        image = bytearray(image)
+        at = build.Image().at(build.LOG)
+        for n in range(1, build.LOG_SECTORS):
+            image[at + n * 512 + 8] ^= 0xFF
+        fs = mount(bytes(image))
+        self.assertIsNone(fs.replayed)
+        note = volume.scan(fs.disk)["partitions"][0]["note"]
+        self.assertIn("could not read", note)
 
 
 class Damaged(unittest.TestCase):

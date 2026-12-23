@@ -24,12 +24,13 @@ import zlib
 from ..lzo import lzo1x_decompress
 from ..vhdx import crc32c
 from ..zstd import zstd_decompress
+from .btrfslog import Replay
 from .streams import UnsupportedStream
 
 SUPER = 0x10000
 MAGIC = b"_BHRfS_M"
 FS_TREE, FIRST_FREE, LAST_FREE = 5, 256, (1 << 64) - 256
-EXTENT_TREE, ROOT_DIR = 2, 6
+EXTENT_TREE, TREE_LOG = 2, (1 << 64) - 6
 INODE_ITEM, INODE_REF, INODE_EXTREF, XATTR_ITEM = 1, 12, 13, 24
 DIR_ITEM, DIR_INDEX, EXTENT_DATA = 84, 96, 108
 ROOT_ITEM, ROOT_REF, EXTENT_ITEM, CHUNK_ITEM = 132, 156, 168, 228
@@ -81,22 +82,22 @@ def _is_subvolume(tree):
 
 
 def _refs(kind, offset, data):
-    """[(folder, name)] in an inode's list of its names."""
+    """[(folder, place in it, name)] in an inode's list of its names."""
     out, at = [], 0
     while True:
         if kind == INODE_REF:
             if at + 10 > len(data):
                 return out
-            parent, n, at = offset, struct.unpack_from(
-                "<H", data, at + 8)[0], at + 10
+            parent, (index, n) = offset, struct.unpack_from("<QH", data, at)
+            at += 10
         else:
             if at + 18 > len(data):
                 return out
-            parent, _, n = struct.unpack_from("<QQH", data, at)
+            parent, index, n = struct.unpack_from("<QQH", data, at)
             at += 18
         if not n or at + n > len(data):
             return out
-        out.append((parent, bytes(data[at:at + n])))
+        out.append((parent, index, bytes(data[at:at + n])))
         at += n
 
 
@@ -171,7 +172,7 @@ class BtrfsFS(object):
     name = "Btrfs"
 
     def __init__(self, source):
-        self.source = source
+        self.source = self.disk = source
         sb = self._superblock()
         (self.generation, self.root, self.chunk_root, self.log_root) = \
             struct.unpack_from("<QQQQ", sb, 72)
@@ -226,6 +227,8 @@ class BtrfsFS(object):
         if FS_TREE not in self.trees:
             raise ValueError("The Btrfs volume's tree of trees cannot be "
                              "read." + self._elsewhere())
+        self.changed, self._gone_in_log = {}, []
+        self.replayed = self._replay(sb[200]) if self.log_root else None
         self.root_node = self._node(FS_TREE, FIRST_FREE)
         if self._live(FS_TREE, FIRST_FREE) is None:
             raise ValueError("The Btrfs volume's top folder cannot be read."
@@ -382,13 +385,53 @@ class BtrfsFS(object):
         return b.raw[101 + at:101 + at + size]
 
     def _of(self, tree, num, first, last=None):
-        """An inode's items of a type, or of a range of types."""
+        """An inode's items of a type, or of a range of types, with what the
+        log changes."""
+        new = self.changed.get(tree, {}).get(num)
+        if new is None:
+            return self.stored(tree, num, first, last)
+        out = dict(self.stored(tree, num, first, last))
+        out.update((key, data) for key, data in new.items()
+                   if first <= key[1] <= (last or first))
+        return [(key, out[key]) for key in sorted(out)
+                if out[key] is not None]
+
+    def stored(self, tree, num, first, last=None):
+        """The same, as they are in the subvolume's own tree."""
         root = self.trees.get(tree)
         if root is None:
             return ()
         return self._items(root, (num, first, 0),
                            (num, first if last is None else last,
                             (1 << 64) - 1))
+
+    def _replay(self, level):
+        """Works out what the log changes, or None if it cannot be read."""
+        damaged, count = self.damaged, 0
+        for key, data in self._items((self.log_root, self.generation + 1,
+                                      level), (0, 0, 0), None):
+            if key[:2] != (TREE_LOG, ROOT_ITEM) or len(data) < 239 or \
+                    key[2] not in self.trees:
+                continue
+            gen, _, at = struct.unpack_from("<QQQ", data, 160)
+            log = dict(self._items((at, gen, data[238]), (0, 0, 0), None))
+            if self.damaged > damaged:
+                break
+            r = Replay(self, key[2], log, _refs, _names)
+            try:
+                gone = r.run()
+            except struct.error:
+                self.damaged += 1
+                break
+            by = self.changed[key[2]] = {}
+            for k, v in r.changed.items():
+                by.setdefault(k[0], {})[k] = v
+            count += len(r.changed)
+            self._gone_in_log += [(key[2], num) for num in gone]
+        if self.damaged > damaged:
+            self.changed, self._gone_in_log = {}, []
+            return None
+        return {"items": count, "subvolumes": len(self.changed)}
 
     # --- inodes -----------------------------------------------------------------
 
@@ -435,6 +478,7 @@ class BtrfsFS(object):
         if self._gone is None:
             self._gone = g = Gone()     # also while it is being filled
             self._find_gone(g)
+            self._gone_since(g)
             self._name_gone(g)
         return self._gone
 
@@ -483,35 +527,51 @@ class BtrfsFS(object):
                     if b is not None and self._sum_ok(raw):
                         self._old_block(g, b, alive)
 
+    def _gone_since(self, g):
+        """Files the log says were deleted: their items are still in the
+        trees, which the log has not been written to."""
+        alive = {}
+        for tree, num in self._gone_in_log:
+            rows = list(self.stored(tree, num, 0, 255))
+            folders = {parent for key, data in rows
+                       if key[1] in (INODE_REF, INODE_EXTREF)
+                       for parent, _, _ in _refs(key[1], key[2], data)}
+            for parent in folders:
+                rows += [x for x in self.stored(tree, parent, DIR_INDEX)
+                         if any(n[0] == num for n in _names(x[1]))]
+            self._old_items(g, tree, self.generation, rows, alive)
+
     def _old_block(self, g, b, alive):
+        self._old_items(g, b.owner, b.generation, (
+            (key, self._data(b, k)) for k, key in enumerate(b.keys)), alive)
+
+    def _old_items(self, g, tree, gen, rows, alive):
         def lives(num):
-            where = b.owner, num
+            where = tree, num
             if where not in alive:
                 alive[where] = self._live(*where) is not None
             return alive[where]
 
-        gen = b.generation
-        for k, (num, kind, offset) in enumerate(b.keys):
+        for (num, kind, offset), data in rows:
             if num < FIRST_FREE or num > LAST_FREE:
                 continue
-            where = b.owner, num
+            where = tree, num
             if kind == DIR_INDEX:
-                for to, tkind, name, _, ftype in _names(self._data(b, k)):
+                for to, tkind, name, _, ftype in _names(data):
                     if tkind == ROOT_ITEM:
                         if to in self.trees:
                             continue
                         child = to, FIRST_FREE
                     elif tkind == INODE_ITEM and not lives(to):
-                        child = b.owner, to
+                        child = tree, to
                     else:
                         continue
                     self._newest(g.named, child, gen,
-                                 (b.owner, num, name, ftype))
+                                 (tree, num, name, ftype))
                 continue
             if kind not in (INODE_ITEM, INODE_REF, INODE_EXTREF, XATTR_ITEM,
                             EXTENT_DATA) or lives(num):
                 continue
-            data = self._data(b, k)
             if kind == INODE_ITEM:
                 if len(data) < 160:
                     continue
@@ -521,9 +581,9 @@ class BtrfsFS(object):
                 if where not in g.inodes or g.inodes[where][0] < rank:
                     g.inodes[where] = rank, data
             elif kind in (INODE_REF, INODE_EXTREF):
-                for parent, name in _refs(kind, offset, data):
+                for parent, _, name in _refs(kind, offset, data):
                     self._newest(g.refs, where, gen,
-                                 (b.owner, parent, name, 0))
+                                 (tree, parent, name, 0))
             else:
                 have = g.items.setdefault(where, {})
                 old = have.get((kind, offset))
@@ -925,8 +985,8 @@ class BtrfsFS(object):
         return text
 
     def clean(self):
-        """False when there is a log of changes waiting to be replayed. The
-        trees themselves are always whole."""
+        """False when there was a log of changes to replay. The trees
+        themselves are always whole."""
         return not self.log_root
 
     def info(self):
@@ -949,6 +1009,7 @@ class BtrfsFS(object):
                               and _is_subvolume(t)),
             "features": [n for bit, n in FEATURES if self.incompat & bit],
             "damaged_blocks": self.damaged, "clean": self.clean(),
+            "log_replayed": self.replayed,
         }
 
     def allocated_extents(self):
@@ -962,4 +1023,11 @@ class BtrfsFS(object):
                     struct.unpack_from("<Q", data, 16)[0] & DATA:
                 out += [(p, p + key[2])
                         for p in self._places(key[0], key[2])]
+        for by in self.changed.values():
+            for items in by.values():
+                for key, data in items.items():
+                    if key[1] == EXTENT_DATA and data and len(data) >= 53:
+                        x = Extent(key[2], data)
+                        out += [(p, p + x.disk_length) for p in self._places(
+                            x.disk, x.disk_length) if x.disk]
         return out

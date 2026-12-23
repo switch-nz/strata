@@ -442,31 +442,180 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts, more=False):
     return vol
 
 
-def make_crashed(out, marker, fs="ext4"):
+# With --crashed: volumes that lost power in the middle of a lot of work.
+CRASHED = [
+    # name, MB, mkfs, options
+    ("ext4-busy", 96, ["mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard"],
+     "loop"),
+    ("xfs-busy", 300, ["mkfs.xfs", "-q", "-K"], "loop"),
+    ("xfs-busy-v4", 300, ["mkfs.xfs", "-q", "-K", "-m",
+                          "crc=0,finobt=0,rmapbt=0,reflink=0"], "loop"),
+    ("xfs-busy-small", 300, ["mkfs.xfs", "-q", "-K", "-b", "size=1024", "-n",
+                             "size=8192", "-m", "bigtime=0", "-i",
+                             "nrext64=0"], "loop,logbsize=256k"),
+    # A log that is written round more than once.
+    ("xfs-wrapped", 300, ["mkfs.xfs", "--unsupported", "-q", "-K", "-l",
+                          "size=16m"], "loop"),
+    ("btrfs-busy", 300, ["mkfs.btrfs", "-q", "-K"], "loop,commit=300"),
+    ("btrfs-busy-packed", 300, ["mkfs.btrfs", "-q", "-K", "-n", "4096"],
+     "loop,commit=300,compress-force=zstd"),
+]
+
+
+def busy(m, name, seed, steps, sync):
+    """Changes of every kind, chosen by `seed`. `sync` is how many in a
+    hundred are followed by making the file or its folder safe."""
+    import random
+    rnd = random.Random(seed)
+    B = 4096
+
+    def files(kind="files"):
+        out = []
+        for top, dirs, names in os.walk(m.p("work")):
+            out += [os.path.relpath(os.path.join(top, n), m.root)
+                    for n in (dirs if kind == "dirs" else names)]
+        return sorted(out)
+
+    def safe(path):
+        fd = os.open(m.p(path), os.O_RDONLY | os.O_NOFOLLOW)
+        os.fsync(fd)
+        os.close(fd)
+
+    for i in range(steps):
+        names = files()
+        dirs = files("dirs") or [b"work"]
+        what = rnd.randrange(17)
+        at = rnd.choice(names) if names else b"work/none"
+        folder = rnd.choice(dirs + [b"work"])
+        new = folder + b"/%s-%d-%s" % (name.encode(), i, b"n" * rnd.choice(
+            (0, 3, 40, 150)))
+        plain = os.path.isfile(m.p(at)) and not os.path.islink(m.p(at))
+        done = None
+        if what < 3:
+            m.write(new, rnd.choice((0, 30, 900, 5000, 70000, 400000)))
+            done = new
+        elif what == 3:
+            os.mkdir(m.p(new))
+            done = new
+        elif what == 4 and names:
+            os.unlink(m.p(at))
+            done = os.path.dirname(at)
+        elif what == 5 and names:
+            os.rename(m.p(at), m.p(new))
+            done = new
+        elif what == 6 and len(names) > 1:
+            os.rename(m.p(at), m.p(rnd.choice(names)))
+            done = os.path.dirname(at)
+        elif what == 7 and names:
+            os.link(m.p(at), m.p(new), follow_symlinks=False)
+            done = new
+        elif what == 8:
+            os.symlink(b"to/" + b"x" * rnd.choice((5, 100, 700)), m.p(new))
+            done = os.path.dirname(new)
+        elif what == 9 and plain:
+            os.truncate(m.p(at), rnd.choice((0, 10, 4096, 30000, 123456)))
+            done = at
+        elif what == 10 and plain:
+            m.write_at(at, [(rnd.randrange(60) * B, rnd.choice(
+                (100, B, 5 * B))) for _ in range(3)])
+            done = at
+        elif what == 11 and plain:
+            for n in range(rnd.choice((1, 2, 9))):
+                os.setxattr(m.p(at), "user.x%d" % rnd.randrange(12),
+                            m.data("x%d" % i, rnd.choice((5, 60, 700))))
+            done = at
+        elif what == 12 and plain and os.listxattr(m.p(at)):
+            os.removexattr(m.p(at), rnd.choice(sorted(os.listxattr(m.p(at)))))
+            done = at
+        elif what == 13 and plain:
+            os.chmod(m.p(at), rnd.choice((0o600, 0o755, 0o4711)))
+            os.chown(m.p(at), rnd.randrange(70000), rnd.randrange(70000))
+            done = at
+        elif what == 14 and plain and os.path.getsize(m.p(at)) > 3 * B:
+            run("fallocate", "--punch-hole", "--offset", str(B), "--length",
+                str(B), os.fsdecode(m.p(at)))
+            done = at
+        elif what == 15 and plain:
+            # Space for a file that is made longer without being written.
+            fd = os.open(m.p(at), os.O_RDWR)
+            os.posix_fallocate(fd, 0, 200000)
+            os.close(fd)
+            done = at
+        elif what == 16:
+            for d in reversed(dirs):
+                try:
+                    os.rmdir(m.p(d))
+                    done = os.path.dirname(d)
+                    break
+                except OSError:
+                    pass
+        if done is not None and rnd.randrange(100) < sync and \
+                not os.path.islink(m.p(done)):
+            safe(done)
+
+
+def make_busy(out, marker, name, mb, mkfs, opts):
+    def before(m):
+        os.mkdir(m.p("work"))
+        for i in range(700):
+            m.write("work/first-%04d-%s" % (i, "abcdefghij"[:i % 11]),
+                    i * 37 % 9000)
+        for i in range(400):
+            for n in ("one", "two"):
+                m.write_at("work/%s.bin" % n, [(i * 2 * 4096, 4096)])
+        busy(m, "early", 1, 300, 20)
+
+    def after(m):
+        busy(m, "late", 2, 900, 25)
+        if name == "xfs-wrapped":
+            for i in range(6000):
+                n = "work/turn-%d" % i
+                m.write(n, 100)
+                os.rename(m.p(n), m.p(n + "-moved"))
+                os.unlink(m.p(n + "-moved"))
+            busy(m, "last", 3, 300, 25)
+        # Folders with a change that is never made safe.
+        busy(m, "lost", 4, 40, 0)
+
+    return make_crashed(out, marker, name.split("-")[0], name, mb,
+                        mkfs, opts, before, after)
+
+
+def make_crashed(out, marker, fs="ext4", name=None, mb=None, mkfs=None,
+                 opts="loop", before=None, after=None):
     """A volume that stopped the way it does when power is lost: the last
     changes are in its journal or log and not yet in their places. What
     Linux shows of it, once it has replayed that, is taken from a copy."""
-    name, B, mb = fs + "-crashed", 4096, 48 if fs == "ext4" else 300
+    name, B = name or fs + "-crashed", 1024 if "small" in str(name) else 4096
+    mb = mb or (48 if fs == "ext4" else 300)
     img, mnt = os.path.join(out, name + ".img"), "/mnt/" + name
     os.makedirs(mnt, exist_ok=True)
     stale(img, mb * MB, marker)
-    run(*{"ext4": ["mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard"],
+    run(*mkfs or {"ext4": ["mkfs.ext4", "-q", "-b", "4096", "-E", "nodiscard"],
           "xfs": ["mkfs.xfs", "-q", "-K"],
           "btrfs": ["mkfs.btrfs", "-q", "-K"]}[fs], "-L", "known-crash", img)
-    run("mount", "-o", "loop", img, mnt)
+    run("mount", "-o", opts, img, mnt)
     m = Maker(marker, mnt)
-    os.mkdir(m.p("before"))
-    for i in range(20):
-        m.write("before/%d.bin" % i, 1000 * i + 1)
+    if before:
+        before(m)
+    else:
+        os.mkdir(m.p("before"))
+        for i in range(20):
+            m.write("before/%d.bin" % i, 1000 * i + 1)
     run("umount", mnt)
-    run("mount", "-o", "loop", img, mnt)
-    os.mkdir(m.p("after"))
-    for i in range(20):
-        m.write("after/%d.bin" % i, 3000 * i + 1, True)
-        os.rename(m.p("before/%d.bin" % i), m.p("before/new-%d.bin" % i))
-    os.unlink(m.p("before/new-7.bin"))
+    run("mount", "-o", opts, img, mnt)
+    if after:
+        after(m)
+    else:
+        os.mkdir(m.p("after"))
+        for i in range(20):
+            m.write("after/%d.bin" % i, 3000 * i + 1, True)
+            os.rename(m.p("before/%d.bin" % i), m.p("before/new-%d.bin" % i))
+        os.unlink(m.p("before/new-7.bin"))
+        fd = os.open(mnt, os.O_RDONLY)
+        os.fsync(fd)
+        os.close(fd)
     fd = os.open(mnt, os.O_RDONLY)
-    os.fsync(fd)
     if fs != "btrfs":
         # EXT4_IOC_SHUTDOWN, which XFS has too: flush the journal and
         # nothing else. Btrfs has none, but writes no more until its next
@@ -479,7 +628,7 @@ def make_crashed(out, marker, fs="ext4"):
     run("umount", mnt)
     os.replace(copy, img)
     run("cp", img, copy)
-    run("mount", "-o", "loop", copy, mnt)
+    run("mount", "-o", "loop,noatime", copy, mnt)
     files, root = record_all(mnt), statx(mnt)
     run("umount", mnt)
     os.unlink(copy)
@@ -574,7 +723,8 @@ def make_luks(out, marker, name, options, phrases):
 
 def main():
     more = sys.argv[2:] == ["--more"]
-    if os.geteuid() or len(sys.argv) != 2 + more:
+    crashed = sys.argv[2:] == ["--crashed"]
+    if os.geteuid() or len(sys.argv) != 2 + (more or crashed):
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -592,11 +742,14 @@ def main():
             "xfsprogs": run("mkfs.xfs", "-V").strip(),
             "btrfs-progs": run("mkfs.btrfs", "--version").splitlines()[0],
             "cryptsetup": run("cryptsetup", "--version").strip()}}
-    truth["volumes"] = [make_volume(out, marker, *v, more=more)
-                        for v in (MORE if more else VOLUMES)]
-    for fs in ("xfs", "btrfs") if more else ("ext4",):
-        truth["volumes"].append(make_crashed(out, marker, fs))
-    truth["luks"] = [] if more else [make_luks(out, marker, *v) for v in LUKS]
+    if crashed:
+        truth["volumes"] = [make_busy(out, marker, *v) for v in CRASHED]
+    else:
+        truth["volumes"] = [make_volume(out, marker, *v, more=more)
+                            for v in (MORE if more else VOLUMES)]
+        for fs in ("xfs", "btrfs") if more else ("ext4",):
+            truth["volumes"].append(make_crashed(out, marker, fs))
+    truth["luks"] = [] if more or crashed else [make_luks(out, marker, *v) for v in LUKS]
     truth["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(os.path.join(out, "ground-truth.json"), "w") as fh:
         json.dump(truth, fh, indent=1)

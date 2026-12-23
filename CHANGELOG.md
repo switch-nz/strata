@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Added
 
+- **XFS and Btrfs volumes that lost power are shown as Linux would show
+  them.** Their last changes are only in a log, which Linux replays when it
+  mounts the volume. Strata now replays it in memory: the evidence is not
+  changed, and a note says how much was applied. Six volumes stopped in the
+  middle of over a thousand changes match what Linux showed after its own
+  replay ([results](docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md)), as does
+  an ext4 one. Where Linux stamps a file with the time of the replay, Strata
+  keeps the time that is in the evidence.
 - **Hibernation files of Windows 8 and later** (`hiberfil.sys`) now open
   as memory images. Where the header's fields are comes from the exact
   kernel build's public symbols: a file is read only when a build in
@@ -33,9 +41,7 @@ records, not how the code changed.
   to new places and leaves the old tree blocks behind, and Strata lists
   deleted files, folders and subvolumes from those: all 809 that were
   deleted on the three volumes. It also says when a deleted file's space has
-  been given to another. A volume that lost power is flagged: Strata does
-  not replay the Btrfs log, so files saved in the last seconds can be
-  missing.
+  been given to another.
 - **XFS volumes are read**, versions 4 and 5: files, folders, links, owners,
   permissions, times and extended attributes, with where each file is on the
   volume. Four volumes match what Linux reported about them in every one of
@@ -43,9 +49,7 @@ records, not how the code changed.
   ([results](docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md)). Deleted files are
   listed by name for as long as the name is still in their folder, with
   their blocks where the inode still has them. XFS does not keep a deleted
-  file's length, so the size shown is that of its blocks. A volume that lost
-  power is flagged: Strata does not replay the XFS log, so its last changes
-  can be missing.
+  file's length, so the size shown is that of its blocks.
 
 - **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
   the name and the file's block list when it deletes a file; Strata finds
