@@ -35,6 +35,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -60,9 +61,8 @@ class Strata:
     """Strata's own server, asked over HTTP as the browser does."""
 
     def __init__(self, folder):
-        self.tmp = tempfile.TemporaryDirectory(prefix="strata-known-",
-                                               ignore_cleanup_errors=True)
-        os.environ["STRATA_CONFIG_DIR"] = os.path.join(self.tmp.name, "cfg")
+        self.tmp = tempfile.mkdtemp(prefix="strata-known-")
+        os.environ["STRATA_CONFIG_DIR"] = os.path.join(self.tmp, "cfg")
         self.httpd = server._Server(("127.0.0.1", 0), server.Handler)
         server.set_bound_address("127.0.0.1", self.httpd.server_port)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -70,11 +70,12 @@ class Strata:
         self.call("GET", "whoami")
         self.call("POST", "open", {
             "path": os.path.abspath(folder), "kind": "folder",
-            "case": os.path.join(self.tmp.name, "check.strata")})
+            "case": os.path.join(self.tmp, "check.strata")})
 
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, route, body=None, **query):
         conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_port,

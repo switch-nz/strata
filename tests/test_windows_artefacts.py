@@ -3,6 +3,7 @@
 machine wrote them."""
 
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -250,15 +251,15 @@ class RegistryReport(unittest.TestCase):
 class Route(unittest.TestCase):
 
     def test_the_shortcut_scan_answers(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-            os.makedirs(os.path.join(d, "ev"))
-            with open(os.path.join(d, "ev", "a.lnk"), "wb") as f:
-                f.write(link(Shortcuts().info(b"b.txt")))
-            s = Strata(os.path.join(d, "ev"))
-            try:
-                got = s.call("GET", "lnk", part=0)
-            finally:
-                s.close()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        with open(os.path.join(d, "a.lnk"), "wb") as f:
+            f.write(link(Shortcuts().info(b"b.txt")))
+        s = Strata(d)
+        try:
+            got = s.call("GET", "lnk", part=0)
+        finally:
+            s.close()
         self.assertEqual([i["target_path"] for i in got["items"]],
                          ["\\\\SERVER\\files\\b.txt"])
 
