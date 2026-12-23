@@ -58,12 +58,16 @@ TYPE_URI = 0x60
 TYPE_CONTROL = 0x70
 
 EXT_BEEF0004 = 0xBEEF0004
+# Explorer's own item for a removable drive: this, then "/F:\\".
+DRIVE_DELEGATE = b"\x10\xb7\xa6\xf5\x19\x00\x2f"
 
 def dos_datetime(v):
     if not v:
         return None
-    date = (v >> 16) & 0xFFFF
-    time = v & 0xFFFF
+    # A shell item keeps the date first and the time after it, so read as one
+    # number the date is the low half.
+    date = v & 0xFFFF
+    time = (v >> 16) & 0xFFFF
     y = ((date >> 9) & 0x7F) + 1980
     mo = (date >> 5) & 0x0F
     d = date & 0x1F
@@ -127,6 +131,11 @@ def parse_shell_item(item):
     high = itype & 0x70
 
     if high == TYPE_ROOT or itype == TYPE_ROOT:
+        if item[6:13] == DRIVE_DELEGATE:
+            name, _ = _asciiz(item, 13)
+            clean = _readable(name)
+            if clean:
+                return {"kind": "volume", "name": clean}
         if len(item) >= 20:
             try:
                 gid = str(uuid.UUID(bytes_le=item[4:20]))
@@ -211,7 +220,9 @@ def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None):
         label = parsed["name"] if parsed else "(no shell item)"
         here = path + (label,)
         out.append({
-            "path": "\\".join(here),
+            # A drive's name ends in a backslash of its own.
+            "path": "\\".join([p.rstrip("\\") for p in here[:-1]]
+                              + [here[-1]]),
             "name": label,
             "kind": parsed["kind"] if parsed else "unknown",
             "shell_size": parsed.get("size") if parsed else None,

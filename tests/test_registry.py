@@ -283,6 +283,16 @@ class TransactionLog(unittest.TestCase):
         self.assertEqual(report["log_sequences"], [12])
         self.assertTrue(any("overwritten" in f for f in report["findings"]))
 
+    def test_a_reused_log_is_followed_on_from(self):
+        # stale is at 10; the log that held entry 10 has been used again
+        entry = build.log_entry(11, len(self.fresh_bins),
+                                [(0, self.fresh_bins)])
+        new, report = reglog.recover(self.stale, [build.build_log([entry])])
+        self.assertIsNotNone(new)
+        self.assertEqual(report["applied"], [11])
+        self.assertTrue(any("entry 10 is gone" in f
+                            for f in report["findings"]))
+
     def test_entries_beyond_gap_are_reported(self):
         e10 = build.log_entry(10, len(self.fresh_bins), [(0, self.fresh_bins)])
         e12 = build.log_entry(12, len(self.fresh_bins), [(0, self.fresh_bins)])

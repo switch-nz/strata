@@ -291,11 +291,20 @@ def parse_amcache(hive, limit=20000):
     inv = tops.get("inventoryapplicationfile")
     if inv:
         out["layout"] = "InventoryApplicationFile"
+        bare = 0
         for k in hive.subkeys(inv)[:limit]:
             v = {x["name"]: x.get("value") for x in hive.values(k)}
+            name = v.get("Name")
+            if not name and not v.get("LowerCaseLongPath"):
+                # Recent Windows 11 keeps no name or path here, only the
+                # hash; the key itself is called "<first 16 letters>|<hash>".
+                name = str(k["name"]).split("|", 1)[0]
+                if len(name) >= 16:
+                    name += "\u2026"
+                bare += 1
             out["files"].append({
                 "path": v.get("LowerCaseLongPath"),
-                "name": v.get("Name"),
+                "name": name,
                 "sha1": _clean_sha1(v.get("FileId")),
                 "size": v.get("Size"),
                 "publisher": v.get("Publisher") or v.get("ProductName"),
@@ -307,6 +316,13 @@ def parse_amcache(hive, limit=20000):
                 "key_modified": k.get("modified"),
                 "source": "InventoryApplicationFile",
             })
+
+        if bare:
+            out["findings"].append(
+                "%d of the files have no path, size or publisher: this "
+                "version of Windows records only the SHA-1 and the first 16 "
+                "letters of the name (\u2026 marks a name that may be cut)."
+                % bare)
 
     app = tops.get("inventoryapplication")
     if app:
