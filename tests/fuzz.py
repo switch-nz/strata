@@ -604,6 +604,28 @@ def _seeds_fs():
     return out
 
 
+_zfs_whole = {}
+
+
+def _zfs_seed():
+    """The blocks of a small pool, without the labels and the empty space
+    around them. No checksums, for the same reason as Btrfs."""
+    import imagebuild_zfs as b
+    whole, end = b.build(checksum=2, state=0, log=True, whole=False)
+    _zfs_whole["image"] = whole
+    return whole[b.START + 4096:end]
+
+
+def run_zfs(data):
+    import imagebuild_zfs as b
+    if not _zfs_whole:
+        _zfs_seed()
+    whole, at = bytearray(_zfs_whole["image"]), b.START + 4096
+    data = data[:len(whole) - 2 * b.LABEL - at]
+    whole[at:at + len(data)] = data
+    run_fs(bytes(whole))
+
+
 def targets():
     """name -> (seed builder, runner)."""
     import imagebuild_ad1
@@ -614,6 +636,7 @@ def targets():
     out = {}
     for name, build in _seeds_fs().items():
         out[name] = (build, run_fs)
+    out["zfs"] = (_zfs_seed, run_zfs)
     out["mbr"] = (lambda: imagebuild_fat.wrap_mbr(imagebuild_fat.build_fat(16)),
                   run_volume)
     try:

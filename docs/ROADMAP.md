@@ -139,6 +139,15 @@ recognised and refused by name today; these entries are about *reading* it.
       checking file content against the volume's own checksums, which could
       also say whether a deleted file's content is intact, and deleted files
       whose folder is no longer known.
+- [~] **ZFS, what is left** — pools on one device, or one side of a mirror,
+      are read and checked against Linux itself
+      (docs/CROSSCHECK-KNOWNZFS-RESULTS.md). Not done: deleted files and
+      earlier states of the pool (ZFS keeps its last states, so both should
+      be possible), the log of a pool that lost power (such a pool is
+      flagged), pools over several devices and RAID-Z, encrypted datasets,
+      pools a device was removed from, and checking BLAKE3, Skein and Edon-R
+      checksums. Real pools made on FreeBSD, illumos or a NAS have not been
+      tried.
 
 ### Encryption
 
