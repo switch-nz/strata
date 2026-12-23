@@ -11,6 +11,28 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-24
+
+**More of ZFS, and three new Windows artefacts.** No result from 0.15.2 is
+known to be wrong. A ZFS pool that lost power, which 0.15.2 opened with a
+note that its last changes were not shown, is worth opening again.
+
+**Known limits of what is new:**
+
+- **ZFS** was tested on pools made with OpenZFS 2.3 on Linux, and not on ones
+  from FreeBSD, illumos or a NAS. dRAID and pools a disk was removed from are
+  not read. At most 2 GB of free space is searched for older deleted files.
+- **Encrypted ZFS datasets** are checked against the pool's checksums, but
+  not against the signatures (MACs) that encryption adds. They are decrypted
+  at about 4 MB a second, also with the native helper, so large files take a
+  while.
+- **A ZFS pool made over an exFAT, HFS or APFS volume** can still be shown as
+  the older volume.
+- **Scheduled tasks, SRUM and the search index** were compared on one
+  Windows 11 machine used for two days. Mail in the search index was not
+  checked, and other versions of Windows may differ. A program that ran for
+  less than about a minute is listed in SRUM without what it read and wrote.
+
 ### Added
 
 - **The log of a ZFS pool that lost power is replayed**, in memory, as Linux
@@ -55,6 +77,11 @@ records, not how the code changed.
   each block confirms. RAID-Z that was widened by a disk is read too, but not
   if it stopped part way. Eight pools of 42 disks match what Linux reported
   ([results](docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md)). dRAID is not read.
+- **The examiner validation pack for 0.15.2**
+  ([docs/validation/0.15.2.md](docs/validation/0.15.2.md)). New in it:
+  Windows' own records checked against what was done on the machine, ZFS
+  checked against Linux, and the results from earlier versions that need
+  redoing.
 
 ## [0.15.2] - 2026-12-24
 
