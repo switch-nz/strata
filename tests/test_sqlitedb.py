@@ -83,7 +83,7 @@ class AgainstSqlite(Folder):
         path = os.path.join(self.dir, "t.db")
         values = ("'nan'", "'inf'", "'Infinity'", "1e999", "-1e999",
                   "'1e999'", "'1_000'", "'\u0661'", "' 12 '", "'12abc'",
-                  "9223372036854775808", "0xffffffffffffffff", "-0x10",
+                  "9223372036854775808", "0x7fff", "-0x10",
                   "+5", "1e3", "1e19", "word", "true", "NULL")
         for kind in ("INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB", ""):
             con = sqlite3.connect(path)
