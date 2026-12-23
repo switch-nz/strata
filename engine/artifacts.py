@@ -186,6 +186,28 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "tasks", "label": "Scheduled tasks", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "tasks", "per_volume": True,
+        "answers": "Programs set to run by themselves, when each last ran, "
+                   "and tasks that were hidden, changed or deleted.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "srum", "label": "SRUM usage records", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "srum", "per_volume": True,
+        "answers": "What each program sent and received, and how much "
+                   "processor and disk it used, by the hour for about the "
+                   "last month or two.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "winsearch", "label": "Windows Search index", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "winsearch", "per_volume": True,
+        "answers": "Files Windows 11 indexed, with their dates and the start "
+                   "of their text, including files since deleted.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "browser", "label": "Browser history", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "browser", "per_volume": True,
         "answers": "Sites visited, downloads, searches and form entries, "

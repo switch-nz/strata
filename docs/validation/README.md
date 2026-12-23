@@ -134,7 +134,8 @@ and for volumes and memory from a Linux machine
 (`tests/crosscheck_knownlinux.py` and `tests/crosscheck_knownlinuxmem.py`,
 see `tests/knownstate/LINUX.md`). After 0.15.0 it is also done for the
 records Windows keeps of what was done on it
-(`tests/crosscheck_knownartefacts.py`).
+(`tests/crosscheck_knownartefacts.py`), and for scheduled tasks, SRUM and
+Windows Search (`tests/crosscheck_knownrecords.py`).
 
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:
