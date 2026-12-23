@@ -11,6 +11,25 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-23
+
+**Some results from 0.14.1 and earlier were wrong and should be redone.**
+If a case includes any of the following, process that evidence again with
+this version, and redo any hashes, exports and searches that rest on it:
+
+- **Windows files compressed with Compact OS** (`compact /exe`, NTFS): read,
+  hashed and exported as zeros.
+- **Deleted files on FAT32** volumes with more than 65,536 clusters: could
+  show another file's content.
+- **LUKS2 volumes with 4096-byte sectors**: everything after the first 4096
+  bytes was decrypted to noise.
+- **Sparse files on ext2 and ext3**, where a hole is 256 blocks or longer:
+  could be read short, with the content after the hole in the wrong place.
+
+Details of each are below, with smaller corrections to owners, times and
+permissions on ext volumes, hard links on NTFS, and deleted folders on FAT
+and exFAT.
+
 ### Added
 
 - **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
@@ -2339,7 +2358,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/switch-nz/strata/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/switch-nz/strata/compare/v0.13.0...v0.13.1
