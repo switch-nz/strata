@@ -262,6 +262,22 @@ Windows' own export; and programs of known use. What it showed of SRUM:
 Not checked: Windows 10, whose search index is another kind of database;
 mail in the index; and a machine used for more than two days.
 
+## Chrome and Firefox
+
+`tests/crosscheck_knownbrowsers.py` compares history, downloads, cookies and
+cache with a Windows 11 machine on which a script opened pages in Chrome 159
+and Firefox 162, and whose own web server logged each request. In
+December 2026 all 158 checks agreed.
+Chrome was closed; Firefox was stopped while running, so its newest history
+was only in the `-wal` file. A page opened in a private window of each is in
+none of the results.
+
+Firefox says "link" both for a page that another program opened and for a
+form that was sent, so Strata cannot tell these apart.
+
+Not checked: addresses typed into Firefox, profiles with a password or sync,
+and Firefox's encrypted cache, which Strata does not read.
+
 ## Carving
 
 `--carve` carves the images of `tests/crosscheck_carve.json` with Strata

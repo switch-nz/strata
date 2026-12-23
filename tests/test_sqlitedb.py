@@ -181,6 +181,59 @@ class Browser(Folder):
         self.assertEqual(browser._firefox_expiry(1800000000), want)
         self.assertEqual(browser._firefox_expiry(1800000000000), want)
 
+    def test_typed_only_when_it_was_in_the_address_bar(self):
+        con = self.history()
+        for n, kind in enumerate((0x32000001, 0x30000001, 0x30000007, 8), 1):
+            self.visit(con, n)
+            con.execute("UPDATE visits SET transition = ? WHERE id = ?",
+                        (kind, n))
+        self.assertEqual(
+            [h["transition"] for h in browser.history(self.read())][::-1],
+            ["typed", "typed (not from the address bar)", "form submit",
+             "reload"])
+
+    def test_firefox_downloads_and_kinds_of_visit(self):
+        self.path = os.path.join(self.dir, "places.sqlite")
+        con = sqlite3.connect(self.path)
+        self.addCleanup(con.close)
+        con.executescript("""
+            CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT,
+              title TEXT, visit_count INTEGER, last_visit_date INTEGER);
+            CREATE TABLE moz_historyvisits(id INTEGER PRIMARY KEY,
+              place_id INTEGER, visit_date INTEGER, visit_type INTEGER);
+            CREATE TABLE moz_anno_attributes(id INTEGER PRIMARY KEY,
+              name TEXT);
+            CREATE TABLE moz_annos(id INTEGER PRIMARY KEY, place_id INTEGER,
+              anno_attribute_id INTEGER, content TEXT, dateAdded INTEGER,
+              lastModified INTEGER);
+            INSERT INTO moz_anno_attributes VALUES
+              (1, 'downloads/destinationFileURI'), (2, 'downloads/metaData');
+            INSERT INTO moz_places VALUES (1, 'http://a/x.zip', NULL, 0, 9),
+              (2, 'http://a/y', NULL, 0, 9);
+            INSERT INTO moz_historyvisits VALUES (1, 1, 5, 7), (2, 1, 6, 42);
+            INSERT INTO moz_annos VALUES
+              (1, 1, 1, 'file:///C:/Users/a/caf%C3%A9%20(1).zip',
+               1800000000000000, 1800000001000000),
+              (2, 1, 2, '{"state":1,"endTime":1800000002500,"fileSize":77}',
+               1, 1),
+              (3, 2, 1, 'file:///home/a/y%231', 1800000000000000, NULL),
+              (4, 2, 2, '[broken', 1, 1)""")
+        con.commit()
+        db = self.read()
+        self.assertEqual({h["transition"] for h in browser.history(db)
+                          if h["visited_at"]} - {None}, {"download", "42"})
+        first, second = browser.downloads(db)
+        self.assertEqual(
+            (first["target"], first["bytes"], first["state"],
+             first["started_at"], first["finished_at"]),
+            ("C:\\Users\\a\\caf\u00e9 (1).zip", 77, "finished",
+             "2027-01-15T08:00:01Z", "2027-01-15T08:00:02.500000Z"))
+        self.assertEqual((second["target"], second["bytes"], second["state"],
+                          second["finished_at"]),
+                         ("/home/a/y#1", None, None, None))
+        self.assertEqual(browser._file_path("file://server/s/a.txt"),
+                         "\\\\server\\s\\a.txt")
+
     def test_the_whole_way_through(self):
         con = self.history(wal=True)
         self.visit(con, 1)

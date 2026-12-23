@@ -29,9 +29,9 @@ def simple_entry(url=b"https://example.com/page",
 def cache2_entry(key=b":https://example.com/page", version=3,
                  fetched=1700000000, modified=1690000000,
                  elements=b"response-head\0HTTP/1.1 200 OK\r\n"
-                           b"Content-Type: text/css\r\n\r\n\0"):
+                           b"Content-Type: text/css\r\n\r\n\0",
+                 body=b"X" * 300, encrypted=False):
     """Build Firefox cache2 entry bytes: body + metadata + metaOffset."""
-    body = b"X" * 300
     hash_count = -(-len(body) // bc.CHUNK_SIZE)
     fields = [version, 7, fetched, modified, 100, 999999999, len(key)]
     if version >= 2:
@@ -44,7 +44,9 @@ def cache2_entry(key=b":https://example.com/page", version=3,
                 + header
                 + key + b"\0"
                 + elements)
-    return body + metadata + struct.pack(">I", len(body))
+    offset = len(body) | (0x80000000 if encrypted else 0)
+    return body + metadata + (struct.pack(">I", version) if version == 4
+                              else b"") + struct.pack(">I", offset)
 
 
 class ParseSimple(unittest.TestCase):
@@ -213,6 +215,19 @@ class ParseCache2(unittest.TestCase):
 
     def test_unknown_version_is_rejected(self):
         self.assertIsNone(bc.parse_cache2_entry(cache2_entry(version=9)))
+
+    def test_version_4_and_entries_without_a_body(self):
+        want = bc.parse_cache2_entry(cache2_entry())
+        for version in (2, 3, 4):
+            for body in (b"X" * 300, b""):
+                self.assertEqual(bc.parse_cache2_entry(
+                    cache2_entry(version=version, body=body)), want)
+
+    def test_an_encrypted_entry_is_said_to_be_so(self):
+        data = cache2_entry(version=4, encrypted=True)
+        self.assertIsNone(bc.parse_cache2_entry(data))
+        self.assertTrue(bc.cache2_encrypted(data))
+        self.assertFalse(bc.cache2_encrypted(cache2_entry(version=4)))
 
     def test_odd_null_count_in_elements_is_rejected(self):
         bad = cache2_entry(elements=b"response-head\0HTTP/1.1 200 OK\r\n\r\n\0Z")

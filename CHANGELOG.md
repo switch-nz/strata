@@ -11,6 +11,29 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The cache of current Firefox versions was not read**, only counted as
+  files that could not be. Mozilla changed the format after Firefox 140.
+  Entries without a body, such as redirects, were left out in every version.
+  Both are now read; entries that Firefox has encrypted are said to be so.
+  **Read browser history again where Firefox matters to a case**; saved
+  results are marked as out of date.
+- **Firefox downloads** now have their size, end time and whether they
+  finished, and the time they started. Before, that time was when the address
+  was last visited. How a Firefox page was reached is given in words, not as
+  a number.
+- **Chrome's "typed" is told apart.** Chrome says it of every page opened on
+  purpose, such as the first page of a new profile when another program opened
+  it. Visits that Chrome does not mark as from the address bar now say so.
+- **Where a download was saved** is now shown in the list, for every browser.
+
+### Added
+
+- **Chrome and Firefox history is checked against a machine that wrote down
+  what was done** ([how](docs/CROSSCHECK.md#chrome-and-firefox)): visits,
+  downloads, cookies and cache, and that private windows leave none of them.
+
 ## [0.16.0] - 2026-12-24
 
 **More of ZFS, and three new Windows artefacts.** No result from 0.15.2 is

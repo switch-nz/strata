@@ -1,4 +1,7 @@
 import datetime
+import json
+import re
+from urllib.parse import unquote
 
 CHROMIUM_EPOCH = datetime.datetime(1601, 1, 1)
 UNIX_EPOCH = datetime.datetime(1970, 1, 1)
@@ -8,6 +11,26 @@ TRANSITIONS = {
     4: "manual subframe", 5: "generated", 6: "start page", 7: "form submit",
     8: "reload", 9: "keyword", 10: "keyword generated",
 }
+
+# nsINavHistoryService.idl
+FIREFOX_VISITS = {
+    1: "link", 2: "typed", 3: "bookmark", 4: "embedded",
+    5: "redirect (permanent)", 6: "redirect (temporary)", 7: "download",
+    8: "framed link", 9: "reload",
+}
+
+# components/history/core/browser/download_constants.h
+CHROMIUM_DOWNLOADS = {0: "in progress", 1: "finished", 2: "cancelled",
+                      4: "interrupted"}
+
+# toolkit/components/downloads/DownloadHistory.sys.mjs
+FIREFOX_DOWNLOADS = {1: "finished", 2: "failed", 3: "cancelled", 4: "paused",
+                     6: "blocked", 8: "blocked", 9: "blocked"}
+
+# ui/base/page_transition_types.h. Chrome also says "typed" of pages opened
+# otherwise on purpose, such as the first one of a new profile given on the
+# command line; those lack this.
+FROM_ADDRESS_BAR = 0x02000000
 
 def chromium_time(v):
     if not v:
@@ -60,6 +83,30 @@ def identify(db):
         return "chromium_downloads"
     return None
 
+def _name(names, v):
+    """What a number stands for; the number itself when it is not known."""
+    if v is None:
+        return None
+    return names.get(v, str(v)) if isinstance(v, int) else str(v)
+
+def _json_object(text):
+    try:
+        got = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+def _file_path(uri):
+    """The path in a file: address, written as its own system writes it."""
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return uri
+    path = unquote(uri[7:])
+    if re.match(r"/[A-Za-z]:", path):
+        return path[1:].replace("/", "\\")
+    if not path.startswith("/"):                        # file://server/share
+        return "\\\\" + path.replace("/", "\\")
+    return path
+
 def _rows(db, table, limit):
     got = db.read_table(table, limit)
     return got["rows"] if got else []
@@ -79,13 +126,17 @@ def _chromium_history(db, limit):
     out = []
     for v in _rows(db, "visits", limit):
         u = urls.get(v.get("url")) or {}
-        trans = v.get("transition") or 0
+        trans = v.get("transition")
+        trans = trans if isinstance(trans, int) else 0
+        how = TRANSITIONS.get(trans & 0xFF, str(trans & 0xFF))
+        if how == "typed" and not trans & FROM_ADDRESS_BAR:
+            how = "typed (not from the address bar)"
         out.append({
             "url": u.get("url"), "title": u.get("title"),
             "visited_at": chromium_time(v.get("visit_time")),
             "visit_count": u.get("visit_count"),
             "typed_count": u.get("typed_count"),
-            "transition": TRANSITIONS.get(int(trans) & 0xFF, str(trans & 0xFF)),
+            "transition": how,
             "duration_us": v.get("visit_duration"),
             "from_visit": v.get("from_visit"),
             "source": "chromium",
@@ -116,7 +167,7 @@ def _firefox_history(db, limit):
             "visited_at": unix_micros(v.get("visit_date")),
             "visit_count": p.get("visit_count"),
             "typed_count": p.get("typed"),
-            "transition": str(v.get("visit_type")),
+            "transition": _name(FIREFOX_VISITS, v.get("visit_type")),
             "from_visit": v.get("from_visit"),
             "source": "firefox",
         })
@@ -150,19 +201,36 @@ def downloads(db, limit=None):
                 "bytes": d.get("received_bytes"),
                 "total_bytes": d.get("total_bytes"),
                 "opened": bool(d.get("opened")),
+                "state": _name(CHROMIUM_DOWNLOADS, d.get("state")),
                 "source": "chromium",
             })
     elif kind == "firefox_places":
         attrs = {a.get("id"): a.get("name")
                  for a in _rows(db, "moz_anno_attributes", limit)}
         places = {p.get("id"): p for p in _rows(db, "moz_places", limit)}
+        files, about = [], {}
         for a in _rows(db, "moz_annos", limit):
-            if attrs.get(a.get("anno_attribute_id")) != "downloads/destinationFileURI":
-                continue
+            what = attrs.get(a.get("anno_attribute_id"))
+            if what == "downloads/destinationFileURI":
+                files.append(a)
+            elif what == "downloads/metaData":
+                about[a.get("place_id")] = _json_object(a.get("content"))
+        for a in files:
             p = places.get(a.get("place_id")) or {}
+            meta = about.get(a.get("place_id"), {})
+            size = meta.get("fileSize")
+            if type(size) is not int:           # it could be any JSON
+                size = None
             out.append({
-                "target": a.get("content"), "url": p.get("url"),
-                "started_at": unix_micros(p.get("last_visit_date")),
+                "target": _file_path(a.get("content")), "url": p.get("url"),
+                # Firefox keeps one download for each address, the latest,
+                # and writes this down when it starts.
+                "started_at": unix_micros(a.get("lastModified")
+                                          or a.get("dateAdded")
+                                          or p.get("last_visit_date")),
+                "finished_at": unix_millis(meta.get("endTime")),
+                "bytes": size, "total_bytes": size,
+                "state": _name(FIREFOX_DOWNLOADS, meta.get("state")),
                 "source": "firefox",
             })
     out.sort(key=lambda r: r.get("started_at") or "", reverse=True)
