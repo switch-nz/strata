@@ -37,6 +37,11 @@ records, not how the code changed.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
+## [0.15.1] - 2026-12-23
+
+**Fixes one fault in 0.15.0: Windows XP memory images.** If you listed
+processes from one with 0.15.0, list them again. Nothing else has changed.
+
 ### Fixed
 
 - **Command lines and environments in Windows XP memory images are read
@@ -2509,7 +2514,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/switch-nz/strata/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/switch-nz/strata/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
