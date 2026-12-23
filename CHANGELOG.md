@@ -30,16 +30,7 @@ records, not how the code changed.
 
 ### Fixed
 
-- **Command lines and environments in Windows XP memory images are read
-  again.** 0.15.0 refused nearly all of them, saying the page "holds other
-  data": 75 of 77 on two public XP images. Its new check for a page that
-  changed during capture did not allow for a size that XP records
-  differently. Vista and later were not affected, and neither was 0.14.2.
-  **If you listed processes from an XP memory image with 0.15.0, list them
-  again.** The comparison with Volatility had counted these as pages only
-  one tool could reach; it now fails on them.
-
-The rest were in 0.15.0 and in earlier versions. **If shortcuts, shellbags,
+These were in 0.15.1 and in earlier versions. **If shortcuts, shellbags,
 Amcache or the registry report matter to a case, run them again**; saved
 results of the first three are marked as out of date.
 
@@ -72,6 +63,22 @@ results of the first three are marked as out of date.
   the registry holds.
 - **UserAssist's own totals were listed as programs that were run**, and drive
   letters of GPT disks were shown as unreadable characters.
+
+## [0.15.1] - 2026-12-23
+
+**Fixes one fault in 0.15.0: Windows XP memory images.** If you listed
+processes from one with 0.15.0, list them again. Nothing else has changed.
+
+### Fixed
+
+- **Command lines and environments in Windows XP memory images are read
+  again.** 0.15.0 refused nearly all of them, saying the page "holds other
+  data": 75 of 77 on two public XP images. Its new check for a page that
+  changed during capture did not allow for a size that XP records
+  differently. Vista and later were not affected, and neither was 0.14.2.
+  **If you listed processes from an XP memory image with 0.15.0, list them
+  again.** The comparison with Volatility had counted these as pages only
+  one tool could reach; it now fails on them.
 
 ## [0.15.0] - 2026-12-23
 
@@ -2534,7 +2541,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/switch-nz/strata/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/switch-nz/strata/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
