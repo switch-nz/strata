@@ -79,6 +79,33 @@ class AgainstSqlite(Folder):
         self.assertEqual(got["defaults"]["d e"], "x, y")
 
 
+    def test_what_rows_older_than_a_column_have_in_it(self):
+        path = os.path.join(self.dir, "t.db")
+        values = ("'nan'", "'inf'", "'Infinity'", "1e999", "-1e999",
+                  "'1e999'", "'1_000'", "'\u0661'", "' 12 '", "'12abc'",
+                  "9223372036854775808", "0xffffffffffffffff", "-0x10",
+                  "+5", "1e3", "1e19", "word", "true", "NULL")
+        for kind in ("INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB", ""):
+            con = sqlite3.connect(path)
+            con.execute("DROP TABLE IF EXISTS t")
+            con.execute("CREATE TABLE t (a INT)")
+            con.execute("INSERT INTO t VALUES (1)")
+            # Versions of SQLite differ on these: see UNCONVERTED there.
+            tried = [v for v in values if kind not in made.UNCONVERTED
+                     or not v.lstrip("-").startswith("1e")]
+            for i, v in enumerate(tried):
+                con.execute("ALTER TABLE t ADD COLUMN c%d %s DEFAULT %s"
+                            % (i, kind, v))
+            con.commit()
+            want = con.execute("SELECT * FROM t").fetchone()[1:]
+            con.close()
+            with open(path, "rb") as f:
+                got = sqlitedb.open_db(f.read()).read_table("t")["rows"][0]
+            for i, v in enumerate(tried):
+                self.assertEqual(repr(got["c%d" % i]), repr(want[i]),
+                                 "%s DEFAULT %s" % (kind, v))
+
+
 class Wal(Folder):
     def test_changes_not_yet_in_the_file_are_read(self):
         con = self.history(wal=True)

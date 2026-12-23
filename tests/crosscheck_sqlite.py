@@ -30,6 +30,12 @@ NAMES = ["id", "url", "a b", 'q"t', "select", "caf\u00e9", "x1", "WHEN",
 TYPES = ["INTEGER", "TEXT", "BLOB", "REAL", "LONGVARCHAR", "", "DECIMAL(10,2)",
          "DOUBLE PRECISION", "INT", "VARCHAR(20)", "NUMERIC", "FLOATING POINT"]
 
+# In a column of these types SQLite's versions differ on a default written
+# with an exponent. For 1e3, a BLOB or untyped column has the integer 1000 in
+# 3.45.1 and 1000.0 in 3.53.1 and 3.55.0; a text one has "1e3" in 3.45.1 and
+# 3.53.1 and "1000.0" in 3.55.0. So it is not tried there.
+UNCONVERTED = ("TEXT", "LONGVARCHAR", "VARCHAR(20)", "BLOB", "")
+
 
 def quoted(name):
     return '"%s"' % name.replace('"', '""')
@@ -125,10 +131,13 @@ def one(seed, folder):
     fill(rng, con, tables, page, 60)
     for i, (name, cols) in enumerate(tables):
         if rng.random() < .5:       # rows above do not have this column
+            kind = rng.choice(TYPES)
+            default = rng.choice(("NULL", "7", "-3", "2.5", "'it''s, (so)'",
+                                  "x'00ff'", "0x10", "1e3", "'12'"))
+            if default == "1e3" and kind in UNCONVERTED:
+                default = "2.5"
             con.execute("ALTER TABLE %s ADD COLUMN later%d %s DEFAULT %s" % (
-                quoted(name), i, rng.choice(TYPES), rng.choice(
-                    ("NULL", "7", "-3", "2.5", "'it''s, (so)'", "x'00ff'",
-                     "0x10", "1e3", "'12'"))))
+                quoted(name), i, kind, default))
             cols.append("later%d" % i)
         if sqlite3.sqlite_version_info >= (3, 25) and rng.random() < .2:
             con.execute("ALTER TABLE %s RENAME COLUMN %s TO \"new, name\"" % (

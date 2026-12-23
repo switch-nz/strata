@@ -46,8 +46,19 @@ def _unquoted(t):
     return t[1:-1] if t[0] == "[" else t
 
 
-NUMBER = re.compile(r"[+-]?(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)",
-                    re.I)
+DECIMAL = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?",
+                     re.I)
+HEX = re.compile(r"([+-]?)0x([0-9a-f]{1,16})", re.I)
+
+
+def _number(text):
+    """A decimal number as SQLite takes it: what does not fit in 64 bits, or
+    has a point or an exponent, is a real."""
+    if not re.search("[.e]", text, re.I) and len(text) < 21:
+        v = int(text)
+        if -(1 << 63) <= v < 1 << 63:
+            return v
+    return float(text)
 
 
 def _default(words, affinity):
@@ -68,16 +79,20 @@ def _default(words, affinity):
         except ValueError:
             return None
     else:
-        m = NUMBER.match("".join(words[:8]))
-        if not m:
-            return None
-        v = m.group()
-        if "0x" in v.lower():
-            v = int(v, 16)
-        elif affinity == "text":
-            return v                        # as it was typed
+        text = "".join(words[:8])
+        m = HEX.match(text)
+        if m:
+            v = int(m.group(2), 16)
+            v -= (v >> 63) << 64
+            v = -v if m.group(1) == "-" else v
         else:
-            v = float(v) if re.search("[.e]", v, re.I) else int(v)
+            m = DECIMAL.match(text)
+            if not m:       # a bare word is text
+                return w if re.fullmatch(r"\w+", w) and low != "null" and \
+                    not low.startswith("current_") else None
+            if affinity == "text":
+                return m.group().lstrip("+")        # as it was typed
+            v = _number(m.group())
     return _as_kept(v, affinity)
 
 
@@ -95,19 +110,17 @@ def _affinity(kind):
 def _as_kept(v, affinity):
     """A default as a column with that affinity keeps it."""
     if isinstance(v, str) and affinity in ("integer", "real", "numeric"):
-        try:
-            v = int(v)
-        except ValueError:
-            try:
-                v = float(v)
-            except ValueError:
-                return v
+        text = v.strip(" \t\n\v\f\r")
+        if not DECIMAL.fullmatch(text):     # float() takes "nan" and "1_000"
+            return v
+        v = _number(text)
     if isinstance(v, (int, float)):
         if affinity == "text":
             return str(v)
         if affinity == "real":
             return float(v)
-        if affinity != "blob" and v == int(v):
+        if affinity != "blob" and isinstance(v, float) and \
+                abs(v) < 1 << 63 and v == int(v):
             return int(v)
     return v
 
