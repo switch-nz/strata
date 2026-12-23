@@ -237,8 +237,10 @@ In the order each step depends on the last:
       memory/physical, pages the imager could not read marked absent, page
       files in the same volume offered as page files), checked on synthetic
       volumes and on one written by pyaff4, since no public image from a
-      real imager was found; Windows XP hibernation files. Left:
-      kernel/small/triage dumps (refused today), Vista and later
+      real imager was found; Windows XP hibernation files, and Windows 8
+      and later hibernation files (header from the exact build's public
+      symbols, checked on a known-state Windows 11 capture). Left:
+      kernel/small/triage dumps (refused today), Vista and 7
       hibernation files, and the pre-standard AFF4 vocabulary of the
       oldest pmem releases (refused with the reason).
 - [ ] **Physical to virtual** — find and walk the page tables per
@@ -304,7 +306,9 @@ In the order each step depends on the last:
       their prototype page tables and exportable with a note of the ranges
       that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). The page
       file (Windows 7 and earlier, and Windows 10 and later) is read beside the image, and Windows XP
-      hibernation files open as memory images. Windows 10/11 pages in the
+      and Windows 8 and later hibernation files open as memory images
+      (standby pages a hibernation file leaves out are read from the page
+      file through the page frame database). Windows 10/11 pages in the
       compressed store are read through a build-keyed table labelled as not
       from Microsoft's symbols (Windows 10 22H2 and Windows 11 build 26300;
       self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state

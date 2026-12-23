@@ -21,6 +21,18 @@ records, not how the code changed.
   replay ([results](docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md)), as does
   an ext4 one. Where Linux stamps a file with the time of the replay, Strata
   keeps the time that is in the evidence.
+- **Hibernation files of Windows 8 and later** (`hiberfil.sys`) now open
+  as memory images. Where the header's fields are comes from the exact
+  kernel build's public symbols: a file is read only when a build in
+  Strata's table describes its header, and is not analysed if the kernel
+  in its memory turns out to be another build. Windows leaves pages that
+  are already safe in the page file out of a hibernation file; add the
+  machine's page file and they are read from it, where the kernel's own
+  page records say they are. Checked on a hibernated Windows 11 machine
+  against what Windows itself reported: every one of 393,216 pages of
+  known content reads back exactly
+  ([docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md](docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md)).
+
 - **Btrfs volumes on one device are read**: subvolumes and snapshots, files
   compressed with zlib, LZO or Zstandard, owners, permissions, times and
   extended attributes, with where each file is on the device. Three volumes
@@ -57,6 +69,14 @@ records, not how the code changed.
   how much was applied, as tools that do not replay the journal show such
   a volume differently. **Listings of such volumes made with earlier
   versions can lack recent files, renames and deletions.**
+
+### Fixed
+
+- **A process's command line could show as empty when the page holding
+  it changed while memory was being captured.** Strata now checks that
+  the block it reads is a process parameters block and, when it is not,
+  says the parameters could not be read instead of showing an empty
+  command line or environment.
 
 ## [0.14.2] - 2026-12-23
 
