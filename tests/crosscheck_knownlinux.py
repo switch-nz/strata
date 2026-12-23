@@ -37,9 +37,8 @@ Strata does not support must be refused with the reason, not misread.
 
 XFS volumes are checked the same way. XFS keeps no size for a deleted file,
 and its name only until another takes the space, so what is listed as deleted
-must be right and what is not is noted. Btrfs volumes are in the sample with
-the same record, for when Strata reads them. Until then Strata must say what
-they are.
+must be right and what is not is noted. Btrfs leaves the tree blocks it
+replaces, so there every deleted file must be found.
 
 A second sample (linux_filesystems.py --more) has XFS version 4 and other
 block sizes, large folders with many deletions, and an XFS and a Btrfs volume
@@ -68,7 +67,7 @@ from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 
 EPOCH = datetime.datetime(1970, 1, 1)
-UNWRITTEN = 0x800
+UNWRITTEN, ENCODED, INLINE = 0x800, 0x8, 0x200
 # Volumes Strata cannot decrypt, and must refuse.
 REFUSED = {"luks2-serpent", "luks2-integrity", "luks2-reencrypt"}
 
@@ -168,11 +167,11 @@ def check_content(c, area, t, fs, e):
 def check_file(c, name, vol, fs, t, e):
     path = t["path"]
     c(name + " listing", path + " (type, inode, size)",
-      (e["type"], e["is_dir"], e["inode"]) ==
+      (e["type"], e["is_dir"], e["number"]) ==
       (t["type"], t["type"] == "dir", t["inode"])
       and (t["type"] == "dir" or e["size"] == t["size"]),
       "Linux %s inode %d size %d, Strata %s inode %d size %d" % (
-          t["type"], t["inode"], t["size"], e["type"], e["inode"],
+          t["type"], t["inode"], t["size"], e["type"], e["number"],
           e["size"]))
     c(name + " owners and permissions", path,
       (e["uid"], e["gid"], e["mode"], e["links"]) ==
@@ -206,8 +205,14 @@ def check_file(c, name, vol, fs, t, e):
         return
     check_content(c, name + " content", t, fs, e)
     if info["mapping"] == "inline":
-        c(name + " positions", path, t["size"] <= fs.inode_size,
+        c(name + " positions", path, all(x[3] & INLINE for x in t["extents"])
+          if name.startswith("btrfs") else t["size"] <= fs.inode_size,
           "said to be inline")
+        return
+    if name.startswith("btrfs"):
+        want, got = btrfs_places(fs, t, info)
+        c(name + " positions", path, want == got,
+          "Linux %s, Strata %s" % (want[:4], got[:4]))
         return
     want = join((x[1], x[2]) for x in t["extents"])
     got = join((r["offset"], r["length"]) for r in info.get("runs") or []
@@ -219,6 +224,75 @@ def check_file(c, name, vol, fs, t, e):
               if not r["initialised"])
     c(name + " positions", path + " (never written)", want == got,
       "Linux %d bytes, Strata %d" % (want, got)) if want or got else None
+
+
+def btrfs_places(fs, t, info):
+    """Where Linux and Strata say a file's content is, to compare. Linux
+    gives addresses inside the volume, which are turned into places on the
+    device here, and of a compressed extent only the start."""
+    want, got = [], []
+    for _, at, n, flags in t["extents"]:
+        if flags & INLINE:
+            continue
+        there = fs._places(at, 1)
+        want.append((there[0] if there else None, 0 if flags & ENCODED else n,
+                     bool(flags & UNWRITTEN)))
+    for r in info.get("runs") or []:
+        if not r["sparse"]:
+            got.append((r["offset"], 0 if "unpacked" in r else r["length"],
+                        not r["initialised"]))
+
+    def tidy(rows):
+        out = []
+        for at, n, empty in rows:
+            if out and n and out[-1][2] == empty and out[-1][1] and \
+                    out[-1][0] + out[-1][1] == at:
+                out[-1][1] += n
+            elif not out or out[-1] != [at, n, empty]:
+                out.append([at, n, empty])
+        return out
+    return tidy(want), tidy(got)
+
+
+def check_old_blocks(c, name, vol, fs, gone):
+    """Btrfs: deleted files are found in tree blocks it has replaced. Every
+    one must be listed with all that Linux said of it before it went."""
+    area = name + " deleted files"
+    for t in vol["deleted"]:
+        path = t["path"]
+        hits = gone.pop(path, [])
+        if not c(area, path, len(hits) == 1, "listed %d times" % len(hits)):
+            continue
+        e, info = hits[0], fs.stat(hits[0])
+        c(area, path + " (type, inode and size)",
+          (e["type"], e["number"]) == (t["type"], t["inode"]) and
+          (t["type"] == "dir" or e["size"] == t["size"]), "%s" % e)
+        c(area, path + " (owner and permissions)",
+          (e["uid"], e["gid"], e["mode"]) ==
+          (t["uid"], t["gid"], stat.filemode(t["mode"])), "%s" % e)
+        c(area, path + " (created)", e["created"] == rec_created(t), "%s" % e)
+        if t["type"] == "symlink":
+            c(area, path + " (target)", fs.read_file(e, None) ==
+              bytes.fromhex(t["target_hex"]), "differs")
+        if t["type"] != "file":
+            continue
+        if info["mapping"] != "inline":
+            want, got = btrfs_places(fs, t, info)
+            c(area, path + " (blocks)", want == got, "Linux %s, Strata %s"
+              % (want[:4], got[:4]))
+        try:
+            good = digest(fs.read_file(e, None)) == t["sha256"]
+        except ValueError:
+            good = False
+        if info.get("blocks_reused"):
+            c.note(area, path + " (content)", "part of its space is another "
+                   "file's now, as Strata says")
+        else:
+            c(area, path + " (content)", good, "content differs, and Strata "
+              "does not say its space was used again")
+    for path in gone:
+        c(area, path, False, "listed as deleted, and Linux deleted no such "
+          "file")
 
 
 def check_deleted(c, name, vol, fs, gone):
@@ -384,7 +458,8 @@ def check_volume(c, vol, fs):
                 gone.setdefault(p, []).append(e)
             else:
                 c(name + " listing", p, False, "Linux does not list it")
-    (check_deleted if name.startswith("ext") else check_left)(
+    {"ext": check_deleted, "xfs": check_left,
+     "btr": check_old_blocks}[name[:3]](
         c, name, vol, fs, gone)
 
 
@@ -465,13 +540,8 @@ def check_sample(folder, only=None):
         want = {"xfs": "XFS", "btr": "Btrfs"}.get(name[:3], name[:4])
         c(name + " volume", "recognised", kind == want,
           "Strata says %s" % kind)
-        if want not in volume.NOT_READ:
-            v["marker"] = truth["marker"]
-            check_volume(c, v, ntfs.open_fs(ewf.OffsetReader(img, 0, img.size)))
-        else:
-            c.note(name + " volume", "files", "Strata does not read %s yet: "
-                   "%d files recorded and not checked"
-                   % (want, len(v["files"])))
+        v["marker"] = truth["marker"]
+        check_volume(c, v, ntfs.open_fs(ewf.OffsetReader(img, 0, img.size)))
     for v in truth["luks"]:
         if not only or v["name"] == only:
             check_luks(c, v, opened(folder, v))
@@ -482,7 +552,7 @@ def write_results(path, truth, c):
     lines = [
         "# Known-state Linux volume check results", "",
         "Generated by `tests/crosscheck_knownlinux.py`: what Strata reads "
-        "from ext4, ext3, ext2, XFS and LUKS volumes against what Linux itself "
+        "from ext4, ext3, ext2, XFS, Btrfs and LUKS volumes against what Linux itself "
         "reported about them just before they were hashed "
         "(`tests/knownstate/linux_filesystems.py`).", "",
         "Sample: %s, kernel %s, %s, marker `%s`, made %s." % (

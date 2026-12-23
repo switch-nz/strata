@@ -13,6 +13,17 @@ records, not how the code changed.
 
 ### Added
 
+- **Btrfs volumes on one device are read**: subvolumes and snapshots, files
+  compressed with zlib, LZO or Zstandard, owners, permissions, times and
+  extended attributes, with where each file is on the device. Three volumes
+  match what Linux reported about them in all but one of some 69,600 checks,
+  and in that one the content was already written over. Btrfs writes changes
+  to new places and leaves the old tree blocks behind, and Strata lists
+  deleted files, folders and subvolumes from those: all 809 that were
+  deleted on the three volumes. It also says when a deleted file's space has
+  been given to another. A volume that lost power is flagged: Strata does
+  not replay the Btrfs log, so files saved in the last seconds can be
+  missing.
 - **XFS volumes are read**, versions 4 and 5: files, folders, links, owners,
   permissions, times and extended attributes, with where each file is on the
   volume. Four volumes match what Linux reported about them in every one of
