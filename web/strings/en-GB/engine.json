@@ -589,5 +589,22 @@
   "server.memory.no_layout": "This kernel's structure layout is not available, so its processes and modules can't be read. Give Strata this build's PDB in the inspector.",
   "server.memory.pagefile_bad": "Choose page files from the list this case offers, each with its own number (0 to 15).",
   "server.memory.pdb_not_file": "That path is not a file. Give the path of the .pdb file itself.",
-  "server.memory.pdb_too_large": "That file is far larger than any kernel PDB, so it was not read."
+  "server.memory.pdb_too_large": "That file is far larger than any kernel PDB, so it was not read.",
+  "plugins.label": "Plugin result",
+  "plugins.unchecked": "This came from a plugin, not from Strata. Strata has not checked the plugin's accuracy.",
+  "plugins.incomplete": "This run is incomplete: at least one file could not be read to the end, or the run reached a limit. What is missing here may still be in the evidence.",
+  "plugins.source_ref": "File %d",
+  "plugins.at_offset": ", offset %d",
+  "plugins.cut": "shortened or altered to be kept",
+  "report.h.plugin": "Plugin result: %s",
+  "report.note.plugin": "%s %s, written by %s. Plugin SHA-256: %s. Run by %s, finished %s, on %s. Only the rows an examiner chose are shown.",
+  "report.col.source": "Source",
+  "report.col.path": "Path",
+  "server.plugins.no_run": "There is no such plugin run in this case.",
+  "server.plugins.off": "Plugins are off. Start Strata with --plugins to use them.",
+  "server.plugins.case_needed": "Open evidence in a case first: a plugin's results are always recorded.",
+  "server.plugins.running": "Plugin: %s",
+  "server.plugins.rows": "Rows must be a list of row numbers.",
+  "server.plugins.walk_unreadable": "Some folders on this volume could not be listed, so files in them were not offered to the plugin.",
+  "server.plugins.walk_short": "The volume holds more files than Strata lists in one pass, so some were not offered to the plugin."
 }

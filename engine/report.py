@@ -346,6 +346,40 @@ def render(data, evidence_detail=None, tz=None, index_status=None):
     out.append(_table([_t("report.col.written_by"), _t("report.col.text")],
                       rows, _t("report.empty.notes")))
 
+    for run in case.get("plugins") or []:
+        files = (run.get("detail") or {}).get("files") or []
+        out.append("<h2>%s</h2>" % _t("report.h.plugin", _e(run["name"])))
+        out.append('<div class="verdict is-bad"><b>%s</b><span>%s</span></div>'
+                   % (_t("plugins.label"), _t("plugins.unchecked")))
+        out.append('<p class="note">%s</p>' % _t(
+            "report.note.plugin", _e(run["name"]), _e(run["version"]),
+            _e(run["author"]), _e(run["sha256"]), _e(run["examiner"]),
+            _when(run["finished_at"], tz), _e(run["evidence"])))
+        if not run["complete"]:
+            out.append('<p class="note"><b>%s</b></p>'
+                       % _t("plugins.incomplete"))
+        rows, used = [], []
+        for r in run["rows"]:
+            if r["file"] not in used:
+                used.append(r["file"])
+            cells = [_t("plugins.source_ref", used.index(r["file"]) + 1)
+                     + (_t("plugins.at_offset", r["offset"])
+                        if r["offset"] is not None else "")]
+            for c in run["columns"]:
+                v = r["values"].get(c["key"])
+                cells.append("" if v is None else _e(v))
+            if r["cut"]:
+                cells[0] += "<br><span class=note>%s</span>" % _t(
+                    "plugins.cut")
+            rows.append(cells)
+        out.append(_table([_t("report.col.source")]
+                          + [c["label"] for c in run["columns"]], rows, ""))
+        out.append(_table(
+            [_t("report.col.source"), _t("report.col.path"), "SHA-256"],
+            [[str(n), _e(x["path"]), _e(x["sha256"])]
+             for n, f in enumerate(used, 1) if f < len(files)
+             for x in [files[f]] + (files[f].get("companions") or [])], ""))
+
     out.append("<h2>%s</h2>" % _t("report.h.audit"))
     out.append('<p class="note">%s</p>' % _t("report.note.audit"))
     rows = [[

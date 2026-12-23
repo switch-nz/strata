@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "bash-history",
+  "name": "Bash history",
+  "version": "1.0",
+  "author": "The Strata project",
+  "description": "Commands typed in a bash shell, in the order saved. Example plugin: see docs/PLUGINS.md.",
+  "files": [".bash_history"],
+  "columns": [
+    {"key": "line", "type": "number", "label": "Line"},
+    {"key": "time", "type": "time", "label": "Entered"},
+    {"key": "command", "type": "text", "label": "Command"}
+  ]
+}

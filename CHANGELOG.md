@@ -21,6 +21,17 @@ records, not how the code changed.
   replay ([results](docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md)), as does
   an ext4 one. Where Linux stamps a file with the time of the replay, Strata
   keeps the time that is in the evidence.
+- **Plugins (experimental)**: parsers written by others can be run on files
+  in the evidence. They are off unless Strata is started with `--plugins`,
+  and each one has to be approved at the command line; any change to it
+  cancels the approval. A plugin runs in its own process, which the operating
+  system stops from writing to files, and Strata compares every evidence file
+  before and after. If that cannot be done, on Linux older than 6.2 for
+  example, the plugin is not run. Results are always labelled as a plugin's
+  and not checked by Strata, stay apart from Strata's own artefacts,
+  timeline and search, and reach the report only when an examiner ticks
+  them. Every run is kept in the case with the plugin's code and SHA-256
+  ([docs/PLUGINS.md](docs/PLUGINS.md)).
 - **Hibernation files of Windows 8 and later** (`hiberfil.sys`) now open
   as memory images. Where the header's fields are comes from the exact
   kernel build's public symbols: a file is read only when a build in

@@ -187,6 +187,14 @@ separate from the tool's suggestions, and never promotes one to the other.
   tampering by anyone who does not also recompute every later hash, but
   cannot rule that out
 
+## Plugins
+
+Strata can run parsers written by others for formats it does not read. They
+are off by default, each has to be approved by its SHA-256, and the operating
+system stops them writing to files. Their results are labelled, kept apart
+from Strata's own, and are not checked by Strata. This is experimental: see
+[docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## Not implemented
 
 EWF v2 logical evidence (Lx01), Fusion Drives and T2/Apple silicon
@@ -216,6 +224,7 @@ python3 run.py --port 9000 --host 0.0.0.0       # serve to other machines; print
 | `--no-token` | off | with a network `--host`, require no access link: anyone who can reach the port can drive the session |
 | `--browser` | off | open a browser at the interface |
 | `--read-only` | off | refuse export and report writing for this run; examination still works |
+| `--plugins` | off | let plugins you have approved be run; see [Plugins](docs/PLUGINS.md) |
 
 The access token is random for each run. Set `STRATA_TOKEN` to keep one
 token across restarts, and send it as an `X-Strata-Token` header to drive

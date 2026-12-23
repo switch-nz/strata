@@ -2,6 +2,7 @@ import base64
 import csv
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
@@ -68,6 +69,8 @@ from . import reglog as reglog_mod
 from . import vss as vss_mod
 from . import listingdiff as listingdiff_mod
 from . import vssstore as vssstore_mod
+from . import pluginlock as pluginlock_mod
+from . import plugins as plugins_mod
 from . import casepref as casepref_mod
 from . import raid as raid_mod
 from . import structure as structure_mod
@@ -109,6 +112,10 @@ _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "[::1]"}
 # construction time, because the module-level SESSION singleton below is
 # built at import time -- before serve() has parsed the CLI flag.
 READ_ONLY = False
+
+# Set once by serve() from --plugins. Off, no route runs a plugin; results a
+# case already holds can still be read.
+PLUGINS = False
 
 # Server-side export and report-writing routes refused while READ_ONLY is
 # set. Analysis endpoints that only compute or cache results (registry
@@ -2243,6 +2250,34 @@ class Handler(BaseHTTPRequestHandler):
                                         "note": _t("server.artefacts.case_file_so_nothing")})
             return self._send(200, s.case.artefacts(s.evidence_id))
 
+        if path == "/api/plugins":
+            runs = s.case.plugin_runs(s.evidence_id) \
+                if s.case and s.evidence_id is not None else []
+            out = {"enabled": PLUGINS, "plugins": [], "runs": runs}
+            if PLUGINS:
+                out["lock"], out["lock_detail"] = _plugin_lock()
+                try:
+                    out["plugins"] = plugins_mod.listing()
+                except plugins_mod.PluginError as exc:
+                    out["problem"] = str(exc)
+            return self._send(200, out)
+
+        if path in ("/api/plugins/rows", "/api/plugins/csv"):
+            run = s.case.plugin_run(self._q("run", 0, int)) if s.case \
+                else None
+            if run is None:
+                return self._send(404, {"error": _t("server.plugins.no_run")})
+            if path == "/api/plugins/csv":
+                s.case.log("plugin.export", {"run": run["id"],
+                                             "rows": run["row_count"]})
+                return self._send(200, _plugin_csv(s.case, run),
+                                  "text/csv; charset=utf-8")
+            start = max(0, self._q("from", 0, int))
+            limit = max(1, min(1000, self._q("limit", 200, int)))
+            return self._send(200, {
+                "run": run, "from": start,
+                "rows": s.case.plugin_rows(run["id"], start, limit)})
+
         if path == "/api/searches":
             return self._send(200, {"searches": s.case.searches()})
 
@@ -4297,6 +4332,38 @@ class Handler(BaseHTTPRequestHandler):
                        "which files each program opened at startup.",
                 keep=("prefetch", part)))
 
+        if path == "/api/plugins/run":
+            if not PLUGINS:
+                return self._send(403, {"error": _t("server.plugins.off")})
+            ev = s.current
+            if ev is None or not s.case or ev.evidence_id is None:
+                return self._send(400, {
+                    "error": _t("server.plugins.case_needed")})
+            part = int(body.get("part") or 0)
+            fs = s.fs(part)
+            try:
+                plugin = plugins_mod.approved(str(body.get("id") or ""))
+            except plugins_mod.PluginError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, s.start_task(
+                "plugin", lambda progress: _run_plugin(
+                    s, ev, part, fs, plugin, progress),
+                label=_t("server.plugins.running", plugin["name"]),
+                detail=_t("plugins.unchecked")))
+
+        if path == "/api/plugins/report":
+            if not s.case or s.case.plugin_run(int(body.get("run") or 0)) \
+                    is None:
+                return self._send(404, {"error": _t("server.plugins.no_run")})
+            seqs = body.get("rows")
+            if seqs is not None and not (
+                    isinstance(seqs, list)
+                    and all(type(x) is int for x in seqs)):
+                return self._send(400, {"error": _t("server.plugins.rows")})
+            n = s.case.tick_plugin_rows(int(body["run"]), seqs,
+                                        bool(body.get("on")))
+            return self._send(200, {"changed": n})
+
         if path == "/api/task/cancel":
             return self._send(200, {"cancelled": s.cancel_task(body.get("id"))})
 
@@ -5736,6 +5803,120 @@ def _append_manifest(out_dir, rec, session):
         w.writerow(_csv_safe(rec))
     return path
 
+_PLUGIN_LOCK = []
+
+def _plugin_lock():
+    """Whether this computer can hold a plugin back; tested once per run of
+    Strata here, and again by every plugin's own process."""
+    if not _PLUGIN_LOCK:
+        _PLUGIN_LOCK.append(pluginlock_mod.probe())
+    return _PLUGIN_LOCK[0]
+
+def _plugin_source(fs, entry, companions=()):
+    """`entry` as engine.plugins.run() needs it, read through the filesystem
+    and nothing else."""
+    size = entry.get("size") or 0
+    held = {}
+
+    def read_at(off, n):
+        if "ranged" not in held:
+            held["ranged"] = _ranged_read(fs, entry, "")
+        ranged = held["ranged"]
+        if ranged is None:
+            if "all" not in held:
+                held["all"] = fs.read_file(entry, MAX_STREAM) or b""
+            return held["all"][off:off + n]
+        out, n = [], min(n, max(0, size - off))
+        while n > 0:
+            got = ranged(off, n)
+            if not got:
+                break
+            out.append(got)
+            off += len(got)
+            n -= len(got)
+        return b"".join(out)
+
+    return plugins_mod.Source(entry, read_at,
+                              {suffix: _plugin_source(fs, e)
+                               for suffix, e in companions})
+
+def _plugin_sources(fs, plugin, progress):
+    state = {}
+    entries = filesearch_mod.collect(fs, _root_node(fs), state=state,
+                                     progress=lambda n: progress(0.0))
+    beside = {}
+    for e in entries:
+        name = e.get("name") or ""
+        if not e.get("is_dir") and not e.get("deleted") \
+                and name.endswith(tuple(plugin["companions"])):
+            beside[e.get("path")] = e
+    out = []
+    for e in entries:
+        if e.get("is_dir") or not (e.get("size") or 0) \
+                or not plugins_mod.wants(plugin, e):
+            continue
+        out.append(_plugin_source(fs, e, [
+            (c, beside[e["path"] + c]) for c in plugin["companions"]
+            if e.get("path") and e["path"] + c in beside]))
+    return out, state
+
+def _run_plugin(s, ev, part, fs, plugin, progress):
+    """Run a plugin over a volume, with its start and its end, however it
+    ends, in the audit log, and what it returned in the case."""
+    about = {"plugin": plugin["id"], "name": plugin["name"],
+             "version": plugin["version"], "sha256": plugin["sha256"],
+             "evidence_id": ev.evidence_id, "part": part}
+    started = casedb_mod.utcnow()
+    s.case.log("plugin.start", dict(
+        about, author=plugin["author"], approved_by=plugin["approved_by"],
+        approved_at=plugin["approved_at"]))
+    try:
+        sources, walk = _plugin_sources(fs, plugin, progress)
+        result = plugins_mod.run(plugin, sources, _evidence_paths(s),
+                                 progress)
+        for key, what in (("truncated", "server.plugins.walk_short"),
+                          ("unreadable", "server.plugins.walk_unreadable")):
+            if walk.get(key):
+                # Some files were never offered to the plugin.
+                result["complete"] = False
+                result["notes"].insert(0, {"path": None, "text": _t(what)})
+        run = s.case.save_plugin_run(ev.evidence_id, part, plugin, result,
+                                     started)
+    except plugins_mod.EvidenceChanged as exc:
+        s.case.log("plugin.evidence_changed", dict(about, error=str(exc)))
+        raise
+    except TaskCancelled:
+        s.case.log("plugin.cancelled", about)
+        raise
+    except Exception as exc:
+        s.case.log("plugin.failed", dict(about, error=str(exc)))
+        raise
+    s.case.log("plugin.finish", dict(
+        about, run=run, rows=len(result["rows"]), files=len(result["files"]),
+        errors=sum(1 for f in result["files"] if f["error"]),
+        complete=result["complete"], lock=result["lock"]))
+    return {"run": run, "rows": len(result["rows"]),
+            "files": len(result["files"]), "complete": result["complete"]}
+
+def _plugin_csv(case, run):
+    """A run's rows, each carrying what it came from and the label."""
+    files = run["detail"].get("files") or []
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([_t("plugins.label"), "plugin", "version", "plugin_sha256",
+                "run_complete", "source_path", "source_sha256",
+                "source_offset", "shortened"]
+               + [c["key"] for c in run["columns"]])
+    for r in case.plugin_rows(run["id"]):
+        f = files[r["file"]]
+        cells = dict(enumerate(
+            [_t("plugins.unchecked"), run["name"], run["version"],
+             run["sha256"], "yes" if run["complete"] else "NO", f["path"],
+             f["sha256"], r["offset"], "yes" if r["cut"] else ""]
+            + [r["values"].get(c["key"]) for c in run["columns"]]))
+        w.writerow(_csv_safe(cells).values())
+    return "\ufeff" + buf.getvalue()
+
 def _csv_safe(row):
     out = {}
     for k, v in row.items():
@@ -6077,12 +6258,14 @@ class _Server(ThreadingHTTPServer):
         self.server_port = port
 
 def serve(host="127.0.0.1", port=8722, image=None, examiner=None,
-          read_only=False, on_ready=None, require_token=True, token=None):
+          read_only=False, on_ready=None, require_token=True, token=None,
+          plugins=False):
     """require_token only matters for a non-loopback bind: there a random
     access token (or `token`, if given) is required on every request unless
     require_token is False. A loopback bind never needs one."""
-    global READ_ONLY
+    global READ_ONLY, PLUGINS
     READ_ONLY = bool(read_only)
+    PLUGINS = bool(plugins)
     if image:
         SESSION.open(image, examiner=examiner)
     set_bound_address(host, port)

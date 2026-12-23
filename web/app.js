@@ -3968,6 +3968,7 @@ function triageAction(act, part) {
     const sel = $('#art-scope');
     if (sel && part !== undefined && part !== null) sel.value = String(part);
     artMode = 'usn';
+    if (pluginPick) { pluginPick = null; renderPluginList(); }
     $$('.dv-mode[data-art]').forEach(b =>
       b.classList.toggle('is-on', b.dataset.art === 'usn'));
     return doArtifacts();
@@ -6835,6 +6836,7 @@ function browserBranches(r) {
 }
 
 async function loadSavedArtefacts() {
+  loadPlugins();
   const r = await api.get('artefacts').catch(() => null);
   if (!r || r.error) return;
   for (const [key, rec] of Object.entries(r.items || {})) {
@@ -7021,6 +7023,196 @@ function drawCacheList(box, items, product) {
       </div>`).join('');
 }
 
+// -- plugins ---------------------------------------------------------------
+//
+// Results of parsers written by others. They have their own list and their
+// own view, always labelled, and never go through artCache: nothing that
+// counts, searches or reports Strata's artefacts sees them.
+
+const PLUGIN_PAGE = 200;
+// What a plugin calls a time is still only text until it looks like one.
+const PLUGIN_TIME =
+  /^\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:?\d\d)?)?$/;
+let plugins = { enabled: false, plugins: [], runs: [] };
+let pluginPick = null;
+
+async function loadPlugins() {
+  const r = S.open ? await api.get('plugins').catch(() => null) : null;
+  plugins = r && !r.error ? r : { enabled: false, plugins: [], runs: [] };
+  renderPluginList();
+}
+
+// Approved ones, and any other that left runs in this case.
+function knownPlugins() {
+  const out = new Map(plugins.plugins.map(p => [p.id, p]));
+  for (const r of plugins.runs) {
+    if (!out.has(r.plugin)) {
+      out.set(r.plugin, { id: r.plugin, name: r.name, version: r.version,
+                          author: r.author, sha256: r.sha256, past: true });
+    }
+  }
+  return out;
+}
+
+function renderPluginList() {
+  const box = $('#plugin-list');
+  const known = knownPlugins();
+  box.hidden = !known.size && !plugins.problem;
+  if (!known.has(pluginPick)) pluginPick = null;
+  box.innerHTML = `<div class="plugin-head">${txt('ui.plugins.heading')}</div>
+    ${plugins.problem ? `<div class="notice bad">${esc(plugins.problem)}</div>`
+                      : ''}
+    <div class="dv-modes">${[...known.values()].map(p => `
+      <button class="dv-mode ${p.id === pluginPick ? 'is-on' : ''}"
+        data-plugin="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>`;
+  $$('[data-plugin]', box).forEach(b => b.addEventListener('click', () => {
+    pluginPick = b.dataset.plugin;
+    $$('.dv-mode[data-art]').forEach(x => x.classList.remove('is-on'));
+    renderPluginList();
+    showPlugin();
+  }));
+}
+
+function pluginBanner(p) {
+  return `<div class="notice bad"><b>${txt('ui.plugins.badge')}</b>
+      ${txt('ui.plugins.unchecked')}</div>
+    <div class="results-head">${esc(txt('ui.plugins.by', p))}</div>
+    <p class="hint plugin-sha">SHA-256 ${esc(p.sha256 || '')}</p>`;
+}
+
+function showPlugin() {
+  const p = knownPlugins().get(pluginPick);
+  if (!p) return;
+  const box = $('#art-results');
+  $('#triage-results').hidden = true;
+  box.hidden = false;
+  const why = !plugins.enabled || p.past ? txt('ui.plugins.off')
+    : p.problem || (plugins.lock ? '' : plugins.lock_detail);
+  const runs = plugins.runs.filter(r => r.plugin === p.id);
+  box.innerHTML = '<div class="plugin-view">' + pluginBanner(p)
+    + (p.description ? `<p class="hint">${esc(p.description)}</p>` : '')
+    + `<p><button class="solid" id="plugin-run" ${why ? 'disabled' : ''}>${
+        txt('ui.plugins.run')}</button></p>`
+    + (why ? `<div class="notice">${esc(why)}</div>` : '')
+    + `<div class="results-head">${txt('ui.plugins.runs')}</div>`
+    + (runs.map(r => `
+      <div class="result" data-run="${r.id}">
+        <div class="top"><span class="kind">${txt('ui.plugins.badge')}</span>
+          <span class="off">${esc(r.version)}</span></div>
+        <div class="name">${esc(txt('ui.plugins.run_line', {
+          rows: r.row_count.toLocaleString(),
+          files: r.file_count.toLocaleString() }))}${r.complete ? ''
+          : ` <span class="flag warn">${txt('ui.plugins.incomplete')}</span>`}</div>
+        <div class="meta">${fmt.time(r.finished_at)} · ${esc(r.examiner || '')} · ${
+          esc(partIn(null, r.part) ? partLabel(partIn(null, r.part),
+                                               S.volumes?.partitions) : '')}</div>
+      </div>`).join('')
+      || `<p class="empty">${txt('ui.plugins.no_runs')}</p>`)
+    + '</div>';
+  bindResults(box, el => showPluginRun(+el.dataset.run));
+  $('#plugin-run').addEventListener('click', () => runPlugin(p));
+}
+
+async function runPlugin(p) {
+  const part = $('#art-scope').value;
+  if (part === '') return toast(txt('messages.toast.pick_filesystem'));
+  const t = await api.post('plugins/run', { id: p.id, part: +part });
+  const r = await awaitTask(t, p.name, {
+    modal: { title: txt('ui.plugins.by', p),
+             detail: txt('ui.plugins.unchecked') } });
+  await loadPlugins();
+  if (pluginPick !== p.id) return;
+  return r ? showPluginRun(r.run) : showPlugin();
+}
+
+async function showPluginRun(id, from = 0) {
+  const got = await api.get('plugins/rows', { run: id, from,
+                                              limit: PLUGIN_PAGE });
+  if (got.error) return toast(got.error);
+  const { run, rows } = got;
+  const files = run.detail.files || [];
+  const box = $('#art-results');
+  const value = (c, v) => v == null ? ''
+    : c.type === 'time' && PLUGIN_TIME.test(v) ? esc(fmt.time(String(v)))
+    : esc(String(v));
+  const problems = files.flatMap(f => [f, ...(f.companions || [])])
+    .filter(f => f.error || f.short != null).map(f => `${f.path || ''}: ${
+      [f.error, f.short == null ? null
+        : txt('ui.plugins.short', { n: f.short.toLocaleString() }),
+       f.unreadable].filter(Boolean).join('; ')}`)
+    .concat((run.detail.notes || []).map(n =>
+      n.path ? `${n.path}: ${n.text}` : n.text));
+  const to = from + rows.length;
+  box.innerHTML = '<div class="plugin-view">' + pluginBanner(run)
+    + (run.complete ? '' : `<div class="notice bad"><b>${
+        txt('ui.plugins.incomplete')}</b> ${
+        txt('ui.plugins.incomplete_help')}</div>`)
+    + (problems.length ? `<details class="notice"><summary>${
+        txt('ui.plugins.problems')} (${problems.length})</summary>${
+        problems.slice(0, 500).map(x => `<div>${esc(x)}</div>`).join('')
+      }</details>` : '')
+    + `<div class="results-head">${esc(txt('ui.plugins.run_line', {
+        rows: run.row_count.toLocaleString(),
+        files: run.file_count.toLocaleString() }))} · ${
+        fmt.time(run.finished_at)} · ${esc(run.examiner || '')}</div>`
+    + (!rows.length ? `<p class="empty">${run.file_count
+        ? txt('ui.plugins.no_rows') : txt('ui.plugins.no_files')}</p>` : `
+      <div class="actions plugin-actions">
+        <button class="ghost" id="pl-all">${txt('ui.plugins.all_in_report')}</button>
+        <button class="ghost" id="pl-none">${txt('ui.plugins.none_in_report')}</button>
+        <a class="ghost" download="plugin-${esc(run.plugin)}-run-${run.id}.csv"
+          href="/api/plugins/csv?run=${run.id}">${txt('ui.plugins.export')}</a>
+      </div>
+      <table class="dv-list plugin-rows"><thead><tr>
+        <th>${txt('ui.plugins.in_report')}</th>
+        ${run.columns.map(c => `<th>${esc(c.label)}</th>`).join('')}
+        <th>${txt('ui.plugins.source')}</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td><input type="checkbox" data-seq="${r.seq}"
+          aria-label="${txt('ui.plugins.in_report')}"
+          ${r.in_report ? 'checked' : ''}></td>
+        ${run.columns.map(c => `<td>${value(c, r.values[c.key])}</td>`).join('')}
+        <td class="ty2"><button class="ghost" data-file="${r.file}">${
+          esc(files[r.file]?.path || '')}</button>${
+          r.offset == null ? '' : ' ' + txt('ui.plugins.offset',
+                                            { n: r.offset.toLocaleString() })}${
+          r.cut ? ` <span class="flag warn">${txt('ui.plugins.cut')}</span>`
+                : ''}</td></tr>`).join('')}</tbody></table>
+      <div class="actions">
+        <button class="ghost" id="pl-prev" ${from ? '' : 'disabled'}>${
+          txt('ui.plugins.previous')}</button>
+        <span class="hint">${txt('ui.plugins.page', {
+          from: (from + 1).toLocaleString(), to: to.toLocaleString(),
+          n: run.row_count.toLocaleString() })}</span>
+        <button class="ghost" id="pl-next" ${to < run.row_count ? ''
+          : 'disabled'}>${txt('ui.plugins.next')}</button>
+      </div>`) + '</div>';
+  if (!rows.length) return;
+  const tick = async (seqs, on) => {
+    const r = await api.post('plugins/report', { run: id, rows: seqs, on });
+    if (r.error) toast(r.error);
+    return !r.error;
+  };
+  $('#pl-all').addEventListener('click', async () => {
+    if (await tick(null, true)) showPluginRun(id, from);
+  });
+  $('#pl-none').addEventListener('click', async () => {
+    if (await tick(null, false)) showPluginRun(id, from);
+  });
+  $('#pl-prev').addEventListener('click', () =>
+    showPluginRun(id, Math.max(0, from - PLUGIN_PAGE)));
+  $('#pl-next').addEventListener('click', () => showPluginRun(id, to));
+  $$('[data-seq]', box).forEach(c => c.addEventListener('change', async () => {
+    if (!await tick([+c.dataset.seq], c.checked)) c.checked = !c.checked;
+  }));
+  $$('[data-file]', box).forEach(b => b.addEventListener('click', () => {
+    const f = files[+b.dataset.file];
+    if (f) openHit({ name: (f.path || '').split('/').pop(), path: f.path,
+                     size: f.size, deleted: f.deleted, node: f.node },
+                   run.part);
+  }));
+}
+
 function showCachedArtefact(mode, part) {
   const hit = artCache.get(artKey(mode, part));
   if (!hit) return false;
@@ -7056,6 +7248,8 @@ function confirmRerunArtefact(label) {
 }
 
 async function doArtifacts(force = false) {
+  const picked = knownPlugins().get(pluginPick);
+  if (picked) return runPlugin(picked);     // Examine runs the pick
   const partVal = $('#art-scope').value;
   if (partVal === '') return toast(txt('messages.toast.pick_filesystem'));
   const part = +partVal;
@@ -11673,6 +11867,7 @@ $('#art-scope')?.addEventListener('change', () => { artPick = null; renderArtTre
 
 $$('.dv-mode[data-art]').forEach(el => el.addEventListener('click', () => {
   artMode = el.dataset.art;
+  if (pluginPick) { pluginPick = null; renderPluginList(); }
   $$('.dv-mode[data-art]').forEach(b => b.classList.toggle('is-on', b === el));
   const partVal = $('#art-scope').value;
   if (partVal !== '' && showCachedArtefact(artMode, +partVal)) return;

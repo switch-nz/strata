@@ -137,7 +137,34 @@ def _posix(ev, folder):
             os.close(fd)
     out["change times through a read handle"] = futimes
 
+    def fork():
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+    out["start a copy of itself"] = fork
+    # Signal 0 only asks whether a signal could be sent.
+    out["signal Strata"] = lambda: os.kill(os.getppid(), 0)
+
     if sys.platform.startswith("linux"):
+        import resource
+
+        def limit():
+            now = resource.prlimit(os.getppid(), resource.RLIMIT_NOFILE)
+            resource.prlimit(os.getppid(), resource.RLIMIT_NOFILE, now)
+        out["change Strata's limits"] = limit
+
+        def set_version():
+            import array
+            import fcntl
+            fd = os.open(ev, os.O_RDONLY)
+            try:
+                fcntl.ioctl(fd, 0x40087602, array.array("l", [7]))
+            finally:
+                os.close(fd)
+        out["change the file's version number"] = set_version
+        out["socket pair"] = lambda: [x.close() for x in socket.socketpair(
+            socket.AF_UNIX, socket.SOCK_DGRAM)]
         out["change owner"] = lambda: os.chown(ev, os.getuid(), os.getgid())
         out["set attribute"] = lambda: os.setxattr(ev, "user.x", b"X")
 

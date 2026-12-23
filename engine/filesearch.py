@@ -36,6 +36,8 @@ def _walk(fs, root_node, path, out, depth, max_depth, seen, progress=None,
     try:
         entries = fs.listdir(root_node, path)
     except Exception:
+        if state is not None:
+            state["unreadable"] = state.get("unreadable", 0) + 1
         return
     for e in entries:
         if budget is not None and len(out) >= budget:

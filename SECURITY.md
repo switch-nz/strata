@@ -35,6 +35,8 @@ In scope:
   session cookies)
 - case files: the audit log's tamper-evidence, case SQLite handling
 - the password handling for BitLocker and LUKS unlock
+- plugins (`docs/PLUGINS.md`): any way for an approved plugin to change a
+  file, or for one that is not approved to run
 
 Out of scope:
 
@@ -52,6 +54,11 @@ Out of scope:
   and the connection is plain HTTP, so the link can be read off the wire:
   use it only on a trusted, isolated network, and share the link only with
   the examiners who need it.
+- `--plugins` lets approved plugins run. Anyone holding the access link can
+  then run them; nobody can approve one except at the command line. The
+  operating system stops a plugin writing to files, but on Windows it does
+  not close the network, and reading other files is blocked only inside
+  Python. Approve only code you have read.
 - `--no-token` turns the token off: anyone who can reach the port can then
   browse this machine's files, open evidence and export it.
 - Evidence is opened read-only, but the case folder is not — protect it like
