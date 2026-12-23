@@ -1277,5 +1277,41 @@
   "plugins.cut": "shortened or altered to be kept",
   "plugins.problems": "Problems and notes",
   "plugins.short": "only {n} bytes could be read",
-  "plugins.offset": "offset {n}"
+  "plugins.offset": "offset {n}",
+  "tree.tasks": "Tasks",
+  "tree.srum": "SRUM",
+  "tree.winsearch": "Search index",
+  "art.filter": "Show only rows containing…",
+  "art.no_match": "Nothing matches.",
+  "art.first_shown": "The first {shown} of {total} are shown. Type above to narrow them.",
+  "tasks.none": "No scheduled tasks on this volume.",
+  "tasks.disabled": "disabled",
+  "tasks.hidden": "hidden",
+  "tasks.task": "task",
+  "tasks.head": {
+    "one": "{count} scheduled task · {notable} worth a look",
+    "other": "{count} scheduled tasks · {notable} worth a look"
+  },
+  "tasks.last_run": "last ran {when}",
+  "tasks.last_run_local": "last ran {when} (the computer’s local time)",
+  "tasks.result": "result {code}",
+  "tasks.created": "created {when}",
+  "srum.none": "No SRUM records on this volume.",
+  "srum.head": {
+    "one": "{count} program and user",
+    "other": "{count} programs and users"
+  },
+  "srum.network": "sent {sent}, received {received}",
+  "srum.ran": "last running about {when}",
+  "srum.recorded": "recorded {when}",
+  "srum.focus": "in focus {minutes} min",
+  "srum.disk": "read {read}, wrote {written}",
+  "winsearch.none": "No Windows 11 search index on this volume.",
+  "winsearch.gone": "no longer here",
+  "winsearch.head": {
+    "one": "{count} item indexed · {gone} no longer on this volume",
+    "other": "{count} items indexed · {gone} no longer on this volume"
+  },
+  "winsearch.modified": "modified {when}",
+  "winsearch.indexed": "indexed {when}"
 }

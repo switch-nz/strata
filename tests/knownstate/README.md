@@ -141,3 +141,24 @@ Strata with the list; its opening comment says what is checked.
 What we learned making it: Windows writes no prefetch file for a program
 started from a scheduled task with the usual (low) priority, however often it
 runs, so the script has Explorer start them.
+
+## Scheduled tasks, SRUM and Windows Search
+
+`records.ps1` registers tasks with every kind of trigger, hides, changes and
+deletes some behind Windows' back, runs programs that write, send, compute
+and stay in front by a known amount, and writes documents for Windows Search
+to index. `tests/crosscheck_knownrecords.py` compares what Strata reads with
+that and with what Task Scheduler, Windows Search and `powercfg /srumutil`
+report.
+
+1. Give the virtual machine a network card on an internal network with
+   nothing else on it.
+2. In the machine, elevated: `records.ps1 -Out C:\knownrec -Phase 1`. Shut it
+   down, which makes Windows write SRUM out, start it, and run
+   `-Phase 2`. Copy `C:\knownrec` out and shut it down again.
+3. `python tests/knownstate/collect_records.py DISK.vdi DIR`, with DIR the
+   folder copied out.
+4. `python tests/crosscheck_knownrecords.py --sample DIR`
+
+The machine's search service is left off and one document deleted, so restore
+its disk afterwards.
