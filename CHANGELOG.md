@@ -13,6 +13,16 @@ records, not how the code changed.
 
 ### Added
 
+- **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
+  ZFS writes changes to new places and keeps a way into its last 32 to 128
+  states, and Strata looks for what has gone since in each. It says between
+  which times each file was deleted, and whether its content still matches
+  the pool's own checksums. If it does, it is exactly as it was; a part that
+  was written over is refused, not shown. Everything found on three pools
+  matches what Linux had recorded before deleting it
+  ([results](docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md)). How far back this
+  goes depends on how busy the pool was: a busy one writes a state every few
+  seconds, so it can be minutes.
 - **ZFS pools on one device, or one side of a mirror, are read**: every
   dataset and snapshot, files with their owners, permissions, times and
   extended attributes, where each block is, and volumes (zvols), which are
@@ -22,8 +32,8 @@ records, not how the code changed.
   match is refused. The volume's details name the computer that last used
   the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
   in every one of over 121,000 checks
-  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: deleted
-  files, except as they are in a snapshot; RAID-Z; and encrypted datasets.
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: RAID-Z
+  and encrypted datasets.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 

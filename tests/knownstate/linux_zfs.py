@@ -7,7 +7,7 @@ Run as root, ONLY on a throwaway Linux virtual machine, with OpenZFS (on
 Debian: zfs-dkms and zfsutils-linux from contrib), acl, attr and fdisk
 installed, and linux_filesystems.py beside this file:
 
-    python3 linux_zfs.py OUT
+    python3 linux_zfs.py OUT [--gone]
 
 It works on image files under OUT and touches no disk of the machine. For
 each pool, in order: the images are filled with a stale pattern; the pool and
@@ -16,6 +16,10 @@ are written, a snapshot is taken, and some are changed and deleted; the pool
 is exported, imported read-only, and every file in every dataset and snapshot
 is recorded; it is exported again, zdb says where each block is, and the
 images are hashed. The last pool is stopped as if power was lost.
+
+--gone makes pools with deletions instead. Files, folders, a dataset and a
+snapshot are recorded and then deleted at different times, with other work in
+between, as ZFS keeps a way into its last states only.
 
 Nothing is sent anywhere.
 """
@@ -77,8 +81,8 @@ def places(folder, dataset):
         elif wait:
             now, wait = out.setdefault(int(line.split()[0]), []), False
         else:
-            m = re.match(r"\s*([0-9a-f]+)\s+L0 (EMBEDDED|(\d+):([0-9a-f]+):)",
-                         line)
+            m = re.match(r"\s*([0-9a-f]+)\s+L0 (EMBEDDED|(\d+):([0-9a-f]+):"
+                         r"(?!0 ))", line)      # one of no size is a hole
             if m and now is not None:
                 now.append([int(m.group(1), 16), int(m.group(3) or 0),
                             int(m.group(4) or "0", 16),
@@ -137,7 +141,9 @@ def finish(out, pool, folder, images, extra):
     # Found by going through every block, not from the pool's record of it.
     walked = subprocess.run(["zdb", "-e", "-p", folder, "-b", pool],
                             capture_output=True).stdout.decode()
-    found = re.search(r"bp allocated:\s*(\d+)", walked)
+    # When the two are not the same zdb gives the second one as well.
+    found = re.search(r"!= alloc (\d+)", walked) or \
+        re.search(r"bp allocated:\s*(\d+)", walked)
     status["allocated"] = int(found.group(1)) if found else None
     status["zdb"] = walked
     at = {n: places(folder, n) for n in {t["dataset"] for t in files}}
@@ -348,8 +354,111 @@ def make_crashed(out, marker):
     return v
 
 
+def make_gone(out, marker, pool, ashift, rounds, opts):
+    folder, names = images(out, marker, pool, 1, 300)
+    root = "/mnt/" + pool
+    create(pool, "-o", "ashift=%d" % ashift, "-O", "atime=off", *opts, pool,
+           names[0])
+    m = Maker(marker, root)
+    gone = []
+
+    def forget(paths, how):
+        """Records these and what is in them, and then lets `how` remove
+        them."""
+        run("zpool", "sync", pool)
+        found = []
+        for p in paths:
+            at = os.fsencode(os.path.join(root, p))
+            found.append(record(os.fsencode(root), at))
+            for top, dirs, files in os.walk(at):
+                if not os.path.islink(at):
+                    found += [record(os.fsencode(root), os.path.join(top, n))
+                              for n in sorted(dirs + files)]
+        start = time.time_ns()
+        how()
+        run("zpool", "sync", pool)
+        for t in found:
+            t["deleted_between"] = [start, time.time_ns()]
+            t["states_later"] = 0
+        gone.extend(found)
+
+    def busy(n):
+        """Ordinary work, a state of the pool at a time."""
+        for i in range(n):
+            for k in range(25):
+                m.write("work/%d.txt" % (k * 7 % 40), 100 + 997 * k + i)
+            m.write("work/grows.bin", 40000 * (i % 9))
+            run("zpool", "sync", pool)
+            for t in gone:
+                t["states_later"] += 1
+
+    os.mkdir(m.p("work"))
+    run("zfs", "create", pool + "/data")
+    for i in range(400):
+        m.write("data/keep-%d.txt" % i, i * 50)
+    for r in range(rounds):
+        base = "data/round-%d" % r
+        os.mkdir(m.p(base))
+        for n in (0, 50, 3000, 131072, 400000):
+            m.write(base + "/size-%d.bin" % n, n)
+        with open(m.p(base + "/random.bin"), "wb") as fh:
+            fh.write(os.urandom(200000))
+        os.symlink("size-50.bin", m.p(base + "/link"))
+        os.link(m.p(base + "/size-3000.bin"), m.p(base + "/second.bin"))
+        os.setxattr(m.p(base + "/size-50.bin"), "user.known", b"round %d" % r)
+        os.mkdir(m.p(base + "/folder"))
+        m.write(base + "/folder/inside.txt", 700 + r)
+        m.write(base + "/stays.txt", 10)
+        m.write(base + "/before-rename.txt", 10)
+        busy(3)
+        forget([base + "/size-0.bin", base + "/size-50.bin",
+                base + "/size-131072.bin", base + "/random.bin",
+                base + "/link"], lambda: [os.unlink(m.p(base + n)) for n in (
+                    "/size-0.bin", "/size-50.bin", "/size-131072.bin",
+                    "/random.bin", "/link")])
+        busy(1)
+        # One of two names, and a new name, which is no deletion.
+        forget([base + "/second.bin"],
+               lambda: os.unlink(m.p(base + "/second.bin")))
+        os.rename(m.p(base + "/before-rename.txt"),
+                  m.p(base + "/after-rename.txt"))
+        forget([base + "/folder", base + "/size-3000.bin"], lambda: [
+            os.unlink(m.p(base + "/folder/inside.txt")),
+            os.rmdir(m.p(base + "/folder")),
+            os.unlink(m.p(base + "/size-3000.bin"))])
+        # Written over by a rename, and an object number used again.
+        m.write(base + "/new.bin", 5000)
+        forget([base + "/size-400000.bin"], lambda: os.rename(
+            m.p(base + "/new.bin"), m.p(base + "/size-400000.bin")))
+        busy(5)
+    m.write("large.bin", 20 * MB)
+    forget(["large.bin"], lambda: os.unlink(m.p("large.bin")))
+    run("zfs", "create", pool + "/data/sub")
+    some(m, "data/sub")
+    run("zfs", "snapshot", pool + "/data/sub@one")
+    run("zfs", "snapshot", pool + "/data@kept")
+    m.write("data/in-snapshot.txt", 9000)
+    run("zfs", "snapshot", pool + "/data@removed")
+    forget(["data/in-snapshot.txt"],
+           lambda: os.unlink(m.p("data/in-snapshot.txt")))
+    run("zfs", "destroy", pool + "/data@removed")
+    run("zpool", "sync", pool)
+    sub = root + "/data/sub"
+    lost = record_pool(sub, [])
+    run("zfs", "destroy", "-r", pool + "/data/sub")
+    run("zpool", "sync", pool)
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {
+        "ashift": ashift, "deleted": gone, "lost_dataset": lost,
+        "lost_snapshot": "/data/.zfs/snapshot/removed"})
+    move(out, names)
+    print(len(gone), "deleted", flush=True)
+    return v
+
+
 def main():
-    if os.geteuid() or len(sys.argv) != 2:
+    gone = sys.argv[2:] == ["--gone"]
+    if os.geteuid() or len(sys.argv) != 2 + gone:
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -363,9 +472,15 @@ def main():
                    .replace('"', "").splitlines() if "=" in x)["PRETTY_NAME"],
         "kernel": os.uname().release,
         "zfs": run("zfs", "version").split()[0], "pools": []}
-    for make in (make_single, make_mirror, make_old, make_pieces,
-                 lambda *a: make_spread(*a, None),
-                 lambda *a: make_spread(*a, "raidz"), make_crashed):
+    for make in [lambda *a, v=v: make_gone(*a, *v) for v in (
+            ("zfs-gone", 12, 8, []),
+            ("zfs-gone-small", 9, 12, ["-O", "compression=off"]),
+            ("zfs-gone-old", 9, 4, ["-o", "version=28", "-O", "version=4"]))
+            ] if gone else (make_single, make_mirror, make_old,
+                            make_pieces,
+                            lambda *a: make_spread(*a, None),
+                            lambda *a: make_spread(*a, "raidz"),
+                            make_crashed):
         truth["pools"].append(make(out, marker))
         with open(os.path.join(out, "ground-truth.json"), "w") as fh:
             json.dump(truth, fh, indent=1)

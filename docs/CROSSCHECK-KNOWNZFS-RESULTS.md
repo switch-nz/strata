@@ -17,6 +17,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, zfs-2.3.9-0+d
 | zfs-single encryption | 1 | 0 | 0 |
 | zfs-single links | 62 | 0 | 0 |
 | zfs-single volumes | 1 | 0 | 0 |
+| zfs-single deleted files | 0 | 0 | 1 |
 | zfs-mirror (side 1) pool | 4 | 0 | 0 |
 | zfs-mirror (side 1) datasets | 3 | 0 | 0 |
 | zfs-mirror (side 1) listing | 5318 | 0 | 0 |
@@ -72,5 +73,6 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, zfs-2.3.9-0+d
 
 ## Differences, and what is noted but not counted
 
+- noted: zfs-single deleted files names: 836 listed, and not checked
 - noted: zfs-stripe content files: 6 need the other devices, as Strata says
 - noted: zfs-crashed log names: 20 files were only in the log, and Strata lists 0 of them

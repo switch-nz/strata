@@ -206,6 +206,77 @@ class Forms(unittest.TestCase):
         self.assertEqual(mount(bytes(data)).info()["label"], "tank")
 
 
+class Deleted(unittest.TestCase):
+    NAMES = ("plain.txt", "large.bin", "folder")
+
+    def check(self, old):
+        data = build.build(old, drop=self.NAMES)
+        fs = mount(data)
+        root = {e["name"]: e for e in fs.listdir()}
+        self.assertEqual({n for n, e in root.items() if e["deleted"]},
+                         set(self.NAMES) | {"was"})
+        for name in ("plain", "large"):
+            e = root[{"plain": "plain.txt", "large": "large.bin"}[name]]
+            self.assertEqual(fs.read_file(e), CONTENT[name])
+            info = fs.stat(e)
+            self.assertIn("exactly as it was", info["recovery"])
+            self.assertIn("of 2023-11-14T22:13:19Z (transaction 49). It was "
+                          "deleted after that and before 2023-11-14T22:13:20Z",
+                          info["recovery"])
+            self.assertEqual((e["number"], e["uid"]), (
+                {"plain": 40, "large": 41}[name], 1000))
+        inside = fs.listdir(root["folder"]["inode"], "/folder")
+        self.assertEqual([(e["path"], e["deleted"]) for e in inside],
+                         [("/folder/inside.txt", True)])
+        self.assertEqual(fs.read_file(inside[0]), b"hello")
+        self.assertEqual(fs.info()["earlier_states"], 1)
+        self.assertEqual(fs.pool.damaged, 0)
+        # A node is enough.
+        self.assertEqual(mount(data).read_file(
+            {"inode": inside[0]["inode"]}), b"hello")
+        return data, fs, root
+
+    def test_files_and_folders(self):
+        data, fs, root = self.check(False)
+        self.assertEqual({a["name"] for a in fs.stat(root["plain.txt"])[
+            "xattrs"]}, {"user.dir"})
+
+    def test_before_version_5(self):
+        self.check(True)
+
+    def test_space_used_again(self):
+        data = bytearray(build.build(drop=self.NAMES))
+        fs = mount(bytes(data))
+        run = fs.stat(named(fs)["large.bin"])["runs"][0]
+        data[run["offset"] + 20000] ^= 1
+        fs = mount(bytes(data))
+        e = named(fs)["large.bin"]
+        info = fs.stat(e)
+        self.assertNotIn("exactly", info["recovery"])
+        self.assertIn("of its 30 blocks have been written over",
+                      info["recovery"])
+        self.assertEqual(info["blocks_reused"], 32)
+        self.assertRaises(ValueError, fs.read_file, e)
+
+    def test_datasets_and_snapshots(self):
+        fs = mount(build.build(drop=("plain.txt",)))
+        root = named(fs)
+        at = root["was"]
+        self.assertTrue(at["deleted"])
+        self.assertIn("earlier state", fs.stat(at)["recovery"])
+        e = named(fs, at["inode"])["in-child.txt"]
+        self.assertTrue(e["deleted"])
+        self.assertEqual(fs.read_file(e), b"child")
+        snaps = named(fs, named(fs, root[".zfs"]["inode"])["snapshot"][
+            "inode"])
+        self.assertEqual({n: e["deleted"] for n, e in snaps.items()},
+                         {"monday": False, "sunday": True})
+
+    def test_nothing_deleted(self):
+        fs = mount(build.build())
+        self.assertFalse(any(e["deleted"] for e in fs.listdir()))
+
+
 class Damaged(unittest.TestCase):
     def test_a_damaged_block_is_refused(self):
         data = bytearray(build.build())

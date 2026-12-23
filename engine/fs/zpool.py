@@ -367,6 +367,7 @@ class Pool(object):
                 "The ZFS pool has no whole uberblock.")
         self.newest = found[0][1][2]
         why = None
+        self.states = []                # [(transaction, time, pointer)]
         for _, ub in found:
             self.txg, self.version = ub[2], ub[1]
             self.when = ub[4]
@@ -381,6 +382,10 @@ class Pool(object):
             raise ValueError("The ZFS pool's own objects cannot be read%s%s"
                              % (": %s" % why if why else ".",
                                 self._elsewhere()))
+        # The states before this one, the newest first. The space of what has
+        # changed since may have been used again.
+        self.states = [(ub[2], ub[4], Pointer(ub[5])) for _, ub in found
+                       if ub[2] < self.txg]
         self.features = self._features()
 
     def _elsewhere(self):
@@ -530,14 +535,15 @@ class Pool(object):
 
     # --- objects ----------------------------------------------------------------
 
-    def pointer(self, dn, number):
-        """The pointer to one block of an object."""
+    def pointer(self, dn, number, lowest=0):
+        """The pointer to one block of an object, or with `lowest` to the
+        block of pointers of that level that it is under."""
         bits = dn.shift - 7
         top = (dn.levels - 1) * bits
         if number < 0 or number >> top >= len(dn.pointers):
             return HOLE
         bp = dn.pointers[number >> top]
-        for level in range(dn.levels - 1, 0, -1):
+        for level in range(dn.levels - 1, lowest, -1):
             if bp.hole:
                 return HOLE
             bp = self._below(bp, level, dn, number >> (level - 1) * bits &
@@ -572,6 +578,37 @@ class Pool(object):
         for n, bp in enumerate(dn.pointers):
             for x in under(bp, dn.levels - 1, n << (dn.levels - 1) * bits):
                 yield x
+
+    def changed(self, dn, now, seen):
+        """(number, content) of each block of an object that is neither in
+        `now`, a later form of it, nor in `seen`, which grows. Blocks that
+        cannot be read are left out."""
+        bits = dn.shift - 7
+        queue = [(bp, dn.levels - 1, n << (dn.levels - 1) * bits)
+                 for n, bp in enumerate(dn.pointers)]
+        while queue:
+            bp, level, first = queue.pop()
+            if bp.hole or bp.raw in seen or first > dn.last:
+                continue
+            seen.add(bp.raw)
+            try:
+                if now is not None and now.shift == dn.shift and \
+                        level < now.levels and \
+                        self.pointer(now, first, level).raw == bp.raw:
+                    continue
+                if not level:
+                    yield first, self.meta(bp)
+                    continue
+                if bp.level != level or bp.lsize > MAX_INDIRECT:
+                    continue
+                raw = self.meta(bp)
+            except ValueError:
+                continue
+            for slot in range(min(1 << bits, len(raw) // 128)):
+                part = raw[slot * 128:slot * 128 + 128]
+                if any(part):
+                    queue.append((Pointer(part), level - 1, first + (
+                        slot << (level - 1) * bits)))
 
     def read(self, dn, off, length, get=None):
         """Bytes of an object. Holes are zeros."""
