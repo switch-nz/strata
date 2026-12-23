@@ -1,9 +1,12 @@
 import datetime
 import struct
 
+from . import lzxpress, snappy
+
 SIGNATURE = 0x89ABCDEF
 SIGNATURE_OFFSET = 4
 PAGE_SIZE_OFFSET = 236
+FORMAT_REVISION_OFFSET = 232
 
 STATE_OFFSET = 52
 STATES = {1: "just created", 2: "dirty shutdown", 3: "clean shutdown",
@@ -14,11 +17,28 @@ FLAG_LEAF = 0x0002
 FLAG_SPACE_TREE = 0x0020
 FLAG_LONG_VALUE = 0x0080
 
+ENTRY_DELETED = 0x02
 ENTRY_COMMON_KEY = 0x04
 
-TAGGED_FLAGS_FROM = 0x620
+# A tagged value's place, on pages up to 8 KB: 13 bits, then these. On larger
+# pages the place is 15 bits and there is always a byte of flags.
+PLACE_NULL = 0x2000
+PLACE_FLAGS = 0x4000
+
+# The byte of flags before a tagged value.
+TAG_COMPRESSED = 0x02
 TAG_SEPARATED = 0x04
-TAG_SEPARATED_ALT = 0x10
+TAG_MULTI = 0x08
+TAG_TWO = 0x10
+TAG_NULL = 0x20
+TAG_ENCRYPTED = 0x40
+
+# How a compressed value is packed: the top five bits of its first byte.
+PACK_7BIT_ASCII = 1
+PACK_7BIT_UNICODE = 2
+PACK_XPRESS = 3
+PACK_LZ4 = 7
+PACK_NAMES = {4: "scrubbed", 5: "XPRESS9", 6: "XPRESS10"}
 
 CATALOG_OBJID = 2
 CATALOG_PAGE = 4
@@ -38,6 +58,7 @@ COL_COLTYP_OR_FDP = 4
 COL_SPACE_USAGE = 5
 COL_FLAGS = 6
 COL_PAGES_OR_LOCALE = 7
+COL_RECORD_OFFSET = 9
 COL_NAME = 128
 
 COLUMN_TYPES = {
@@ -70,19 +91,83 @@ def _u32(b, o):
     return struct.unpack_from("<I", b, o)[0]
 
 def reference_key(raw):
-    if not raw or len(raw) < 8:
+    """The key a long value is filed under: its number, 4 bytes or 8 on newer
+    databases, big end first."""
+    if not raw or len(raw) not in (4, 8):
         return None
-    low = int.from_bytes(raw[0:4], "little")
-    high = int.from_bytes(raw[4:8], "little")
-    return high.to_bytes(4, "big") + low.to_bytes(4, "big")
+    return bytes(reversed(raw))
+
+
+def unpack_value(raw):
+    """A compressed value as it was stored. Raises EseError for a packing
+    not read here."""
+    if not raw:
+        return b""
+    kind = raw[0] >> 3
+    if kind in (PACK_7BIT_ASCII, PACK_7BIT_UNICODE):
+        bits = max(0, (len(raw) - 2) * 8 + (raw[0] & 7) + 1)
+        n = bits // 7
+        word = int.from_bytes(raw[1:], "little")
+        out = bytes((word >> (7 * i)) & 0x7F for i in range(n)) \
+            if n < 512 else _unpack7(raw[1:], n)
+        if kind == PACK_7BIT_UNICODE:
+            wide = bytearray(2 * len(out))
+            wide[::2] = out
+            out = bytes(wide)
+        return out
+    if kind in (PACK_XPRESS, PACK_LZ4):
+        if len(raw) < 3:
+            raise EseError("compressed value is cut short")
+        size = _u16(raw, 1)
+        try:
+            if kind == PACK_LZ4:
+                out = snappy.lz4_block_decompress(raw[3:], size)
+            else:
+                out = lzxpress.decompress_plain(raw[3:], size)
+        except ValueError as exc:
+            raise EseError("compressed value is damaged (%s)" % exc)
+        if len(out) < size:
+            raise EseError("compressed value is cut short")
+        return bytes(out[:size])
+    raise EseError("value is packed in a way Strata does not read (%s)"
+                   % PACK_NAMES.get(kind, kind))
+
+
+def _unpack7(raw, n):
+    out, acc, have = bytearray(), 0, 0
+    for b in raw:
+        acc |= b << have
+        have += 8
+        while have >= 7 and len(out) < n:
+            out.append(acc & 0x7F)
+            acc >>= 7
+            have -= 7
+    return bytes(out)
+
+
+def _split_values(raw, flags):
+    """The values of a column that holds several, each (bytes, separated)."""
+    if flags & TAG_TWO:
+        if not raw:
+            return []
+        n = raw[0]
+        return [(raw[1:1 + n], False), (raw[1 + n:], False)]
+    if len(raw) < 2:
+        return []
+    first = _u16(raw, 0) & 0x7FFF
+    if first < 2 or first % 2 or first > len(raw):
+        return []
+    marks = [_u16(raw, i) for i in range(0, first, 2)]
+    ends = [m & 0x7FFF for m in marks[1:]] + [len(raw)]
+    return [(raw[m & 0x7FFF:e], bool(m & 0x8000))
+            for m, e in zip(marks, ends)]
+
 
 def decode_value(raw, column_type, codepage=None):
     if raw is None:
         return None
     if isinstance(raw, dict):
         return raw
-    if column_type in (11, 12) and len(raw) == 4:
-        return {"long_value_id": int.from_bytes(raw, "little")}
     try:
         if column_type == 1:
             return bool(raw[0]) if raw else None
@@ -108,8 +193,15 @@ def decode_value(raw, column_type, codepage=None):
             days = struct.unpack("<d", raw[:8])[0]
             if not -700000 < days < 700000:
                 return None
-            when = OLE_EPOCH + datetime.timedelta(days=days)
-            return when.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
+            # The day is whole and the time of day is its distance from it,
+            # before 1899 as after. Kept to the millisecond at best.
+            whole = int(days)
+            ms = round(abs(days - whole) * 86400000)
+            when = OLE_EPOCH + datetime.timedelta(days=whole, milliseconds=ms)
+            got = when.strftime("%Y-%m-%dT%H:%M:%S")
+            if when.microsecond:
+                got += ".%03d" % (when.microsecond // 1000)
+            return got + "Z"
         if column_type == 16:
             a, b, c = struct.unpack("<IHH", raw[:8])
             return "{%08X-%04X-%04X-%s-%s}" % (
@@ -132,8 +224,10 @@ class Page:
         self.header_size = header_size
         self.big = header_size > 40
         self.prev, self.next, self.fdp = struct.unpack_from("<III", raw, 0x10)
-        self.free, _uncommitted, self.used, self.tag_count = \
+        self.free, _uncommitted, self.used, count = \
             struct.unpack_from("<HHHH", raw, 0x1C)
+        # Windows 11 keeps something else in the top four bits.
+        self.tag_count = count & 0x0FFF
         self.flags = _u32(raw, 0x24)
         self.valid = 0 < self.tag_count < len(raw) // 4 and all(
             self.tag(i) is not None for i in range(min(self.tag_count, 8)))
@@ -149,8 +243,6 @@ class Page:
     @property
     def is_space_tree(self):
         return bool(self.flags & FLAG_SPACE_TREE)
-
-    @property
 
     def tag(self, i):
         if not 0 <= i < self.tag_count:
@@ -173,10 +265,16 @@ class Page:
         got = self.tag(0)
         return got[0] if got else b""
 
-    def entries(self):
+    def entries(self, deleted=False):
+        """(key, value) of each entry; with `deleted`, only those marked as
+        deleted and not yet cleared away."""
         prefix = self.key_prefix()
         for i, blob, flags in self.tags():
             if i == 0:
+                continue
+            if self.big:
+                flags = _u16(blob, 0) >> 13 if len(blob) >= 2 else 0
+            if bool(flags & ENTRY_DELETED) != deleted:
                 continue
             local, value, common = split_entry(blob, flags, self.big)
             yield prefix[:common] + local, value
@@ -212,7 +310,7 @@ def split_entry(blob, flags=0, big=False):
 def _branch_children(page):
     out = []
     for i, blob, _flags in page.tags():
-        if i == 0 and page.is_root:
+        if i == 0:          # what its keys have in common, not an entry
             continue
         if len(blob) < 6:
             continue
@@ -233,58 +331,48 @@ class Record:
         self.last_variable = blob[1]
         self.var_offset = _u16(blob, 2)
 
-    def fixed_values(self, widths):
-        offsets, at = [], 4
-        for cid, w in widths:
-            if cid > self.last_fixed or at + w > len(self.blob):
-                break
-            offsets.append((cid, at, w))
-            at += w
-        covered = bool(offsets) and offsets[-1][0] >= self.last_fixed
-        null = self._null_bits(at) if covered else None
+    def fixed_values(self, places):
+        """`places` is (column, offset in the record, width) of each."""
+        n = (self.last_fixed + 7) // 8
+        at = self.var_offset - n
+        null = int.from_bytes(self.blob[at:at + n], "little") \
+            if n and 4 <= at and at + n <= len(self.blob) else 0
         out = {}
-        for cid, start, w in offsets:
-            if null is not None and null >> (cid - 1) & 1:
+        for cid, start, w in places:
+            if cid > self.last_fixed or start + w > len(self.blob) \
+                    or null >> (cid - 1) & 1:
                 continue
             out[cid] = self.blob[start:start + w]
         return out
 
-    def _null_bits(self, after_fixed):
-        n = (self.last_fixed + 7) // 8
-        if not n or after_fixed + n > len(self.blob):
-            return None
-        return int.from_bytes(self.blob[after_fixed:after_fixed + n], "little")
-
-    def tagged_values(self, strip_flags=False):
+    def tagged_values(self, big=False):
+        """{column: (flags, bytes)}"""
         start = self._tagged_start()
         if start is None or start + 4 > len(self.blob):
             return {}
-        first = _u16(self.blob, start + 2) & 0x3FFF
+        mask = 0x7FFF if big else 0x1FFF
+        first = _u16(self.blob, start + 2) & mask
         if first < 4 or start + first > len(self.blob) or first % 4:
             return {}
-        count = first // 4
         entries = []
-        for i in range(count):
-            at = start + 4 * i
-            if at + 4 > len(self.blob):
-                return {}
-            cid = _u16(self.blob, at)
-            off = _u16(self.blob, at + 2) & 0x3FFF
-            entries.append((cid, off))
+        for at in range(start, start + first, 4):
+            raw = _u16(self.blob, at + 2)
+            entries.append((_u16(self.blob, at), raw & mask, raw))
         out = {}
-        for i, (cid, off) in enumerate(entries):
+        for i, (cid, off, place) in enumerate(entries):
             end = entries[i + 1][1] if i + 1 < len(entries) else \
                 len(self.blob) - start
             a, b = start + off, start + end
             if not (start <= a <= b <= len(self.blob)):
                 continue
-            raw = self.blob[a:b]
-            if strip_flags and raw:
-                bits, raw = raw[0], raw[1:]
-                if bits & (TAG_SEPARATED | TAG_SEPARATED_ALT)                         and len(raw) == 8:
-                    out[cid] = {"separated": True, "reference": raw}
+            raw, flags = self.blob[a:b], 0
+            if big or place & PLACE_FLAGS:
+                if not raw:
                     continue
-            out[cid] = raw
+                flags, raw = raw[0], raw[1:]
+            if flags & TAG_NULL or (not big and place & PLACE_NULL):
+                continue
+            out[cid] = (flags, raw)
         return out
 
     def _tagged_start(self):
@@ -294,10 +382,7 @@ class Record:
         base = self.var_offset
         if base + 2 * n > len(self.blob):
             return None
-        last_end = 0
-        for i in range(n):
-            last_end = max(last_end, _u16(self.blob, base + 2 * i) & 0x7FFF)
-        return base + 2 * n + last_end
+        return base + 2 * n + (_u16(self.blob, base + 2 * (n - 1)) & 0x7FFF)
 
     def variable_values(self):
         n = self.last_variable - 127
@@ -339,7 +424,8 @@ class EseDb:
                 "The database was not shut down cleanly (%s). Changes since "
                 "the last checkpoint are in the transaction logs beside it "
                 "and are not in this file." % self.state_name)
-        self.tagged_flags = self.format_version >= TAGGED_FLAGS_FROM
+        self.format_revision = _u32(data, FORMAT_REVISION_OFFSET)
+        self.unreadable = set()
         self.page_count = max(0, len(data) // self.page_size - 2)
         if len(data) % self.page_size:
             self.findings.append(
@@ -356,27 +442,28 @@ class EseDb:
                     self.header_size)
 
     def leaves(self, root_number, limit=100000):
+        """The leaf pages of a tree, in the order of their keys. Pages that
+        are not what the tree says they are go in `unreadable`."""
         seen = set()
         stack = [root_number]
-        out = 0
+        out, fdp = 0, None
         while stack and out < limit:
             n = stack.pop()
             if n in seen:
                 continue
             seen.add(n)
             pg = self.page(n)
-            if pg is None or not pg.valid or pg.is_space_tree:
+            if fdp is None and pg is not None:
+                fdp = pg.fdp
+            if pg is None or not pg.valid or pg.is_space_tree \
+                    or pg.fdp != fdp:
+                self.unreadable.add(n)
                 continue
             if pg.is_leaf:
                 out += 1
                 yield pg
-                nxt = pg.next
-                if nxt and nxt not in seen:
-                    stack.append(nxt)
                 continue
-            for child in _branch_children(pg):
-                if child and child not in seen:
-                    stack.append(child)
+            stack.extend(reversed(_branch_children(pg)))
 
     def catalog(self):
         root = self.page(CATALOG_PAGE)
@@ -400,7 +487,8 @@ class EseDb:
                         "name": rec.get("name"), "objid": rec["id"],
                         "root_page": rec.get("fdp"), "columns": [],
                     }
-                elif kind == TYPE_COLUMN:
+                elif kind == TYPE_COLUMN and rec.get("fdp"):
+                    # (one with no type was dropped from the table)
                     columns.setdefault(rec["objid_table"], []).append({
                         "name": rec.get("name"), "id": rec["id"],
                         "type": rec.get("fdp"),
@@ -408,6 +496,7 @@ class EseDb:
                                                       "unknown"),
                         "size": rec.get("space_usage"),
                         "codepage": rec.get("pages_or_locale"),
+                        "offset": rec.get("record_offset"),
                     })
         for objid, cols in columns.items():
             if objid in tables:
@@ -416,26 +505,40 @@ class EseDb:
         return {"tables": out, "records": rows}
 
     def long_values(self, root, limit=20000):
-        sizes, chunks = {}, {}
+        sizes, chunks, keys = {}, {}, []
         for pg in self.leaves(root):
             if not pg.flags & FLAG_LONG_VALUE:
                 continue
-            for key, value in pg.entries():
-                if len(key) == 8 and len(value) >= 8:
-                    _refs, size = struct.unpack("<II", value[:8])
-                    sizes[key] = size
-                elif len(key) == 12:
-                    lid, offset = key[:8], int.from_bytes(key[8:], "big")
-                    chunks.setdefault(lid, []).append((offset, value))
-            if len(chunks) >= limit:
+            keys.extend(pg.entries())
+            if len(keys) >= 8 * limit:
                 break
+        # A value's number is 4 bytes, or 8 in newer databases; a piece of
+        # one has 4 more for where it goes.
+        wide = any(len(k) == 12 for k, _v in keys)
+        plain = 8 if wide or not any(len(k) == 4 for k, _v in keys) else 4
+        for key, value in keys:
+            if len(key) == plain and len(value) >= 8:
+                sizes[key] = _u32(value, 4)
+            elif len(key) == plain + 4:
+                chunks.setdefault(key[:plain], []).append(
+                    (int.from_bytes(key[plain:], "big"), value))
         out = {}
-        for lid, parts in chunks.items():
-            parts.sort()
-            data = b"".join(v for _o, v in parts)
-            want = sizes.get(lid)
-            out[lid] = {"data": data, "size": want,
-                        "short": want is not None and len(data) < want}
+        for lid, want in sizes.items():
+            parts = sorted(chunks.get(lid, []))
+            data, note = bytearray(), None
+            for i, (at, piece) in enumerate(parts):
+                full = (parts[i + 1][0] if i + 1 < len(parts) else want) - at
+                if len(piece) < full:       # a piece is packed if it is short
+                    try:
+                        piece = unpack_value(piece)
+                    except EseError as exc:
+                        note = str(exc)
+                        break
+                if at != len(data):
+                    break
+                data += piece
+            out[lid] = {"data": bytes(data[:want]), "size": want,
+                        "short": len(data) < want, "note": note}
         return out
 
     def _long_value_root(self, objid):
@@ -450,10 +553,17 @@ class EseDb:
                     return rec["fdp"]
         return None
 
-    def rows(self, table, limit=100000):
+    def rows(self, table, limit=100000, deleted=False):
         cols = table.get("columns") or []
-        widths = [(c["id"], FIXED_WIDTHS[c["type"]]) for c in cols
-                  if c["type"] in FIXED_WIDTHS]
+        places, at = [], RECORD_HEADER
+        for c in cols:
+            if c["id"] > 127:
+                continue
+            w = FIXED_WIDTHS.get(c["type"]) or c.get("size") or 0
+            # The catalog says where a column is, except for its own tables.
+            start = max(at, c.get("offset") or 0)
+            places.append((c["id"], start, w))
+            at = start + w
         by_id = {c["id"]: c for c in cols}
         root = table.get("root_page")
         if not root:
@@ -465,10 +575,7 @@ class EseDb:
         def resolve(ref):
             if not lv_cache:
                 page = self._long_value_root(table.get("objid"))
-                lv_cache["root"] = page
                 lv_cache["values"] = self.long_values(page) if page else {}
-            if not lv_cache["root"]:
-                return {"inline": ref}
             key = reference_key(ref)
             got = lv_cache["values"].get(key) if key else None
             if got is None:
@@ -477,51 +584,75 @@ class EseDb:
                         "note": "not in this table's long-value tree"}
             return got
 
+        def one(raw, separated, packed, col):
+            """(value, whole?)"""
+            if separated:
+                found = resolve(raw)
+                if found.get("resolved") is False:
+                    return found, True
+                if found["short"] and found["note"]:
+                    return {"unread": found["note"],
+                            "size": found["size"]}, True
+                return decode_value(found["data"], col["type"],
+                                    col.get("codepage")), not found["short"]
+            if packed:
+                try:
+                    raw = unpack_value(raw)
+                except EseError as exc:
+                    return {"unread": str(exc), "stored": raw.hex()}, True
+            return decode_value(raw, col["type"], col.get("codepage")), True
+
         out, skipped, markers = [], 0, 0
+        before = set(self.unreadable)
         for pg in self.leaves(root):
-            for _key, value in pg.entries():
+            for _key, value in pg.entries(deleted):
                 if len(out) >= limit:
                     break
                 if len(value) < RECORD_HEADER:
                     markers += 1
                     continue
-                try:
-                    rec = Record(value)
-                except EseError:
-                    skipped += 1
-                    continue
+                rec = Record(value)
                 if rec.last_fixed > 127 or rec.var_offset > len(value):
                     skipped += 1
                     continue
-                raw = {}
-                raw.update(rec.fixed_values(widths))
+                raw = rec.fixed_values(places)
                 raw.update(rec.variable_values())
-                raw.update(rec.tagged_values(strip_flags=self.tagged_flags))
                 row = {}
                 for cid, blob_v in raw.items():
                     col = by_id.get(cid)
+                    if col is not None:
+                        row[col["name"] or "column_%d" % cid] = decode_value(
+                            blob_v, col["type"], col.get("codepage"))
+                for cid, (flags, blob_v) in rec.tagged_values(
+                        self.page_size > 8192).items():
+                    col = by_id.get(cid)
                     if col is None:
                         continue
-                    if isinstance(blob_v, dict) and blob_v.get("separated"):
-                        found = resolve(blob_v.get("reference"))
-                        if "inline" in found:
-                            blob_v = found["inline"]
-                        elif found.get("resolved") is False:
-                            row[col["name"] or ("column_%d" % cid)] = found
-                            continue
-                        else:
-                            blob_v = found["data"]
-                        if found.get("short"):
-                            row[(col["name"] or "column_%d" % cid)
-                                + " (truncated)"] = True
-                    row[col["name"] or ("column_%d" % cid)] = decode_value(
-                        blob_v, col["type"], col.get("codepage"))
-                if row:
-                    out.append(row)
-                else:
-                    skipped += 1
-        return {"rows": out, "read": len(out), "skipped": skipped,
-                "markers": markers, "truncated": len(out) >= limit}
+                    name = col["name"] or "column_%d" % cid
+                    if flags & TAG_ENCRYPTED:
+                        row[name] = {"unread": "value is encrypted"}
+                        continue
+                    if flags & (TAG_MULTI | TAG_TWO):
+                        got = [one(v, sep, i == 0 and flags & TAG_COMPRESSED,
+                                   col) for i, (v, sep) in
+                               enumerate(_split_values(blob_v, flags))]
+                        row[name] = [v for v, _w in got]
+                        whole = all(w for _v, w in got)
+                    else:
+                        row[name], whole = one(
+                            blob_v, flags & TAG_SEPARATED,
+                            flags & TAG_COMPRESSED, col)
+                    if not whole:
+                        row[name + " (truncated)"] = True
+                out.append(row)
+        got = {"rows": out, "read": len(out), "skipped": skipped,
+               "markers": markers, "truncated": len(out) >= limit}
+        bad = self.unreadable - before
+        if bad:
+            got["note"] = ("%d page%s of this table could not be read, so "
+                           "rows are missing." % (len(bad),
+                                                  "" if len(bad) == 1 else "s"))
+        return got
 
     def table(self, name):
         for t in self.catalog()["tables"]:
@@ -546,20 +677,20 @@ class EseDb:
                  "objid": t["objid"], "root_page": t["root_page"]}
                 for t in cat["tables"]]
             out["catalog_records"] = cat["records"]
+            if self.unreadable:
+                out["findings"].append(
+                    "%d page%s of the catalog could not be read, so tables "
+                    "may be missing." % (len(self.unreadable), "" if
+                                         len(self.unreadable) == 1 else "s"))
         except EseError as exc:
             out["tables"] = []
             out["findings"].append("The catalog could not be read: %s" % exc)
         return out
 
-CATALOG_FIXED = [(COL_OBJID_TABLE, 4), (COL_TYPE, 2), (COL_ID, 4),
-                 (COL_COLTYP_OR_FDP, 4), (COL_SPACE_USAGE, 4),
-                 (COL_FLAGS, 4), (COL_PAGES_OR_LOCALE, 4),
-                 (8, 1), (9, 2), (10, 4), (11, 2)]
-
-CATALOG_FIXED = [(COL_OBJID_TABLE, 4), (COL_TYPE, 2), (COL_ID, 4),
-                 (COL_COLTYP_OR_FDP, 4), (COL_SPACE_USAGE, 4),
-                 (COL_FLAGS, 4), (COL_PAGES_OR_LOCALE, 4),
-                 (8, 1), (9, 2), (10, 4), (11, 2)]
+CATALOG_FIXED = [(COL_OBJID_TABLE, 4, 4), (COL_TYPE, 8, 2), (COL_ID, 10, 4),
+                 (COL_COLTYP_OR_FDP, 14, 4), (COL_SPACE_USAGE, 18, 4),
+                 (COL_FLAGS, 22, 4), (COL_PAGES_OR_LOCALE, 26, 4),
+                 (COL_RECORD_OFFSET, 31, 2)]
 
 NAME_ENCODINGS = ("ascii", "utf-16-le", "latin-1")
 
@@ -598,6 +729,7 @@ def _catalog_record(value):
         "fdp": num(COL_COLTYP_OR_FDP),
         "space_usage": num(COL_SPACE_USAGE),
         "pages_or_locale": num(COL_PAGES_OR_LOCALE),
+        "record_offset": num(COL_RECORD_OFFSET),
         "name": _text(rec.variable_values().get(COL_NAME)),
     }
 
