@@ -290,6 +290,9 @@ def _engage_windows():
             job, 2, ctypes.byref(limits), ctypes.sizeof(limits)) or \
             not k.AssignProcessToJobObject(job, k.GetCurrentProcess()):
         failed("job object")
+    # The job lasts as long as the process. A handle left open here could be
+    # used to lift the limit again.
+    k.CloseHandle(job)
 
     token = w.HANDLE()
     # TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_DEFAULT
