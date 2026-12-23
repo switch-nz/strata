@@ -150,7 +150,8 @@ recognised and refused by name today; these entries are about *reading* it.
       stopped, a second name (hard link) removed from a file that stayed, earlier versions of files
       that are still there, the log of a pool that lost power (such a pool is
       flagged), dRAID, a RAID-Z group
-      stopped while a device was being added, encrypted datasets, pools a
+      stopped while a device was being added, deleted files of encrypted
+      datasets in free space, the signatures (MACs) of encrypted blocks, pools a
       device was removed from, and checking BLAKE3, Skein and Edon-R
       checksums. Real pools made on FreeBSD, illumos or a NAS have not been
       tried.

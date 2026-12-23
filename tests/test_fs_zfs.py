@@ -173,7 +173,7 @@ class Forms(unittest.TestCase):
 
     def test_files_in_the_log(self):
         fs = mount(build.build(state=0, log=True))
-        self.assertEqual(fs.waiting(), ["tank/child"])
+        self.assertEqual(fs.waiting(), ["tank/child", "tank/secret"])
         self.assertIs(fs.clean(), False)
         self.assertIn("only in its log", volume.scan(fs.source)[
             "partitions"][0]["note"])

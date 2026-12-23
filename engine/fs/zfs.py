@@ -21,6 +21,8 @@ import datetime
 import stat as statmod
 import struct
 
+from ..text import t as _t
+from . import zfskeys
 from .streams import UnsupportedStream
 from .zfsfree import Finder
 from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
@@ -35,6 +37,9 @@ XATTR_VALUE_CAP = 4096
 MAX_DATASETS = 100000
 # Nodes of deleted files are places in the list of them, under a dataset
 # number that none can have.
+KEY_FORMS = {zfskeys.RAW: "its 32-byte key file",
+             zfskeys.HEX: "its key of 64 digits, or the file with it",
+             zfskeys.PASSPHRASE: "its passphrase"}
 GONE = (1 << NODE_BITS - OBJECT_BITS) - 1
 GONE_BLOCKS, GONE_FILES = 50000, 500000
 CHECK_BYTES = 256 << 20         # of a deleted file, to say if it is whole
@@ -73,6 +78,7 @@ class Dataset(object):
         self.children = []
         self.snapshot_of = self.mountpoint = None
         self.encrypted, self.why = self.pointer.encrypted, None
+        self.locked, self.record, self.mos = False, None, None
         self.kind = None
         self.gone = None        # the place in the pool's states it is from
         self.objects = self.root = self.registry = self.layouts = None
@@ -117,8 +123,9 @@ class Gone(object):
 class ZfsFS(object):
     name = "ZFS"
 
-    def __init__(self, source):
+    def __init__(self, source, keyring=None):
         self.source = self.disk = source
+        self.keyring = keyring or zfskeys.Keyring()
         self.pool = p = Pool(source)
         self.datasets = {}
         top = self._dataset_tree(p.directory["root_dataset"])
@@ -228,10 +235,8 @@ class ZfsFS(object):
                 raise ValueError("The dataset has nothing in it yet.")
             d.objects = p.object_set(d.pointer)
             d.kind = d.objects.kind
-            if d.encrypted or self._is_encrypted(d.objects):
-                d.encrypted = True
-                raise ValueError("This dataset is encrypted, and Strata does "
-                                 "not unlock ZFS.")
+            if d.encrypted:
+                self._unlock(d)
             if d.kind == ZVOL:
                 size = p.names(d.objects, 2).get("size")
                 d.size = size if isinstance(size, int) else 0
@@ -256,11 +261,37 @@ class ZfsFS(object):
             d.why = str(exc)
             return False
 
-    def _is_encrypted(self, objects):
-        return any(bp.encrypted for bp in objects.meta.pointers) or any(
-            Pointer(self.pool.meta(bp)[:128]).encrypted
-            for bp in objects.meta.pointers[:1]
-            if objects.meta.levels > 1 and not bp.hole)
+    def _unlock(self, d):
+        """Reads an encrypted dataset's objects again, with its key."""
+        p, mos = self.pool, d.mos or self.pool.mos
+        d.locked = True
+        try:
+            d.record = zfskeys.Record(p.names(
+                mos, p.names(mos, d.dir)[zfskeys.RECORD]))
+        except (ValueError, KeyError, TypeError, struct.error):
+            raise ValueError("This dataset is encrypted, and the record of "
+                             "its key cannot be read, so it cannot be "
+                             "unlocked.")
+        key = self.keyring.key(d.record)
+        if key is None:
+            raise ValueError("This dataset is encrypted (%s). Its files can "
+                             "be read when the volume is unlocked with %s." % (
+                                 d.record.name, KEY_FORMS.get(
+                                     d.record.form, "its key")))
+        d.locked = False
+        d.objects = p.object_set(d.pointer, key)
+
+    def encryption(self):
+        """[(dataset that others have their key from, its record, [dataset
+        and those that do])]"""
+        roots = {}
+        for d in sorted((d for d in list(self.datasets.values())
+                         if d.encrypted and d.snapshot_of is None),
+                        key=lambda d: d.name):
+            self._open(d)
+            if d.record is not None:
+                roots.setdefault(d.record.root, []).append(d)
+        return [(ds[0], ds[0].record, ds) for ds in roots.values()]
 
     # --- nodes and files -----------------------------------------------------------
 
@@ -382,8 +413,8 @@ class ZfsFS(object):
                     if number not in lost and number < GONE:
                         lost.add(number)
                         self._lost(g, place, number, own, parent, raw,
-                                   snapshot)
-                elif not snapshot and live.kind == ZPL and \
+                                   snapshot, mos)
+                elif not snapshot and live.kind == ZPL and not live.why and \
                         live.snapshot_of is None:
                     self._gone_from(g, live, place, raw, seen, found,
                                     waiting)
@@ -427,7 +458,7 @@ class ZfsFS(object):
                     except ValueError:
                         pass
 
-    def _lost(self, g, place, number, own, parent, raw, snapshot):
+    def _lost(self, g, place, number, own, parent, raw, snapshot, mos):
         above = self._dataset_known(g, parent)
         if above is None:
             return
@@ -435,7 +466,7 @@ class ZfsFS(object):
                     raw)
         d.own_name, d.gone = own, place
         d.snapshot_of = above if snapshot else None
-        d.snapshots = []
+        d.snapshots, d.mos = [], mos
         (g.snapshots if snapshot else g.datasets).setdefault(
             parent, []).append(d)
 
@@ -453,7 +484,8 @@ class ZfsFS(object):
         seen.add(bp.raw)
         try:
             then = copy.copy(live)
-            then.objects, then.gone = self.pool.object_set(bp), place
+            then.objects = self.pool.object_set(bp, live.objects.key)
+            then.gone = place
             then.children = []
         except ValueError:
             return
@@ -605,7 +637,8 @@ class ZfsFS(object):
                 if want is None:
                     continue
                 then = copy.copy(d)
-                then.objects = p.object_set(Pointer(dn.bonus[128:256]))
+                then.objects = p.object_set(Pointer(dn.bonus[128:256]),
+                                            d.objects.key)
                 if p.object(then.objects, num) is None:
                     return _when(when)
                 ino = self._inode(then, num)
@@ -713,6 +746,14 @@ class ZfsFS(object):
 
     # --- folders --------------------------------------------------------------------
 
+    def locked_at(self, node):
+        """Why a folder shows nothing, if it is a dataset still locked."""
+        if node < 0 or node >> OBJECT_BITS == GONE:
+            return None
+        d, _ = self._split(node)
+        return d.why if d is not None and not self._open(d) and d.locked \
+            else None
+
     def listdir(self, node=None, path="/"):
         node = self.root_node if node is None else node
         if node < 0:
@@ -797,6 +838,8 @@ class ZfsFS(object):
             if ino is not None:
                 self._fill(e, ino)
         e["dataset"], e["deleted"] = d.name, d.gone is not None
+        if d.locked:
+            e["locked"] = True
         return e
 
     def _entry(self, d, name, value, path):
@@ -989,7 +1032,9 @@ class ZfsFS(object):
                 "name": d.name, "kind": "volume" if d.kind == ZVOL else
                 "file system", "created": d.created,
                 "referenced": d.referenced, "mountpoint": d.mountpoint,
-                "encrypted": d.encrypted, "problem": d.why,
+                "encrypted": d.encrypted, "locked": d.locked,
+                "encryption": d.record.name if d.record else None,
+                "problem": d.why,
                 "snapshots": [{"name": s.own_name, "created": s.created,
                                "referenced": s.referenced}
                               for s in self.snapshots(d)]})
@@ -1018,3 +1063,96 @@ class ZfsFS(object):
         """All space in use, from the pool's own record of it."""
         spans = self.pool.allocated()
         return [(0, START)] + spans if spans else []
+
+
+class ZfsVault(object):
+    """A pool with encrypted datasets, presented the way a BitLocker or LUKS
+    volume is, so the same unlock flow serves it. As with APFS nothing is
+    under the file system: each dataset is decrypted inside it. Datasets can
+    have different keys, so there may be more to unlock after the first."""
+
+    valid = True
+
+    def __init__(self, source, size=None):
+        self.source, self.keyring = source, zfskeys.Keyring()
+        self.size = self.plaintext_size = \
+            size if size is not None else getattr(source, "size", 0)
+        self.filesystem = ZfsFS(source, self.keyring)
+        self._note()
+
+    def _note(self):
+        self.roots = self.filesystem.encryption()
+        self.filesystem.locked = any(d.locked for _, _, ds in self.roots
+                                     for d in ds)
+
+    @property
+    def encrypted(self):
+        return bool(self.roots)
+
+    @property
+    def unlocked(self):
+        """Whether something was unlocked. There may be more."""
+        return any(not d.locked for _, _, ds in self.roots for d in ds)
+
+    def unlock(self, password, progress=None, bek_key=None):
+        """With a passphrase or a key's digits, or `bek_key`, the content of
+        a key file."""
+        secret = bek_key if bek_key is not None else password
+        if not secret:
+            return {"unlocked": False, "reason": _t("luks.password_supplied")}
+        before = {d.name for _, _, ds in self.roots for d in ds
+                  if not d.locked}
+        new = self.keyring.add(secret)
+        self.filesystem = ZfsFS(self.source, self.keyring)
+        self._note()
+        if progress:
+            progress(1.0)
+        opened = [d for _, _, ds in self.roots for d in ds
+                  if not d.locked and d.name not in before]
+        if not opened:
+            self.keyring.drop(new)
+            return {"unlocked": False, "reason": _t("zfs.wrong_key") % len(
+                [r for r in self.roots if r[0].locked])}
+        left = [top.name for top, _, _ in self.roots if top.locked]
+        return {"unlocked": True, "verified": True, "reason": None,
+                "encryption": ", ".join(sorted({d.record.name
+                                                for d in opened})),
+                "protector": _t("zfs.key_of") % ", ".join(sorted(
+                    {top.name for top, _, ds in self.roots
+                     if any(d in opened for d in ds)})),
+                "still_locked": left}
+
+    def read(self, offset, length):
+        raise ValueError(_t("zfs.no_plaintext_device"))
+
+    def info(self):
+        rows, forms = [], set()
+        for top, record, ds in self.roots:
+            if top.locked:
+                forms.add(record.form)
+            rows.append({
+                "type": top.name, "usable": top.locked,
+                "note": _t("zfs.root_locked" if top.locked else
+                           "zfs.root_open") % (record.name, KEY_FORMS.get(
+                               record.form, "its key"), len(ds))})
+        return {
+            "type": "zfs", "valid": True,
+            "volume": self.filesystem.pool.name,
+            "description": self.filesystem.pool.name,
+            "encryption": ", ".join(sorted({r.name
+                                            for _, r, _ in self.roots})),
+            "protectors": rows, "recoverable": bool(forms),
+            # The rest of the pool can be read without.
+            "optional": True, "locked": self.filesystem.locked,
+            "accepts": ["keyfile", "password"] if forms else [],
+            "findings": [_t("zfs.unlock_note")],
+        }
+
+
+def open_vault(source, size=None):
+    """A ZfsVault when the pool has encrypted datasets, else None."""
+    try:
+        v = ZfsVault(source, size)
+    except (ValueError, struct.error, IndexError):
+        return None
+    return v if v.encrypted else None

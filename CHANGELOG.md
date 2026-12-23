@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Encrypted ZFS datasets can be unlocked** with their passphrase, or with
+  their key as a file or typed in. The window lists what is encrypted in the
+  pool. One pool can hold datasets with different keys, so what you enter is
+  tried on all of them and Strata says what is still locked. The rest of the
+  pool can be read without a key. All six ciphers are read, and two pools
+  match what Linux reported
+  ([results](docs/CROSSCHECK-KNOWNZFS-LOCKED-RESULTS.md)). Keys are held for
+  the session only. Deleted files in these datasets are found in the pool's
+  last states, but not in its free space.
 - **ZFS pools of several disks are read**: stripes, mirrors, and RAID-Z1, 2
   and 3. Choose "ZFS pool" in "Assemble RAID set" and give the images you
   have, in any order; ZFS records on each disk how they fit together. RAID-Z
@@ -62,9 +71,7 @@ records, not how the code changed.
   match is refused. The volume's details name the computer that last used
   the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
   in every one of over 121,000 checks
-  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet:
-  encrypted datasets.
-  Files that are only in the log of a pool that lost power are not shown, and
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
 ### Fixed

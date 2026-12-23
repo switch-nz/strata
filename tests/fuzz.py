@@ -621,12 +621,36 @@ def _zfs_seed():
 
 def run_zfs(data):
     import imagebuild_zfs as b
-    if not _zfs_whole:
+    if "image" not in _zfs_whole:
         _zfs_seed()
     whole, at = bytearray(_zfs_whole["image"]), b.START + 4096
     data = data[:len(whole) - 2 * b.LABEL - at]
     whole[at:at + len(data)] = data
     run_fs(bytes(whole))
+
+
+def _zfs_locked_seed():
+    import imagebuild_zfs as b
+    whole, end = b.build(checksum=2, whole=False, lock=b.Lock(
+        8, 1, bytes(32)))
+    _zfs_whole["locked"] = whole
+    return whole[b.START + 4096:end]
+
+
+def run_zfs_locked(data):
+    """The same with an encrypted dataset, that is unlocked."""
+    import imagebuild_zfs as b
+    from engine.fs import zfs
+    if "locked" not in _zfs_whole:
+        _zfs_locked_seed()
+    whole, at = bytearray(_zfs_whole["locked"]), b.START + 4096
+    data = data[:len(whole) - 2 * b.LABEL - at]
+    whole[at:at + len(data)] = data
+    vault = zfs.open_vault(BytesImage(bytes(whole)))
+    if vault is not None:
+        vault.info()
+        vault.unlock(None, bek_key=bytes(32))
+        _walk_fs(vault.filesystem)
 
 
 def _zfs_disks_seed():
@@ -679,6 +703,7 @@ def targets():
     for name, build in _seeds_fs().items():
         out[name] = (build, run_fs)
     out["zfs"] = (_zfs_seed, run_zfs)
+    out["zfs-locked"] = (_zfs_locked_seed, run_zfs_locked)
     out["zfs-disks"] = (_zfs_disks_seed, run_zfs_disks)
     out["mbr"] = (lambda: imagebuild_fat.wrap_mbr(imagebuild_fat.build_fat(16)),
                   run_volume)

@@ -18,6 +18,7 @@ from array import array
 
 from ..snappy import lz4_block_decompress
 from ..zstd import zstd_decompress
+from .zfskeys import is_encrypted
 
 LABEL = 256 << 10               # there are two at the start, two at the end
 START = 4 << 20                 # where addresses in the pool count from
@@ -34,6 +35,7 @@ COMPRESSION.update({n: "gzip" for n in range(5, 14)})
 CHECKSUM = {2: "none", 6: "fletcher2", 7: "fletcher4", 8: "SHA-256",
             9: "zilog2", 10: "none", 11: "SHA-512/256", 12: "Skein",
             13: "Edon-R", 14: "BLAKE3"}
+STRONG = (8, 11, 12, 13, 14)            # every part of them is as good
 SELF_CHECKED = 0x0210DA7AB10C7A11       # ends a block with its own checksum
 MASK = (1 << 64) - 1
 
@@ -249,12 +251,13 @@ def self_checked(raw, verifier):
 class Pointer(object):
     __slots__ = ("raw", "hole", "embedded", "lsize", "psize", "compress",
                  "checksum", "level", "kind", "encrypted", "big", "birth",
-                 "places", "sum", "redacted", "written")
+                 "places", "sum", "redacted", "written", "key")
 
-    def __init__(self, raw):
+    def __init__(self, raw, key=None):
         w = struct.unpack("<16Q", raw)
         p = w[6]
         self.raw = raw
+        self.key = key                  # of the dataset it is of
         self.big = not p >> 63
         self.encrypted = bool(p >> 61 & 1)
         self.level, self.kind = p >> 56 & 0x1F, p >> 48 & 0xFF
@@ -274,7 +277,8 @@ class Pointer(object):
         self.lsize = ((p & 0xFFFF) + 1) * SECTOR
         self.psize = ((p >> 16 & 0xFFFF) + 1) * SECTOR
         self.hole = not (w[0] or w[1])
-        for n in (0, 2, 4):
+        # In an encrypted dataset something else is where the third is.
+        for n in (0, 2) if self.encrypted else (0, 2, 4):
             if w[n] or w[n + 1]:
                 # device, address, space, whether it is in pieces
                 self.places.append((
@@ -293,7 +297,7 @@ HOLE = Pointer(bytes(128))
 class Dnode(object):
     """An object: its blocks, and a little data (the "bonus") beside them."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, key=None):
         (self.kind, self.shift, self.levels, n, self.bonus_kind, _, _,
          self.flags, sectors, bonus, extra) = struct.unpack_from(
             "<8BHHB", raw)
@@ -306,19 +310,20 @@ class Dnode(object):
             raise ValueError("A ZFS object is damaged.")
         self.size = (extra + 1) * 512
         self.block = sectors * SECTOR
-        self.pointers = [Pointer(raw[64 + i * 128:192 + i * 128])
+        self.pointers = [Pointer(raw[64 + i * 128:192 + i * 128], key)
                          for i in range(n)]
         end = self.size - (128 if self.flags & 4 else 0)
         at = 64 + n * 128
         self.bonus = bytes(raw[at:min(at + bonus, end)])
-        self.spill = Pointer(raw[end:end + 128]) if self.flags & 4 else None
+        self.spill = Pointer(raw[end:end + 128], key) \
+            if self.flags & 4 else None
 
 
 class ObjectSet(object):
-    def __init__(self, raw):
+    def __init__(self, raw, key=None):
         if len(raw) < 1024:
             raise ValueError("A ZFS object set is damaged.")
-        self.meta = Dnode(raw[:512])
+        self.meta, self.key = Dnode(raw[:512], key), key
         self.kind, = struct.unpack_from("<Q", raw, 704)
         self.log = Pointer(raw[528:656])
         self.log_claimed, self.log_done = struct.unpack_from("<QQ", raw, 512)
@@ -531,12 +536,17 @@ class Pool(object):
             if len(raw) < bp.psize:
                 why = "it lies past the end of the volume"
                 continue
-            if bp.checksum in (3, 4, 5, 9) or bp.encrypted:
+            if bp.checksum in (3, 4, 5, 9):
                 return raw
-            want = checksum(bp.checksum, raw, bp.big)
+            want, is_ = checksum(bp.checksum, raw, bp.big), bp.sum
+            if want is not None and bp.encrypted and bp.kind != 11:
+                # Half of it is the signature made with the key instead.
+                if bp.checksum not in STRONG:
+                    want = want[0] ^ want[2], want[1] ^ want[3]
+                want, is_ = tuple(want[:2]), tuple(is_[:2])
             if want is None and bp.checksum not in (2, 10):
                 self.unchecked.add(CHECKSUM.get(bp.checksum, "unknown"))
-            if want is None or want == bp.sum:
+            if want is None or want == is_:
                 return raw
             why = "it does not match its checksum"
         self.damaged += 1
@@ -549,9 +559,12 @@ class Pool(object):
         if bp.redacted:
             raise Unreadable("This part of the content was left out when the "
                              "dataset was copied (a redacted copy).")
-        if bp.encrypted:
+        locked = bp.encrypted and not bp.level and is_encrypted(bp.kind)
+        if locked and bp.key is None:
             raise Unreadable("This ZFS block is encrypted.")
         raw = bp.payload() if bp.embedded else self.packed(bp)
+        if locked and not bp.embedded:
+            raw = bp.key.decrypt(bp, raw)
         try:
             return unpack(bp.compress, raw, bp.lsize)
         except (ValueError, zlib.error) as exc:
@@ -598,7 +611,7 @@ class Pool(object):
         if bp.level != level or bp.lsize > MAX_INDIRECT:
             raise Unreadable("A ZFS object's list of blocks is damaged.")
         raw = self.meta(bp)
-        return Pointer(raw[slot * 128:slot * 128 + 128]) \
+        return Pointer(raw[slot * 128:slot * 128 + 128], bp.key) \
             if slot * 128 + 128 <= len(raw) else HOLE
 
     def blocks(self, dn, end=None):
@@ -651,7 +664,7 @@ class Pool(object):
             for slot in range(min(1 << bits, len(raw) // 128)):
                 part = raw[slot * 128:slot * 128 + 128]
                 if any(part):
-                    queue.append((Pointer(part), level - 1, first + (
+                    queue.append((Pointer(part, bp.key), level - 1, first + (
                         slot << (level - 1) * bits)))
 
     def read(self, dn, off, length, get=None):
@@ -675,10 +688,10 @@ class Pool(object):
             return self._last[1]
         return self.read(dn, off, length, get)
 
-    def object_set(self, bp):
+    def object_set(self, bp, key=None):
         if bp.hole:
             raise ValueError("A ZFS object set is missing.")
-        return ObjectSet(self.meta(bp))
+        return ObjectSet(self.meta(bp), key)
 
     def object(self, os_, number):
         """An object's dnode, or None when there is none of the number."""
@@ -695,7 +708,7 @@ class Pool(object):
         if raw[12]:
             raw += self.read(os_.meta, number * 512 + 512,
                              min(raw[12], 31) * 512)
-        return Dnode(raw)
+        return Dnode(raw, os_.key)
 
     # --- tables of names ----------------------------------------------------------
 

@@ -73,7 +73,7 @@ reachable throughout, and deleted entries where the table says so.
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such. Deleted files are listed by name for as long as the journal keeps them, and a volume that lost power is shown with its journal replayed in memory |
 | **XFS** (versions 4 and 5) | inodes, extent lists and trees, folders of every form, symlinks, extended attributes; deleted files by name for as long as their folder has the name, with the blocks they were in. The log of a volume that lost power is replayed in memory |
 | **Btrfs** (one device) | subvolumes and snapshots, extents, inline files, zlib, LZO and Zstandard compression, symlinks, extended attributes; deleted files, folders and subvolumes from the tree blocks that have been replaced, with whether their space has been used again. The log of a volume that lost power is replayed in memory |
-| **ZFS** (one device, mirrors, stripes and RAID-Z1 to 3) | datasets and snapshots, each at its place in the pool; files of every record size, extended attributes, volumes (zvols) as files; LZ4, Zstandard, gzip, LZJB and ZLE compression; blocks checked against the pool's own checksums; deleted files, folders, datasets and snapshots from the pool's last 32 to 128 states, and older deleted files from its free space, with whether their content is still what it was. A RAID-Z pool with as many devices missing as it has parity is read. Not dRAID, encrypted datasets or the log of a pool that lost power |
+| **ZFS** (one device, mirrors, stripes and RAID-Z1 to 3) | datasets and snapshots, each at its place in the pool; files of every record size, extended attributes, volumes (zvols) as files; LZ4, Zstandard, gzip, LZJB and ZLE compression; blocks checked against the pool's own checksums; deleted files, folders, datasets and snapshots from the pool's last 32 to 128 states, and older deleted files from its free space, with whether their content is still what it was. A RAID-Z pool with as many devices missing as it has parity is read. Encrypted datasets are read once unlocked. Not dRAID or the log of a pool that lost power |
 | **APFS** | container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
 | **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, symbolic links, transparently compressed files (zlib, LZVN, LZFSE, stored), and volumes inside an HFS wrapper |
 | **HFS** (Mac OS Standard) | master directory block, catalog and extents-overflow B-trees, both forks, Finder type and creator, Mac Roman names, local-time timestamps |
@@ -81,7 +81,8 @@ reachable throughout, and deleted entries where the table says so.
 **Encrypted volumes** — BitLocker (FVE), LUKS1 and LUKS2 (Argon2id/i/d and
 PBKDF2 keyslots), and FileVault 2 (encrypted APFS volumes, and Core Storage
 volumes from Mac OS X 10.7 to macOS 10.12, including system volumes whose
-key material sits on the Recovery HD) unlock with a password or recovery key. The key is held for
+key material sits on the Recovery HD) unlock with a password or recovery key.
+Encrypted ZFS datasets unlock with their passphrase or key. The key is held for
 the session only, and is never written into the case.
 
 ## The core sample
