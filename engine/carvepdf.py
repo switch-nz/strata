@@ -418,11 +418,15 @@ def pdf_split(data, phase, sector, confirm=False):
         return None
 
 
+def _xref_streams(data):
+    """Whether a PDF uses cross-reference streams, which are not handled."""
+    return b"/XRefStm" in data or \
+        re.search(rb"/Type" + _W + rb"*/XRef\b", data) is not None
+
+
 def _pdf_split(data, phase, sector, confirm):
     if sector <= 0 or not data.startswith(b"%PDF-"):
         return None
-    if b"/XRefStm" in data or re.search(rb"/Type" + _W + rb"*/XRef\b", data):
-        return None                       # xref streams: not attempted
     sx = data.rfind(b"startxref")
     t = _TAIL.match(data, sx) if sx >= 0 else None
     if t is None or data[t.end():].strip(_WS):
@@ -445,7 +449,7 @@ def _pdf_split(data, phase, sector, confirm):
     if total % sector:
         return None
     if total == 0 and not confirm:
-        return []
+        return None if _xref_streams(data) else []
     items = _items(chain, len(data) - total)
     if items is None:
         return None
@@ -454,6 +458,7 @@ def _pdf_split(data, phase, sector, confirm):
     if walked is None:
         return None
     cuts, final = walked
-    if not _verify(final, items, chain, start, cuts, sector, budget):
+    # Looked for in what is left: a gap may hold another PDF that has them.
+    if _xref_streams(final) or not _verify(final, items, chain, start, cuts, sector, budget):
         return None
     return cuts

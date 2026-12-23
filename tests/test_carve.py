@@ -389,8 +389,9 @@ class ManyFragmentCarving(unittest.TestCase):
         self.assertEqual(self._rebuild(data, h), png)
 
     def test_png_with_two_breaks_in_one_chunk_is_left_unsplit(self):
-        # One 8000-byte chunk broken twice: a single gap cannot make its
-        # CRC agree, so nothing is claimed.
+        # One 8000-byte chunk broken twice. A pair of gaps makes its CRC
+        # agree, but this PNG's image data does not inflate, so the second
+        # check fails and nothing is claimed.
         png = _png(idat_chunks=2, chunk_len=8000)
         data, at, gaps = self._image(png, [(4 * self.S, 1), (8 * self.S, 1)])
         h = self._hit(data, "png")
@@ -481,8 +482,8 @@ class ManyFragmentCarving(unittest.TestCase):
 
 class RejoinNeverWrong(unittest.TestCase):
     """PNGs and ZIPs cut at random sectors with random data between the
-    pieces. Some cannot be rejoined (two breaks in one chunk or member, a
-    break in the central directory); none may be rejoined wrongly."""
+    pieces. Some cannot be rejoined (these PNGs' image data is not genuine,
+    so two breaks in one chunk stay); none may be rejoined wrongly."""
 
     def test_random_splits(self):
         import random
