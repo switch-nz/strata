@@ -11,6 +11,40 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-23
+
+**Some results from 0.14.2 and earlier were wrong or incomplete and should
+be redone.** If a case includes any of the following, process that evidence
+again with this version, and redo any hashes, exports and searches that rest
+on it:
+
+- **Carved ZIP files**, which include .docx, .xlsx, .pptx, .jar and .apk: one
+  that stores other ZIPs uncompressed was cut short, and one whose end was
+  missing ran on into the next ZIP and hid that one from the list.
+- **ext3 and ext4 volumes that lost power** or were not unmounted cleanly:
+  recent files, renames and deletions could be missing, and files already
+  deleted or renamed could still be shown. 0.14.2 said so in the volume's
+  note; earlier versions did not.
+- **Empty command lines and environments in memory images**: one shown as
+  empty may have been unreadable instead.
+
+**Known limits of what is new:**
+
+- **XFS**: deleted files are listed only while their folder still holds the
+  name. On the test volumes about three quarters were found in large folders
+  and none in a small one, so a short list does not mean little was deleted.
+- **Btrfs**: only volumes on one device are read in full. One spread over
+  several devices is flagged, and files with a part on another device are
+  refused. File content is not checked against the volume's own checksums,
+  and opening a large volume has not been timed.
+- **Plugins** are experimental. On Linux they need kernel 6.2 or later and
+  are not run without it. On Windows a plugin is stopped from writing to
+  evidence but not from using the network, so approve only plugins whose
+  author you trust.
+- **Hibernation files of Windows 8 and later** are read only for kernel
+  builds in Strata's table, and have been checked against one machine,
+  running Windows 11.
+
 ### Added
 
 - **More fragmented files are rejoined when carving.** A PNG chunk or ZIP
@@ -2438,7 +2472,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/switch-nz/strata/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/switch-nz/strata/compare/v0.13.1...v0.14.0
