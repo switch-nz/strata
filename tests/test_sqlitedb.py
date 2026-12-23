@@ -79,6 +79,10 @@ class AgainstSqlite(Folder):
         self.assertEqual(got["defaults"]["d e"], "x, y")
 
 
+    # Older versions of SQLite answer some of these differently: for a text
+    # column's DEFAULT true, one gave the number 1 and 3.45.1 gives "1".
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 45),
+                     "SQLite is too old to compare defaults with")
     def test_what_rows_older_than_a_column_have_in_it(self):
         path = os.path.join(self.dir, "t.db")
         values = ("'nan'", "'inf'", "'Infinity'", "1e999", "-1e999",
