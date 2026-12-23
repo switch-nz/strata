@@ -7,17 +7,23 @@ disks of their own. They are shown as one tree the way Linux shows them when
 nothing about it was changed: a file system is a folder of its parent, and
 its snapshots are in .zfs/snapshot. A volume is shown as a file.
 
+Nothing is written over in place, and the pool keeps the way into its last 32
+to 128 states. Deleted files, datasets and snapshots are found by going
+through those. Space that was used again since is told by the checksums, so
+what is read of a deleted file is what it held, or is refused.
+
 Each dataset has its own object numbers, so a file is a dataset and an
 object, packed here into one node number."""
 
 import base64
+import copy
 import datetime
 import stat as statmod
 import struct
 
 from .streams import UnsupportedStream
-from .zpool import (COMPRESSION, OFF, SELF_CHECKED, START, Pointer, Pool,
-                    Unreadable, detect, fletcher4, nvlist)
+from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
+                    Pool, Unreadable, detect, fletcher4, nvlist, on_top)
 
 __all__ = ["ZfsFS", "detect"]
 
@@ -26,10 +32,19 @@ OBJECT_BITS, NODE_BITS = 34, 53
 ZFS_DIR, SNAPSHOT_DIR = (1 << OBJECT_BITS) - 1, (1 << OBJECT_BITS) - 2
 XATTR_VALUE_CAP = 4096
 MAX_DATASETS = 100000
+# Nodes of deleted files are places in the list of them, under a dataset
+# number that none can have.
+GONE = (1 << NODE_BITS - OBJECT_BITS) - 1
+GONE_BLOCKS, GONE_FILES = 50000, 500000
+CHECK_BYTES = 256 << 20         # of a deleted file, to say if it is whole
 
 TYPES = {1: "fifo", 2: "chardev", 4: "dir", 6: "blockdev", 8: "file",
          10: "symlink", 12: "socket"}
 EPOCH = datetime.datetime(1970, 1, 1)
+
+
+def _when(seconds):
+    return _iso(struct.pack("<QQ", seconds & (1 << 63) - 1, 0))
 
 
 def _iso(raw):
@@ -50,7 +65,7 @@ class Dataset(object):
         (self.dir, self.previous) = struct.unpack_from("<QQ", raw)
         self.snapshots_at, = struct.unpack_from("<Q", raw, 32)
         when, self.txg = struct.unpack_from("<QQ", raw, 48)
-        self.created = _iso(struct.pack("<QQ", when & (1 << 63) - 1, 0))
+        self.created = _when(when)
         self.referenced, = struct.unpack_from("<Q", raw, 72)
         self.guid, = struct.unpack_from("<Q", raw, 112)
         self.pointer = Pointer(raw[128:256])
@@ -58,6 +73,7 @@ class Dataset(object):
         self.snapshot_of = self.mountpoint = None
         self.encrypted, self.why = self.pointer.encrypted, None
         self.kind = None
+        self.gone = None        # the place in the pool's states it is from
         self.objects = self.root = self.registry = self.layouts = None
 
 
@@ -72,6 +88,7 @@ class Inode(object):
         self.links, self.flags = number("LINKS"), number("FLAGS")
         self.uid, self.gid = number("UID"), number("GID")
         self.generation, self.xattr_dir = number("GEN"), number("XATTR")
+        self.parent = number("PARENT")
         self.project = number("PROJID") if "PROJID" in attrs else None
         self.atime, self.mtime, self.ctime, self.crtime = (
             _iso(attrs[n]) if len(attrs.get(n, b"")) >= 16 else None
@@ -80,6 +97,18 @@ class Inode(object):
         self.inline_xattrs = attrs.get("DXATTR", b"")
         self.kind = TYPES.get(self.mode >> 12 & 15, "")
         self.is_dir = self.kind == "dir"
+
+
+class Gone(object):
+    """What the pool's earlier states have that this one has not."""
+
+    def __init__(self):
+        self.files = []         # [(dataset as it was, object, name)]
+        self.folders = {}       # (dataset, object, generation) -> [place]
+        self.datasets = {}      # number of a dataset -> [those in it]
+        self.snapshots = {}     # the same
+        self.unnamed = self.read = 0
+        self.whole = True
 
 
 class ZfsFS(object):
@@ -95,11 +124,12 @@ class ZfsFS(object):
         self.top = top
         self.root_node = self._node(top.number, 0)
         self._open(top)
+        self._gone = None
 
     # --- datasets -----------------------------------------------------------------
 
-    def _bonus(self, number, size):
-        dn = self.pool.object(self.pool.mos, number)
+    def _bonus(self, number, size, mos=None):
+        dn = self.pool.object(mos or self.pool.mos, number)
         if dn is None or len(dn.bonus) < size:
             raise ValueError("A ZFS dataset's record is damaged.")
         return dn
@@ -120,7 +150,7 @@ class ZfsFS(object):
             except ValueError:
                 p.damaged += 1
                 continue
-            if head >> NODE_BITS - OBJECT_BITS:
+            if head >= GONE:
                 continue                # no room for it in a node number
             d.own_name = own
             self.datasets[head] = d
@@ -156,7 +186,7 @@ class ZfsFS(object):
                 self.pool.damaged += 1
                 table = {}
             for name, n in table.items():
-                if not isinstance(n, int) or n >> NODE_BITS - OBJECT_BITS:
+                if not isinstance(n, int) or n >= GONE:
                     continue
                 try:
                     s = Dataset(n, d.name + "@" + name,
@@ -176,6 +206,12 @@ class ZfsFS(object):
             for x in list(self.datasets.values()):
                 self.snapshots(x)
             d = self.datasets.get(number)
+        if d is None and number < GONE:
+            for x in (self.gone.datasets, self.gone.snapshots):
+                for d in (d for ds in x.values() for d in ds):
+                    if d.number == number:
+                        return d
+            return None
         return d
 
     def _open(self, d):
@@ -234,6 +270,10 @@ class ZfsFS(object):
     def _split(self, node):
         """(dataset, object). Object 0 stands for the dataset's top folder,
         which is there also when its files cannot be read."""
+        if node >> OBJECT_BITS == GONE:
+            at = node & (1 << OBJECT_BITS) - 1
+            return self.gone.files[at][:2] if at < len(self.gone.files) \
+                else (None, 0)
         d = self._dataset(node >> OBJECT_BITS)
         num = node & (1 << OBJECT_BITS) - 1
         if d is not None and not num and self._open(d) and d.kind == ZPL:
@@ -303,6 +343,268 @@ class ZfsFS(object):
                 264 + size <= len(raw):
             out["SYMLINK"] = raw[264:264 + size]
         return out
+
+    # --- what has gone -----------------------------------------------------------------
+
+    @property
+    def gone(self):
+        if self._gone is None:
+            self._gone = Gone()
+            damaged = self.pool.damaged
+            self._find_gone(self._gone)
+            self.pool.damaged = damaged     # none of it is part of the pool
+        return self._gone
+
+    def _find_gone(self, g):
+        for d in list(self.datasets.values()):
+            self._open(d)
+            self.snapshots(d)
+        seen, found, waiting = set(), {}, {}
+        lost = set()
+        for place, (txg, _, bp) in enumerate(self.pool.states):
+            try:
+                mos = self.pool.object_set(bp)
+                top = self.pool.names(mos, 1)["root_dataset"]
+                rows = list(self._tree_then(mos, top))
+            except (ValueError, KeyError, TypeError, struct.error):
+                continue
+            for number, own, parent, raw, snapshot in rows:
+                live = self.datasets.get(number)
+                if live is not None and live.guid != struct.unpack_from(
+                        "<Q", raw, 112)[0]:
+                    continue            # another one has its number now
+                if live is None:
+                    # A dataset that has been destroyed. The newest state
+                    # that has it is the one to show it from.
+                    if number not in lost and number < GONE:
+                        lost.add(number)
+                        self._lost(g, place, number, own, parent, raw,
+                                   snapshot)
+                elif not snapshot and live.kind == ZPL and \
+                        live.snapshot_of is None:
+                    self._gone_from(g, live, place, raw, seen, found,
+                                    waiting)
+        g.unnamed = len(waiting)
+
+    def _tree_then(self, mos, number):
+        """(dataset, own name, dataset it is in, its record, whether it is a
+        snapshot) of all there were in an earlier state."""
+        p, seen = self.pool, set()
+        queue = [(number, p.name, None)]
+        while queue and len(seen) < MAX_DATASETS:
+            number, own, parent = queue.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            try:
+                _, head, _, _, kids = struct.unpack_from(
+                    "<5Q", self._bonus(number, 96, mos).bonus)
+                raw = self._bonus(head, 256, mos).bonus
+            except ValueError:
+                continue
+            yield head, own, parent, raw, False
+            for table, snapshot in ((struct.unpack_from("<Q", raw, 32)[0],
+                                     True), (kids, False)):
+                try:
+                    names = p.names(mos, table) if table else {}
+                except ValueError:
+                    continue
+                for name, n in sorted(names.items()):
+                    if name.startswith("$") or not isinstance(n, int):
+                        continue
+                    if not snapshot:
+                        queue.append((n, name, head))
+                        continue
+                    if n in self.datasets:
+                        continue        # still there, as most will be
+                    try:
+                        yield n, name, head, self._bonus(n, 256,
+                                                         mos).bonus, True
+                    except ValueError:
+                        pass
+
+    def _lost(self, g, place, number, own, parent, raw, snapshot):
+        above = self._dataset_known(g, parent)
+        if above is None:
+            return
+        d = Dataset(number, above.name + ("@" if snapshot else "/") + own,
+                    raw)
+        d.own_name, d.gone = own, place
+        d.snapshot_of = above if snapshot else None
+        d.snapshots = []
+        (g.snapshots if snapshot else g.datasets).setdefault(
+            parent, []).append(d)
+
+    def _dataset_known(self, g, number):
+        return self.datasets.get(number) or next(
+            (d for ds in g.datasets.values() for d in ds
+             if d.number == number), None)
+
+    def _gone_from(self, g, live, place, raw, seen, found, waiting):
+        """Adds the files a dataset had in an earlier state and has not
+        now. `waiting` are those whose name was not found yet."""
+        bp = Pointer(raw[128:256])
+        if bp.hole or bp.raw == live.pointer.raw or bp.raw in seen:
+            return
+        seen.add(bp.raw)
+        try:
+            then = copy.copy(live)
+            then.objects, then.gone = self.pool.object_set(bp), place
+            then.children = []
+        except ValueError:
+            return
+        mine = [k for k in waiting if k[0] == live.number]
+        for number, block in self.pool.changed(
+                then.objects.meta, live.objects.meta, seen):
+            g.read += 1
+            if g.read > GONE_BLOCKS or len(found) > GONE_FILES:
+                g.whole = False
+                break
+            slot, slots = 0, len(block) // 512
+            while slot < slots:
+                at = slot * 512
+                kind, more = block[at], block[at + 12]
+                num = number * slots + slot
+                slot += 1 + (more if kind else 0)
+                if kind not in (19, 20) or num >= SNAPSHOT_DIR:
+                    continue
+                ino = self._inode(then, num)
+                if ino is None:
+                    continue
+                key = live.number, num, ino.generation, ino.crtime
+                if key in found or key in waiting:
+                    continue
+                now = self._inode(live, num)
+                if now is not None and (now.generation, now.crtime) == \
+                        key[2:]:
+                    continue
+                waiting[key] = None
+                mine.append(key)
+        tables = {}
+        for key in mine:
+            ino = self._inode(then, key[1])
+            if ino is None or (ino.generation, ino.crtime) != key[2:]:
+                continue
+            if ino.flags & 1:
+                del waiting[key]        # an attribute, or a folder of them
+                continue
+            if ino.parent not in tables:
+                tables[ino.parent] = self._names_then(then, ino.parent)
+            folder, names = tables[ino.parent]
+            if not names.get(key[1]):
+                continue
+            del waiting[key]
+            found[key] = True
+            for name in names[key[1]]:
+                g.folders.setdefault(folder, []).append(len(g.files))
+                g.files.append((then, key[1], name))
+
+    def _names_then(self, d, num):
+        """(what tells a folder from others, {object: [names in it]})"""
+        ino, out = self._inode(d, num), {}
+        if ino is None or not ino.is_dir:
+            return None, out
+        try:
+            for name, value in self.pool.table(d.objects, num):
+                if isinstance(value, int):
+                    out.setdefault(value & (1 << 48) - 1, []).append(name)
+        except (ValueError, struct.error):
+            pass
+        return (d.number, num, ino.generation), out
+
+    def _gone_in(self, ino, path):
+        """Entries for what is no longer in a folder."""
+        out = []
+        for at in self.gone.folders.get(
+                (ino.dataset.number, ino.num, ino.generation), ()):
+            d, num, name = self.gone.files[at]
+            x = self._inode(d, num)
+            if x is None:
+                continue
+            e = self._blank(name.decode("utf-8", "replace"), path,
+                            self._node(GONE, at), num, x.kind)
+            self._fill(e, x)
+            e["deleted"] = True
+            if d.number != self.top.number:
+                e["dataset"] = d.name
+            out.append(e)
+        return out
+
+    def _recovery(self, d, num, dn, size):
+        """What to say of something that is no longer there, and how many
+        sectors of it are something else's now."""
+        states = self.pool.states
+        txg, when, _ = states[d.gone]
+        text = ("Found in an earlier state of the pool, of %s (transaction "
+                "%d)." % (_when(when), txg))
+        until = self._until(d, num)
+        if until:
+            text += " It was deleted after that and before %s." % until
+        if dn is None:
+            return text, 0
+        damaged, bad, total, left = self.pool.damaged, 0, 0, CHECK_BYTES
+        lost = 0
+        try:
+            for _, bp in self.pool.blocks(dn, -(-size // dn.block)):
+                total += 1
+                left -= bp.psize
+                if left < 0:
+                    break
+                try:
+                    self.pool.data(bp)
+                except ValueError:
+                    bad += 1
+                    lost += -(-bp.psize // self.pool.sector)
+        except ValueError:
+            self.pool.damaged = damaged
+            return text + (" The list of its blocks has been written over "
+                           "since, so not all of its content can be read."
+                           ), lost
+        self.pool.damaged = damaged
+        known = not self.pool.unchecked & {
+            CHECKSUM.get(bp.checksum) for bp in dn.pointers}
+        if bad:
+            text += (" %d of its %d blocks have been written over since, and "
+                     "cannot be read." % (bad, total))
+        elif left < 0:
+            text += (" The first %d MB of its content are still as they "
+                     "were. The rest was not looked at."
+                     % (CHECK_BYTES >> 20))
+        elif total and known:
+            text += (" All of its content still matches the pool's "
+                     "checksums, so it is exactly as it was.")
+        elif total:
+            text += (" Its content can be read, and has a kind of checksum "
+                     "Strata cannot check, so verify it before relying on "
+                     "it.")
+        return text, lost
+
+    def _until(self, d, num):
+        """The time of the first later state that can be seen not to have
+        it."""
+        p = self.pool
+        want = self._inode(d, num) if num is not None else None
+        for place in range(d.gone - 1, -1, -1):
+            _, when, bp = p.states[place]
+            try:
+                dn = p.object(p.object_set(bp), d.number)
+                if dn is None or len(dn.bonus) < 256 or struct.unpack_from(
+                        "<Q", dn.bonus, 112)[0] != d.guid:
+                    return _when(when)
+                if want is None:
+                    continue
+                then = copy.copy(d)
+                then.objects = p.object_set(Pointer(dn.bonus[128:256]))
+                if p.object(then.objects, num) is None:
+                    return _when(when)
+                ino = self._inode(then, num)
+            except ValueError:
+                continue
+            if ino is not None and (not ino.links or (
+                    ino.generation, ino.crtime) != (
+                        want.generation, want.crtime)):
+                return _when(when)
+        return _when(p.when)
 
     # --- content --------------------------------------------------------------------
 
@@ -409,15 +711,23 @@ class ZfsFS(object):
             return []
         if num == ZFS_DIR:
             return [self._made("snapshot", d, SNAPSHOT_DIR, path)]
+        if node >> OBJECT_BITS == GONE:
+            ino = self._inode(d, num)
+            out = self._gone_in(ino, path) if ino is not None and \
+                ino.is_dir else []
+            return sorted(out, key=lambda e: (not e["is_dir"],
+                                              e["name"].lower()))
         if num == SNAPSHOT_DIR:
-            out = [self._mounted(s, path) for s in self.snapshots(d)]
+            out = [self._mounted(s, path) for s in self.snapshots(d)
+                   + self.gone.snapshots.get(d.number, [])]
             return sorted(out, key=lambda e: e["name"].lower())
         readable = self._open(d) and d.kind == ZPL
         out, at_top = [], num == (d.root if readable else 0)
         if at_top and d.snapshot_of is None:
-            if self.snapshots(d):
+            if self.snapshots(d) or self.gone.snapshots.get(d.number):
                 out.append(self._made(".zfs", d, ZFS_DIR, path))
-            out += [self._mounted(c, path) for c in d.children]
+            out += [self._mounted(c, path) for c in d.children
+                    + self.gone.datasets.get(d.number, [])]
         ino = self._inode(d, num) if readable else None
         if ino is not None and ino.is_dir:
             taken = {e["name"] for e in out}
@@ -432,7 +742,11 @@ class ZfsFS(object):
                     out.append(e)
             except (Unreadable, ValueError, struct.error):
                 self.pool.damaged += 1
-        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+            if d.gone is None and d.snapshot_of is None:
+                out += [e for e in self._gone_in(ino, path)
+                        if not (e["is_dir"] and e["name"] in taken)]
+        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
+                                e["deleted"]))
         return out
 
     def _any(self, d, num):
@@ -458,6 +772,10 @@ class ZfsFS(object):
 
     def _mounted(self, d, path):
         """A dataset, as an entry of the folder it is shown in."""
+        if d.gone is not None:
+            damaged = self.pool.damaged
+            self._open(d)
+            self.pool.damaged = damaged
         ok, node = self._open(d), self._node(d.number, 0)
         if ok and d.kind == ZVOL:
             e = self._blank(d.own_name, path, node, 1, "file")
@@ -467,7 +785,7 @@ class ZfsFS(object):
             ino = self.inode(node) if ok else None
             if ino is not None:
                 self._fill(e, ino)
-        e["dataset"] = d.name
+        e["dataset"], e["deleted"] = d.name, d.gone is not None
         return e
 
     def _entry(self, d, name, value, path):
@@ -484,6 +802,7 @@ class ZfsFS(object):
             self._fill(e, ino)
         if d is not self.top:
             e["dataset"] = d.name
+        e["deleted"] = d.gone is not None
         return e
 
     @staticmethod
@@ -538,6 +857,8 @@ class ZfsFS(object):
             return info
         if not self._open(d):
             info["note"] = d.why
+            if d.gone is not None:
+                info["recovery"] = self._recovery(d, None, None, 0)[0]
             return info
         notes = []
         if d.kind == ZVOL:
@@ -561,6 +882,11 @@ class ZfsFS(object):
             dn, size = (ino.dnode, ino.size) if ino.kind == "file" \
                 else (None, 0)
         info["mapping"] = "none"
+        if d.gone is not None:
+            info["recovery"], lost = self._recovery(
+                d, num if node >> OBJECT_BITS == GONE else None, dn, size)
+            if lost:
+                info["blocks_reused"] = lost
         if dn is not None:
             try:
                 runs, how, gaps, kept, count = self._layout(dn, size)
@@ -647,8 +973,9 @@ class ZfsFS(object):
             "block_size": p.sector, "cluster_size": p.sector,
             "size": p.config["vdev_tree"].get("asize"),
             "version": p.version, "generation": p.txg,
-            "last_written": _iso(struct.pack("<QQ", p.when & (1 << 63) - 1,
-                                             0)),
+            "last_written": _when(p.when),
+            "earlier_states": len(p.states),
+            "earliest_state": _when(p.states[-1][1]) if p.states else None,
             "layout": p.layout, "device_groups": p.vdevs,
             "device_path": p.device.get("path"),
             "hostname": p.config.get("hostname"),

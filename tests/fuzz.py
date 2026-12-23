@@ -611,7 +611,8 @@ def _zfs_seed():
     """The blocks of a small pool, without the labels and the empty space
     around them. No checksums, for the same reason as Btrfs."""
     import imagebuild_zfs as b
-    whole, end = b.build(checksum=2, state=0, log=True, whole=False)
+    whole, end = b.build(checksum=2, state=0, log=True, whole=False,
+                         drop=("plain.txt", "large.bin", "folder"))
     _zfs_whole["image"] = whole
     return whole[b.START + 4096:end]
 

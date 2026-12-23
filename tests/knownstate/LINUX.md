@@ -47,6 +47,11 @@ mirror, a pool of the old version 28 on a partition, one whose blocks are in
 pieces, one device each of a stripe and of a RAID-Z, and one that lost power.
 `tests/crosscheck_knownzfs.py` compares Strata with the result.
 
+    python3 linux_zfs.py /root/zfs-gone --gone
+
+makes three pools with deletions, each recorded first and done at a different
+time, with other work after it.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

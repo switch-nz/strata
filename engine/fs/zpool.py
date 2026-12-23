@@ -367,6 +367,7 @@ class Pool(object):
                 "The ZFS pool has no whole uberblock.")
         self.newest = found[0][1][2]
         why = None
+        self.states = []                # [(transaction, time, pointer)]
         for _, ub in found:
             self.txg, self.version = ub[2], ub[1]
             self.when = ub[4]
@@ -381,6 +382,10 @@ class Pool(object):
             raise ValueError("The ZFS pool's own objects cannot be read%s%s"
                              % (": %s" % why if why else ".",
                                 self._elsewhere()))
+        # The states before this one, the newest first. The space of what has
+        # changed since may have been used again.
+        self.states = [(ub[2], ub[4], Pointer(ub[5])) for _, ub in found
+                       if ub[2] < self.txg]
         self.features = self._features()
 
     def _elsewhere(self):
@@ -530,14 +535,15 @@ class Pool(object):
 
     # --- objects ----------------------------------------------------------------
 
-    def pointer(self, dn, number):
-        """The pointer to one block of an object."""
+    def pointer(self, dn, number, lowest=0):
+        """The pointer to one block of an object, or with `lowest` to the
+        block of pointers of that level that it is under."""
         bits = dn.shift - 7
         top = (dn.levels - 1) * bits
         if number < 0 or number >> top >= len(dn.pointers):
             return HOLE
         bp = dn.pointers[number >> top]
-        for level in range(dn.levels - 1, 0, -1):
+        for level in range(dn.levels - 1, lowest, -1):
             if bp.hole:
                 return HOLE
             bp = self._below(bp, level, dn, number >> (level - 1) * bits &
@@ -572,6 +578,37 @@ class Pool(object):
         for n, bp in enumerate(dn.pointers):
             for x in under(bp, dn.levels - 1, n << (dn.levels - 1) * bits):
                 yield x
+
+    def changed(self, dn, now, seen):
+        """(number, content) of each block of an object that is neither in
+        `now`, a later form of it, nor in `seen`, which grows. Blocks that
+        cannot be read are left out."""
+        bits = dn.shift - 7
+        queue = [(bp, dn.levels - 1, n << (dn.levels - 1) * bits)
+                 for n, bp in enumerate(dn.pointers)]
+        while queue:
+            bp, level, first = queue.pop()
+            if bp.hole or bp.raw in seen or first > dn.last:
+                continue
+            seen.add(bp.raw)
+            try:
+                if now is not None and now.shift == dn.shift and \
+                        level < now.levels and \
+                        self.pointer(now, first, level).raw == bp.raw:
+                    continue
+                if not level:
+                    yield first, self.meta(bp)
+                    continue
+                if bp.level != level or bp.lsize > MAX_INDIRECT:
+                    continue
+                raw = self.meta(bp)
+            except ValueError:
+                continue
+            for slot in range(min(1 << bits, len(raw) // 128)):
+                part = raw[slot * 128:slot * 128 + 128]
+                if any(part):
+                    queue.append((Pointer(part), level - 1, first + (
+                        slot << (level - 1) * bits)))
 
     def read(self, dn, off, length, get=None):
         """Bytes of an object. Holes are zeros."""
@@ -803,6 +840,57 @@ class Spans(object):
 
     def rows(self):
         return list(zip(self.starts, self.ends))
+
+
+def on_top(source, offset=0):
+    """Whether there is a pool here that is newer than the file system whose
+    first sectors are still in front of it, as ZFS leaves the first 8 KB as
+    they were. A later format of most kinds writes over the first label, so
+    that is whole only when the pool is the newer one."""
+    first = offset + (16 << 10)
+    if source.read_at(first + 20, 12) != CONFIG_MARK or not self_checked(
+            source.read_at(first, 112 << 10), (16 << 10, 0, 0, 0)):
+        return False
+    boot = source.read_at(offset, 512)
+    if boot[3:11] == b"NTFS    ":
+        # Windows can leave the label, but NTFS says when it was made.
+        made = _ntfs_made(source, offset, boot)
+        ring = source.read_at(offset + (128 << 10), 128 << 10)
+        used = max((struct.unpack_from("<Q", ring, n + 32)[0]
+                    for n in range(0, len(ring) - 40, 1024)
+                    if ring[n:n + 8] == UBERBLOCK.to_bytes(8, "little")),
+                   default=0)
+        return made is None or made < used
+    if boot[3:11] in (b"EXFAT   ", b"-FVE-FS-") or boot[32:36] == b"NXSB" \
+            or source.read_at(offset + 1024, 2) in (b"H+", b"HX", b"BD"):
+        return False                    # these can leave it as well
+    if boot[82:90] == b"FAT32   ":
+        # So can a FAT32 with its tables further in, as Windows makes it.
+        size, reserved = struct.unpack_from("<H", boot, 11)[0], \
+            struct.unpack_from("<H", boot, 14)[0]
+        if size * reserved >= 128 << 10 and source.read_at(
+                offset + size * reserved + 1, 2) == b"\xff\xff":
+            return False
+    return True
+
+
+def _ntfs_made(source, offset, boot):
+    """When an NTFS volume was made, in seconds as ZFS counts them, or None
+    if its file table is not there."""
+    size, per = struct.unpack_from("<HB", boot, 11)
+    if per > 128:
+        per = 1 << 256 - per
+    raw = source.read_at(offset + size * per * struct.unpack_from(
+        "<Q", boot, 48)[0], 1024)
+    if raw[:4] != b"FILE" or len(raw) < 1024:
+        return None
+    at, = struct.unpack_from("<H", raw, 20)
+    if at > 512 or struct.unpack_from("<I", raw, at)[0] != 0x10:
+        return None
+    at += struct.unpack_from("<H", raw, at + 20)[0]
+    if at > 1000:
+        return None
+    return struct.unpack_from("<Q", raw, at)[0] // 10000000 - 11644473600
 
 
 def detect(source, offset=0):
