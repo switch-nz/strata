@@ -1,0 +1,203 @@
+"""SQLite databases, against SQLite itself: tests/crosscheck_sqlite.py makes
+them, and Python's own sqlite3 says what is in them."""
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+import crosscheck_sqlite as made                                  # noqa: E402
+from crosscheck_knownartefacts import Strata                      # noqa: E402
+from engine import browser, sqlitedb                              # noqa: E402
+
+CHROME = """
+CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT,url LONGVARCHAR,
+  title LONGVARCHAR,visit_count INTEGER DEFAULT 0 NOT NULL,
+  typed_count INTEGER DEFAULT 0 NOT NULL,last_visit_time INTEGER NOT NULL,
+  hidden INTEGER DEFAULT 0 NOT NULL);
+CREATE TABLE visits(id INTEGER PRIMARY KEY AUTOINCREMENT,url INTEGER NOT NULL,
+  visit_time INTEGER NOT NULL,from_visit INTEGER,
+  transition INTEGER DEFAULT 0 NOT NULL,segment_id INTEGER);
+"""
+TIME = 13427000000000000
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def history(self, wal=False):
+        """A Chrome history kept open, so its -wal file stays."""
+        self.path = os.path.join(self.dir, "Google", "Chrome", "User Data",
+                                 "Default", "History")
+        os.makedirs(os.path.dirname(self.path))
+        con = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(con.close)
+        if wal:
+            con.execute("PRAGMA journal_mode = wal")
+        con.executescript(CHROME)
+        return con
+
+    def visit(self, con, n, url=None):
+        con.execute("INSERT INTO urls VALUES (?,?,?,1,0,?,0)",
+                    (n, url or "https://example.org/%d" % n, "Page %d" % n,
+                     TIME + n))
+        con.execute("INSERT INTO visits(id,url,visit_time) VALUES (?,?,?)",
+                    (n, n, TIME + n))
+
+    def read(self):
+        out = []
+        for path in (self.path, self.path + "-wal"):
+            data = None
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    data = f.read()
+            out.append(data)
+        return sqlitedb.open_db(*out)
+
+
+class AgainstSqlite(Folder):
+    def test_databases_of_every_shape(self):
+        for seed in range(40):
+            folder = os.path.join(self.dir, str(seed))
+            os.mkdir(folder)
+            count, wrong = made.compare(made.one(seed, folder))
+            self.assertEqual(wrong[:5], [], "seed %d" % seed)
+
+    def test_what_is_not_a_column(self):
+        got = sqlitedb.table_layout(
+            'CREATE TABLE t ("a,b" INT, c DECIMAL(10,2) DEFAULT (1), '
+            "[d e] TEXT DEFAULT 'x, y', CHECK (c > 1), "
+            "FOREIGN KEY (c) REFERENCES u(v)) STRICT")
+        self.assertEqual(got["columns"], ["a,b", "c", "d e"])
+        self.assertEqual(got["defaults"]["d e"], "x, y")
+
+
+    # Older versions of SQLite answer some of these differently: for a text
+    # column's DEFAULT true, one gave the number 1 and 3.45.1 gives "1".
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 45),
+                     "SQLite is too old to compare defaults with")
+    def test_what_rows_older_than_a_column_have_in_it(self):
+        path = os.path.join(self.dir, "t.db")
+        values = ("'nan'", "'inf'", "'Infinity'", "1e999", "-1e999",
+                  "'1e999'", "'1_000'", "'\u0661'", "' 12 '", "'12abc'",
+                  "9223372036854775808", "0x7fff", "-0x10",
+                  "+5", "1e3", "1e19", "word", "true", "NULL")
+        for kind in ("INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB", ""):
+            con = sqlite3.connect(path)
+            con.execute("DROP TABLE IF EXISTS t")
+            con.execute("CREATE TABLE t (a INT)")
+            con.execute("INSERT INTO t VALUES (1)")
+            # Versions of SQLite differ on these: see UNCONVERTED there.
+            tried = [v for v in values if kind not in made.UNCONVERTED
+                     or not v.lstrip("-").startswith("1e")]
+            for i, v in enumerate(tried):
+                con.execute("ALTER TABLE t ADD COLUMN c%d %s DEFAULT %s"
+                            % (i, kind, v))
+            con.commit()
+            want = con.execute("SELECT * FROM t").fetchone()[1:]
+            con.close()
+            with open(path, "rb") as f:
+                got = sqlitedb.open_db(f.read()).read_table("t")["rows"][0]
+            for i, v in enumerate(tried):
+                self.assertEqual(repr(got["c%d" % i]), repr(want[i]),
+                                 "%s DEFAULT %s" % (kind, v))
+
+
+class Wal(Folder):
+    def test_changes_not_yet_in_the_file_are_read(self):
+        con = self.history(wal=True)
+        self.visit(con, 1)
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.visit(con, 2)
+        db = self.read()
+        self.assertEqual([h["url"][-1] for h in browser.history(db)],
+                         ["2", "1"])
+        self.assertTrue(any("newer page" in f for f in db.findings))
+        with open(self.path, "rb") as f:
+            alone = sqlitedb.open_db(f.read())
+        self.assertEqual(len(browser.history(alone)), 1)
+        self.assertIn(sqlitedb.NO_WAL, alone.findings)
+
+    def test_rows_it_deleted_are_recovered_from_the_file(self):
+        con = self.history(wal=True)
+        for n in (1, 2):
+            self.visit(con, n)
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("PRAGMA secure_delete = on")
+        con.execute("DELETE FROM urls WHERE id = 1")
+        con.execute("DELETE FROM visits WHERE id = 1")
+        db = self.read()
+        self.assertEqual([h["url"] for h in browser.history(db)],
+                         ["https://example.org/2"])
+        got = [r["url"] for r in browser.recovered_urls(db)]
+        self.assertEqual(got, ["https://example.org/1"])
+
+    def test_one_for_another_database_is_not_used(self):
+        con = self.history(wal=True)
+        self.visit(con, 1)
+        con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        with open(self.path, "rb") as f:
+            data = f.read()
+        with open(self.path + "-wal", "rb") as f:
+            wal = bytearray(f.read())
+        wal[20] ^= 1
+        db = sqlitedb.open_db(data, bytes(wal))
+        self.assertEqual(len(browser.history(db)), 1)
+        self.assertTrue(any("not used" in f for f in db.findings))
+
+
+class Browser(Folder):
+    def test_more_visits_than_were_once_read(self):
+        con = self.history()
+        con.execute("BEGIN")
+        for n in range(1, 20102):
+            self.visit(con, n)
+        con.execute("COMMIT")
+        got = browser.history(self.read())
+        self.assertEqual(len(got), 20101)
+        self.assertEqual(got[-1]["url"], "https://example.org/1")
+        self.assertFalse([h for h in got if not h["url"]])
+
+    def test_a_column_added_later(self):
+        con = self.history()
+        self.visit(con, 1)
+        con.execute("ALTER TABLE visits ADD COLUMN visit_duration INTEGER "
+                    "DEFAULT 0 NOT NULL")
+        self.visit(con, 2)
+        got = browser.history(self.read())
+        self.assertEqual([h["visited_at"] for h in got],
+                         [browser.chromium_time(TIME + n) for n in (2, 1)])
+        self.assertEqual([h["duration_us"] for h in got], [0, 0])
+
+    def test_firefox_cookies_say_when_they_end_in_either_unit(self):
+        want = "2027-01-15T08:00:00Z"
+        self.assertEqual(browser._firefox_expiry(1800000000), want)
+        self.assertEqual(browser._firefox_expiry(1800000000000), want)
+
+    def test_the_whole_way_through(self):
+        con = self.history(wal=True)
+        self.visit(con, 1)
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.visit(con, 2)
+        copy = os.path.join(self.dir, "evidence")
+        shutil.copytree(os.path.join(self.dir, "Google"),
+                        os.path.join(copy, "Google"))
+        s = Strata(copy)
+        try:
+            got = s.task("browser", recover=True)
+        finally:
+            s.close()
+        self.assertEqual(len([h for h in got["history"]
+                              if not h.get("deleted")]), 2)
+        self.assertTrue(any("newer page" in f for f in got["findings"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

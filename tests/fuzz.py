@@ -345,6 +345,72 @@ def _evtx_seed():
     ])
 
 
+def run_esedb(data):
+    from engine import esedb
+    db = esedb.open_db(data)
+    if db is None:
+        return
+    db.info()
+    for table in db.catalog()["tables"]:
+        db.rows(table)
+        db.rows(table, deleted=True)
+
+
+def _sqlite_seed():
+    """A browser history as it stands while open: how long the database is,
+    the database, then its -wal file. It has a column added later, long
+    values, a table without row numbers and deleted rows."""
+    import shutil
+    import sqlite3
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "History")
+    con = sqlite3.connect(path, isolation_level=None)
+    try:
+        con.executescript("""
+PRAGMA page_size = 1024;
+PRAGMA journal_mode = wal;
+PRAGMA wal_autocheckpoint = 0;
+CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT,
+  visit_count INTEGER DEFAULT 0 NOT NULL, last_visit_time INTEGER);
+CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER,
+  from_visit INTEGER, transition INTEGER DEFAULT 0);
+CREATE TABLE k(a TEXT, "b c" REAL, PRIMARY KEY (a DESC)) WITHOUT ROWID;
+""")
+        for n in range(1, 60):
+            con.execute("INSERT INTO urls VALUES (?,?,?,1,?)", (
+                n, "https://example.org/%d" % n, "t" * (n * 50 % 3000), n))
+            con.execute("INSERT INTO visits(id,url,visit_time) "
+                        "VALUES (?,?,?)", (n, n, 13427000000000000 + n))
+            con.execute("INSERT INTO k VALUES (?,?)", ("k" * n * 9, n))
+        con.execute("PRAGMA wal_checkpoint(RESTART)")
+        con.execute("ALTER TABLE visits ADD COLUMN visit_duration INTEGER "
+                    "DEFAULT '12.5'")
+        con.execute("DELETE FROM urls WHERE id % 5 = 0")
+        out = []
+        for p in (path, path + "-wal"):
+            with open(p, "rb") as f:
+                out.append(f.read())
+    finally:
+        con.close()
+        shutil.rmtree(folder, ignore_errors=True)
+    return struct.pack("<I", len(out[0])) + b"".join(out)
+
+
+def run_sqlite(data):
+    from engine import browser, sqlitedb
+    if len(data) < 4:
+        return
+    n = struct.unpack_from("<I", data)[0]
+    db = sqlitedb.open_db(data[4:4 + n], data[4 + n:])
+    if db is None:
+        return
+    for table in db.tables():
+        db.read_table(table["name"], 5000)
+    db.recover(500)
+    browser.history(db)
+    browser.recovered_urls(db)
+
+
 def run_vhd(data):
     run_ewf(data, name="disk.vhd")
 
@@ -659,6 +725,9 @@ def targets():
     out["ewf"] = (lambda: imagebuild_ewf.build_e01()[0], run_ewf)
     out["vmdk-sparse"] = (imagebuild_vmdk.build_sparse, run_vmdk)
     out["evtx"] = (_evtx_seed, run_evtx)
+    import test_esedb
+    out["esedb"] = (lambda: test_esedb.database(4096), run_esedb)
+    out["sqlite"] = (_sqlite_seed, run_sqlite)
     import imagebuild_vhd
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)
