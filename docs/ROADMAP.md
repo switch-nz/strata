@@ -371,7 +371,9 @@ wrote and reported on (docs/CROSSCHECK-KNOWNFS-RESULTS.md).
       flat list of fields: no repeats, no fields whose offset or size comes
       from another field, and they are not yet offered in the hex view.
 - [x] Diff two images, or two snapshots of one volume.
-- [ ] Scripting or plugin API for custom parsers.
+- [x] Plugin API for custom parsers: [PLUGINS.md](PLUGINS.md). Experimental.
+      A plugin reads files and returns rows; new file systems, image formats,
+      carvers and memory plugins are not covered.
 - [x] Multi-examiner case notes with attribution — each version names its
       writer and time; edits add a version and withdrawals are flagged, so
       nothing is changed in place. In the Notes module and the report.

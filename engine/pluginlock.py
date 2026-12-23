@@ -19,8 +19,9 @@ What does the locking:
   file could still be cut short) with no path allowed, so nothing can be
   written, created, renamed or removed, and no program started. Landlock does
   not cover a file's times, permissions or attributes, so a seccomp filter
-  refuses those calls. It also refuses socket(), which closes the network and
-  the session bus (through which another process could be asked to write).
+  refuses those calls. It also refuses new processes, sockets, which closes
+  the network and the session bus (through which another process could be
+  asked to write), and the calls that reach into another process.
 * Windows: every privilege is removed from the process token and its integrity
   level is lowered to Low, which may not write to anything of ordinary
   (Medium) integrity. A job object stops it starting other programs. That
@@ -72,67 +73,100 @@ _SCOPED = 0b11                                          # ABI 6
 _PR_SET_NO_NEW_PRIVS, _PR_SET_SECCOMP, _SECCOMP_FILTER = 38, 22, 2
 
 # Calls refused by the seccomp filter, by architecture. Those above 400 have
-# the same number on both.
+# the same number on both. Beside changes to files, they are the ways one
+# process reaches another: Strata's own process is not locked, so a plugin
+# must not be able to signal it, limit it, take its open files or have
+# something else do its writing.
 _SECCOMP_COMMON = (
+    424, 434, 438,  # pidfd_send_signal, pidfd_open, pidfd_getfd
     425,            # io_uring_setup: its operations do not pass seccomp
     452,            # fchmodat2
     463, 466,       # setxattrat, removexattrat
+    467,            # open_tree_attr
     469,            # file_setattr
 )
 _SECCOMP_ARCH = {
-    "x86_64": (0xC000003E, 16, (
+    # audit architecture, clone, ioctl, refused
+    "x86_64": (0xC000003E, 56, 16, (
         90, 91, 268,                    # chmod, fchmod, fchmodat
         92, 93, 94, 260,                # chown, fchown, lchown, fchownat
         132, 235, 261, 280,             # utime, utimes, futimesat, utimensat
         76, 77,                         # truncate, ftruncate
         188, 189, 190, 197, 198, 199,   # set and remove extended attributes
-        41,                             # socket
+        41, 53,                         # socket, socketpair
+        57, 58,                         # fork, vfork
+        62, 200, 234, 129, 297,         # kill, tkill, tgkill, rt_sigqueueinfo,
+                                        # rt_tgsigqueueinfo
+        302, 160,                       # prlimit64, setrlimit
+        141, 142, 144, 203, 251, 314,   # setpriority, sched_set*, ioprio_set
         101, 311,                       # ptrace, process_vm_writev
+        29, 30, 64, 68, 240,            # System V and POSIX shared memory,
+                                        # semaphores and queues
+        248, 249, 250,                  # keys
+        272, 308, 298, 321, 323,        # unshare, setns, perf_event_open,
+                                        # bpf, userfaultfd
     )),
-    "aarch64": (0xC00000B7, 29, (
+    "aarch64": (0xC00000B7, 220, 29, (
         52, 53,                         # fchmod, fchmodat
         54, 55,                         # fchownat, fchown
         88,                             # utimensat
         45, 46,                         # truncate, ftruncate
         5, 6, 7, 14, 15, 16,            # set and remove extended attributes
-        198,                            # socket
+        198, 199,                       # socket, socketpair
+        129, 130, 131, 138, 240,        # kill, tkill, tgkill,
+                                        # rt_sigqueueinfo, rt_tgsigqueueinfo
+        261, 164,                       # prlimit64, setrlimit
+        140, 118, 119, 122, 30, 274,    # setpriority, sched_set*, ioprio_set
         117, 271,                       # ptrace, process_vm_writev
+        194, 196, 190, 186, 180,        # shared memory, semaphores, queues
+        217, 218, 219,                  # keys
+        97, 268, 241, 280, 282,         # unshare, setns, perf_event_open,
+                                        # bpf, userfaultfd
     )),
 }
-# ioctl requests that change a file's flags through a read-only handle:
-# FS_IOC_SETFLAGS, FS_IOC32_SETFLAGS and FS_IOC_FSSETXATTR.
-_SECCOMP_IOCTLS = (0x40086602, 0x40046602, 0x401C5820)
+_SYS_CLONE3 = 435
+_CLONE_THREAD = 0x00010000
+# The only ioctl requests let through. Others can change a file's flags or
+# attributes through a handle opened to read, or type into a terminal.
+_SECCOMP_IOCTLS = (0x5401, 0x5413, 0x541B,      # TCGETS, TIOCGWINSZ, FIONREAD
+                   0x5450, 0x5451)              # FIONCLEX, FIOCLEX
 
 
 def _seccomp_program(machine):
-    """The filter as packed BPF instructions: refuse the calls above with
-    EPERM, and allow the rest."""
-    arch, ioctl, numbers = _SECCOMP_ARCH[machine]
-    load, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
-    refused = tuple(numbers) + _SECCOMP_COMMON
-    # Jumps are relative and forward only: first the checks, then "allow",
-    # then "refuse".
-    checks = [(load, None, 4), (jeq, "unless", arch), (load, None, 0)]
+    """The filter as packed BPF instructions. The calls above fail with
+    EPERM. A new thread may be started and a new process may not: clone3
+    keeps its flags in memory, where a filter cannot look, so it is said not
+    to exist, and the C library falls back to clone."""
+    arch, clone, ioctl, numbers = _SECCOMP_ARCH[machine]
+    load, jeq, jge, jset, ret = 0x20, 0x15, 0x35, 0x45, 0x06
+    # (code, operand, label if true, label if false); None is the next one.
+    # A label is a later instruction: jumps only go forward.
+    code = [(load, 4, None, None), (jeq, arch, None, "refuse"),
+            (load, 0, None, None)]
     if machine == "x86_64":
-        checks.append((jge, "if", 0x40000000))      # the x32 call numbers
-    checks += [(jeq, "if", n) for n in refused]
-    checks += [(jeq, "skip", ioctl), (load, None, 24)]
-    checks += [(jeq, "if", r) for r in _SECCOMP_IOCTLS]
-    allow = len(checks)
-    refuse = allow + 1
-    out = []
-    for at, (code, how, k) in enumerate(checks):
-        jt = jf = 0
-        if how == "if":
-            jt = refuse - at - 1
-        elif how == "unless":
-            jf = refuse - at - 1
-        elif how == "skip":                         # not an ioctl: allow
-            jf = allow - at - 1
-        out.append(struct.pack("=HBBI", code, jt, jf, k))
-    out.append(struct.pack("=HBBI", ret, 0, 0, 0x7FFF0000))
-    out.append(struct.pack("=HBBI", ret, 0, 0, 0x00050000 | 1))
-    return b"".join(out)
+        code.append((jge, 0x40000000, "refuse", None))      # x32 calls
+    code += [(jeq, n, "refuse", None)
+             for n in tuple(numbers) + _SECCOMP_COMMON]
+    code += [(jeq, _SYS_CLONE3, "missing", None),
+             (jeq, clone, "clone", None),
+             (jeq, ioctl, None, "allow"),
+             (load, 24, None, None)]                        # the request
+    code += [(jeq, r, "allow", None) for r in _SECCOMP_IOCTLS]
+    labels = {"refuse": len(code), "missing": len(code) + 1,
+              "allow": len(code) + 2, "clone": len(code) + 3}
+    code += [(ret, 0x00050000 | 1, None, None),             # EPERM
+             (ret, 0x00050000 | 38, None, None),            # ENOSYS
+             (ret, 0x7FFF0000, None, None),
+             (load, 16, None, None),                        # clone's flags
+             (jset, _CLONE_THREAD, "yes", "no"),
+             (ret, 0x7FFF0000, None, None),
+             (ret, 0x00050000 | 1, None, None)]
+    labels["yes"], labels["no"] = len(code) - 2, len(code) - 1
+    return b"".join(struct.pack(
+        "=HBBI", op,
+        labels[yes] - at - 1 if yes else 0,
+        labels[no] - at - 1 if no else 0, k)
+        for at, (op, k, yes, no) in enumerate(code))
 
 
 class _SockFprog(ctypes.Structure):
@@ -189,6 +223,7 @@ def _engage_linux():
 _MACOS_PROFILE = b"""(version 1)
 (allow default)
 (deny file-write*)
+(deny file-ioctl)
 (deny network*)
 (deny process-fork)
 (deny process-exec*)
@@ -196,7 +231,8 @@ _MACOS_PROFILE = b"""(version 1)
 (deny mach-register)
 (deny iokit-open)
 (deny appleevent-send)
-(deny signal (target others))
+(deny signal)
+(allow signal (target self))
 """
 
 
@@ -272,11 +308,21 @@ class _BasicLimits(ctypes.Structure):
                 ("SchedulingClass", ctypes.c_uint32)]
 
 
+class _Limits(ctypes.Structure):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION"""
+    _fields_ = [("Basic", _BasicLimits),
+                ("IoInfo", ctypes.c_uint64 * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
 class _TokenLabel(ctypes.Structure):
     _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", ctypes.c_uint32)]
 
 
-def _engage_windows():
+def _engage_windows(memory=None):
     k, a, w = _windows_api()
 
     def failed(what):
@@ -285,9 +331,12 @@ def _engage_windows():
 
     # One process in the job, this one: it cannot start another.
     job = k.CreateJobObjectW(None, None)
-    limits = _BasicLimits(LimitFlags=0x8, ActiveProcessLimit=1)
+    limits = _Limits()
+    limits.Basic.LimitFlags = 0x8 | (0x100 if memory else 0)
+    limits.Basic.ActiveProcessLimit = 1
+    limits.ProcessMemoryLimit = memory or 0
     if not job or not k.SetInformationJobObject(
-            job, 2, ctypes.byref(limits), ctypes.sizeof(limits)) or \
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) or \
             not k.AssignProcessToJobObject(job, k.GetCurrentProcess()):
         failed("job object")
     # The job lasts as long as the process. A handle left open here could be
@@ -369,6 +418,25 @@ def _keeps_permissions(k, w, path):
     return bool(flags.value & 0x8)                  # FILE_PERSISTENT_ACLS
 
 
+def tie_to_strata(proc):
+    """Called by Strata on the process it has just started: make Windows end
+    it when Strata ends, however that happens. Returns a handle to keep for
+    as long as the process is wanted, or None elsewhere, where the process
+    watches for that itself (pluginworker.py)."""
+    if sys.platform != "win32":
+        return None
+    k = _windows_api()[0]
+    job = k.CreateJobObjectW(None, None)
+    limits = _Limits()
+    limits.Basic.LimitFlags = 0x2000                # KILL_ON_JOB_CLOSE
+    if not job or not k.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) or \
+            not k.AssignProcessToJobObject(job, int(proc._handle)):
+        raise LockUnavailable("job object: %s"
+                              % ctypes.WinError(ctypes.get_last_error()))
+    return _Held([job])
+
+
 def hold_evidence(paths):
     """Called by Strata, not by the plugin: on Windows, hold each evidence
     file open so that no process can open it to write, or delete it, until
@@ -416,10 +484,12 @@ def _writable(path):
     return True
 
 
-def engage(canary):
+def engage(canary, memory=None):
     """Lock this process for good. `canary` is an existing ordinary file,
-    which must be writable now and must not be afterwards. Returns what was
-    used, in words; raises LockUnavailable if any part did not take hold."""
+    which must be writable now and must not be afterwards. `memory` caps, in
+    bytes, what the process may use on Windows, where the job object does
+    it; elsewhere the caller has setrlimit. Returns what was used, in words;
+    raises LockUnavailable if any part did not take hold."""
     try:
         if not _writable(canary):
             raise LockUnavailable("the test file was not writable to begin "
@@ -427,7 +497,7 @@ def engage(canary):
         if sys.platform.startswith("linux"):
             how = _engage_linux()
         elif sys.platform == "win32":
-            how = _engage_windows()
+            how = _engage_windows(memory)
         elif sys.platform == "darwin":
             how = _engage_macos()
         else:

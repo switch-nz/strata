@@ -15,6 +15,7 @@ import os
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ OPEN_ON_WINDOWS = {"network", "network, UDP"}
 MAY_FAIL_UNLOCKED = {
     "native: first disk, open to write", "set attribute", "hard link",
     "write to Strata's memory", "native: open to take ownership",
+    "change the file's version number",
 }
 
 
@@ -144,18 +146,43 @@ class PluginLock(unittest.TestCase):
                 with self.assertRaises(pluginlock.LockUnavailable):
                     pluginlock.hold_evidence([ev])
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux only")
-    def test_filter_jumps_land_on_allow_or_refuse(self):
-        import struct
-        for machine in pluginlock._SECCOMP_ARCH:
+    def test_the_filter_says_what_it_should_on_both_processors(self):
+        # The runners are one kind of processor, so the other's filter is
+        # only ever tried here: by stepping through it as the kernel would.
+        def says(machine, call, *args, **kw):
+            arch = kw.get("arch", pluginlock._SECCOMP_ARCH[machine][0])
+            data = struct.pack("<IIQ6Q", call, arch, 0,
+                               *(args + (0,) * (6 - len(args))))
             raw = pluginlock._seccomp_program(machine)
-            rows = [struct.unpack_from("=HBBI", raw, i)
-                    for i in range(0, len(raw), 8)]
-            last = len(rows) - 1
-            for at, (code, jt, jf, _k) in enumerate(rows):
-                for j in (jt, jf):
-                    if j:
-                        self.assertIn(at + 1 + j, (last - 1, last))
+            at = acc = 0
+            while True:
+                op, jt, jf, k = struct.unpack_from("=HBBI", raw, at * 8)
+                at += 1
+                if op == 0x20:
+                    acc = struct.unpack_from("<I", data, k)[0]
+                elif op == 0x06:
+                    return k
+                else:
+                    yes = {0x15: acc == k, 0x35: acc >= k,
+                           0x45: bool(acc & k)}[op]
+                    at += jt if yes else jf
+
+        allow, eperm, enosys = 0x7FFF0000, 0x50001, 0x50026
+        for machine, read, clone, ioctl in (("x86_64", 0, 56, 16),
+                                            ("aarch64", 63, 220, 29)):
+            with self.subTest(machine=machine):
+                self.assertEqual(says(machine, read, 3), allow)
+                self.assertEqual(says(machine, read, 3, arch=0x40000003),
+                                 eperm)
+                for call in (pluginlock._SECCOMP_ARCH[machine][3]
+                             + pluginlock._SECCOMP_COMMON):
+                    self.assertEqual(says(machine, call), eperm, call)
+                self.assertEqual(says(machine, 435), enosys)
+                self.assertEqual(says(machine, clone, 0x3D0F00), allow)
+                self.assertEqual(says(machine, clone, 17), eperm)
+                self.assertEqual(says(machine, ioctl, 0, 0x5401), allow)
+                self.assertEqual(says(machine, ioctl, 0, 0x5412), eperm)
+        self.assertEqual(says("x86_64", 0x40000000 | 1), eperm)
 
 
 if __name__ == "__main__":

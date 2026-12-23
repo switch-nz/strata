@@ -38,6 +38,81 @@ def open_browser(host, port):
     except Exception:
         pass
 
+def manage_plugins(args):
+    from engine import pluginlock, plugins
+    try:
+        if args.approve_plugin:
+            p = plugins.approve(args.approve_plugin, args.examiner)
+            print("Approved: %s %s, by %s" % (p["name"], p["version"],
+                                              p["author"]))
+            print("  id       %s" % p["id"])
+            print("  SHA-256  %s" % p["sha256"])
+            print("  reads    %s" % ", ".join(p["files"]))
+            print("Any change to its files cancels this approval.")
+            ok, how = pluginlock.probe()
+            print("This computer can run plugins (%s). Start Strata with "
+                  "--plugins to use them." % how if ok else
+                  "NOTE: plugins cannot run on this computer: %s" % how)
+        elif args.forget_plugin:
+            if not plugins.forget(args.forget_plugin):
+                return "No approved plugin \"%s\"." % args.forget_plugin
+            print("Forgotten: %s" % args.forget_plugin)
+        else:
+            rows = plugins.listing()
+            for p in rows:
+                print("%s  %s %s  %s%s" % (
+                    p["id"], p["name"], p["version"], p["sha256"],
+                    "\n    " + p["problem"] if p.get("problem") else ""))
+            if not rows:
+                print("No plugins are approved.")
+    except plugins.PluginError as exc:
+        return str(exc)
+    return 0
+
+def test_plugin(folder, path):
+    """For whoever writes a plugin: one file, no case, no approval."""
+    import json
+    from engine import plugins
+    for stream in (sys.stdout, sys.stderr):     # a console may lack a letter
+        stream.reconfigure(errors="backslashreplace")
+
+    def source(p):
+        size = os.path.getsize(p)
+
+        def read_at(offset, length):
+            with open(p, "rb") as fh:
+                fh.seek(offset)
+                return fh.read(length)
+        return plugins.Source({"name": os.path.basename(p),
+                               "path": "/" + os.path.basename(p),
+                               "size": size}, read_at)
+
+    try:
+        plugin = plugins.load(folder)
+        given = source(path)
+        given.companions = {c: source(path + c)
+                            for c in plugin["companions"]
+                            if os.path.isfile(path + c)}
+        if not plugins.wants(plugin, given.about):
+            print("NOTE: \"files\" in plugin.json would not match this file.",
+                  file=sys.stderr)
+        got = plugins.run(plugin, [given], [path] + [
+            path + c for c in given.companions])
+    except (plugins.PluginError, plugins.EvidenceChanged, OSError) as exc:
+        return str(exc)
+    for row in got["rows"]:
+        shown = dict(row["values"])
+        if "offset" in row:
+            shown["_offset"] = row["offset"]
+        print(json.dumps(shown, ensure_ascii=False))
+    for note in got["notes"]:
+        print("NOTE: %s" % note["text"], file=sys.stderr)
+    error = got["files"][0]["error"]
+    print("%d rows. %s" % (len(got["rows"]),
+                           "FAILED: %s" % error if error
+                           else "Finished without errors."), file=sys.stderr)
+    return 0 if got["complete"] else 1
+
 def main():
     ap = argparse.ArgumentParser(prog="strata", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -59,7 +134,30 @@ def main():
                     help="with a non-loopback --host, serve with no access "
                          "token: anyone who can reach the port can drive "
                          "the engine")
+    plug = ap.add_argument_group("plugins", "parsers written by others; "
+                                 "off unless --plugins is given")
+    plug.add_argument("--plugins", action="store_true",
+                      help="let approved plugins be run")
+    plug.add_argument("--approve-plugin", metavar="FOLDER",
+                      help="approve the plugin in FOLDER exactly as it is "
+                           "now, then exit. Read its parser.py first: "
+                           "approve only what you trust")
+    plug.add_argument("--forget-plugin", metavar="ID",
+                      help="withdraw a plugin's approval, then exit")
+    plug.add_argument("--list-plugins", action="store_true",
+                      help="list approved plugins, then exit")
+    plug.add_argument("--test-plugin", nargs=2, metavar=("FOLDER", "FILE"),
+                      help="run the plugin in FOLDER on one file, print what "
+                           "it returns, then exit")
     args = ap.parse_args()
+
+    if args.test_plugin:
+        sys.exit(test_plugin(*args.test_plugin))
+    if args.approve_plugin or args.forget_plugin or args.list_plugins:
+        sys.exit(manage_plugins(args))
+    if args.plugins and args.no_token:
+        sys.exit("--plugins cannot be used with --no-token: anyone who can "
+                 "reach the port could run them.")
 
     if args.image and not os.path.isfile(args.image):
         sys.exit("No such file: %s" % args.image)
@@ -73,7 +171,7 @@ def main():
     serve(args.host, args.port, args.image, args.examiner,
           read_only=args.read_only, on_ready=ready,
           require_token=not args.no_token,
-          token=token)
+          token=token, plugins=args.plugins)
 
 if __name__ == "__main__":
     main()

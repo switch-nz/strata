@@ -922,6 +922,15 @@ dialog.busy .hint { margin: 0 0 16px; }
 .dv-count { margin-left: auto; color: var(--dimmer); font-size: 10px; }
 .dv-body { flex: 1; min-height: 0; overflow: auto; }
 
+.plugin-head { color: var(--dim); font-size: 10px; letter-spacing: .08em;
+               text-transform: uppercase; margin-bottom: 4px; }
+.plugin-view { padding: 0 12px; }
+.plugin-view .results-head { padding-left: 0; }
+.plugin-sha { font-size: 10px; overflow-wrap: anywhere; }
+.plugin-rows td { white-space: normal; overflow-wrap: anywhere;
+                  vertical-align: top; }
+.plugin-actions { margin: 8px 0; align-items: center; }
+
 .dv-list { width: 100%; border-collapse: collapse; font-size: 11px; }
 .dv-list th {
   position: sticky; top: 0; background: var(--panel); z-index: 1;

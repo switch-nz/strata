@@ -225,6 +225,45 @@ CREATE TABLE IF NOT EXISTS artefacts (
     payload TEXT NOT NULL,
     UNIQUE (evidence_id, part, kind));
 
+-- Plugins (engine/plugins.py): the code itself, by the SHA-256 that was
+-- approved, and every run of it. Kept apart from `artefacts` on purpose:
+-- those are Strata's own results and a re-run replaces them, while these come
+-- from somebody else's parser and each run stays as it was. `in_report` is
+-- off until an examiner ticks a row.
+CREATE TABLE IF NOT EXISTS plugin_code (
+    sha256 TEXT PRIMARY KEY,
+    plugin TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    author TEXT NOT NULL,
+    columns TEXT NOT NULL,
+    manifest BLOB NOT NULL,
+    parser BLOB NOT NULL,
+    stored_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS plugin_runs (
+    id INTEGER PRIMARY KEY,
+    evidence_id INTEGER NOT NULL,
+    part INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    examiner TEXT,
+    complete INTEGER NOT NULL,
+    row_count INTEGER NOT NULL,
+    file_count INTEGER NOT NULL,
+    detail TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS plugin_rows (
+    run_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    file INTEGER NOT NULL,
+    offset INTEGER,
+    cut INTEGER NOT NULL DEFAULT 0,
+    in_report INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq));
+
 -- An ATT&CK attribution: this finding evidences that behaviour.
 --
 -- Deliberately its own table rather than a column on tagged_items. A technique
@@ -1918,6 +1957,100 @@ class Case:
             self.db.commit()
         return {"items": out, "dropped": stale}
 
+    @_writes
+    def save_plugin_run(self, evidence_id, part, plugin, result, started_at):
+        """Keep one run, whole, beside the exact code that produced it."""
+        detail = {k: v for k, v in result.items() if k != "rows"}
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO plugin_code VALUES (?,?,?,?,?,?,?,?,?)",
+                (plugin["sha256"], plugin["id"], plugin["name"],
+                 plugin["version"], plugin["author"],
+                 json.dumps(plugin["columns"]), plugin["manifest_bytes"],
+                 plugin["parser_bytes"], utcnow()))
+            run = self.db.execute(
+                "INSERT INTO plugin_runs (evidence_id, part, sha256, "
+                "started_at, finished_at, examiner, complete, row_count, "
+                "file_count, detail) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (evidence_id, part, plugin["sha256"], started_at, utcnow(),
+                 self.examiner, 1 if result["complete"] else 0,
+                 len(result["rows"]), len(result["files"]),
+                 json.dumps(detail))).lastrowid
+            self.db.executemany(
+                "INSERT INTO plugin_rows (run_id, seq, file, offset, cut, "
+                "body) VALUES (?,?,?,?,?,?)",
+                ((run, i, r["file"], r.get("offset"), 1 if r.get("cut")
+                  else 0, json.dumps(r["values"]))
+                 for i, r in enumerate(result["rows"])))
+        return run
+
+    _RUN = ("SELECT r.*, c.plugin, c.name, c.version, c.author, c.columns, "
+            "(SELECT COUNT(*) FROM plugin_rows w WHERE w.run_id = r.id AND "
+            "w.in_report) ticked, e.label evidence FROM plugin_runs r "
+            "JOIN plugin_code c ON c.sha256 = r.sha256 "
+            "LEFT JOIN evidence e ON e.id = r.evidence_id ")
+
+    @staticmethod
+    def _plugin_run(row):
+        out = dict(row)
+        out["complete"] = bool(out["complete"])
+        out["columns"] = json.loads(out["columns"])
+        out["detail"] = json.loads(out["detail"])
+        return out
+
+    def plugin_runs(self, evidence_id=None):
+        """Every run, newest first, without its rows or its list of files."""
+        q, args = self._RUN, ()
+        if evidence_id is not None:
+            q, args = q + "WHERE r.evidence_id=? ", (evidence_id,)
+        out = [self._plugin_run(r)
+               for r in self.db.execute(q + "ORDER BY r.id DESC", args)]
+        for r in out:
+            d = r.pop("detail")
+            r["problems"] = sum(1 for f in d.get("files") or ()
+                                if f.get("error") or "short" in f or any(
+                                    "short" in c for c in
+                                    f.get("companions") or ()))
+        return out
+
+    def plugin_run(self, run_id):
+        row = self.db.execute(self._RUN + "WHERE r.id=?",
+                              (run_id,)).fetchone()
+        return self._plugin_run(row) if row else None
+
+    def plugin_rows(self, run_id, start=0, limit=None, ticked=False):
+        out = []
+        for r in self.db.execute(
+                "SELECT * FROM plugin_rows WHERE run_id=? AND seq>=? "
+                + ("AND in_report " if ticked else "")
+                + "ORDER BY seq LIMIT ?",
+                (run_id, start, -1 if limit is None else limit)):
+            out.append({"seq": r["seq"], "file": r["file"],
+                        "offset": r["offset"], "cut": bool(r["cut"]),
+                        "in_report": bool(r["in_report"]),
+                        "values": json.loads(r["body"])})
+        return out
+
+    @_writes
+    def tick_plugin_rows(self, run_id, seqs, on):
+        """Put rows of a run in the report, or take them out. `seqs` is a
+        list of row numbers, or None for every row. Returns how many
+        changed."""
+        on = 1 if on else 0
+        q = ("UPDATE plugin_rows SET in_report=? WHERE run_id=? "
+             "AND in_report<>?")
+        with self.db:
+            if seqs is None:
+                n = self.db.execute(q, (on, run_id, on)).rowcount
+            else:
+                n = sum(self.db.execute(q + " AND seq=?",
+                                        (on, run_id, on, int(x))).rowcount
+                        for x in seqs)
+        if n:
+            self.log("plugin.report", {"run": run_id, "rows": n,
+                                       "in_report": bool(on)})
+        return n
+
     def hashes(self, evidence_id=None, limit=5000):
         q = "SELECT * FROM file_hashes"
         args = []
@@ -2146,6 +2279,9 @@ class Case:
         s["tagged"] = self.tagged()
         s["tag_counts"] = self.tag_counts()
         s["notes"] = self.notes(include_retracted=True)
+        s["plugins"] = [dict(self.plugin_run(r["id"]),
+                             rows=self.plugin_rows(r["id"], ticked=True))
+                        for r in self.plugin_runs()[::-1] if r["ticked"]]
         s["attack"] = self.attack_tags()
         s["attack_summary"] = self.attack_summary()
         cat = self.attack_catalogue()
