@@ -82,6 +82,21 @@ results of the first three are marked as out of date.
   values, several values in one column and rows in key order. A page or a
   value that cannot be read is said to be so. Every value is checked against
   Windows' own engine (`tests/crosscheck_ese.py`), at each page size.
+- **Browser history could be missing visits**, in every earlier version.
+  **Read browser history again if it matters to a case**; saved results are
+  marked as out of date.
+  - Changes still in a database's `-wal` file were not read. Firefox and some
+    Chrome databases keep the newest there while the browser is open, or if
+    it did not close normally. They are now read, and a note says so. Rows
+    the `-wal` file deletes are listed as recovered.
+  - Only 20,000 visits were read from each browser profile, without saying
+    so, and not always the latest. All are now read, and when more than
+    20,000 are found the list shows the latest and says how many there are.
+  - Visits made before a browser update added a column had no address and no
+    time.
+- **The SQLite viewer** now uses the `-wal` file too, lists rows in order,
+  and names every column of tables that have been changed. Long values in
+  tables without row numbers were cut short or garbled.
 
 ## [0.15.1] - 2026-12-23
 

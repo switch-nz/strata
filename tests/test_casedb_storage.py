@@ -350,7 +350,7 @@ class StaleBrowserResults(unittest.TestCase):
         self.assertEqual(got["dropped"],
                          [{"kind": "browser", "part": 0, "was": 4,
                            "now": casedb.ARTEFACT_VERSION["browser"]}])
-        self.assertEqual(casedb.ARTEFACT_VERSION["browser"], 5)
+        self.assertEqual(casedb.ARTEFACT_VERSION["browser"], 6)
         self.assertIn("artefact.reset", actions(self.case))
 
     def test_a_version_1_mail_result_is_dropped_and_logged(self):

@@ -1,3 +1,4 @@
+import itertools
 import re
 import struct
 
@@ -27,45 +28,246 @@ def varint(data, pos):
         val -= 1 << 64
     return val, pos
 
-def _rowid_alias(sql):
-    if not sql:
+TOKEN = re.compile(
+    r"""\s+|--[^\n]*|/\*.*?\*/                       # nothing
+      |"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]     # a quoted name
+      |'(?:[^']|\'\')*'                              # text
+      |\w+|.""", re.S | re.X)
+
+
+def _tokens(sql):
+    return [t for t in TOKEN.findall(sql)
+            if not (t.isspace() or t.startswith(("--", "/*")))]
+
+
+def _unquoted(t):
+    if len(t) > 1 and t[0] in "\"`'":
+        return t[1:-1].replace(t[0] * 2, t[0])
+    return t[1:-1] if t[0] == "[" else t
+
+
+NUMBER = re.compile(r"[+-]?(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)",
+                    re.I)
+
+
+def _default(words, affinity):
+    """The value after DEFAULT as a column with that affinity keeps it, for
+    the rows written before the column was added. None if it is not a plain
+    value: SQLite does not take any other for a column added later."""
+    if not words or words[0] == "(":
         return None
-    m = re.search(r"[(,]\s*[\"`\[]?(\w+)[\"`\]]?\s+INTEGER\s+PRIMARY\s+KEY",
-                  sql, re.I)
-    return m.group(1) if m else None
-
-def _column_names(sql):
-    if not sql:
-        return []
-    m = re.search(r"\((.*)\)\s*(?:WITHOUT\s+ROWID\s*)?$", sql,
-                  re.S | re.I)
-    if not m:
-        return []
-    body = m.group(1)
-    cols, depth, cur = [], 0, ""
-    for ch in body:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        if ch == "," and depth == 0:
-            cols.append(cur)
-            cur = ""
+    w = words[0]
+    low = w.lower()
+    if w[0] in "'\"":
+        v = _unquoted(w)
+    elif low in ("true", "false"):
+        v = int(low == "true")
+    elif low == "x" and len(words) > 1:
+        try:
+            return bytes.fromhex(words[1].strip("'"))
+        except ValueError:
+            return None
+    else:
+        m = NUMBER.match("".join(words[:8]))
+        if not m:
+            return None
+        v = m.group()
+        if "0x" in v.lower():
+            v = int(v, 16)
+        elif affinity == "text":
+            return v                        # as it was typed
         else:
-            cur += ch
-    cols.append(cur)
+            v = float(v) if re.search("[.e]", v, re.I) else int(v)
+    return _as_kept(v, affinity)
 
-    out = []
-    for c in cols:
-        c = c.strip()
-        if not c:
+
+def _affinity(kind):
+    """How SQLite treats values in a column of this type."""
+    for name, marks in (("integer", ("INT",)),
+                        ("text", ("CHAR", "CLOB", "TEXT")),
+                        ("blob", ("BLOB",)),
+                        ("real", ("REAL", "FLOA", "DOUB"))):
+        if any(m in kind for m in marks):
+            return name
+    return "numeric" if kind else "blob"
+
+
+def _as_kept(v, affinity):
+    """A default as a column with that affinity keeps it."""
+    if isinstance(v, str) and affinity in ("integer", "real", "numeric"):
+        try:
+            v = int(v)
+        except ValueError:
+            try:
+                v = float(v)
+            except ValueError:
+                return v
+    if isinstance(v, (int, float)):
+        if affinity == "text":
+            return str(v)
+        if affinity == "real":
+            return float(v)
+        if affinity != "blob" and v == int(v):
+            return int(v)
+    return v
+
+
+def table_layout(sql):
+    """What CREATE TABLE says of how rows are stored: the columns in the
+    order they were named, in the order they are kept, the one that is the
+    row's number, and the values of those added later."""
+    out = {"columns": [], "stored": [], "alias": None, "defaults": {},
+           "real": set(), "rowid": True}
+    words = _tokens(sql or "")
+    if "(" not in words:
+        return out
+    at = words.index("(")
+    parts, depth, cur = [], 0, []
+    end = len(words)
+    for i in range(at + 1, len(words)):
+        w = words[i]
+        if w == ")" and not depth:
+            end = i
+            break
+        depth += (w == "(") - (w == ")")
+        if w == "," and not depth:
+            parts.append(cur)
+            cur = []
+        else:
+            cur.append(w)
+    parts.append(cur)
+    tail = " ".join(words[end + 1:]).upper()
+    out["rowid"] = "WITHOUT ROWID" not in tail
+    key, kinds, virtual = [], {}, set()
+    for part in parts:
+        if not part:
             continue
-        head = c.split()[0].strip('"`[]')
-        if head.upper() in ("PRIMARY", "UNIQUE", "CHECK", "FOREIGN",
-                            "CONSTRAINT"):
+        up = [w.upper() for w in part]
+        if up[0] in ("PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "CONSTRAINT"):
+            if "PRIMARY" in up and up[up.index("PRIMARY") + 1:][:1] == ["KEY"]:
+                depth, want = 0, False
+                for w in part[up.index("PRIMARY") + 2:]:
+                    if w == "(":
+                        depth += 1
+                        want = depth == 1
+                    elif w == ")":
+                        depth -= 1
+                        if not depth:
+                            break
+                    elif w == "," and depth == 1:
+                        want = True
+                    elif want:
+                        key.append(_unquoted(w))
+                        want = False
             continue
-        out.append(head)
+        name = _unquoted(part[0])
+        out["columns"].append(name)
+        kind = []
+        for w in up[1:]:
+            if w in ("CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE",
+                     "CHECK", "DEFAULT", "COLLATE", "REFERENCES",
+                     "GENERATED", "AS", "("):
+                break
+            kind.append(_unquoted(w))
+        kinds[name] = kind = " ".join(kind)
+        affinity = _affinity(kind)
+        if affinity == "real":
+            out["real"].add(name)
+        depth = 0
+        for i, w in enumerate(up[1:], 1):
+            depth += (w == "(") - (w == ")")
+            if depth:
+                continue
+            if w == "PRIMARY":
+                key = [name]
+                if up[i + 2:i + 3] == ["DESC"]:
+                    kinds[name] = "DESC"        # not the row's number, then
+            elif w == "DEFAULT":
+                out["defaults"][name] = _default(part[i + 1:], affinity)
+            elif w == "AS" and "STORED" not in up[i:]:
+                virtual.add(name)               # worked out, not stored
+    if out["rowid"]:
+        if len(key) == 1:
+            out["alias"] = next((c for c in out["columns"]
+                                 if c.lower() == key[0].lower()
+                                 and kinds.get(c) == "INTEGER"), None)
+        out["stored"] = [c for c in out["columns"] if c not in virtual]
+    else:
+        low = [k.lower() for k in key]
+        first = []
+        for k in low:
+            first += [c for c in out["columns"]
+                      if c.lower() == k and c not in first]
+        out["stored"] = first + [c for c in out["columns"]
+                                 if c not in first and c not in virtual]
     return out
+
+
+def _wal_sum(data, s1, s2, order):
+    for a, b in struct.iter_unpack(order + "II", data):
+        s1 = (s1 + a + s2) & 0xFFFFFFFF
+        s2 = (s2 + b + s1) & 0xFFFFFFFF
+    return s1, s2
+
+
+NO_WAL = ("This database keeps recent changes in a -wal file beside it. "
+          "There is none here, as after it was closed normally.")
+WAL_EMPTY = "The -wal file beside it holds nothing newer."
+NOTHING_NEWER = (NO_WAL, WAL_EMPTY)
+
+
+def read_wal(wal, page_size):
+    """What a -wal file adds: ({page: its bytes}, pages in the database, notes).
+    As SQLite does, it stops at the first frame that does not carry on from
+    the ones before, and leaves out what was not committed."""
+    if not wal:
+        return {}, None, []
+    if len(wal) < 32:
+        return {}, None, ["The -wal file is cut short and was not used."]
+    magic, _version, size = struct.unpack_from(">III", wal, 0)
+    if magic not in (0x377F0682, 0x377F0683):
+        return {}, None, ["The -wal file does not start as one, and was not "
+                          "used."]
+    size = 65536 if size == 1 else size
+    order = ">" if magic & 1 else "<"
+    s1, s2 = _wal_sum(wal[:24], 0, 0, order)
+    if size != page_size or (s1, s2) != struct.unpack_from(">II", wal, 24):
+        return {}, None, ["The start of the -wal file is damaged or is for "
+                          "another database, and it was not used."]
+    salts = wal[16:24]
+    pages, waiting, count = {}, {}, None
+    at, frames, used = 32, 0, 0
+    while at + 24 + size <= len(wal):
+        number, commit = struct.unpack_from(">II", wal, at)
+        if wal[at + 8:at + 16] != salts or not number:
+            break
+        s1, s2 = _wal_sum(wal[at:at + 8], s1, s2, order)
+        s1, s2 = _wal_sum(memoryview(wal)[at + 24:at + 24 + size], s1, s2,
+                          order)
+        if (s1, s2) != struct.unpack_from(">II", wal, at + 16):
+            break
+        waiting[number] = at + 24
+        frames += 1
+        if commit:
+            pages.update(waiting)
+            waiting, count, used = {}, commit, frames
+        at += 24 + size
+    notes = []
+    if used:
+        notes.append("%d newer page%s from the -wal file beside it %s used."
+                     % (len(pages), "" if len(pages) == 1 else "s",
+                        "was" if len(pages) == 1 else "were"))
+    else:
+        notes.append(WAL_EMPTY)
+    if frames > used:
+        notes.append("%d page%s at the end of the -wal file %s never "
+                     "committed and %s left out." % (
+                         frames - used, "" if frames - used == 1 else "s",
+                         *(("was", "was") if frames - used == 1
+                           else ("were", "were"))))
+    return ({n: bytes(wal[o:o + size]) for n, o in pages.items()}, count,
+            notes)
+
 
 class Database:
     def __init__(self, data, wal=None):
@@ -73,33 +275,43 @@ class Database:
         self.wal = wal
         self.valid = data[:16] == MAGIC
         self.findings = []
+        self.unreadable = set()
+        self.newer = {}
         if not self.valid:
             return
         self.page_size = struct.unpack_from(">H", data, 16)[0]
         if self.page_size == 1:
             self.page_size = 65536
         self.reserved = data[20]
-        self.page_count = struct.unpack_from(">I", data, 28)[0] or \
-            (len(data) // self.page_size)
-        self.freelist_head = struct.unpack_from(">I", data, 32)[0]
-        self.freelist_count = struct.unpack_from(">I", data, 36)[0]
-        enc = struct.unpack_from(">I", data, 56)[0]
-        self.encoding = TEXT_ENCODINGS.get(enc, "utf-8")
-        self.write_version = data[18]
-        if self.write_version == 2:
-            self.findings.append(
-                "Database is in WAL mode; recent changes may live in the -wal "
-                "file rather than here.")
+        self.page_count = len(data) // self.page_size
+        counter, valid_for = (struct.unpack_from(">I", data, 24)[0],
+                              struct.unpack_from(">I", data, 92)[0])
+        if counter == valid_for and struct.unpack_from(">I", data, 28)[0]:
+            self.page_count = struct.unpack_from(">I", data, 28)[0]
+        self.newer, count, notes = read_wal(wal, self.page_size)
+        first = self.newer.get(1) or data
+        self.encoding = TEXT_ENCODINGS.get(
+            struct.unpack_from(">I", first, 56)[0], "utf-8")
+        self.write_version = first[18]
+        self.findings += notes
+        if self.write_version == 2 and not wal:
+            self.findings.append(NO_WAL)
         actual = len(data) // self.page_size
         if actual < self.page_count:
             self.findings.append(
                 "Header declares %d pages but the file holds %d — it is "
                 "truncated." % (self.page_count, actual))
             self.page_count = actual
+        if count is not None:
+            self.page_count = count
+        self.freelist_head, self.freelist_count = struct.unpack_from(
+            ">II", first, 32)
 
     def page(self, n):
         if n < 1 or n > self.page_count:
             return None
+        if n in self.newer:
+            return self.newer[n]
         off = (n - 1) * self.page_size
         return self.data[off:off + self.page_size]
 
@@ -166,9 +378,9 @@ class Database:
                 vals.append(None)
         return vals
 
-    def _payload(self, buf, pos, payload_size):
+    def _payload(self, buf, pos, payload_size, index=False):
         usable = self.page_size - self.reserved
-        max_local = usable - 35
+        max_local = (usable - 12) * 64 // 255 - 23 if index else usable - 35
         if payload_size <= max_local:
             return buf[pos:pos + payload_size], pos + payload_size
 
@@ -190,74 +402,59 @@ class Database:
             out += pg[4:usable]
         return bytes(out[:payload_size]), pos
 
-    def table_rows(self, root, limit=100000, _seen=None):
-        out = []
-        stack = [root]
-        seen = _seen if _seen is not None else set()
-        while stack and len(out) < limit:
+    def table_rows(self, root, limit=100000):
+        return list(itertools.islice(self.iter_rows(root), limit))
+
+    def iter_rows(self, root):
+        """(row number, values) of each row of a table, in order. The number
+        is None in a table without them."""
+        stack, seen = [root], set()
+        while stack:
             n = stack.pop()
+            if isinstance(n, tuple):
+                yield n
+                continue
             if n in seen or n < 1:
                 continue
             seen.add(n)
             buf = self.page(n)
-            if not buf:
-                continue
-            h = self._page_header(buf, n)
+            h = self._page_header(buf, n) if buf else None
             if not h:
+                self.unreadable.add(n)
                 continue
-            ptrs = []
+            inner = h["type"] in (PAGE_INTERIOR_TABLE, PAGE_INTERIOR_INDEX)
+            index = h["type"] in (PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX)
+            below = []
             for i in range(h["cells"]):
                 o = h["cell_array"] + i * 2
                 if o + 2 > len(buf):
                     break
-                ptrs.append(struct.unpack_from(">H", buf, o)[0])
-
-            if h["type"] == PAGE_INTERIOR_TABLE:
-                for cp in ptrs:
-                    if cp + 4 <= len(buf):
-                        stack.append(struct.unpack_from(">I", buf, cp)[0])
-                if h["right"]:
-                    stack.append(h["right"])
-                continue
-
-            if h["type"] == PAGE_INTERIOR_INDEX:
-                for cp in ptrs:
-                    if cp + 4 > len(buf):
-                        continue
-                    stack.append(struct.unpack_from(">I", buf, cp)[0])
-                    size, p = varint(buf, cp + 4)
-                    payload, _ = self._payload(buf, p, size)
-                    vals = self.decode_record(payload)
-                    if vals is not None:
-                        out.append((None, vals))
-                if h["right"]:
-                    stack.append(h["right"])
-                continue
-
-            if h["type"] == PAGE_LEAF_INDEX:
-                for cp in ptrs:
-                    if cp >= len(buf):
-                        continue
-                    size, p = varint(buf, cp)
-                    payload, _ = self._payload(buf, p, size)
-                    vals = self.decode_record(payload)
-                    if vals is not None:
-                        out.append((None, vals))
-                continue
-
-            if h["type"] != PAGE_LEAF_TABLE:
-                continue
-
-            for cp in ptrs:
-                if cp >= len(buf):
+                p = struct.unpack_from(">H", buf, o)[0]
+                if p + 4 > len(buf):
                     continue
-                size, p = varint(buf, cp)
-                rowid, p = varint(buf, p)
-                payload, _ = self._payload(buf, p, size)
+                if inner:
+                    below.append(struct.unpack_from(">I", buf, p)[0])
+                    p += 4
+                    if not index:
+                        continue
+                size, p = varint(buf, p)
+                rowid = None
+                if not index:
+                    rowid, p = varint(buf, p)
+                if size < 0:
+                    continue
+                payload, _ = self._payload(buf, p, size, index)
                 vals = self.decode_record(payload)
-                if vals is not None:
-                    out.append((rowid, vals))
-        return out
+                if vals is None:
+                    continue
+                if inner:
+                    below.append((rowid, vals))
+                else:
+                    yield rowid, vals
+            if inner:
+                if h["right"]:
+                    below.append(h["right"])
+                stack.extend(reversed(below))
 
     def schema(self):
         tables = []
@@ -265,11 +462,12 @@ class Database:
             if len(vals) < 5:
                 continue
             typ, name, tbl, root, sql = vals[0], vals[1], vals[2], vals[3], vals[4]
+            layout = table_layout(sql if isinstance(sql, str) else "")
             tables.append({
                 "type": typ, "name": name, "table": tbl, "root": root,
                 "sql": sql,
-                "columns": _column_names(sql if isinstance(sql, str) else ""),
-                "rowid_alias": _rowid_alias(sql if isinstance(sql, str) else ""),
+                "columns": layout["columns"],
+                "rowid_alias": layout["alias"], "layout": layout,
             })
         return tables
 
@@ -277,28 +475,74 @@ class Database:
         return [t for t in self.schema() if t["type"] == "table" and t["root"]]
 
     def read_table(self, name, limit=100000):
+        """{columns, rows, truncated...}, or None if there is no such table.
+        `limit` None reads every row."""
         t = next((x for x in self.tables() if x["name"] == name), None)
         if not t:
             return None
-        rows = self.table_rows(t["root"], limit)
-        cols = t["columns"]
-        alias = t.get("rowid_alias")
+        rows = self.iter_rows(t["root"])
+        if limit is not None:
+            rows = itertools.islice(rows, limit + 1)
+        layout = t["layout"]
+        stored, alias, real = layout["stored"], t["rowid_alias"], \
+            layout["real"]
+        later = {c: layout["defaults"].get(c) for c in stored}
         out = []
+        before = set(self.unreadable)
         for rowid, vals in rows:
-            if cols and len(cols) == len(vals):
-                d = dict(zip(cols, vals))
-            else:
-                d = {("col%d" % i): v for i, v in enumerate(vals)}
+            d = {}
+            for c, v in zip(stored, vals):
+                d[c] = float(v) if c in real and isinstance(v, int) else v
+            if len(vals) < len(stored):     # written before a column was added
+                for c in stored[len(vals):]:
+                    d[c] = later[c]
+            for i in range(len(stored), len(vals)):
+                d["col%d" % i] = vals[i]
             if alias and rowid is not None and d.get(alias) is None:
                 d[alias] = rowid
             d["_rowid"] = rowid
             out.append(d)
-        return {"name": name, "columns": cols, "rows": out,
-                "sql": t.get("sql")}
+        got = {"name": name, "columns": t["columns"], "rows": out,
+               "sql": t.get("sql")}
+        if limit is not None and len(out) > limit:
+            del out[limit:]
+            got["truncated"] = True
+        bad = len(self.unreadable - before)
+        if bad:
+            got["note"] = ("%d page%s of this table could not be read, so "
+                           "rows are missing." % (bad, "" if bad == 1
+                                                  else "s"))
+        return got
+
+    def rows_before_wal(self):
+        """Rows the file itself still has that the -wal file has deleted, as
+        {table, row}."""
+        out = []
+        if not self.newer:
+            return out
+        before = Database(self.data)
+        if not before.valid:
+            return out
+        now = {t["name"]: t for t in self.tables()}
+        for t in before.tables():
+            if not t["layout"]["rowid"] or t["name"] not in now:
+                continue
+            left = {n for n, _v in self.iter_rows(now[t["name"]]["root"])}
+            for n, vals in before.iter_rows(t["root"]):
+                if n not in left:
+                    out.append({"table": t["name"], "rowid": n,
+                                "values": vals})
+        return out
 
     def recover(self, limit=20000):
         found = []
-        counts = {"freeblock": 0, "freelist": 0, "unallocated": 0}
+        counts = {"freeblock": 0, "freelist": 0, "unallocated": 0, "wal": 0}
+
+        for rec in self.rows_before_wal()[:limit]:
+            found.append({"values": rec["values"], "deleted": True,
+                          "table": rec["table"], "page": None,
+                          "source": "deleted in the -wal file"})
+            counts["wal"] += 1
 
         for n in range(1, self.page_count + 1):
             if len(found) >= limit:

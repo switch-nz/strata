@@ -1017,23 +1017,9 @@ class Session:
             return data, None
 
         logs = []
-        name = (entry.get("name") or "").lower()
-        parent = entry.get("parent")
-        if parent is None and entry.get("path"):
-            # Folders of files, containers and FAT do not say which folder
-            # an entry is in; its path does.
-            above = entry["path"].rstrip("/").rpartition("/")[0]
-            if not above:
-                parent = _root_node(fs)
-            else:
-                found = _resolve_path(fs, above)
-                parent = node_of(found) if found else None
-        if parent is not None and name:
+        for sib in _beside(fs, entry, (".log1", ".log2")):
             try:
-                for sib in fs.listdir(parent):
-                    sn = (sib.get("name") or "").lower()
-                    if sn in (name + ".log1", name + ".log2") and sib.get("size"):
-                        logs.append(fs.read_file(sib, MAX_HIVE))
+                logs.append(fs.read_file(sib, MAX_HIVE))
             except Exception:
                 pass
         try:
@@ -3842,8 +3828,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 progress(0.05)
-                data = fs.read_file(entry, 512 << 20)
-                db = sqlitedb_mod.open_db(data)
+                db = _open_sqlite(fs, entry)
                 if not db:
                     return {"error": _t("server.sqlite.sqlite_database")}
                 progress(0.3)
@@ -3941,6 +3926,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
+                notes = []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -3962,12 +3948,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not sqlitedb_mod.looks_like_sqlite(head):
                         continue
                     try:
-                        db = sqlitedb_mod.open_db(fs.read_file(e, 256 << 20))
+                        db = _open_sqlite(fs, e)
                     except Exception:
                         continue
                     if not db:
                         continue
                     kind = browser_mod.identify(db)
+                    if kind:
+                        notes.extend(
+                            "%s: %s" % (e.get("path"), x) for x in db.findings
+                            if x not in sqlitedb_mod.NOTHING_NEWER)
                     product = browser_mod.product_from_path(e.get("path"))
                     found.append({"path": e.get("path"), "name": e.get("name"),
                                   "kind": kind, "product": product,
@@ -3998,7 +3988,16 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 cookies.sort(key=lambda c: (c.get("host") or "",
                                             c.get("name") or ""))
-                cache_findings = got["findings"]
+                cache_findings = notes + got["findings"]
+                for what, n in (("history", len(history)),
+                                ("cookie", len(cookies))):
+                    if n > 20000:
+                        cache_findings.append(
+                            "Only %s of the %s %s records are listed: the "
+                            "%s. The databases' own tables hold them all." % (
+                                "20,000", format(n, ","), what,
+                                "latest" if what == "history" else
+                                "first by site"))
                 return {"databases": found, "history": history[:20000],
                         "downloads": downloads,
                         "cookies": cookies[:20000],
@@ -6093,6 +6092,46 @@ def _replay_notes(hive, name):
         return []
     return ["%s: %s" % (name, x) for x in
             [replay.get("summary")] + replay.get("findings", []) if x]
+
+def _beside(fs, entry, endings):
+    """The files in the same folder that have this one's name and one of
+    these endings, if they hold anything."""
+    name = (entry.get("name") or "").lower()
+    if not name:
+        return []
+    parent = entry.get("parent")
+    try:
+        if parent is None and entry.get("path"):
+            # Folders of files, containers and FAT do not say which folder
+            # an entry is in; its path does.
+            above = entry["path"].rstrip("/").rpartition("/")[0]
+            if not above:
+                parent = _root_node(fs)
+            else:
+                found = _resolve_path(fs, above)
+                parent = node_of(found) if found else None
+        if parent is None:
+            return []
+        return [x for x in fs.listdir(parent) if x.get("size")
+                and (x.get("name") or "").lower() in
+                [name + e for e in endings]]
+    except Exception:
+        return []
+
+MAX_SQLITE = 1 << 30
+
+def _open_sqlite(fs, entry):
+    """A SQLite database with the changes in its -wal file, or None. A -wal
+    that was deleted belongs to an earlier time and is not used, unless the
+    database was deleted too."""
+    wal = None
+    for x in _beside(fs, entry, ("-wal",)):
+        if not x.get("deleted") or entry.get("deleted"):
+            wal = fs.read_file(x, MAX_SQLITE)
+    db = sqlitedb_mod.open_db(fs.read_file(entry, MAX_SQLITE), wal)
+    if db and (entry.get("size") or 0) > MAX_SQLITE:
+        db.findings.append("Only the first 1 GB of this database was read.")
+    return db
 
 def _root_node(fs):
     root = getattr(fs, "root_node", None)

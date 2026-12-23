@@ -232,6 +232,19 @@ that are understood are kept, with reasons, in
 the run with Eric Zimmerman's tools in
 [`CROSSCHECK-EZ-RESULTS.md`](CROSSCHECK-EZ-RESULTS.md).
 
+## Databases
+
+The two kinds of database Windows and browsers keep their records in are
+compared with the software that writes them, value by value, on databases
+made for it with every kind of value, and on any named on the command line:
+
+- `tests/crosscheck_sqlite.py`: SQLite, against Python's own `sqlite3`, with
+  changes still in the `-wal` file.
+- `tests/crosscheck_ese.py`: ESE (SRUM, Windows Search before Windows 11),
+  against Windows' ESENT engine. Windows only.
+
+Both run with the unit tests.
+
 ## Carving
 
 `--carve` carves the images of `tests/crosscheck_carve.json` with Strata
@@ -266,8 +279,8 @@ FileVault is compared on one public volume of each kind (dfVFS's) plus
 synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
 public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
-have no public test images here. Of the artefact parsers, SQLite
-browser history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
+have no public test images here. Of the artefact parsers, browser
+history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their
