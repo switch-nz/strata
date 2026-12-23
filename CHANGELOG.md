@@ -13,6 +13,12 @@ records, not how the code changed.
 
 ### Added
 
+- **The examiner validation pack for 0.14.2**
+  ([docs/validation/0.14.2.md](docs/validation/0.14.2.md)), from
+  cross-check runs on the release tag. New in it: file systems, LUKS
+  volumes and a Linux memory image checked against what the machines that
+  made them reported, and the results from earlier versions that need
+  redoing.
 - **XFS and Btrfs volumes that lost power are shown as Linux would show
   them.** Their last changes are only in a log, which Linux replays when it
   mounts the volume. Strata now replays it in memory: the evidence is not
