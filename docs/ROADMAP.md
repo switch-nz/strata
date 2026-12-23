@@ -134,8 +134,12 @@ recognised and refused by name today; these entries are about *reading* it.
       (such a volume is flagged, and can lack a good deal: XFS leaves
       changes in its log for longer than ext4 does), deleted inodes with no
       name left for them, and files on a real-time device.
-- [ ] **Btrfs** — named, not read. Known-state volumes of both are
-      made and recorded, ready to check a reader against.
+- [~] **Btrfs, what is left** — volumes on one device are read and checked
+      against Linux itself. Not done: replaying the log of a volume that lost
+      power (such a volume is flagged), volumes striped over several devices,
+      checking file content against the volume's own checksums, which could
+      also say whether a deleted file's content is intact, and deleted files
+      whose folder is no longer known.
 
 ### Encryption
 

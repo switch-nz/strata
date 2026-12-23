@@ -51,9 +51,6 @@ def _guid_le(b):
 
 BOOTABLE_UNKNOWN = "Unknown (bootable)"
 
-# Recognised, so an examiner is told what is there, but not read.
-NOT_READ = ("Btrfs",)
-
 def _clean_label(text):
     if not text:
         return None
@@ -174,6 +171,9 @@ def volume_label(source, offset, detected):
         if fs == "XFS":
             return _clean_label(source.read_at(offset + 108, 12)
                                 .decode("utf-8", "replace"))
+        if fs == "BTRFS":
+            return _clean_label(source.read_at(offset + 0x1012B, 256)
+                                .split(b"\0")[0].decode("utf-8", "replace"))
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -185,11 +185,10 @@ def volume_label(source, offset, detected):
     return None
 
 def _volume_note(source, offset, size, detected):
-    """What to say of a volume Strata names but does not read, and of an
-    ext volume with changes left in its journal."""
-    if detected in NOT_READ:
-        return ("Strata does not read %s. The volume's raw bytes can be "
-                "viewed, searched and carved." % detected)
+    """What to say of a volume with changes left in its journal or log, or
+    with a part of it on another device."""
+    if detected == "Btrfs":
+        return _btrfs_note(source, offset)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
     if not (detected or "").startswith("ext"):
@@ -237,6 +236,25 @@ def _xfs_note(source, offset, size):
             "the log and shows the volume as it is on disk, so recent files, "
             "renames and deletions can be missing here that Linux would show "
             "once it mounts the volume.")
+
+def _btrfs_note(source, offset):
+    sb = source.read_at(offset + 0x10000, 4096)
+    if len(sb) < 4096:
+        return None
+    said = []
+    devices, = struct.unpack_from("<Q", sb, 136)
+    if devices > 1:
+        said.append("This Btrfs volume is spread over %d devices, and this is "
+                    "one of them. Files with a part on another cannot be "
+                    "read." % devices)
+    if struct.unpack_from("<Q", sb, 96)[0]:
+        said.append("This Btrfs volume was not unmounted cleanly: some of its "
+                    "last changes are in a log that Strata does not replay. "
+                    "The volume is shown as it was at its last full write, "
+                    "usually less than 30 seconds before, so files saved after "
+                    "that can be missing here that Linux would show once it "
+                    "mounts the volume.")
+    return " ".join(said) or None
 
 def identify_fs(source, offset):
     got = probe_vbr(source, offset)

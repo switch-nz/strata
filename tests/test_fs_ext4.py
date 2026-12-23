@@ -631,20 +631,6 @@ class DeletedByName(unittest.TestCase):
         self.assertIn("Only the name is left", fs.stat(got[0])["recovery"])
 
 
-class NotRead(unittest.TestCase):
-    """Btrfs is named, and refused with the reason."""
-
-    def test_btrfs(self):
-        for name, at, magic in (("Btrfs", 0x10040, b"_BHRfS_M"),):
-            with self.subTest(name):
-                image = bytearray(1 << 18)
-                image[at:at + len(magic)] = magic
-                part = volume.scan(MemImage(bytes(image)))["partitions"][0]
-                self.assertEqual(part["detected"], name)
-                with self.assertRaisesRegex(ValueError, name):
-                    mount(bytes(image))
-
-
 class Journal(Ext4Fixture):
     def test_journal_info(self):
         info = self.fs.journal_info()
