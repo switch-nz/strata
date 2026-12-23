@@ -485,10 +485,10 @@ def _find_memory_layout(ev, case):
     if isinstance(ev.memory_layout, dict):
         # Windows 10+ entries for pages not in memory carry the kernel's
         # invalid-entry mask; every reader of this image needs it.
+        # Hibernation files: kernel entries converted on the way down, and
+        # standby pages left out (read from page files the examiner adds).
         from . import memvirt as memvirt_mod
-        memvirt_mod.attach_invalid_mask(
-            ev.image, ev.memory_layout, memvirt_mod.invalid_pte_mask(
-                ev.image, ev.memory_ident, ev.memory_layout))
+        memvirt_mod.attach_layout(ev.image, ev.memory_ident, ev.memory_layout)
 
 
 def _pagefile_candidates(s, cur, progress=None):
@@ -5078,9 +5078,7 @@ class Handler(BaseHTTPRequestHandler):
             layout["file"] = pdb_path
             s.memory_layout = layout
             from . import memvirt as memvirt_mod
-            memvirt_mod.attach_invalid_mask(
-                s.image, layout, memvirt_mod.invalid_pte_mask(
-                    s.image, s.memory_ident, layout))
+            memvirt_mod.attach_layout(s.image, s.memory_ident, layout)
             if s.case:
                 # Kept in the case, so the examiner supplies it once.
                 s.case.keep_memory_layout(

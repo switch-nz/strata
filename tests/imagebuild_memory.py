@@ -435,6 +435,105 @@ def write_hiberfil(path, memory, ranges, zero_header=False,
         fh.write(out)
 
 
+# --- Windows 8 and later hibernation files -----------------------------------
+
+# Header offsets as the Windows 11 build 26300 kernel's public symbols give
+# them (PO_MEMORY_IMAGE, with PerfInfo's _PO_HIBER_PERF counters).
+MODERN_HIBER = {"page_size": 0x18, "system_time": 0x20,
+                "loader_pages": 0x58, "first_secure": 0x60,
+                "first_boot": 0x68, "first_kernel": 0x70,
+                "secure_pages": 0x240, "boot_pages": 0x248,
+                "kernel_pages": 0x250}
+
+
+def xpress_huffman(data):
+    """LZXpress Huffman ([MS-XCA] 2.2) for up to 64 KiB: every symbol a
+    9-bit code (a table of 256 bytes of 0x99, so code == symbol); a byte
+    repeating the one before it 3 to 17 times is one match at distance 1
+    (symbol 256 + length - 3, no offset bits), anything else a literal.
+    The bits are laid out in 16-bit little-endian words, most significant
+    bit first."""
+    assert len(data) <= 65536
+    codes = []
+    i = 0
+    while i < len(data):
+        run = 0
+        while i and i + run < len(data) and run < 17 and \
+                data[i + run] == data[i - 1]:
+            run += 1
+        if run >= 3:
+            codes.append(256 + run - 3)
+            i += run
+        else:
+            codes.append(data[i])
+            i += 1
+    bits = "".join(format(c, "09b") for c in codes)
+    bits += "0" * (-len(bits) % 16) + "0" * 32
+    words = b"".join(struct.pack("<H", int(bits[i:i + 16], 2))
+                     for i in range(0, len(bits), 16))
+    return b"\x99" * 256 + words
+
+
+def write_modern_hiberfil(path, memory, ranges, kinds=("plain",),
+                          boot_share=0.25, secure_pages=0, layout=None,
+                          signature=b"HIBR", damage=None):
+    """A Windows 8 or later hibernation file: the header page, a run of
+    compression sets for the boot section, then one for the kernel
+    section. Each set holds up to 16 pages in up to 16 descriptors (runs
+    of up to 16 pages); `kinds` cycles through "plain" (Xpress LZ77),
+    "huffman" (bit 30 set) and "stored" for the sets in turn. `damage`:
+    "count" makes the kernel section's page count one too many, "data"
+    corrupts the first set's compressed data."""
+    lay = dict(MODERN_HIBER, **(layout or {}))
+    read = _reader(memory)
+    pns = [p for at, n in ranges for p in range(at // PAGE, (at + n) // PAGE)]
+    cut = int(len(pns) * boot_share)
+    out = bytearray(PAGE)
+    out[0:4] = signature
+    struct.pack_into("<I", out, lay["page_size"], PAGE)
+    struct.pack_into("<Q", out, lay["system_time"], 133000000000000000)
+    n = 0
+
+    def run(pages):
+        nonlocal n
+        first = len(out) // PAGE
+        for k in range(0, len(pages), 16):
+            group = pages[k:k + 16]
+            descs = []
+            for pn in group:
+                if descs and descs[-1][0] + descs[-1][1] == pn and \
+                        descs[-1][1] < 16:
+                    descs[-1][1] += 1
+                else:
+                    descs.append([pn, 1])
+            data = b"".join(read(pn * PAGE, PAGE) for pn in group)
+            kind = kinds[n % len(kinds)]
+            body = data if kind == "stored" else \
+                xpress_huffman(data) if kind == "huffman" else \
+                xpress_plain(data)
+            if damage == "data" and n == 0:
+                body = b"\xFF" * len(body)
+            word = len(descs) | (len(body) << 8) | \
+                ((1 << 30) if kind == "huffman" else 0)
+            out.extend(struct.pack("<I", word))
+            for pn, count in descs:
+                out.extend(struct.pack("<Q", (pn << 4) | (count - 1)))
+            out.extend(body)
+            n += 1
+        out.extend(b"\0" * (-len(out) % PAGE))
+        return first
+    boot = run(pns[:cut])
+    kernel = run(pns[cut:])
+    for name, value in (("loader_pages", cut), ("boot_pages", cut),
+                        ("first_boot", boot), ("first_kernel", kernel),
+                        ("kernel_pages", len(pns) - cut +
+                         (1 if damage == "count" else 0)),
+                        ("secure_pages", secure_pages)):
+        struct.pack_into("<Q", out, lay[name], value)
+    with open(path, "wb") as fh:
+        fh.write(out)
+
+
 # --- Windows 10 compressed store ---------------------------------------------
 
 STORE_KEY = "ntkrnlmp.pdb/00112233445566778899AABBCCDDEEFF1"
