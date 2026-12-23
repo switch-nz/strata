@@ -120,9 +120,10 @@ alongside the classification, and the measurement window is always stated.
 
 ## Analysis
 
-**Artefacts** — seventeen parsers: volume layout, encrypted volumes, the change
+**Artefacts** — twenty parsers: volume layout, encrypted volumes, the change
 journal (`$UsnJrnl`), the NTFS log (`$LogFile`, shown as recorded), prefetch, shortcuts and Jump Lists, Recycle Bin,
 well-known registry keys, shellbags, Amcache and ShimCache, browser history,
+scheduled tasks, SRUM usage records, the Windows 11 search index,
 Windows event logs, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before
 it runs, and a triage set covers the quick ones in a single pass.

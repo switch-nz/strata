@@ -130,5 +130,10 @@
   "who.attribution": "This is what the audit log records against everything you do. It is <strong>stated, and not verified</strong> — the server does not authenticate anyone, and this name is an attribution, not proof of who performed an action. Changing it mid-session is recorded as its own entry; earlier work keeps the name it was done under.",
   "why_bytes_intact_shown_below_export_writes": "{why} The bytes are intact and shown below; Export writes the file out for an external tool.",
   "templates.intro": "A template names the fields of a structure by offset, size and kind, so you can read it out of the evidence without writing code. Templates are kept in the case, under the name of whoever saved them, and everyone who opens the case sees them. Integers are little-endian.",
-  "raid.intro": "A RAID set is put together from its members' images, in the order they were in the array. Nothing is written to them. The definition is kept in the case, and the set is assembled again from it whenever the case is opened, so the members must stay where they are. What Strata reports about mirrors and parity is what the members hold, not a verdict on the set."
+  "raid.intro": "A RAID set is put together from its members' images, in the order they were in the array. Nothing is written to them. The definition is kept in the case, and the set is assembled again from it whenever the case is opened, so the members must stay where they are. What Strata reports about mirrors and parity is what the members hold, not a verdict on the set.",
+  "tasks.sweep": "Reading the task files and comparing them with what the registry keeps of each.",
+  "srum.sweep": "Reading what Windows recorded each hour about each program.",
+  "srum.what": "“Last running” is right to within about a minute. “Recorded” is when Windows wrote the total, about once an hour and at shutdown, not when the program ran. Bytes read and written are missing for programs that ran for less than about a minute.",
+  "srum.other": "Also in the database, not shown here: {tables}. Open SRUDB.dat from the file list to see them.",
+  "winsearch.sweep": "Reading the index and checking which of its files are still on this volume."
 }

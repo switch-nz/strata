@@ -146,6 +146,8 @@ SUGGESTS = {
     "evtx":       ["T1070.001"],
     "registry":   ["T1547.001", "T1112"],
     "leveldb":    ["T1071.001"],
+    "tasks":      ["T1053.005"],
+    "srum":       ["T1204.002", "T1048"],
 }
 
 def suggestions_for(kind, catalogue=None):

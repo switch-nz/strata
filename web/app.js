@@ -6810,11 +6810,12 @@ const ART_RENDER = {
   evtx: renderEvents,
   leveldb: renderLevelDbSweep, lnk: renderLnk, recyclebin: renderRecycleBin,
   wallets: renderWallets,
+  tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
   snapshots: renderSnapshots,
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -6822,7 +6823,8 @@ const ART_LABEL = {
   usn: txt('ui.change_journal'), logfile: txt('ui.tree.logfile'),
   shellbags: 'Folders', mail: 'Mail', leveldb: 'LevelDB',
   vss: txt('ui.tree.shadow_copies'), snapshots: txt('ui.tree.apfs_snapshots'),
-  wallets: 'Crypto',
+  wallets: 'Crypto', tasks: txt('ui.tree.tasks'), srum: txt('ui.tree.srum'),
+  winsearch: txt('ui.tree.winsearch'),
 };
 
 let artPick = null;
@@ -7319,6 +7321,14 @@ async function doArtifacts(force = false) {
                detail: txt('help.ran_how_often_files_each_program_opened') },
     });
     return r ? renderPrefetch(cacheArtefact('prefetch', part, r), part) : null;
+  }
+  if (artMode === 'tasks' || artMode === 'srum' || artMode === 'winsearch') {
+    const mode = artMode;
+    const t = await api.post(mode, { part });
+    const r = await awaitTask(t, ART_LABEL[mode], {
+      modal: { title: ART_LABEL[mode], detail: txt(`help.${mode}.sweep`) },
+    });
+    return r ? ART_RENDER[mode](cacheArtefact(mode, part, r), part) : null;
   }
   if (artMode === 'evtx') {
     const t = await api.post('evtx', { part });
@@ -7992,6 +8002,130 @@ function renderWallets(r, part) {
     }
   });
   tabCount('triage', phrases.length + files.length + (r.address_count || 0));
+}
+
+// Rows of a result, with the ones that match what is typed above them.
+function artRows(box, head, items, row, words, part, entryOf) {
+  const LIMIT = 2000;
+  box.innerHTML = head + `
+    <input class="art-filter" type="search" aria-label="${esc(txt('ui.art.filter'))}"
+           placeholder="${esc(txt('ui.art.filter'))}">
+    <div class="art-rows"></div>`;
+  const list = box.querySelector('.art-rows');
+  const draw = () => {
+    const want = box.querySelector('.art-filter').value.trim().toLowerCase();
+    const hits = want ? items.filter(x => words(x).toLowerCase().includes(want)) : items;
+    list.innerHTML = (hits.length > LIMIT
+      ? `<p class="hint">${esc(txt('ui.art.first_shown', { shown: LIMIT.toLocaleString(), total: hits.length.toLocaleString() }))}</p>` : '')
+      + (hits.slice(0, LIMIT).map((x, i) => row(x, i)).join('')
+         || `<p class="empty">${txt('ui.art.no_match')}</p>`);
+    bindResults(list, el => {
+      const e = entryOf(hits[+el.dataset.i]);
+      if (e) openHit({ ...e, entry: e }, part);
+    });
+  };
+  box.querySelector('.art-filter').addEventListener('input', draw);
+  draw();
+  tabCount('triage', items.length);
+}
+
+const artNotes = list => (list || []).map(f =>
+  `<div class="notice">${esc(f)}</div>`).join('');
+
+function renderTasks(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.tasks.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  // What someone added comes before what Windows came with.
+  const own = t => /^\\Microsoft\\/i.test(t.path || '');
+  const sorted = [...items].sort((a, b) =>
+    (b.findings.length > 0) - (a.findings.length > 0) || own(a) - own(b)
+    || (b.last_run || b.last_run_local || '').localeCompare(a.last_run || a.last_run_local || ''));
+  const row = (t, i) => `
+    <div class="result ${t.findings.length ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc([
+        t.enabled === false ? txt('ui.tasks.disabled') : null,
+        t.hidden ? txt('ui.tasks.hidden') : null,
+        t.old_format ? '.job' : null].filter(Boolean).join(' · ') || txt('ui.tasks.task'))}</span>
+        <span class="off">${esc(t.user_name || t.user || '')}</span></div>
+      <div class="name">${esc(t.path || '')}</div>
+      <div class="path">${esc(t.summary || '')}</div>
+      ${t.triggers.length ? `<div class="sub">${esc(t.triggers.join('; '))}</div>` : ''}
+      ${t.findings.map(f => `<div class="sub">${esc(f)}</div>`).join('')}
+      <div class="meta">${[
+        t.last_run ? txt('ui.tasks.last_run', { when: fmt.time(t.last_run) }) : null,
+        t.last_run_local ? esc(txt('ui.tasks.last_run_local', { when: t.last_run_local.replace('T', ' ') })) : null,
+        t.last_run && t.last_result ? esc(txt('ui.tasks.result', { code: '0x' + t.last_result.toString(16) })) : null,
+        t.created ? txt('ui.tasks.created', { when: fmt.time(t.created) }) : null,
+        t.author ? esc(t.author) : null].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.tasks.head', {
+    count: items.length, notable: items.filter(t => t.findings.length).length }))}</div>`,
+    sorted, row, t => [t.path, t.summary, t.user, t.user_name, t.author, ...t.triggers].join(' '),
+    part, t => t.entry);
+}
+
+function renderSrum(r, part) {
+  const box = $('#art-results');
+  const items = r.programs || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.srum.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const row = (p, i) => `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${p.sent || p.received
+        ? esc(txt('ui.srum.network', { sent: fmt.bytes(p.sent || 0), received: fmt.bytes(p.received || 0) }))
+        : ''}</span>
+        <span class="off">${esc(p.user || '')}</span></div>
+      <div class="name">${esc(p.program || '')}${p.services ? ' ' + esc(p.services) : ''}</div>
+      <div class="path">${esc(p.path || p.package || '')}</div>
+      <div class="meta">${[
+        p.ran_last ? txt('ui.srum.ran', { when: fmt.time(p.ran_last) })
+          : txt('ui.srum.recorded', { when: fmt.time(p.last) }),
+        p.focus_seconds ? esc(txt('ui.srum.focus', { minutes: (p.focus_seconds / 60).toFixed(1) })) : null,
+        p.read || p.written ? esc(txt('ui.srum.disk', { read: fmt.bytes(p.read || 0), written: fmt.bytes(p.written || 0) })) : null,
+      ].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  const other = (r.other || []).map(o => `${o.name} (${o.rows.toLocaleString()})`);
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.srum.head', { count: items.length }))}</div>
+    <p class="hint">${txt('help.srum.what')}</p>` + (other.length
+      ? `<p class="hint">${esc(txt('help.srum.other', { tables: other.join(', ') }))}</p>` : ''),
+    items, row, p => [p.program, p.path, p.package, p.user, p.services].join(' '),
+    part, () => r.entry);
+}
+
+function renderWinsearch(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.winsearch.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const row = (x, i) => `
+    <div class="result ${x.gone ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(x.gone ? txt('ui.winsearch.gone')
+        : x.type || x.kind || '')}</span>
+        <span class="off">${x.size != null ? fmt.bytes(x.size) : ''}</span></div>
+      <div class="name">${esc(x.title || x.name || '')}</div>
+      <div class="path">${esc(x.path || x.url || '')}</div>
+      ${x.summary ? `<div class="sub">${esc(x.summary.slice(0, 300))}</div>` : ''}
+      <div class="meta">${[
+        x.from || x.from_address ? esc(x.from || x.from_address) : null,
+        x.modified ? txt('ui.winsearch.modified', { when: fmt.time(x.modified) }) : null,
+        x.indexed ? txt('ui.winsearch.indexed', { when: fmt.time(x.indexed) }) : null,
+        x.owner ? esc(x.owner) : null].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.winsearch.head', {
+    count: r.total ?? items.length, gone: r.gone || 0 }))}</div>`,
+    items, row, x => [x.path, x.url, x.name, x.title, x.summary, x.owner, x.from, x.from_address].join(' '),
+    part, x => x.entry);
 }
 
 function renderPrefetch(r, part) {

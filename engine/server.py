@@ -63,6 +63,9 @@ from . import sqlitedb as sqlitedb_mod
 from . import lnk as lnk_mod
 from . import jumplist as jumplist_mod
 from . import esedb as esedb_mod
+from . import schedtasks as schedtasks_mod
+from . import srum as srum_mod
+from . import winsearch as winsearch_mod
 from . import recyclebin as recyclebin_mod
 from . import registry as registry_mod
 from . import reglog as reglog_mod
@@ -4134,6 +4137,26 @@ class Handler(BaseHTTPRequestHandler):
                        "compatibility caches.",
                 keep=("appcompat", part)))
 
+        if path in ("/api/tasks", "/api/srum", "/api/winsearch"):
+            part = int(body.get("part") or 0)
+            fs = s.fs(part)
+            root = _root_node(fs)
+            kind = path.rsplit("/", 1)[-1]
+            run, label, detail = {
+                "tasks": (_read_tasks, "Reading scheduled tasks",
+                          "The task files, against what the registry keeps "
+                          "of each."),
+                "srum": (_read_srum, "Reading SRUM",
+                         "What each program used, by the hour: network, "
+                         "processor and disk."),
+                "winsearch": (_read_winsearch, "Reading the search index",
+                              "What Windows Search indexed, and which of it "
+                              "is gone."),
+            }[kind]
+            return self._send(200, s.start_task(
+                kind, lambda progress: run(s, part, fs, root, progress),
+                label=label, detail=detail, keep=(kind, part)))
+
         if path == "/api/logfile":
             part = int(body.get("part") or 0)
             fs = s.fs(part)
@@ -6135,6 +6158,149 @@ def _beside(fs, entry, endings):
                 [name + e for e in endings]]
     except Exception:
         return []
+
+def _software_hive(s, part, entries, out):
+    """The SOFTWARE hive among `entries`, or None, with notes on it."""
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        if low.endswith("system32/config/software") and not e.get("deleted"):
+            try:
+                hive = s.hive(part, e)
+            except Exception:
+                hive = None
+            if hive is not None:
+                out["findings"] += _replay_notes(hive, "SOFTWARE")
+                return hive
+    out["findings"].append("No SOFTWARE registry hive could be read on this "
+                           "volume.")
+    return None
+
+def _read_tasks(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    files, jobs, failed = [], [], 0
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.4)
+    for e in entries:
+        path = e.get("path") or ""
+        low = path.lower()
+        if e.get("is_dir") or e.get("deleted") or not e.get("size"):
+            continue
+        at = low.find("/system32/tasks/")
+        job = low.endswith(".job") and "/windows/tasks/" in low
+        if at < 0 and not job:
+            continue
+        try:
+            data = fs.read_file(e, schedtasks_mod.MAX_FILE)
+        except Exception:
+            failed += 1
+            continue
+        if job:
+            jobs.append(("\\" + e["name"], e, data))
+        else:
+            files.append((path[at + 15:].replace("/", "\\"), e, data))
+    progress(0.7)
+    hive = _software_hive(s, part, entries, out)
+    records = schedtasks_mod.from_registry(hive) if hive is not None else None
+    out["items"], unread = schedtasks_mod.merge(files, jobs, records)
+    users = srum_mod.user_names(hive)
+    for r in out["items"]:
+        r["user_name"] = users.get(r.get("user"))
+    names = [r for r in out["items"] if r.pop("name_only", False)]
+    if names:
+        out["items"] = [r for r in out["items"] if r not in names]
+        # Those Windows does not come with are the ones to be told of.
+        names = sorted((r["path"] for r in names), key=lambda x: (
+            x.lower().startswith("\\microsoft\\"), x.lower()))
+        out["name_only"] = names
+        out["findings"].append(
+            "The registry also has the names of %d tasks that have neither a "
+            "record nor a file. Windows' own updates leave such names: %s"
+            % (len(names), ", ".join(names[:6])
+               + (" and others." if len(names) > 6 else ".")))
+    if unread or failed:
+        out["findings"].append("%d files among the tasks could not be read "
+                               "as tasks." % (unread + failed))
+    progress(1.0)
+    return out
+
+def _read_srum(s, part, fs, root, progress):
+    out = {"programs": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.4)
+    for e in entries:
+        if (e.get("name") or "").lower() != "srudb.dat" or e.get("deleted") \
+                or not e.get("size"):
+            continue
+        hive = _software_hive(s, part, entries, out)
+        progress(0.6)
+        try:
+            got = srum_mod.read(fs.read_file(e, 512 << 20), hive)
+        except ValueError as exc:
+            out["findings"].append("%s could not be read: %s"
+                                   % (e.get("path"), exc))
+            continue
+        if got is None or not got.get("programs"):
+            out["findings"] += (got or {}).get("findings", []) or [
+                "%s holds no SRUM records." % e.get("path")]
+            continue
+        got["findings"] = out["findings"] + got["findings"]
+        got["source"], got["entry"] = e.get("path"), e
+        progress(1.0)
+        return got
+    progress(1.0)
+    return out
+
+def _read_winsearch(s, part, fs, root, progress):
+    out = {"items": [], "findings": [], "total": 0}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.3)
+    older = [e for e in entries if (e.get("name") or "").lower()
+             == "windows.edb" and not e.get("deleted")]
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        if e.get("deleted") or not e.get("size") or \
+                (e.get("name") or "").lower() != "windows.db" or \
+                "/search/data/applications/" not in low:
+            continue
+        try:
+            db = _open_sqlite(fs, e)
+        except Exception:
+            db = None
+        got = winsearch_mod.read(db) if db else None
+        if got is None:
+            out["findings"].append("%s is not a search index Strata reads."
+                                   % e.get("path"))
+            continue
+        for it in got["items"]:
+            it["source"] = e.get("path")
+        out["items"] += got["items"]
+        out["findings"] += got["findings"]
+    if older:
+        out["findings"].append(
+            "%s is the index of Windows 10 or earlier, which is not read "
+            "here. It can be opened as a database from the file list."
+            % older[0].get("path"))
+    progress(0.8)
+    paths = {(e.get("path") or "").lower().rstrip("/") for e in entries
+             if not e.get("deleted")}
+    out["gone"] = winsearch_mod.mark_gone(out["items"], paths)
+    items = out["items"]
+    items.sort(key=lambda r: r.get("indexed") or "", reverse=True)
+    # What is no longer here, and what is not a file, first.
+    items.sort(key=lambda r: not (r.get("gone") or not r.get("path")))
+    out["total"] = len(items)
+    if len(items) > winsearch_mod.MAX_ITEMS:
+        out["findings"].append(
+            "Only %d of %d items are listed: those that are gone first, then "
+            "the latest indexed." % (winsearch_mod.MAX_ITEMS, len(items)))
+        del items[winsearch_mod.MAX_ITEMS:]
+    here = {(e.get("path") or "").lower(): e for e in entries
+            if not e.get("deleted")}
+    for it in items:
+        if it.get("path") and not it.get("gone"):
+            it["entry"] = here.get(it["path"][2:].replace("\\", "/").lower())
+    progress(1.0)
+    return out
 
 MAX_SQLITE = 1 << 30
 
