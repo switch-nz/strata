@@ -11,6 +11,14 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Examiner validation packs for 0.16.0 and 0.16.1**
+  ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
+  [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS
+  pools of several disks, encrypted or stopped by a power loss, scheduled
+  tasks, SRUM and the search index, and Chrome and Firefox.
+
 ## [0.16.1] - 2026-12-24
 
 **Firefox results from 0.16.0 and earlier are incomplete.** The cache of
