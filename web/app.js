@@ -4067,7 +4067,7 @@ function renderRegistryReport() {
         <details class="regsec"${sec.count ? ' open' : ''}>
           <summary>${esc(sec.title)} <span class="dq">${sec.count || 0}</span></summary>
           ${sec.error ? `<p class="hint warn">${esc(sec.error)}</p>` : ''}
-          ${sec.note && !sec.count ? `<p class="hint">${esc(sec.note)}</p>` : ''}
+          ${sec.note ? `<p class="hint">${esc(sec.note)}</p>` : ''}
           ${sec.rows && sec.rows.length ? `<table class="reg-vals"><thead><tr>${
             Object.keys(sec.rows[0]).map(k => `<th>${esc(k)}</th>`).join('')
           }</tr></thead><tbody>${sec.rows.map(row => `<tr>${
