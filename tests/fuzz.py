@@ -563,6 +563,7 @@ def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
     import imagebuild_xfs
+    import imagebuild_btrfs
     import imagebuild_fat
     out = {
         "fat12": lambda: imagebuild_fat.build_fat(12),
@@ -574,6 +575,9 @@ def _seeds_fs():
         "ext4-replay": imagebuild_ext4.build_ext4_needs_replay,
         "ext2": imagebuild_ext4.build_ext2_legacy,
         "xfs": lambda: imagebuild_xfs.with_attributes()[0],
+        # With a checksum Strata does not check, or every change to a tree
+        # block would only show that it is refused.
+        "btrfs": lambda: imagebuild_btrfs.build(csum=1),
         "xfs-v4": lambda: imagebuild_xfs.build(v5=False),
         "apfs": imagebuild_apfs.build_apfs,
         "hfsplus": _hfsplus_seed,
