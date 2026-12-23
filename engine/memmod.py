@@ -137,10 +137,12 @@ def process_dlls(phys, ident, layout, process):
 
 def _not_parameters(r, params):
     """Why the block at `params` is not a process parameters block, or
-    None. Windows writes MaximumLength equal to Length (the whole block,
-    strings included, at least the structure's size) and sets the
-    normalized flag (1) before a process runs; a block without them is
-    other data, most often a page that changed while memory was captured.
+    None. Length covers the whole block, strings included, so it is at
+    least the structure's size. From Vista on MaximumLength equals it;
+    Windows XP writes the size of the pages allocated for the block there
+    instead. The normalized flag (1) is set before a
+    process runs. A block without these is other data, most often a page
+    that changed while memory was captured.
     Builds whose layout lacks these fields are not checked."""
     t = "_RTL_USER_PROCESS_PARAMETERS"
     if not all(r.field(t, n) for n in ("MaximumLength", "Length", "Flags")):
@@ -151,7 +153,8 @@ def _not_parameters(r, params):
     size = (r.layout.get("types", {}).get(t) or {}).get("size") or 0
     if None in (mx, ln, fl):
         return None
-    if mx != ln or ln < size or not fl & 1:
+    whole_pages = mx > ln and mx % 0x1000 == 0
+    if (mx != ln and not whole_pages) or ln < size or not fl & 1:
         return ("The page that should hold the process's parameters "
                 "(0x%X) holds other data (its sizes read 0x%X and 0x%X); "
                 "most often that page changed while memory was being "

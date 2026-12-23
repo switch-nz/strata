@@ -27,6 +27,17 @@ records, not how the code changed.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
+### Fixed
+
+- **Command lines and environments in Windows XP memory images are read
+  again.** 0.15.0 refused nearly all of them, saying the page "holds other
+  data": 75 of 77 on two public XP images. Its new check for a page that
+  changed during capture did not allow for a size that XP records
+  differently. Vista and later were not affected, and neither was 0.14.2.
+  **If you listed processes from an XP memory image with 0.15.0, list them
+  again.** The comparison with Volatility had counted these as pages only
+  one tool could reach; it now fails on them.
+
 ## [0.15.0] - 2026-12-23
 
 **Some results from 0.14.2 and earlier were wrong or incomplete and should
