@@ -40,8 +40,9 @@ class Counter(unittest.TestCase):
     def test_long_runs_are_as_block_by_block(self):
         rng = random.Random(4)
         for size, count in ((16, 65), (24, 200), (32, 4099)):
-            key, nonce = rng.randbytes(size), rng.randbytes(12)
-            data = rng.randbytes(count * 16 - 5)
+            key, nonce, data = (
+                bytes(rng.getrandbits(8) for _ in range(n))
+                for n in (size, 12, count * 16 - 5))
             cipher = AES(key)
             want = b"".join(cipher.encrypt_block(
                 nonce + i.to_bytes(4, "big")) for i in range(2, count + 2))
