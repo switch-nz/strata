@@ -35,8 +35,15 @@ not, the volume key is the one cryptsetup exported, the decrypted volume is
 the size and SHA-256 Linux gave, and the files in it read the same. Ciphers
 Strata does not support must be refused with the reason, not misread.
 
-XFS and Btrfs volumes are in the sample with the same record, for when Strata
-reads them. Until then Strata must say what they are.
+XFS volumes are checked the same way. XFS keeps no size for a deleted file,
+and its name only until another takes the space, so what is listed as deleted
+must be right and what is not is noted. Btrfs volumes are in the sample with
+the same record, for when Strata reads them. Until then Strata must say what
+they are.
+
+A second sample (linux_filesystems.py --more) has XFS version 4 and other
+block sizes, large folders with many deletions, and an XFS and a Btrfs volume
+that lost power.
 
     python tests/crosscheck_knownlinux.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUX-RESULTS.md]
@@ -49,6 +56,7 @@ import hashlib
 import json
 import os
 import stat
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,6 +109,23 @@ def acl(disk):
             at += 4
         else:
             out += b"\xff" * 4
+    return out
+
+
+def xfs_acls(attrs):
+    """XFS keeps ACLs as attributes of its own, which Linux lists as well as
+    the usual names for them: the usual ones, made from those."""
+    out = dict(attrs)
+    for ours, usual in (("SGI_ACL_FILE", "access"),
+                        ("SGI_ACL_DEFAULT", "default")):
+        v = attrs.get("trusted." + ours)
+        if v is None:
+            continue
+        acl_ = b"\x02\0\0\0"
+        for at in range(4, len(v), 12):
+            tag, who, perm = struct.unpack_from(">IIH", v, at)
+            acl_ += struct.pack("<HHI", tag, perm, who)
+        out["system.posix_acl_" + usual] = acl_
     return out
 
 
@@ -169,8 +194,11 @@ def check_file(c, name, vol, fs, t, e):
         want = {k: base64.b64decode(v) for k, v in t["xattrs"].items()}
         got = {a["name"]: base64.b64decode(a["value"])
                for a in info.get("xattrs") or []}
-        got = {k: acl(v) if k.startswith("system.posix_acl_") else v
-               for k, v in got.items()}
+        if name.startswith("ext"):
+            got = {k: acl(v) if k.startswith("system.posix_acl_") else v
+                   for k, v in got.items()}
+        elif name.startswith("xfs"):
+            got = xfs_acls(got)
         if want or got:
             c(name + " extended attributes", path, want == got,
               "Linux %s, Strata %s" % (want, got))
@@ -230,9 +258,16 @@ def check_deleted(c, name, vol, fs, gone):
               "%s" % e)
             lo, hi = (moment(divmod(n, 10 ** 9)).replace(microsecond=0)
                       for n in t["deleted_between"])
-            c(area, path + " (deletion time)",
-              e["deleted_at"] and lo <= parse(e["deleted_at"]) <= hi,
-              "Linux %s to %s, Strata %s" % (lo, hi, e["deleted_at"]))
+            if e["deleted_at"]:
+                c(area, path + " (deletion time)",
+                  lo <= parse(e["deleted_at"]) <= hi,
+                  "Linux %s to %s, Strata %s" % (lo, hi, e["deleted_at"]))
+            else:
+                now = fs.inode(t["inode"])
+                (c.note if not now.deleted else
+                 lambda *a: c(a[0], a[1], False, a[2]))(
+                    area, path + " (deletion time)", "not known: its inode "
+                    "was given to another file in the same transaction")
         if kind == "symlink":
             c(area, path + " (target)", fs.read_file(e, None) ==
               bytes.fromhex(t["target_hex"]), "differs")
@@ -261,11 +296,55 @@ def check_deleted(c, name, vol, fs, gone):
           "file")
 
 
+def check_left(c, name, vol, fs, gone):
+    """XFS: a deleted file's name stays in its folder's block until another
+    file's takes the space, and its inode keeps the block list but not the
+    length. Not every one can be found; each one listed must be right."""
+    area = name + " deleted files"
+    truth = {t["path"]: t for t in vol["deleted"]}
+    found = 0
+    for path, hits in gone.items():
+        t = truth.get(path)
+        if not c(area, path, t is not None and len(hits) == 1,
+                 "listed %d times as deleted" % len(hits)):
+            continue
+        e, found = hits[0], found + 1
+        kind = t["type"]
+        c(area, path + " (type and inode)", (e["type"], e["number"]) ==
+          (kind, t["inode"]), "%s" % e)
+        if e["inode"] < 0:
+            c.note(area, path + " (content)", "its inode is another file's "
+                   "now")
+            continue
+        lo, hi = (moment(divmod(n, 10 ** 9)) for n in t["deleted_between"])
+        # The kernel's clock for this can be a tick, 4 ms, behind.
+        lo -= datetime.timedelta(milliseconds=10)
+        c(area, path + " (deletion time)", bool(e["deleted_at"])
+          and lo <= parse(e["deleted_at"]) <= hi,
+          "Linux %s to %s, Strata %s" % (lo, hi, e["deleted_at"]))
+        if kind != "file":
+            continue
+        want = join((x[1], x[2]) for x in t["extents"])
+        got = join((r["offset"], r["length"])
+                   for r in fs.stat(e).get("runs") or [] if not r["sparse"])
+        c(area, path + " (blocks)", want == got, "Linux %s, Strata %s"
+          % (want[:4], got[:4]))
+        there = b"".join(fs.source.read_at(at, n) for at, n in want)
+        if digest(there[:t["size"]]) != t["sha256"]:
+            c.note(area, path + " (content)", "its blocks have been written "
+                   "over")
+            continue
+        c(area, path + " (content)", digest(fs.read_file(
+            e, t["size"])) == t["sha256"], "content differs")
+    c.note(area, "names", "%d of the %d deleted are listed. The others' names "
+           "are no longer in their folder" % (found, len(truth)))
+
+
 def rec_created(t):
     return moment(t["created"]).isoformat() + "Z" if t["created"] else None
 
 
-def check_ext(c, vol, fs):
+def check_volume(c, vol, fs):
     name = vol["name"]
     info = fs.info()
     c(name + " volume", "label, UUID and block size",
@@ -277,6 +356,18 @@ def check_ext(c, vol, fs):
         c(name + " volume", "journal replayed", info["needs_recovery"]
           and info["journal_replayed"]["blocks"] and "journal" in note,
           "%s %s" % (info["journal_replayed"], note))
+    elif name.endswith("-crashed"):
+        note = volume.scan(fs.source)["partitions"][0].get("note") or ""
+        c(name + " volume", "warning", info["clean"] is False
+          and "not unmounted cleanly" in note, note)
+        shown = {p for p, _ in walk(fs, fs.root_node)}
+        c.note(name + " volume", "files", "Strata does not replay this "
+               "volume's log: %d of the %d paths Linux shows are not listed, "
+               "and %d are that Linux does not show" % (
+                   sum(1 for t in vol["files"] if t["path"] not in shown),
+                   len(vol["files"]),
+                   len(shown - {t["path"] for t in vol["files"]})))
+        return
     listed = {}
     for p, e in walk(fs, fs.root_node):
         listed.setdefault(p, []).append(e)
@@ -293,7 +384,8 @@ def check_ext(c, vol, fs):
                 gone.setdefault(p, []).append(e)
             else:
                 c(name + " listing", p, False, "Linux does not list it")
-    check_deleted(c, name, vol, fs, gone)
+    (check_deleted if name.startswith("ext") else check_left)(
+        c, name, vol, fs, gone)
 
 
 class Plain(object):
@@ -370,12 +462,12 @@ def check_sample(folder, only=None):
             continue
         img = opened(folder, v)
         kind = volume.identify_fs(img, 0)
-        want = {"xfs": "XFS", "btrfs": "Btrfs"}.get(name, name[:4])
+        want = {"xfs": "XFS", "btr": "Btrfs"}.get(name[:3], name[:4])
         c(name + " volume", "recognised", kind == want,
           "Strata says %s" % kind)
-        if name.startswith("ext"):
+        if want not in volume.NOT_READ:
             v["marker"] = truth["marker"]
-            check_ext(c, v, ntfs.open_fs(ewf.OffsetReader(img, 0, img.size)))
+            check_volume(c, v, ntfs.open_fs(ewf.OffsetReader(img, 0, img.size)))
         else:
             c.note(name + " volume", "files", "Strata does not read %s yet: "
                    "%d files recorded and not checked"
@@ -390,7 +482,7 @@ def write_results(path, truth, c):
     lines = [
         "# Known-state Linux volume check results", "",
         "Generated by `tests/crosscheck_knownlinux.py`: what Strata reads "
-        "from ext4, ext3, ext2 and LUKS volumes against what Linux itself "
+        "from ext4, ext3, ext2, XFS and LUKS volumes against what Linux itself "
         "reported about them just before they were hashed "
         "(`tests/knownstate/linux_filesystems.py`).", "",
         "Sample: %s, kernel %s, %s, marker `%s`, made %s." % (
