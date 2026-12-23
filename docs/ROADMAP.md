@@ -130,13 +130,12 @@ recognised and refused by name today; these entries are about *reading* it.
       device. Names left in a folder by Linux before 5.13 are tested on
       synthetic images only.
 - [~] **XFS, what is left** — versions 4 and 5 are read and checked against
-      Linux itself. Not done: replaying the log of a volume that lost power
-      (such a volume is flagged, and can lack a good deal: XFS leaves
-      changes in its log for longer than ext4 does), deleted inodes with no
+      Linux itself. A log left by lost power is
+      replayed in memory. Not done: deleted inodes with no
       name left for them, and files on a real-time device.
 - [~] **Btrfs, what is left** — volumes on one device are read and checked
-      against Linux itself. Not done: replaying the log of a volume that lost
-      power (such a volume is flagged), volumes striped over several devices,
+      against Linux itself. A log left by lost power is
+      replayed in memory. Not done: volumes striped over several devices,
       checking file content against the volume's own checksums, which could
       also say whether a deleted file's content is intact, and deleted files
       whose folder is no longer known.
@@ -238,8 +237,10 @@ In the order each step depends on the last:
       memory/physical, pages the imager could not read marked absent, page
       files in the same volume offered as page files), checked on synthetic
       volumes and on one written by pyaff4, since no public image from a
-      real imager was found; Windows XP hibernation files. Left:
-      kernel/small/triage dumps (refused today), Vista and later
+      real imager was found; Windows XP hibernation files, and Windows 8
+      and later hibernation files (header from the exact build's public
+      symbols, checked on a known-state Windows 11 capture). Left:
+      kernel/small/triage dumps (refused today), Vista and 7
       hibernation files, and the pre-standard AFF4 vocabulary of the
       oldest pmem releases (refused with the reason).
 - [ ] **Physical to virtual** — find and walk the page tables per
@@ -305,7 +306,9 @@ In the order each step depends on the last:
       their prototype page tables and exportable with a note of the ranges
       that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). The page
       file (Windows 7 and earlier, and Windows 10 and later) is read beside the image, and Windows XP
-      hibernation files open as memory images. Windows 10/11 pages in the
+      and Windows 8 and later hibernation files open as memory images
+      (standby pages a hibernation file leaves out are read from the page
+      file through the page frame database). Windows 10/11 pages in the
       compressed store are read through a build-keyed table labelled as not
       from Microsoft's symbols (Windows 10 22H2 and Windows 11 build 26300;
       self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state

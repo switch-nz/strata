@@ -37,6 +37,8 @@ on:
       - "engine/storetables.json"
       - "tests/crosscheck_store.py"
       - "tests/crosscheck_knownstate.py"
+      - "engine/hiberfile.py"
+      - "engine/memimage.py"
       - "tests/crosscheck_pagefile.py"
       - "tests/crosscheck_pagefile_vol.py"
       - ".github/workflows/kernel-symbols.yml"
@@ -334,6 +336,65 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -m "Known-state check results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0
+
+  knownstate-hiberfil:
+    name: Known-state Windows 11 hibernation file
+    needs: table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # tests/knownstate/capture.ps1 -Hibernate with memory compression
+      # off, on the same VM: hiberfil.sys, its page files and Windows'
+      # record. Draft release assets, not public.
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/hiberfil && cd ~/hiberfil
+          for name in known-hibernate-nocompression-win11-26300-hiberfil.zip \
+                      known-hibernate-nocompression-win11-26300-pagefile.zip; do
+            asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[].assets[] | select(.name == \"$name\")][0].id")
+            test -n "$asset" && test "$asset" != null
+            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/octet-stream" -o part.zip \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+            unzip -q -o part.zip && rm part.zip
+          done
+          echo "4d8927549c3ef4241f6d7a913f027ed42c6f95f4280c097e21da457f806e9f71  hiberfil.sys" | sha256sum -c
+          echo "6b7556864a3a5b10cafc28d4087c23f009c6815e8e6ec029279cb1918a51f033  pagefile.sys" | sha256sum -c
+          echo "34f2fbba93fe7471b9a61a6d9bb5d1ebb0fcbb790f8b3af5eacdccfb06f5eda5  swapfile.sys" | sha256sum -c
+          echo "5ce4cf0a90c5204229d6a0c4a335876cda7303b6c05b4ec5972912c93c5ba518  ground-truth.json" | sha256sum -c
+      - name: Check against what the machine reported
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_knownstate.py --sample ~/hiberfil \
+            --image ~/hiberfil/hiberfil.sys \
+            --results docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-KNOWNSTATE-HIBERFIL-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Known-state hibernation file results [skip ci]"
             git pull --rebase origin "${GITHUB_REF#refs/heads/}"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi

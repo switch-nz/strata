@@ -42,7 +42,9 @@ replaces, so there every deleted file must be found.
 
 A second sample (linux_filesystems.py --more) has XFS version 4 and other
 block sizes, large folders with many deletions, and an XFS and a Btrfs volume
-that lost power.
+that lost power. A third (--crashed) has volumes that lost power in the middle
+of over a thousand changes of every kind. Those must read as Linux reads them
+once it has replayed the log.
 
     python tests/crosscheck_knownlinux.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUX-RESULTS.md]
@@ -181,6 +183,9 @@ def check_file(c, name, vol, fs, t, e):
           (e["uid"], e["gid"], e["mode"], e["links"])))
     for key in ("created", "modified", "accessed", "changed"):
         want = moment(t[key]) if t[key] else None
+        if vol.get("replayed_after") and want > vol["replayed_after"]:
+            vol["restamped"] += 1
+            continue
         c(name + " times", "%s %s" % (path, key), parse(e[key]) == want,
           "Linux %s, Strata %s" % (want, e[key]))
     if t["type"] == "symlink":
@@ -420,36 +425,38 @@ def rec_created(t):
 
 def check_volume(c, vol, fs):
     name = vol["name"]
+    crashed = "-crashed" in name or not vol["deleted"]
     info = fs.info()
     c(name + " volume", "label, UUID and block size",
       (info["label"], info["uuid"], info["block_size"]) ==
       (vol["label"], vol["uuid"].replace("-", ""), vol["block_size"]),
       "%s" % info)
-    if name == "ext4-crashed":
+    if crashed and name.startswith("ext4"):
         note = volume.scan(fs.disk)["partitions"][0].get("note") or ""
         c(name + " volume", "journal replayed", info["needs_recovery"]
           and info["journal_replayed"]["blocks"] and "journal" in note,
           "%s %s" % (info["journal_replayed"], note))
-    elif name.endswith("-crashed"):
-        note = volume.scan(fs.source)["partitions"][0].get("note") or ""
-        c(name + " volume", "warning", info["clean"] is False
-          and "not unmounted cleanly" in note, note)
-        shown = {p for p, _ in walk(fs, fs.root_node)}
-        c.note(name + " volume", "files", "Strata does not replay this "
-               "volume's log: %d of the %d paths Linux shows are not listed, "
-               "and %d are that Linux does not show" % (
-                   sum(1 for t in vol["files"] if t["path"] not in shown),
-                   len(vol["files"]),
-                   len(shown - {t["path"] for t in vol["files"]})))
-        return
+    elif crashed:
+        note = volume.scan(fs.disk)["partitions"][0].get("note") or ""
+        c(name + " volume", "log replayed", info["clean"] is False
+          and bool(info["log_replayed"]) and "replayed" in note,
+          "%s %s" % (info["log_replayed"], note))
     listed = {}
     for p, e in walk(fs, fs.root_node):
         listed.setdefault(p, []).append(e)
+    if crashed and name.startswith("btrfs"):
+        # Linux gives a file it removes a name from, and its folder, the time
+        # of the replay. That is later than any time in the evidence.
+        vol["restamped"] = 0
+        vol["replayed_after"] = max(
+            parse(e[k]) for es in listed.values() for e in es
+            for k in ("modified", "changed", "created") if e[k])
     for t in vol["files"]:
         hits = [e for e in listed.get(t["path"], ()) if not e["deleted"]]
         listed[t["path"]] = [e for e in listed.get(t["path"], ())
                              if e["deleted"]]
-        if c(name + " listing", t["path"], len(hits) == 1, "listed %d times" % len(hits)):
+        if c(name + " listing", t["path"], len(hits) == 1,
+             "listed %d times" % len(hits)):
             check_file(c, name, vol, fs, t, hits[0])
     gone = {}
     for p, es in listed.items():
@@ -458,6 +465,15 @@ def check_volume(c, vol, fs):
                 gone.setdefault(p, []).append(e)
             else:
                 c(name + " listing", p, False, "Linux does not list it")
+    if crashed and name != "ext4-crashed":
+        # Linux was not asked about files that went before the power did.
+        if vol.get("restamped"):
+            c.note(name + " times", "set by Linux", "%d times are those of "
+                   "the replay on Linux, not of the evidence, and were not "
+                   "compared" % vol["restamped"])
+        c.note(name + " deleted files", "names", "%d listed, and not "
+               "checked" % sum(len(es) for es in gone.values()))
+        return
     {"ext": check_deleted, "xfs": check_left,
      "btr": check_old_blocks}[name[:3]](
         c, name, vol, fs, gone)

@@ -135,6 +135,30 @@ def process_dlls(phys, ident, layout, process):
     return {"dlls": out, "findings": findings}
 
 
+def _not_parameters(r, params):
+    """Why the block at `params` is not a process parameters block, or
+    None. Windows writes MaximumLength equal to Length (the whole block,
+    strings included, at least the structure's size) and sets the
+    normalized flag (1) before a process runs; a block without them is
+    other data, most often a page that changed while memory was captured.
+    Builds whose layout lacks these fields are not checked."""
+    t = "_RTL_USER_PROCESS_PARAMETERS"
+    if not all(r.field(t, n) for n in ("MaximumLength", "Length", "Flags")):
+        return None
+    mx = r.value(params, t, "MaximumLength")
+    ln = r.value(params, t, "Length")
+    fl = r.value(params, t, "Flags")
+    size = (r.layout.get("types", {}).get(t) or {}).get("size") or 0
+    if None in (mx, ln, fl):
+        return None
+    if mx != ln or ln < size or not fl & 1:
+        return ("The page that should hold the process's parameters "
+                "(0x%X) holds other data (its sizes read 0x%X and 0x%X); "
+                "most often that page changed while memory was being "
+                "captured. Nothing is read from it." % (params, mx, ln))
+    return None
+
+
 def process_parameters(phys, ident, layout, process):
     """A process's own record of how it was started, from its PEB's
     process parameters, in its own address space: {"image_path",
@@ -159,6 +183,9 @@ def process_parameters(phys, ident, layout, process):
     if r.raw(params, 8) is None:
         return {"unavailable": "The process's parameters (0x%X) are not in "
                                "the captured memory." % params}
+    bad = _not_parameters(r, params)
+    if bad:
+        return {"unavailable": bad}
     out = {
         "image_path": _string(r, params + r.offset(t, "ImagePathName")),
         "command_line": _string(r, params + r.offset(t, "CommandLine")),
@@ -244,6 +271,9 @@ def process_environment(phys, ident, layout, process):
     if block is None:
         return {"unavailable": "The process's parameters (0x%X) are not in "
                                "the captured memory." % params}
+    bad = _not_parameters(r, params)
+    if bad:
+        return {"unavailable": bad}
     if not block:
         return {"unavailable": "The process has no environment block."}
     block = paging.canonical(block)

@@ -997,6 +997,9 @@ def open_container(path, fh, head):
         if is_lime(head):
             return LimeImage(path, fh)
         if is_hiberfil(path, head):
+            from . import hiberfile
+            if hiberfile.is_modern(head):
+                return hiberfile.ModernHiberFile(path, fh)
             return HiberFile(path, fh)
     except Exception:
         fh.close()

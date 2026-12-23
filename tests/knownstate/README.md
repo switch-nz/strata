@@ -81,7 +81,11 @@ page found anywhere can be checked.
    it resumed with other disks attached.
 
 The samples on the draft release are listed there with their hashes.
-Strata does not read hibernation files of Windows Vista and later yet.
+`tests/crosscheck_knownstate.py --sample DIR --image DIR/hiberfil.sys`
+checks the hibernation file of the memory-compression-off sample against
+the same record, with its page files beside it (CI job "Known-state
+Windows 11 hibernation file"). Hibernation files of Windows Vista and 7 are
+not read.
 
 ## File systems
 
