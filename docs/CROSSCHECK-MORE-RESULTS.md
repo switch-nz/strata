@@ -148,6 +148,16 @@ baseline.
   bytes as the rejoined file. A gap made of other photos' data is not
   rejoined, so the DFTT test 8 JPEG stays partial.
 
+- PNG, ZIP and PDF files whose gap holds another file of the same type, PNG
+  chunks and ZIP members broken twice, and ZIPs broken inside their central
+  directory are now rejoined as well. None of the five images here holds
+  such a file, and their results are unchanged. On `nps-2009-casper-rw`
+  (gen3, a 600 MB ext3 volume in use), carving the whole volume for PNG, ZIP
+  and PDF rejoins 19 fragmented files where it rejoined 12. All 19 are live
+  files, and each matches, by MD5, the copy `debugfs` reads through the file
+  system. 200 breaks of these kinds made in real PNG and JAR files gave 199
+  exact files and none wrong.
+
 DFTT carving test 2, the 10 published files recovered exactly:
 
 | Strata (before) | Strata (now) | PhotoRec | Foremost | Scalpel |

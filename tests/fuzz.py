@@ -182,6 +182,17 @@ def _rejoin_seed(ext):
         blob = imagebuild_rejoin.jpeg(width=96, height=64, restart=4)
     elif ext == "gif":
         blob = imagebuild_rejoin.gif(width=80, height=60, frames=2)
+    elif ext == "png":
+        import test_carve_edges
+        blob = test_carve_edges._png(chunk=1 << 20)
+        # A second gap in the same chunk, holding the start of another PNG.
+        blob = blob[:2048] + blob[:1024] + blob[2048:]
+    elif ext == "zip":
+        import test_carve_edges
+        blob = test_carve_edges._document(1, count=12, size=2500)
+        # The gap below is in a member; this one is in the directory.
+        at = blob.find(b"PK\x01\x02") // 512 * 512 + 512
+        blob = blob[:at] + blob[:1024] + blob[at:]
     else:
         import test_carve_pdf
         blob = test_carve_pdf._sample(streams=(2500, 1200))[0]
@@ -653,9 +664,9 @@ def targets():
         [["Title", "Body text"], ["Second"]]),
         lambda d: run_office(d, "t.ppt"))
     out["office-docx"] = (_docx_seed, lambda d: run_office(d, "t.docx"))
-    # Carving, where JPEGs, GIFs and PDFs are followed through their
-    # compressed data to look for gaps.
-    for ext in ("jpg", "gif", "pdf"):
+    # Carving, where files are followed through their compressed data, chunks
+    # and directories to look for gaps.
+    for ext in ("jpg", "gif", "pdf", "png", "zip"):
         out["carve-" + ext] = (lambda ext=ext: _rejoin_seed(ext),
                                lambda d, ext=ext: run_carve(d, ext))
     # An AD1 opens through the filesystem dispatcher, like a volume.

@@ -13,6 +13,16 @@ records, not how the code changed.
 
 ### Added
 
+- **More fragmented files are rejoined when carving.** A PNG chunk or ZIP
+  member broken in two places, a ZIP broken inside its own directory, and a
+  PNG, ZIP or PDF whose gap holds another file of the same type now come out
+  whole. As before, a file is rejoined only when its own checks bear it out:
+  a PNG broken twice in one chunk must also have picture data that unpacks to
+  exactly the picture's size, and a mended ZIP directory must agree with
+  every member's own header. On a published 600 MB disk image, 19 fragmented
+  files are rejoined where 12 were, and all 19 match the file system's copy
+  exactly. Two PDFs laid out alike that could both claim one ending are left
+  unconfirmed.
 - **Hibernation files of Windows 8 and later** (`hiberfil.sys`) now open
   as memory images. Where the header's fields are comes from the exact
   kernel build's public symbols: a file is read only when a build in
@@ -68,6 +78,11 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Carving could end a ZIP at another ZIP's end.** A ZIP that stores other
+  ZIPs uncompressed was cut short at the first one's end, and one whose own
+  end was gone ran on to the end of the next ZIP and hid that one from the
+  list. The end record must now belong to the archive. A ZIP with no
+  directory of its own left is not listed.
 - **A process's command line could show as empty when the page holding
   it changed while memory was being captured.** Strata now checks that
   the block it reads is a process parameters block and, when it is not,

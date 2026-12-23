@@ -345,13 +345,19 @@ wrote and reported on (docs/CROSSCHECK-KNOWNFS-RESULTS.md).
 - [ ] Image similarity (perceptual hashing) -- needs pixel-level image
       decoding this codebase does not otherwise have a reason to carry, so
       it is scoped separately from fuzzy hashing (done).
-- [ ] Carving across fragments, what is left: two breaks inside one PNG chunk or
-      one ZIP member; a break inside a ZIP's central directory; a gap that
-      holds another file of the same type (the header search stops there).
+- [ ] Carving across fragments, what is left: three or more breaks inside one
+      PNG chunk or ZIP member; two breaks inside a ZIP's central directory,
+      or one inside its 22-byte end record; two breaks in a large stored ZIP
+      member (its CRC alone could agree by chance); two breaks in one member
+      with large gaps (the search gives up on time); a JPEG or GIF whose gap
+      is other pictures' data; PDFs with cross-reference streams; files whose
+      pieces span more than 8 MB.
       Done: footer-terminated types split around every allocated extent
       between header and footer (up to 8 fragments), and PNG and ZIP
       rejoined across up to 7 unallocated gaps, each found by which split
-      makes their CRCs agree; JPEG, GIF and PDF rejoined across an
+      makes their CRCs agree, two of them in one chunk or member included; a
+      gap in a ZIP's central directory; a PNG, ZIP or PDF around another file
+      of its own type; JPEG, GIF and PDF rejoined across an
       unallocated gap by structural validators (a JPEG rejoin is marked
       for the examiner to check, as a decode can succeed on a wrong split).
 - [ ] A map view for GPS coordinates.
