@@ -5,11 +5,12 @@ import base64
 import os
 import struct
 import unittest
+from unittest import mock
 
 import imagebuild_zfs as build
 from imagebuild_zfs import CONTENT
 from engine import volume
-from engine.fs import ntfs, zfs, zpool
+from engine.fs import ntfs, zfs, zfsfree, zpool
 
 
 class Bytes(object):
@@ -204,6 +205,125 @@ class Forms(unittest.TestCase):
         data = bytearray(build.build())
         data[:build.LABEL] = bytes(build.LABEL)
         self.assertEqual(mount(bytes(data)).info()["label"], "tank")
+
+
+class Deleted(unittest.TestCase):
+    NAMES = ("plain.txt", "large.bin", "folder")
+
+    def check(self, old):
+        data = build.build(old, drop=self.NAMES)
+        fs = mount(data)
+        root = {e["name"]: e for e in fs.listdir()}
+        self.assertEqual({n for n, e in root.items() if e["deleted"]},
+                         set(self.NAMES) | {"was"})
+        for name in ("plain", "large"):
+            e = root[{"plain": "plain.txt", "large": "large.bin"}[name]]
+            self.assertEqual(fs.read_file(e), CONTENT[name])
+            info = fs.stat(e)
+            self.assertIn("exactly as it was", info["recovery"])
+            self.assertIn("of 2023-11-14T22:13:19Z (transaction 49). It was "
+                          "deleted after that and before 2023-11-14T22:13:20Z",
+                          info["recovery"])
+            self.assertEqual((e["number"], e["uid"]), (
+                {"plain": 40, "large": 41}[name], 1000))
+        inside = fs.listdir(root["folder"]["inode"], "/folder")
+        self.assertEqual([(e["path"], e["deleted"]) for e in inside],
+                         [("/folder/inside.txt", True)])
+        self.assertEqual(fs.read_file(inside[0]), b"hello")
+        self.assertEqual(fs.info()["earlier_states"], 1)
+        self.assertEqual(fs.pool.damaged, 0)
+        # A node is enough.
+        self.assertEqual(mount(data).read_file(
+            {"inode": inside[0]["inode"]}), b"hello")
+        return data, fs, root
+
+    def test_files_and_folders(self):
+        data, fs, root = self.check(False)
+        self.assertEqual({a["name"] for a in fs.stat(root["plain.txt"])[
+            "xattrs"]}, {"user.dir"})
+
+    def test_before_version_5(self):
+        self.check(True)
+
+    def test_space_used_again(self):
+        data = bytearray(build.build(drop=self.NAMES))
+        fs = mount(bytes(data))
+        run = fs.stat(named(fs)["large.bin"])["runs"][0]
+        data[run["offset"] + 20000] ^= 1
+        fs = mount(bytes(data))
+        e = named(fs)["large.bin"]
+        info = fs.stat(e)
+        self.assertNotIn("exactly", info["recovery"])
+        self.assertIn("of its 30 blocks have been written over",
+                      info["recovery"])
+        self.assertEqual(info["blocks_reused"], 32)
+        self.assertRaises(ValueError, fs.read_file, e)
+
+    def test_datasets_and_snapshots(self):
+        fs = mount(build.build(drop=("plain.txt",)))
+        root = named(fs)
+        at = root["was"]
+        self.assertTrue(at["deleted"])
+        self.assertIn("earlier state", fs.stat(at)["recovery"])
+        e = named(fs, at["inode"])["in-child.txt"]
+        self.assertTrue(e["deleted"])
+        self.assertEqual(fs.read_file(e), b"child")
+        snaps = named(fs, named(fs, root[".zfs"]["inode"])["snapshot"][
+            "inode"])
+        self.assertEqual({n: e["deleted"] for n, e in snaps.items()},
+                         {"monday": False, "sunday": True})
+
+    def test_from_free_space(self):
+        for forget in (1, 2):
+            fs = mount(build.build(drop=self.NAMES, forget=forget))
+            self.assertEqual(fs.pool.states, [])
+            root = named(fs)
+            gone = {n: e for n, e in root.items() if e["deleted"]}
+            self.assertEqual(set(gone), set(self.NAMES))
+            for name, want in ("plain.txt", "plain"), ("large.bin", "large"):
+                info = fs.stat(gone[name])
+                self.assertIn("Found in free space", info["recovery"])
+                self.assertIn("exactly as it was", info["recovery"])
+                self.assertEqual(fs.read_file(gone[name]), CONTENT[want])
+            inside = fs.listdir(gone["folder"]["inode"])
+            self.assertEqual([e["name"] for e in inside], ["inside.txt"])
+            self.assertEqual(fs.read_file(inside[0]), b"hello")
+
+    def test_a_block_that_only_looks_right(self):
+        """Files made in one tick of the clock look the same but for their
+        content."""
+        fs = mount(build.build())
+        find = zfsfree.Finder(fs, zfs.Gone(), {})
+        d = fs.top
+        raw = fs.pool.read(d.objects.meta, 32 * 512, 32 * 512)
+        one = bytearray(16384)
+        one[8 * 512:9 * 512] = raw[8 * 512:9 * 512]     # object 40
+        self.assertEqual(find._by_live(bytes(one)), (d, 1))
+        one[8 * 512 + 64 + 8] ^= 1                      # is elsewhere
+        self.assertIsNone(find._by_live(bytes(one)))
+        # In another place in the block it is not this file either.
+        one = bytearray(16384)
+        one[9 * 512:10 * 512] = raw[8 * 512:9 * 512]
+        self.assertIsNone(find._by_live(bytes(one)))
+
+    def test_newer_than_the_pool(self):
+        """What was being written when the pool stopped was not deleted."""
+        fs = mount(build.build(drop=self.NAMES, forget=1))
+        fs.pool.txg = 4
+        self.assertFalse(any(e["deleted"] for e in fs.listdir()))
+        self.assertIn("records of 4 files that are newer", fs.stat(
+            {"inode": fs.root_node})["note"])
+
+    def test_not_all_was_searched(self):
+        with mock.patch.object(zfsfree, "FREE_READ", 1):
+            fs = mount(build.build())
+            fs.listdir()
+        self.assertIn("Not all of the pool", fs.stat(
+            {"inode": fs.root_node})["note"])
+
+    def test_nothing_deleted(self):
+        fs = mount(build.build())
+        self.assertFalse(any(e["deleted"] for e in fs.listdir()))
 
 
 class Damaged(unittest.TestCase):

@@ -88,6 +88,8 @@ jobs:
             df0e8c973f356cd5f7f8edf7cab4308cbc972cdb23e12cb78eb534ac58716f1b
           fetch known-zfs-debian13.zip ~/zfs \
             418ef4ce68e05fbf6a3450a3ae81c1674e87f730ecf22f5a70aeee893a68bb1a
+          fetch known-zfs-gone-debian13.zip ~/zfs-gone \
+            6fa5570dca2f31e7b5957a72a64019c88c25a94d89ee67c53c62cfc5d63a3922
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -106,6 +108,9 @@ jobs:
           python3 tests/crosscheck_knownzfs.py --sample ~/zfs \
             --results docs/CROSSCHECK-KNOWNZFS-RESULTS.md
           a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs-gone \
+            --results docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md
+          a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
@@ -116,6 +121,7 @@ jobs:
             docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-RESULTS.md \
+            docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."

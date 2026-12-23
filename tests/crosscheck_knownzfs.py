@@ -14,6 +14,12 @@ block; the space in use; the list of datasets and snapshots; both sides of a
 mirror; and that a pool that needs more devices, an encrypted dataset and
 files that are only in the log are said to be so.
 
+A second sample (linux_zfs.py --gone) has deletions. ZFS keeps the way into
+its last states only, so not every deleted file can be found. Each one that is
+listed must be one Linux deleted, with all that Linux recorded of it before,
+and its content must be exactly what it was or be refused, with Strata having
+said which. How many were found is noted, by how long before the end they went.
+
     python tests/crosscheck_knownzfs.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNZFS-RESULTS.md]
 """
@@ -91,6 +97,100 @@ def check_file(c, name, pool, fs, t, e):
       "zdb %s, Strata %s" % (missing[:4], have[:4]))
 
 
+def check_gone(c, name, pool, fs, gone):
+    """What is listed as deleted, against what was recorded before it was."""
+    area = name + " deleted files"
+    truth = {t["path"]: t for t in pool["deleted"]}
+    numbered = {(t["path"].rsplit("/", 1)[0], t["inode"]): t
+                for t in pool["deleted"]}
+    under = {}
+    for t in pool["lost_dataset"]:
+        under["/data/sub" + t["path"]] = t
+    found, whole, sub, free = {}, 0, [0, 0], 0
+    for path, hits in gone.items():
+        if path in ("/data/sub", pool["lost_snapshot"]):
+            c(area, path + " (destroyed)", len(hits) == 1 and
+              hits[0]["type"] == "dir", "%s" % hits)
+            continue
+        if path.startswith("/data/sub/.zfs") or \
+                path.startswith(pool["lost_snapshot"] + "/"):
+            continue                    # compared as the dataset's own
+        t = truth.get(path) or under.get(path)
+        if "(name not found) object " in path:
+            c.note(area, path, "found without its name")
+            t = numbered.get((path.rsplit("/", 1)[0],
+                              int(path.rsplit(" ", 1)[1])))
+            path = t["path"] if t else path
+        if not c(area, path, t is not None and len(hits) == 1,
+                 "listed %d times, and Linux deleted %s" % (
+                     len(hits), "it" if t else "no such file")):
+            continue
+        e = hits[0]
+        info = fs.stat(e)
+        want = (t["type"], t["inode"], 0 if t["type"] == "dir" else
+                t["size"], t["uid"], t["gid"], stat.filemode(t["mode"]))
+        got = tuple(e[k] for k in ("type", "number", "size", "uid", "gid",
+                                   "mode"))
+        c(area, path + " (type, object, size, owner, permissions)",
+          want == got, "Linux %s, Strata %s" % (want, got))
+        for key in ("created", "modified"):
+            if t["type"] == "dir" and key == "modified":
+                continue                # emptied before it went
+            c(area, "%s %s" % (path, key), not t[key] or
+              parse(e[key]) == moment(t[key]), "Linux %s, Strata %s" % (
+                  moment(t[key]), e[key]))
+        if path in truth:
+            found[path] = True
+            text = info.get("recovery", "")
+            lo, hi = (moment(divmod(n, 10 ** 9)) for n in
+                      t["deleted_between"])
+            times = [parse(x.rstrip(".")) for x in text.replace(
+                ",", "").split() if x[:2] == "20" and "T" in x]
+            free += "free space" in text
+            c(area, path + " (when)", "free space" in text and not times or
+              len(times) == 2 and times[0] <= hi
+              and times[1] >= lo.replace(microsecond=0),
+              "Linux %s to %s, Strata %s" % (lo, hi, text))
+        if t["type"] == "symlink":
+            c(area, path + " (target)", fs.read_file(e) ==
+              bytes.fromhex(t["target_hex"]), "differs")
+        if t["type"] != "file":
+            continue
+        said = "exactly as it was" in info.get("recovery", "") or \
+            not t["size"]
+        try:
+            good = digest(fs.read_file(e)) == t["sha256"]
+        except ValueError:
+            good = None
+        whole += bool(good)
+        if path in under:
+            sub[0] += 1
+            sub[1] += bool(good)
+        c(area, path + " (content)", good if said else good is None or good,
+          "said to be whole: %s, reads right: %s" % (said, good))
+    path = pool["lost_snapshot"] + "/in-snapshot.txt"
+    if c(area, path, len(gone.get(path, ())) == 1, "not listed"):
+        try:
+            good = digest(fs.read_file(gone[path][0])) == truth[
+                "/data/in-snapshot.txt"]["sha256"]
+        except ValueError:
+            good = True                 # refused
+        c(area, path + " (content)", good, "differs")
+    rows = {}
+    for t in pool["deleted"]:
+        n = t["states_later"]
+        n = "0 to 9" if n < 10 else "10 to 29" if n < 30 else "30 or more"
+        row = rows.setdefault(n, [0, 0])
+        row[0] += t["path"] in found
+        row[1] += 1
+    for n, (a, b) in sorted(rows.items()):
+        c.note(area, "found", "%d of %d that went %s rounds of work before "
+               "the end" % (a, b, n))
+    c.note(area, "free space", "%d of those are from there" % free)
+    c.note(area, "content", "%d files read back whole, of which %d of %d "
+           "are from the destroyed dataset" % (whole, sub[1], sub[0]))
+
+
 def check_pool(c, pool, img, base, label):
     name = pool["name"] + label
     part = volume.scan(img)["partitions"][0]
@@ -150,7 +250,8 @@ def check_pool(c, pool, img, base, label):
         elif path == "/elsewhere":
             continue
         t = dict(t, path=path)
-        hits = listed.pop(path, [])
+        hits = [e for e in listed.get(path, ()) if not e["deleted"]]
+        listed[path] = [e for e in listed.get(path, ()) if e["deleted"]]
         if path == "/secret":
             c(name + " encryption", path, len(hits) == 1 and "encrypted" in
               fs.stat(hits[0]).get("note", ""), "not said to be encrypted")
@@ -166,7 +267,16 @@ def check_pool(c, pool, img, base, label):
         hits = listed.pop(path, [])
         c(name + " volumes", path, len(hits) == 1 and digest(
             fs.read_file(hits[0])) == want, "content differs")
-    for p in listed:
+    gone = {p: [e for e in es if e["deleted"]] for p, es in listed.items()
+            if any(e["deleted"] for e in es)}
+    if pool.get("deleted"):
+        check_gone(c, name, pool, fs, gone)
+    elif gone:
+        c.note(name + " deleted files", "names", "%d listed, and not checked"
+               % len(gone))
+    for p, es in listed.items():
+        if all(e["deleted"] for e in es):
+            continue
         if p.split("/")[-1] in (".zfs", "snapshot") or \
                 p.split("/")[-2] == "snapshot":
             continue            # the folders snapshots are shown in

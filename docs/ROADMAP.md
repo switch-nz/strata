@@ -141,9 +141,13 @@ recognised and refused by name today; these entries are about *reading* it.
       whose folder is no longer known.
 - [~] **ZFS, what is left** — pools on one device, or one side of a mirror,
       are read and checked against Linux itself
-      (docs/CROSSCHECK-KNOWNZFS-RESULTS.md). Not done: deleted files and
-      earlier states of the pool (ZFS keeps its last states, so both should
-      be possible), the log of a pool that lost power (such a pool is
+      (docs/CROSSCHECK-KNOWNZFS-RESULTS.md), and deleted files are found in
+      the states the pool keeps a way into, and in the first 2 GB of its free
+      space (docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md). Not done: a way to
+      search all the free space of a larger pool, names from old folders
+      whose own record is gone, listing what a pool was writing when it
+      stopped, a second name (hard link) removed from a file that stayed, earlier versions of files
+      that are still there, the log of a pool that lost power (such a pool is
       flagged), pools over several devices and RAID-Z, encrypted datasets,
       pools a device was removed from, and checking BLAKE3, Skein and Edon-R
       checksums. Real pools made on FreeBSD, illumos or a NAS have not been

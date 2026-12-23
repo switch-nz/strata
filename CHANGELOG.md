@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
+  ZFS writes changes to new places and keeps a way into its last 32 to 128
+  states, and Strata looks for what has gone since in each. It says between
+  which times each file was deleted, and whether its content still matches
+  the pool's own checksums. If it does, it is exactly as it was; a part that
+  was written over is refused, not shown. Everything found on three pools
+  matches what Linux had recorded before deleting it
+  ([results](docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md)). On a busy pool
+  those states can cover only minutes.
 - **The registry report says more.** Local accounts now have their number,
   logon count, last logon, last failed logon, when the password was set and
   whether the account is disabled. UserAssist has run counts, last run and
@@ -27,6 +36,15 @@ records, not how the code changed.
   events on a Windows 11 machine, compared with what Strata reads from
   prefetch, event logs, the registry, shortcuts, jump lists, shellbags,
   ShimCache, Amcache and Edge.
+- **Older deleted files on ZFS are found in free space**, where the pool's
+  old records stay until the space is used again. When they were deleted is
+  then not known, and one whose name is gone is listed by its number. Of 246
+  deletions on three test pools 217 are now found, and all but 5 of the rest
+  are a second name (hard link) of a file that stayed. Up to 2 GB of free
+  space is searched, the gaps between what is in use first, and the top
+  folder's details say if that was not all of it.
+- **LZ4, LZO, Snappy and Zstandard data with long runs of one pattern is
+  unpacked much faster** where the native helper is not in use.
 - **ZFS pools on one device, or one side of a mirror, are read**: every
   dataset and snapshot, files with their owners, permissions, times and
   extended attributes, where each block is, and volumes (zvols), which are
@@ -36,8 +54,8 @@ records, not how the code changed.
   match is refused. The volume's details name the computer that last used
   the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
   in every one of over 121,000 checks
-  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: deleted
-  files, except as they are in a snapshot; RAID-Z; and encrypted datasets.
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: RAID-Z
+  and encrypted datasets.
   Files that are only in the log of a pool that lost power are not shown, and
   a note says so.
 
@@ -97,6 +115,11 @@ results of the first three are marked as out of date.
 - **The SQLite viewer** now uses the `-wal` file too, lists rows in order,
   and names every column of tables that have been changed. Long values in
   tables without row numbers were cut short or garbled.
+- **A small FAT volume made over an old Btrfs volume opens as FAT.** In
+  0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
+  the files of the Btrfs volume that was there before. Listing and opening
+  now agree, and show the newer one. This was tried on Linux with FAT12,
+  FAT16, FAT32, ext4, XFS, Btrfs and ZFS, each made over each of the others.
 
 ## [0.15.1] - 2026-12-23
 

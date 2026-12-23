@@ -324,6 +324,9 @@ def probe_vbr(source, offset):
     d = source.read_at(offset, 512)
     if len(d) < 512:
         return None
+    from .fs import zfs
+    if zfs.on_top(source, offset):
+        return "ZFS"
     for at, sig, name in VBR_SIGS:
         if d[at:at + len(sig)] == sig:
             return name
@@ -357,7 +360,6 @@ def probe_vbr(source, offset):
     # Last, as its mark is 64 KB in and can outlive a later format.
     if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
         return "Btrfs"
-    from .fs import zfs
     if zfs.detect(source, offset):
         return "ZFS"
     if d[510:512] == b"\x55\xAA":
