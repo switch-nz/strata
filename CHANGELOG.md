@@ -13,6 +13,17 @@ records, not how the code changed.
 
 ### Added
 
+- **XFS volumes are read**, versions 4 and 5: files, folders, links, owners,
+  permissions, times and extended attributes, with where each file is on the
+  volume. Four volumes match what Linux reported about them in every one of
+  over 90,000 checks
+  ([results](docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md)). Deleted files are
+  listed by name for as long as the name is still in their folder, with
+  their blocks where the inode still has them. XFS does not keep a deleted
+  file's length, so the size shown is that of its blocks. A volume that lost
+  power is flagged: Strata does not replay the XFS log, so its last changes
+  can be missing.
+
 - **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
   the name and the file's block list when it deletes a file; Strata finds
   them in the journal's older copies, for as long as the journal keeps

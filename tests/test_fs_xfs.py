@@ -1,0 +1,191 @@
+"""Unit tests for the XFS reader (engine.fs.xfs), fed synthetic images from
+imagebuild_xfs. Real volumes are checked against Linux in
+crosscheck_knownlinux.py."""
+
+import base64
+import os
+import struct
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import imagebuild_xfs as build                                    # noqa: E402
+from engine import volume                                         # noqa: E402
+from engine.ewf import OffsetReader                               # noqa: E402
+from engine.fs import xfs                                         # noqa: E402
+from engine.fs.ntfs import open_fs                                # noqa: E402
+from test_fs_ext4 import MemImage                                 # noqa: E402
+
+
+def mount(data):
+    return open_fs(OffsetReader(MemImage(data), 0, len(data)))
+
+
+def named(fs, node=None, path="/"):
+    return {e["name"]: e for e in fs.listdir(node, path)}
+
+
+class Reads(unittest.TestCase):
+    # Version 5, version 4, and version 4 with no types in its folders.
+    FORMS = [{}, {"v5": False}, {"v5": False, "ftype": False}]
+
+    def each(self):
+        return [(mount(build.build(**form)), form) for form in self.FORMS]
+
+    def test_recognised(self):
+        for fs, form in self.each():
+            self.assertIsInstance(fs, xfs.XfsFS)
+            info = fs.info()
+            self.assertEqual((info["label"], info["uuid"], info["version"]), (
+                "strata-xfs", build.UUID.hex(), 5 if form.get("v5", True)
+                else 4))
+            part = volume.scan(fs.source)["partitions"][0]
+            self.assertEqual((part["detected"], part["label"]),
+                             ("XFS", "strata-xfs"))
+            self.assertNotIn("note", part)
+
+    def test_content_of_every_mapping(self):
+        for fs, _ in self.each():
+            root = named(fs)
+            for name, key in (("plain.bin", "plain"), ("tree.bin", "tree"),
+                              ("set-aside.bin", "aside")):
+                want = build.CONTENT[key]
+                e = root[name]
+                self.assertEqual((e["size"], e["type"]), (len(want), "file"))
+                self.assertEqual(fs.read_file(e), want)
+                self.assertEqual(fs.read_range(e, 1000, 1500),
+                                 want[1000:2500])
+                self.assertEqual(fs.read_file(e, 10), want[:10])
+
+    def test_positions(self):
+        for fs, _ in self.each():
+            st = fs.stat(named(fs)["plain.bin"])
+            self.assertEqual(
+                [(r["block"], r["blocks"], r["sparse"]) for r in st["runs"]],
+                [(10, 2, False), (105, 1, False)])
+            self.assertEqual(st["slack"], {
+                "offset": 105 * 1024 + 1000, "length": 24})
+            st = fs.stat(named(fs)["set-aside.bin"])
+            self.assertEqual([r["initialised"] for r in st["runs"]],
+                             [True, False])
+            self.assertIn("never written", st["note"])
+
+    def test_links(self):
+        for fs, _ in self.each():
+            root = named(fs)
+            self.assertEqual(fs.read_file(root["link"]), b"plain.bin")
+            self.assertEqual(fs.read_file(root["far-link"]),
+                             build.FAR.encode())
+            self.assertEqual(root["link"]["type"], "symlink")
+
+    def test_owner_mode_and_times(self):
+        for fs, form in self.each():
+            e = named(fs)["plain.bin"]
+            self.assertEqual((e["uid"], e["gid"], e["mode"], e["links"]),
+                             (70000, 1000, "-rw-r--r--", 1))
+            want = "2023-11-14T22:13:20.123456Z"
+            self.assertEqual((e["modified"], e["accessed"], e["changed"]),
+                             (want,) * 3)
+            self.assertEqual(e["created"],
+                             want if form.get("v5", True) else None)
+
+    def test_attributes(self):
+        for fs, _ in self.each():
+            got = {a["name"]: base64.b64decode(a["value"])
+                   for a in fs.stat(named(fs)["plain.bin"])["xattrs"]}
+            self.assertEqual(got, {"user.comment": b"hello",
+                                   "security.selinux": b"ctx"})
+        for v5 in (True, False):
+            image, value = build.with_attributes(v5)
+            fs = mount(image)
+            got = {a["name"]: base64.b64decode(a["value"])
+                   for a in fs.stat(named(fs)["plain.bin"])["xattrs"]}
+            self.assertEqual(got, {"user.near": b"inside",
+                                   "trusted.far": value})
+
+    def test_folder_with_an_index(self):
+        for fs, _ in self.each():
+            large = named(fs)["large"]
+            got = named(fs, large["inode"], "/large")
+            self.assertEqual(list(got), ["one.txt"])
+            self.assertEqual(got["one.txt"]["path"], "/large/one.txt")
+            self.assertEqual(fs.read_file(got["one.txt"]),
+                             build.CONTENT["one"])
+
+    def test_deleted_names(self):
+        for fs, form in self.each():
+            got = named(fs, named(fs)["folder"]["inode"], "/folder")
+            # moved.txt is kept.txt now: a rename, not a deletion.
+            self.assertEqual(set(got), {"kept.txt", "gone.txt", "taken.txt"})
+            self.assertFalse(got["kept.txt"]["deleted"])
+            gone = got["gone.txt"]
+            self.assertTrue(gone["deleted"])
+            self.assertEqual(gone["type"], "" if form.get("ftype") is False
+                             else "file")
+            self.assertEqual(gone["deleted_at"],
+                             "2023-11-14T22:21:40.123456Z")
+            self.assertEqual(gone["size"], 2048)
+            self.assertEqual(fs.read_file(gone)[:1300],
+                             build.CONTENT["gone"])
+            self.assertIn("ended somewhere in the last",
+                          fs.stat(gone)["recovery"])
+            # Its inode is another file's now, which must not be opened.
+            taken = got["taken.txt"]
+            self.assertTrue(taken["deleted"])
+            self.assertLess(taken["inode"], 0)
+            self.assertEqual((taken["size"], fs.read_file(taken)), (0, b""))
+            self.assertIn("Only the name", fs.stat(taken)["recovery"])
+            self.assertEqual(fs.listdir(taken["inode"]), [])
+
+    def test_not_unmounted_cleanly(self):
+        fs = mount(build.build(clean=False))
+        self.assertIs(fs.info()["clean"], False)
+        note = volume.scan(fs.source)["partitions"][0]["note"]
+        self.assertIn("not unmounted cleanly", note)
+
+    def test_allocated_extents(self):
+        for fs, _ in self.each():
+            got = fs.allocated_extents()
+            self.assertIn((10 * 1024, 12 * 1024), got)
+            self.assertNotIn(19 * 1024, [a for a, _ in got])
+
+
+class Damaged(unittest.TestCase):
+    def test_sizes_that_do_not_agree(self):
+        for at, fmt, value in ((4, ">I", 3000), (84, ">I", 0),
+                               (104, ">H", 300), (124, ">B", 40),
+                               (192, ">B", 9), (100, ">H", 0x2003)):
+            with self.subTest(at):
+                image = bytearray(build.build())
+                struct.pack_into(fmt, image, at, value)
+                with self.assertRaises(ValueError):
+                    xfs.XfsFS(MemImage(bytes(image)))
+
+    def test_a_map_that_points_at_itself(self):
+        image = build.Image()
+        image.data = bytearray(build.build())
+        me = build.fsb(1, 8)
+        image.put(me, image.map_block(1, []))
+        struct.pack_into(">H", image.data, image.at(me) + 6, 5)
+        for i in range(5):
+            struct.pack_into(">Q", image.data, image.at(me) + 72
+                             + (1024 - 72) // 16 * 8 + i * 8, me)
+        fs = mount(bytes(image.data))
+        self.assertEqual(fs.read_file(named(fs)["tree.bin"]), bytes(2748))
+
+    def test_every_truncation_answers(self):
+        whole = build.build()
+        for size in range(0, len(whole), 3001):
+            fs = None
+            try:
+                fs = xfs.XfsFS(MemImage(whole[:size]))
+            except ValueError:
+                continue
+            for e in fs.listdir():
+                fs.stat(e)
+                fs.read_file(e)
+
+
+if __name__ == "__main__":
+    unittest.main()

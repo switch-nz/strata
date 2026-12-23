@@ -52,7 +52,7 @@ def _guid_le(b):
 BOOTABLE_UNKNOWN = "Unknown (bootable)"
 
 # Recognised, so an examiner is told what is there, but not read.
-NOT_READ = ("XFS", "Btrfs")
+NOT_READ = ("Btrfs",)
 
 def _clean_label(text):
     if not text:
@@ -171,6 +171,9 @@ def volume_label(source, offset, detected):
             return _ntfs_label(source, offset)
         if fs.startswith("EXT"):
             return _ext_label(source, offset)
+        if fs == "XFS":
+            return _clean_label(source.read_at(offset + 108, 12)
+                                .decode("utf-8", "replace"))
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -187,6 +190,8 @@ def _volume_note(source, offset, size, detected):
     if detected in NOT_READ:
         return ("Strata does not read %s. The volume's raw bytes can be "
                 "viewed, searched and carved." % detected)
+    if detected == "XFS":
+        return _xfs_note(source, offset, size)
     if not (detected or "").startswith("ext"):
         return None
     sb = source.read_at(offset + 1024, 100)
@@ -218,6 +223,20 @@ def _volume_note(source, offset, size, detected):
         text += (" It also has fast commits, which Strata does not replay, "
                  "so the very last changes can be missing.")
     return text
+
+def _xfs_note(source, offset, size):
+    from .ewf import OffsetReader
+    from .fs.xfs import XfsFS
+    try:
+        if XfsFS(OffsetReader(source, offset, size)).clean() is not False:
+            return None
+    except (ValueError, OSError, struct.error):
+        return None
+    return ("This XFS volume was not unmounted cleanly: its last changes may "
+            "be in its log and not in their places. Strata does not replay "
+            "the log and shows the volume as it is on disk, so recent files, "
+            "renames and deletions can be missing here that Linux would show "
+            "once it mounts the volume.")
 
 def identify_fs(source, offset):
     got = probe_vbr(source, offset)

@@ -23,8 +23,14 @@ attributes, deletions, and a volume that lost power. Thirteen LUKS volumes
 cover the key derivations, ciphers and sector sizes cryptsetup makes, three
 of which Strata must refuse.
 
-Strata does not read XFS or Btrfs. Their volumes are recorded the same way
-for when it does.
+Strata does not read Btrfs. Its volumes are recorded the same way for when it
+does.
+
+    python3 linux_filesystems.py /root/more --more
+
+makes a second set: XFS version 4, XFS and Btrfs with other block sizes and
+options, large folders with 399 deletions, and an XFS and a Btrfs volume that
+lost power.
 
 ## Memory
 

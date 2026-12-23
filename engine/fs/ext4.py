@@ -570,7 +570,7 @@ class Ext4FS:
         is_dir = child.is_dir
         return {
             "name": name, "path": path.rstrip("/") + "/" + name,
-            "inode": node, "is_dir": is_dir,
+            "inode": node, "number": child.num, "is_dir": is_dir,
             "deleted": child.deleted,
             "size": 0 if is_dir else child.size,
             "mode": _mode_string(child.mode),

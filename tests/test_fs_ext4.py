@@ -632,11 +632,10 @@ class DeletedByName(unittest.TestCase):
 
 
 class NotRead(unittest.TestCase):
-    """XFS and Btrfs are named, and refused with the reason."""
+    """Btrfs is named, and refused with the reason."""
 
-    def test_xfs_and_btrfs(self):
-        for name, at, magic in (("XFS", 0, b"XFSB"),
-                                ("Btrfs", 0x10040, b"_BHRfS_M")):
+    def test_btrfs(self):
+        for name, at, magic in (("Btrfs", 0x10040, b"_BHRfS_M"),):
             with self.subTest(name):
                 image = bytearray(1 << 18)
                 image[at:at + len(magic)] = magic
