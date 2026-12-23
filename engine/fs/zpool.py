@@ -640,6 +640,11 @@ class Pool(object):
         """An object's dnode, or None when there is none of the number."""
         if number <= 0 or number >= 1 << 48:
             return None
+        if hasattr(os_, "slot"):        # single blocks found in free space
+            raw = os_.slot(number, 1)
+            if len(raw) < 512 or not raw[0] or not raw[1]:
+                return None
+            return Dnode(os_.slot(number, 1 + min(raw[12], 31)))
         raw = self.read(os_.meta, number * 512, 512)
         if not raw[0] or not raw[1]:
             return None
