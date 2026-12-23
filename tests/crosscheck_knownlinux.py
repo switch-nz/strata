@@ -20,9 +20,15 @@ Checked, for each ext volume:
   the inode has room for it and to the second where it does not;
 - extended attributes, ACLs and capabilities, byte for byte;
 - deletions: a file deleted during the run was recorded first, with the
-  blocks it was in. Where the journal still has the file's inode, Strata's
-  recovery must give the size and blocks Linux gave. One the journal no
-  longer has is noted, not counted.
+  blocks it was in. Strata must list each one once, by name and as deleted,
+  with the inode, size, owner, permissions, blocks and content Linux gave
+  and a deletion time within the run, and list nothing else as deleted.
+  Content whose blocks have been given to another file is noted, and Strata
+  must say that they have. ext2 has no journal, so nothing of a deleted
+  file is left there to list;
+- the journal: "ext4-crashed" stopped with its last changes only in the
+  journal. Linux's record of it was taken after Linux had replayed that, and
+  Strata must show the same.
 
 For each LUKS volume: every known passphrase unlocks it, a wrong one does
 not, the volume key is the one cryptsetup exported, the decrypted volume is
@@ -51,12 +57,10 @@ sys.path.insert(0, HERE)
 
 from engine import ewf, luks, volume  # noqa: E402
 from engine.fs import ntfs  # noqa: E402
-from engine.fs.ranges import read_runs  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 
 EPOCH = datetime.datetime(1970, 1, 1)
 UNWRITTEN = 0x800
-INLINE = 0x200
 # Volumes Strata cannot decrypt, and must refuse.
 REFUSED = {"luks2-serpent", "luks2-integrity", "luks2-reencrypt"}
 
@@ -189,44 +193,72 @@ def check_file(c, name, vol, fs, t, e):
       "Linux %d bytes, Strata %d" % (want, got)) if want or got else None
 
 
-def check_deleted(c, name, vol, fs):
+def check_deleted(c, name, vol, fs, gone):
     area = name + " deleted files"
-    if vol["deleted"]:
-        c.note(area, "names", "Strata does not list deleted files on ext "
-               "volumes; %d were deleted. What follows is what the journal "
-               "view gives for their inodes" % len(vol["deleted"]))
-    for t in vol["deleted"]:
-        if t["type"] != "file":
+    truth = {t["path"]: t for t in vol["deleted"]}
+    if name == "ext4-crashed":
+        # Made and deleted in the part that is only in the journal, so
+        # Linux was never asked about it. This is how it was written.
+        size = 7001
+        line = "%s %s %%010d\n" % (vol["marker"], digest(
+            (vol["marker"] + "before/7.bin").encode())[:24])
+        text = "".join(line % n for n in range(size // 53 + 1))[:size]
+        truth["/before/new-7.bin"] = {
+            "type": "file", "size": size, "inode": None,
+            "sha256": digest(text.encode())}
+    if name == "ext2":
+        c.note(area, "names", "%d were deleted. ext2 has no journal, and "
+               "Linux clears both the name and the inode, so nothing is "
+               "left to list" % len(truth))
+        truth = {}
+    for path, t in truth.items():
+        hits = gone.pop(path, [])
+        if not c(area, path, len(hits) == 1, "listed %d times" % len(hits)):
             continue
-        versions = fs.journal.inode_versions(t["inode"])
-        if not versions:
-            c.note(area, t["path"], "no earlier copy of its inode in the "
-                   "journal")
+        e = hits[0]
+        kind = t["type"]
+        c(area, path + " (type and size)", (e["type"], e["is_dir"]) ==
+          (kind, kind == "dir") and (kind == "dir" or e["size"] == t["size"]),
+          "%s" % e)
+        info = fs.stat(e)
+        if t["inode"]:
+            c(area, path + " (inode, owner, permissions)",
+              (info["inode"], e["uid"], e["gid"], e["mode"]) ==
+              (t["inode"], t["uid"], t["gid"], stat.filemode(t["mode"])),
+              "%s" % e)
+            c(area, path + " (created)", e["created"] == rec_created(t),
+              "%s" % e)
+            lo, hi = (moment(divmod(n, 10 ** 9)).replace(microsecond=0)
+                      for n in t["deleted_between"])
+            c(area, path + " (deletion time)",
+              e["deleted_at"] and lo <= parse(e["deleted_at"]) <= hi,
+              "Linux %s to %s, Strata %s" % (lo, hi, e["deleted_at"]))
+        if kind == "symlink":
+            c(area, path + " (target)", fs.read_file(e, None) ==
+              bytes.fromhex(t["target_hex"]), "differs")
+        if kind != "file":
             continue
-        versions = [v for v in versions if v["created"] == rec_created(t)]
-        if not versions:
-            c.note(area, t["path"], "the journal has only another file that "
-                   "used its inode")
-            continue
-        want = join((x[1], x[2]) for x in t["extents"]
-                    if not x[3] & INLINE)
-        ours = [v for v in versions if v["size"] == t["size"] and join(
-            (r["offset"], r["length"]) for r in v["runs"]
-            if not r["sparse"]) == want]
-        if not c(area, t["path"], bool(ours), "no version has the size and "
-                 "blocks Linux gave"):
-            continue
-        # Read straight from the image, not through Strata's reader.
-        there = b"".join(fs.source.read_at(at, n) for at, n in want)
-        if want and digest(there[:t["size"]]) != t["sha256"]:
-            c.note(area, t["path"] + " (content)", "its blocks have been "
-                   "written over")
-            continue
-        v = ours[-1]
-        got = read_runs(fs.source, v["runs"], 0, v["size"]) if v["runs"] \
-            else fs.read_inode_data(v["inode"])
-        c(area, t["path"] + " (content)", digest(got) == t["sha256"],
+        if t["inode"] and not info["mapping"] == "inline":
+            want = join((x[1], x[2]) for x in t["extents"])
+            got = join((r["offset"], r["length"]) for r in info["runs"]
+                       if not r["sparse"])
+            c(area, path + " (blocks)", want == got,
+              "Linux %s, Strata %s" % (want[:4], got[:4]))
+            # Read straight from the image, not through Strata's reader.
+            there = b"".join(fs.disk.read_at(at, n) for at, n in want)
+            if digest(there[:t["size"]]) != t["sha256"]:
+                c.note(area, path + " (content)", "its blocks have been "
+                       "written over")
+                c(area, path + " (said to be reused)",
+                  info["blocks_reused"] > 0, "not said")
+                continue
+        c(area, path + " (content)",
+          digest(fs.read_file(e, None)) == t["sha256"]
+          and digest(in_ranges(fs, e, t["size"])) == t["sha256"],
           "content differs")
+    for path in gone:
+        c(area, path, False, "listed as deleted, and Linux deleted no such "
+          "file")
 
 
 def rec_created(t):
@@ -241,30 +273,27 @@ def check_ext(c, vol, fs):
       (vol["label"], vol["uuid"].replace("-", ""), vol["block_size"]),
       "%s" % info)
     if name == "ext4-crashed":
-        note = volume.scan(fs.source)["partitions"][0].get("note") or ""
-        c(name + " volume", "warning", info["needs_recovery"]
-          and "journal" in note, "no warning that the journal was not "
-          "replayed")
-        shown = {p for p, _ in walk(fs, fs.root_node)}
-        c.note(name + " volume", "files", "Strata does not replay the "
-               "journal: %d of the %d paths Linux shows are not listed, and "
-               "%d are that Linux does not show" % (
-                   sum(1 for t in vol["files"] if t["path"] not in shown),
-                   len(vol["files"]),
-                   len(shown - {t["path"] for t in vol["files"]})))
-        return
+        note = volume.scan(fs.disk)["partitions"][0].get("note") or ""
+        c(name + " volume", "journal replayed", info["needs_recovery"]
+          and info["journal_replayed"]["blocks"] and "journal" in note,
+          "%s %s" % (info["journal_replayed"], note))
     listed = {}
     for p, e in walk(fs, fs.root_node):
         listed.setdefault(p, []).append(e)
     for t in vol["files"]:
-        hits = listed.pop(t["path"], [])
-        if c(name + " listing", t["path"], len(hits) == 1
-             and not hits[0]["deleted"], "listed %d times" % len(hits)):
+        hits = [e for e in listed.get(t["path"], ()) if not e["deleted"]]
+        listed[t["path"]] = [e for e in listed.get(t["path"], ())
+                             if e["deleted"]]
+        if c(name + " listing", t["path"], len(hits) == 1, "listed %d times" % len(hits)):
             check_file(c, name, vol, fs, t, hits[0])
+    gone = {}
     for p, es in listed.items():
-        c(name + " listing", p, all(e["deleted"] for e in es),
-          "Linux does not list it")
-    check_deleted(c, name, vol, fs)
+        for e in es:
+            if e["deleted"]:
+                gone.setdefault(p, []).append(e)
+            else:
+                c(name + " listing", p, False, "Linux does not list it")
+    check_deleted(c, name, vol, fs, gone)
 
 
 class Plain(object):
@@ -345,6 +374,7 @@ def check_sample(folder, only=None):
         c(name + " volume", "recognised", kind == want,
           "Strata says %s" % kind)
         if name.startswith("ext"):
+            v["marker"] = truth["marker"]
             check_ext(c, v, ntfs.open_fs(ewf.OffsetReader(img, 0, img.size)))
         else:
             c.note(name + " volume", "files", "Strata does not read %s yet: "

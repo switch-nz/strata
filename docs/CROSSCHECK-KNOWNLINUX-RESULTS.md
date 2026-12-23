@@ -14,7 +14,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4 content | 2594 | 0 | 0 |
 | ext4 positions | 2595 | 0 | 0 |
 | ext4 links | 7 | 0 | 0 |
-| ext4 deleted files | 17 | 0 | 2 |
+| ext4 deleted files | 74 | 0 | 1 |
 | ext4-inline volume | 2 | 0 | 0 |
 | ext4-inline listing | 894 | 0 | 0 |
 | ext4-inline owners and permissions | 447 | 0 | 0 |
@@ -23,7 +23,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4-inline content | 394 | 0 | 0 |
 | ext4-inline positions | 395 | 0 | 0 |
 | ext4-inline links | 7 | 0 | 0 |
-| ext4-inline deleted files | 18 | 0 | 1 |
+| ext4-inline deleted files | 73 | 0 | 0 |
 | ext3 volume | 2 | 0 | 0 |
 | ext3 listing | 892 | 0 | 0 |
 | ext3 owners and permissions | 446 | 0 | 0 |
@@ -32,7 +32,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext3 content | 393 | 0 | 0 |
 | ext3 positions | 393 | 0 | 0 |
 | ext3 links | 7 | 0 | 0 |
-| ext3 deleted files | 16 | 0 | 3 |
+| ext3 deleted files | 74 | 0 | 2 |
 | ext2 volume | 2 | 0 | 0 |
 | ext2 listing | 892 | 0 | 0 |
 | ext2 owners and permissions | 446 | 0 | 0 |
@@ -41,10 +41,16 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext2 content | 393 | 0 | 0 |
 | ext2 positions | 393 | 0 | 0 |
 | ext2 links | 7 | 0 | 0 |
-| ext2 deleted files | 0 | 0 | 10 |
+| ext2 deleted files | 0 | 0 | 1 |
 | xfs volume | 1 | 0 | 1 |
 | btrfs volume | 1 | 0 | 1 |
-| ext4-crashed volume | 3 | 0 | 1 |
+| ext4-crashed volume | 3 | 0 | 0 |
+| ext4-crashed listing | 84 | 0 | 0 |
+| ext4-crashed owners and permissions | 42 | 0 | 0 |
+| ext4-crashed times | 168 | 0 | 0 |
+| ext4-crashed content | 39 | 0 | 0 |
+| ext4-crashed positions | 39 | 0 | 0 |
+| ext4-crashed deleted files | 3 | 0 | 0 |
 | LUKS header | 13 | 0 | 0 |
 | LUKS unlock | 22 | 0 | 0 |
 | LUKS decrypted volume | 10 | 0 | 0 |
@@ -54,22 +60,9 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 ## Differences, and what is noted but not counted
 
-- noted: ext4 deleted files names: Strata does not list deleted files on ext volumes; 11 were deleted. What follows is what the journal view gives for their inodes
 - noted: ext4 deleted files /gone/large.bin (content): its blocks have been written over
-- noted: ext4-inline deleted files names: Strata does not list deleted files on ext volumes; 11 were deleted. What follows is what the journal view gives for their inodes
-- noted: ext3 deleted files names: Strata does not list deleted files on ext volumes; 11 were deleted. What follows is what the journal view gives for their inodes
 - noted: ext3 deleted files /gone/tiny.txt (content): its blocks have been written over
 - noted: ext3 deleted files /gone/large.bin (content): its blocks have been written over
-- noted: ext2 deleted files names: Strata does not list deleted files on ext volumes; 11 were deleted. What follows is what the journal view gives for their inodes
-- noted: ext2 deleted files /gone/tiny.txt: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/reused.bin: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/large.bin: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/pieces.bin: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/folder/inside.txt: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/folder/inside2.txt: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/small.txt: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/medium.bin: no earlier copy of its inode in the journal
-- noted: ext2 deleted files /gone/late.txt: no earlier copy of its inode in the journal
+- noted: ext2 deleted files names: 11 were deleted. ext2 has no journal, and Linux clears both the name and the inode, so nothing is left to list
 - noted: xfs volume files: Strata does not read XFS yet: 2647 files recorded and not checked
 - noted: btrfs volume files: Strata does not read Btrfs yet: 2654 files recorded and not checked
-- noted: ext4-crashed volume files: Strata does not replay the journal: 40 of the 42 paths Linux shows are not listed, and 20 are that Linux does not show

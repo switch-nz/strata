@@ -13,6 +13,25 @@ records, not how the code changed.
 
 ### Added
 
+- **Deleted files on ext3 and ext4 are listed by name.** Linux wipes both
+  the name and the file's block list when it deletes a file; Strata finds
+  them in the journal's older copies, for as long as the journal keeps
+  them, and says which transaction each came from and how many of the
+  file's blocks have been given to another file since. An inode number that
+  has been used again is not confused with the file that had it before.
+  Against Linux's own record, all 33 files and folders deleted on the
+  known-state ext3 and ext4 volumes are listed with the right name, size,
+  owner, times and blocks. A file moved from one folder to another before
+  it was deleted can be listed in both. ext2 has no journal, so there only
+  names left by Linux before 5.13 can be found.
+
+- **An ext volume that lost power is shown as Linux would show it.** Its
+  last changes are only in the journal, and Strata now applies them in
+  memory; the evidence is not written to. The volume's note says so, and
+  how much was applied, as tools that do not replay the journal show such
+  a volume differently. **Listings of such volumes made with earlier
+  versions can lack recent files, renames and deletions.**
+
 - **Strata is checked against what a Linux machine reported about
   itself**: ext4, ext3, ext2 and LUKS volumes it wrote
   ([results](docs/CROSSCHECK-KNOWNLINUX-RESULTS.md)), and its memory,

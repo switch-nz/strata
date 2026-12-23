@@ -122,12 +122,13 @@ recognised and refused by name today; these entries are about *reading* it.
       read too (cross-checked against libvsapm and The Sleuth Kit).
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
-- [ ] **ext4, what is left** — live files are checked against Linux itself
-      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Not done: listing deleted
-      files by name (Linux 5.13 and later wipe the name from the folder, so
-      it has to come from the journal's older copies of the folder), and
-      showing a volume that lost power as it is once its journal is
-      replayed. Such a volume is flagged.
+- [~] **ext4, what is left** — live files, deleted files by name and a
+      volume whose journal needs replaying are checked against Linux itself
+      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Not done: deleted inodes the
+      journal has with no name left for them, fast commits (off unless
+      asked for when the volume was made), and a journal kept on another
+      device. Names left in a folder by Linux before 5.13 are tested on
+      synthetic images only.
 - [ ] **XFS and Btrfs** — named, not read. Known-state volumes of both are
       made and recorded, ready to check a reader against.
 

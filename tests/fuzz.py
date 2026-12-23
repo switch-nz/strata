@@ -570,6 +570,7 @@ def _seeds_fs():
         # empty space.  fat12 and fat16 drive the same FatFS code paths.
         "exfat": imagebuild_fat.build_exfat,
         "ext4": imagebuild_ext4.build_ext4,
+        "ext4-replay": imagebuild_ext4.build_ext4_needs_replay,
         "ext2": imagebuild_ext4.build_ext2_legacy,
         "apfs": imagebuild_apfs.build_apfs,
         "hfsplus": _hfsplus_seed,

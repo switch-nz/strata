@@ -2580,7 +2580,7 @@ async function showEntry(e, part, from = null, stream = null) {
       stream && [txt('ui.kv.file_size'), fmt.bytes(e.size)],
       e.short_name && [txt('ui.kv.short_name'), e.short_name],
       e.mft !== undefined && [txt('ui.kv.mft_record'), e.mft],
-      e.inode !== undefined && [txt('ui.kv.inode'), e.inode],
+      e.inode !== undefined && [txt('ui.kv.inode'), e.inode % 2 ** 32],
       e.oid !== undefined && [txt('ui.kv.object_id'), e.oid],
       e.mode && [txt('ui.kv.mode'), e.mode],
       (e.uid !== undefined && e.uid !== null) && [txt('ui.kv.owner'), e.uid + ':' + e.gid],

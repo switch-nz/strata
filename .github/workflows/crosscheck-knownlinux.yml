@@ -14,6 +14,7 @@ on:
     paths:
       - "engine/fs/ext4.py"
       - "engine/fs/jbd2.py"
+      - "engine/fs/extgone.py"
       - "engine/fs/ranges.py"
       - "engine/ewf.py"
       - "engine/volume.py"

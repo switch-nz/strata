@@ -116,6 +116,11 @@ class Inode:
             self.crtime = _inode_time(raw, 144, 148, limit)
         self.deleted = bool(self.dtime) or self.links == 0
         self.dtime_iso = _time(self.dtime)
+        self.generation = struct.unpack("<I", raw[100:104])[0]
+        # Set on an earlier copy of an inode: how to read the blocks that
+        # map its file as they were then, and where the copy came from.
+        self.read_block = None
+        self.origin = None
 
     @property
     def is_dir(self):
@@ -158,8 +163,7 @@ class Inode:
             _xattr_entries(raw, first, first, len(raw), max_value, out)
         block = self.file_acl
         if block:
-            blk = self.fs.source.read_at(block * self.fs.block_size,
-                                         self.fs.block_size)
+            blk = (self.read_block or self.fs._read_block)(block)
             if len(blk) >= 32 and \
                     struct.unpack("<I", blk[0:4])[0] == XATTR_MAGIC:
                 _xattr_entries(blk, 32, 0, len(blk), max_value, out)
@@ -192,8 +196,25 @@ class Ext4FS:
     root_node = 2
 
     def __init__(self, source):
-        self.source = source
-        sb = source.read_at(1024, 1024)
+        # `disk` is the volume as it is; `source` is what the readers use,
+        # and has the journal's changes where they were still waiting.
+        self.source = self.disk = source
+        self.overlay = None
+        self._read_superblock()
+        # The journal holds changes that were never written to their places.
+        self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
+        self.replayed = None
+        if self.needs_recovery and self.journal.valid:
+            blocks = self.journal.replay()
+            self.replayed = self.journal.replayed
+            if blocks:
+                from . import jbd2
+                self.overlay = self.source = jbd2.Overlay(
+                    source, self.journal, blocks)
+                self._read_superblock(self._journal)
+
+    def _read_superblock(self, journal=None):
+        sb = self.source.read_at(1024, 1024)
         if len(sb) < 1024 or sb[56:58] != b"\x53\xEF":
             raise ValueError("No ext superblock magic at offset 1024.")
         self.inodes_count = struct.unpack("<I", sb[0:4])[0]
@@ -211,8 +232,6 @@ class Ext4FS:
         self.inode_size = struct.unpack("<H", sb[88:90])[0] if self.rev else 128
         self.feature_compat = struct.unpack("<I", sb[92:96])[0]
         self.feature_incompat = struct.unpack("<I", sb[96:100])[0]
-        # The journal holds changes that were never written to their places.
-        self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
         self.feature_ro = struct.unpack("<I", sb[100:104])[0]
         self.uuid = sb[104:120].hex()
         self.label = sb[120:136].split(b"\x00")[0].decode("utf-8", "replace")
@@ -239,7 +258,20 @@ class Ext4FS:
         self.data_offset = 0
         self._gd = None
         self._inode_cache = {}
-        self._journal = None
+        self._journal = journal
+        self._gone = None
+
+    @property
+    def has_filetype(self):
+        return bool(self.feature_incompat & INCOMPAT_FILETYPE)
+
+    @property
+    def gone(self):
+        """Deleted files, from the journal's older copies."""
+        if self._gone is None:
+            from . import extgone
+            self._gone = extgone.Gone(self)
+        return self._gone
 
     @property
     def journal(self):
@@ -250,6 +282,7 @@ class Ext4FS:
             except Exception as exc:
                 class _Absent:
                     valid = False
+                    replayed = None
                     findings = ["Journal could not be read: %s" % exc]
 
                     def info(self):
@@ -282,13 +315,35 @@ class Ext4FS:
                     ib |= struct.unpack("<I", d[36:40])[0] << 32
                     it |= struct.unpack("<I", d[40:44])[0] << 32
                 out.append({"block_bitmap": bb, "inode_bitmap": ib,
-                            "inode_table": it})
+                            "inode_table": it,
+                            # Never set up: the bitmap is not to be read.
+                            "blocks_unused": self.feature_ro & 0x410
+                            and len(d) >= 20
+                            and bool(struct.unpack("<H", d[18:20])[0] & 2)})
             self._gd = out
         return self._gd
 
     def inode(self, num):
         if num in self._inode_cache:
             return self._inode_cache[num]
+        if num >> 32:
+            ino = self.gone.inode(num)
+            if ino is not None:
+                self._inode_cache[num] = ino
+            return ino
+        off = self.inode_offset(num)
+        if off is None:
+            return None
+        raw = self.source.read_at(off, self.inode_size)
+        if len(raw) < 128:
+            return None
+        ino = Inode(num, raw, self)
+        ino.table_offset = off
+        self._inode_cache[num] = ino
+        return ino
+
+    def inode_offset(self, num):
+        """Where an inode is in the volume, or None if it has no such one."""
         if num < 1 or num > self.inodes_count:
             return None
         idx = num - 1
@@ -297,14 +352,8 @@ class Ext4FS:
         gds = self._group_descriptors()
         if group >= len(gds):
             return None
-        off = gds[group]["inode_table"] * self.block_size + within * self.inode_size
-        raw = self.source.read_at(off, self.inode_size)
-        if len(raw) < 128:
-            return None
-        ino = Inode(num, raw, self)
-        ino.table_offset = off
-        self._inode_cache[num] = ino
-        return ino
+        return gds[group]["inode_table"] * self.block_size \
+            + within * self.inode_size
 
     def _read_block(self, block):
         return self.source.read_at(block * self.block_size, self.block_size)
@@ -401,6 +450,7 @@ class Ext4FS:
         map itself, for a map as it was at some earlier time."""
         if ino.inline:
             return []
+        read_block = read_block or ino.read_block
         out = []
         size_blocks = (ino.size + self.block_size - 1) // self.block_size
         if ino.uses_extents:
@@ -490,29 +540,49 @@ class Ext4FS:
         ino = self.inode(inode_num or 2)
         if not ino or not ino.is_dir:
             return []
-        out = []
-        for inum, name, ftype in self._dir_entries(ino):
+        out, live = [], set()
+        for inum, name, ftype in () if ino.origin else self._dir_entries(ino):
+            live.add((inum, name))
             child = self.inode(inum)
             if not child:
                 continue
-            is_dir = child.is_dir if child else ftype == 2
-            out.append({
-                "name": name, "path": path.rstrip("/") + "/" + name,
-                "inode": inum, "is_dir": is_dir,
-                "deleted": child.deleted,
-                "size": 0 if is_dir else child.size,
-                "mode": _mode_string(child.mode),
-                "uid": child.uid, "gid": child.gid, "links": child.links,
-                "created": child.crtime, "modified": child.mtime,
-                "accessed": child.atime, "changed": child.ctime,
-                "deleted_at": child.dtime_iso,
-                "inline": child.inline,
-                "type": FILE_TYPES.get(ftype, ""),
-                "system": inum < self.first_ino,
-                "id": "ext:%d" % inum,
-            })
-        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+            e = self._entry(child, inum, name, ftype, path)
+            if child.deleted:
+                e["deleted_at"] = child.dtime_iso
+            out.append(e)
+        for name, ftype, node, f in self.gone.names(ino, live):
+            child = self.inode(node)
+            if not child:
+                continue
+            e = self._entry(child, node, name, ftype, path)
+            e["deleted"] = True
+            if f is None:
+                e["is_dir"] = ftype == 2
+            elif f.dtime:
+                e["deleted_at"] = _time(f.dtime)
+            out.append(e)
+        # What is there comes before what was: a path is looked up by name.
+        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
+                                e["deleted"]))
         return out
+
+    def _entry(self, child, node, name, ftype, path):
+        is_dir = child.is_dir
+        return {
+            "name": name, "path": path.rstrip("/") + "/" + name,
+            "inode": node, "is_dir": is_dir,
+            "deleted": child.deleted,
+            "size": 0 if is_dir else child.size,
+            "mode": _mode_string(child.mode),
+            "uid": child.uid, "gid": child.gid, "links": child.links,
+            "created": child.crtime, "modified": child.mtime,
+            "accessed": child.atime, "changed": child.ctime,
+            "deleted_at": None,
+            "inline": child.inline,
+            "type": FILE_TYPES.get(ftype, ""),
+            "system": child.num < self.first_ino,
+            "id": "ext:%d" % node,
+        }
 
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
@@ -521,7 +591,7 @@ class Ext4FS:
         if not ino:
             return b""
         data = self.read_inode_data(ino, max_bytes)
-        if not data and entry.get("deleted"):
+        if not data and entry.get("deleted") and not ino.origin:
             return self.journal.read_recovered(ino.num, max_bytes)
         return data
 
@@ -554,6 +624,8 @@ class Ext4FS:
                        else ("inline" if ino.inline else "indirect blocks"),
             "flags": "0x%08X" % ino.flags,
         }
+        if ino.origin:
+            self._stat_origin(ino, info)
         xattrs = ino.xattrs()
         if xattrs:
             info["xattrs"] = [
@@ -580,7 +652,7 @@ class Ext4FS:
                 info["note"] = ("Contains uninitialised extents — space was "
                                 "preallocated but never written. Those ranges "
                                 "may still hold earlier content on disk.")
-        if entry.get("deleted"):
+        if entry.get("deleted") and not ino.origin:
             if runs:
                 info["recovery"] = (
                     "Inode is unlinked but block pointers survive. Verify the "
@@ -606,6 +678,37 @@ class Ext4FS:
                         "either, so recovery here is a carving problem.")
         return info
 
+    def _stat_origin(self, ino, info):
+        """How a deleted file that was found by name came to be known."""
+        from . import extgone
+        where, seq = ino.origin["where"], ino.origin["sequence"]
+        if where == extgone.NAME_ONLY:
+            info["mapping"] = "not known"
+            info["recovery"] = (
+                "Only the name is left. Nothing still says which blocks the "
+                "file was in: the journal has no copy of its inode, and "
+                "inode %d is empty or belongs to another file now." % ino.num)
+            return
+        if where == extgone.ON_DISK:
+            text = ("The file's inode is still on disk as it was: its "
+                    "deletion is in the part of the journal that was never "
+                    "written out.")
+        else:
+            text = ("The file's inode was read from the journal's copy in "
+                    "transaction %d." % seq)
+            info["journal_sequence"] = seq
+        used, total = self.gone.in_use(self.runs(ino))
+        if used:
+            text += (" %d of its %d blocks have been given to something else "
+                     "since, so what is read there is not this file's."
+                     % (used, total))
+        elif total:
+            text += (" None of its %d blocks is in use now. They may have "
+                     "been used and freed again in between, so verify the "
+                     "content before relying on it." % total)
+        info["recovery"] = text
+        info["blocks_reused"] = used
+
     def info(self):
         feats = []
         for bit, nm in ((INCOMPAT_EXTENTS, "extents"),
@@ -630,6 +733,7 @@ class Ext4FS:
             "last_write": self.wtime,
             "clean": self.state == 1 and not self.needs_recovery,
             "needs_recovery": self.needs_recovery,
+            "journal_replayed": self.replayed,
             "journal_inode": self.journal_inum,
         }
 
