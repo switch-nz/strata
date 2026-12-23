@@ -132,7 +132,9 @@ how to make one on a throwaway virtual machine. From 0.14.2 the same is
 done for file systems written by Windows (`tests/crosscheck_knownfs.py`),
 and for volumes and memory from a Linux machine
 (`tests/crosscheck_knownlinux.py` and `tests/crosscheck_knownlinuxmem.py`,
-see `tests/knownstate/LINUX.md`).
+see `tests/knownstate/LINUX.md`). After 0.15.0 it is also done for the
+records Windows keeps of what was done on it
+(`tests/crosscheck_knownartefacts.py`).
 
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:
@@ -145,7 +147,8 @@ left byte-identical and that writes onto evidence are refused, run with:
 1. Once the release is tagged, run the cross-checks on the tag and make
    sure they pass: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
    (public images and carving), `crosscheck-artefacts.yml`,
-   `kernel-symbols.yml` (memory), `crosscheck-knownfs.yml` and
+   `kernel-symbols.yml` (memory), `crosscheck-knownfs.yml`,
+   `crosscheck-knownartefacts.yml` and
    `crosscheck-knownlinux.yml` (known state), each dispatched by hand on the release
    tag, and `tests/crosscheck_hashverify.py` and
    `tests/crosscheck_memory.py` run by hand.

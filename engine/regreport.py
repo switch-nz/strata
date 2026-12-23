@@ -1,6 +1,7 @@
 import codecs
 import datetime
 import struct
+import uuid
 
 SYSTEM, SOFTWARE, NTUSER, SAM, USRCLASS = (
     "SYSTEM", "SOFTWARE", "NTUSER", "SAM", "USRCLASS")
@@ -70,7 +71,9 @@ class Reader:
         out = {}
         try:
             for v in self.hive.values(k):
-                out[(v.get("name") or "(default)")] = v
+                name = v.get("name") or "(default)"
+                # The hive reader calls a key's unnamed value "(Default)".
+                out["(default)" if name == "(Default)" else name] = v
         except Exception:
             return {}
         return out
@@ -126,6 +129,18 @@ def _system_identity(r):
         rows.append({"item": "Domain", "value": dom})
     rows.append({"item": "Current control set", "value": cs,
                  "note": "From Select\\Current, not assumed."})
+    zone = "%s\\Control\\TimeZoneInformation" % cs
+    name = (r.val(zone, "TimeZoneKeyName") or r.val(zone, "StandardName"))
+    if name:
+        # The buffer is longer than the name, and what follows is left over.
+        rows.append({"item": "Time zone", "value": str(name).split("\0")[0]})
+    bias = r.val(zone, "ActiveTimeBias")
+    if isinstance(bias, int):
+        if bias >= 1 << 31:
+            bias -= 1 << 32
+        rows.append({"item": "Offset from UTC", "value": "%s%02d:%02d" % (
+            "-" if bias > 0 else "+", abs(bias) // 60, abs(bias) % 60),
+            "note": "When the machine last ran, daylight saving included."})
     blob = r.raw("%s\\Control\\Windows" % cs, "ShutdownTime")
     if blob and len(blob) >= 8:
         when = _filetime(struct.unpack_from("<Q", blob, 0)[0])
@@ -135,22 +150,41 @@ def _system_identity(r):
                                  "recorded."})
     return rows, None
 
+# The device property set Windows (8 and later) keeps a device's dates in.
+_DEVICE_DATES = "Properties\\{83da6326-97a6-4088-9453-a1923f573b29}"
+
+def _device_date(r, path, number):
+    raw = r.raw("%s\\%s\\%04X" % (path, _DEVICE_DATES, number), "(default)")
+    if not raw or len(raw) != 8:
+        return None
+    return _filetime(struct.unpack("<Q", raw)[0])
+
 def _usb_devices(r):
     cs = r.current_control_set()
-    rows = []
+    rows, unnumbered = [], False
     for vendor in r.subkeys("%s\\Enum\\USBSTOR" % cs):
         vname = vendor.get("name") or ""
         for inst in r.hive.subkeys(vendor):
-            path = "%s\\Enum\\USBSTOR\\%s\\%s" % (cs, vname, inst.get("name"))
+            ident = inst.get("name") or ""
+            path = "%s\\Enum\\USBSTOR\\%s\\%s" % (cs, vname, ident)
             vals = r.values(path)
+            # Windows makes an identifier up when a device has no serial
+            # number of its own, and marks it with & as the second character.
+            made_up = ident[1:2] == "&"
+            unnumbered = unnumbered or made_up
             rows.append({
                 "device": (vals.get("FriendlyName", {}).get("value")
                            or vname),
-                "serial": inst.get("name"),
+                "serial": None if made_up else ident.rsplit("&", 1)[0],
+                "instance_id": ident,
                 "vendor_id": vname,
-                "first_seen": _filetime(inst.get("last_written_raw"))
-                              or inst.get("last_written"),
-                "note": vals.get("DeviceDesc", {}).get("value"),
+                "first_seen": _device_date(r, path, 0x65),
+                "last_connected": _device_date(r, path, 0x66),
+                "last_removed": _device_date(r, path, 0x67),
+                "key_written": inst.get("modified"),
+                # "@disk.inf,%disk_devdesc%;Disk drive": the text is at the end
+                "note": str(vals.get("DeviceDesc", {}).get("value")
+                            or "").rsplit(";", 1)[-1] or None,
             })
     note = None
     if not rows and not r.key("%s\\Enum\\USBSTOR" % cs):
@@ -160,6 +194,14 @@ def _usb_devices(r):
     elif not rows:
         note = ("USBSTOR exists but lists no devices: no USB mass storage was "
                 "attached while this control set was live.")
+    else:
+        note = ("The dates are the ones Windows 8 and later keep for each "
+                "device; where they are missing, Windows did not record them.")
+        if unnumbered:
+            note += (" A device with no serial shown did not report one: its "
+                     "instance ID was made up by Windows from where it was "
+                     "plugged in, so another device of the same model can "
+                     "have the same one.")
     return rows, note
 
 def _mounted(r):
@@ -177,6 +219,9 @@ def _mounted(r):
             if len(blob) == 12:
                 sig, off = struct.unpack_from("<IQ", blob, 0)
                 target = "disk signature %08X at offset %d" % (sig, off)
+            elif len(blob) == 24 and blob[:8] == b"DMIO:ID:":
+                target = "GPT partition {%s}" % uuid.UUID(
+                    bytes_le=bytes(blob[8:]))
             else:
                 try:
                     target = blob.decode("utf-16-le", "replace").rstrip("\x00")
@@ -202,8 +247,19 @@ def _os_install(r):
                        ("Product ID", "ProductId"),
                        ("System root", "SystemRoot")):
         got = r.val(p, key)
-        if got not in (None, ""):
-            rows.append({"item": label, "value": got})
+        if got in (None, ""):
+            continue
+        row = {"item": label, "value": got}
+        if key == "ProductName":
+            # Windows 11 still calls itself Windows 10 here; the build tells.
+            build = str(r.val(p, "CurrentBuild") or "")
+            if build.isdigit() and int(build) >= 22000 \
+                    and str(got).startswith("Windows 10"):
+                row = {"item": label, "value": "Windows 11" + got[10:],
+                       "note": "The registry says \"%s\", as it does on "
+                               "every Windows 11; build %s is Windows 11."
+                               % (got, build)}
+        rows.append(row)
     when = r.val(p, "InstallDate")
     if isinstance(when, int):
         rows.append({"item": "Installed", "value": _unix(when),
@@ -218,13 +274,17 @@ def _os_install(r):
 def _autoruns(r, hive_kind):
     base = ("Microsoft\\Windows\\CurrentVersion" if hive_kind == SOFTWARE
             else "Software\\Microsoft\\Windows\\CurrentVersion")
+    bases = [(base, "")]
+    if hive_kind == SOFTWARE:
+        bases.append(("WOW6432Node\\" + base, " (32-bit)"))
     rows = []
-    for sub in ("Run", "RunOnce", "RunServices", "RunServicesOnce"):
-        for name, v in r.values("%s\\%s" % (base, sub)).items():
-            if name == "(default)":
-                continue
-            rows.append({"where": sub, "name": name,
-                         "command": v.get("value")})
+    for at, label in bases:
+        for sub in ("Run", "RunOnce", "RunServices", "RunServicesOnce"):
+            for name, v in r.values("%s\\%s" % (at, sub)).items():
+                if name == "(default)":
+                    continue
+                rows.append({"where": sub + label, "name": name,
+                             "command": v.get("value")})
     return rows, ("Programs started automatically. This covers the Run keys "
                   "only — scheduled tasks, services and startup folders are "
                   "separate mechanisms and are not shown here."
@@ -262,10 +322,11 @@ def _systemtime(v):
     except ValueError:
         return None
 
-def _installed(r):
+def _installed(r, hive_kind=SOFTWARE):
     rows = []
-    for base in ("Microsoft\\Windows\\CurrentVersion\\Uninstall",
-                 "WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"):
+    base = "Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    for base in ((base, "WOW6432Node\\" + base) if hive_kind == SOFTWARE
+                 else ("Software\\" + base,)):
         for k in r.subkeys(base):
             vals = r.values(k)
             name = vals.get("DisplayName", {}).get("value")
@@ -279,34 +340,80 @@ def _installed(r):
             })
     return rows, None
 
+def _mru_order(r, path, names):
+    """The value names under an MRU key, most recently used first, by its
+    MRUList (letters) or MRUListEx (numbers). Names on neither come last."""
+    vals = r.values(path)
+    order = []
+    if "MRUList" in vals:
+        order = list(str(vals["MRUList"].get("value") or ""))
+    elif "MRUListEx" in vals:
+        raw = r.hive.value_bytes(vals["MRUListEx"]["offset"]) or b""
+        for n, in struct.iter_unpack("<I", raw[:len(raw) & ~3]):
+            if n == 0xFFFFFFFF:
+                break
+            order.append(str(n))
+    rank = {n: i for i, n in reversed(list(enumerate(order)))}
+    return sorted(names, key=lambda n: rank.get(n, len(order))), order[:1]
+
+def _user_assist(raw):
+    """(run count, last run, seconds in use) of a UserAssist value, each None
+    where the value does not hold it."""
+    if raw and len(raw) == 72:              # Windows 7 and later
+        runs, _focused, focus_ms = struct.unpack_from("<III", raw, 4)
+        last, = struct.unpack_from("<Q", raw, 60)
+        return runs, _filetime(last), focus_ms // 1000
+    if raw and len(raw) == 16:              # Windows XP and Vista
+        runs, = struct.unpack_from("<I", raw, 4)
+        last, = struct.unpack_from("<Q", raw, 8)
+        # the count starts at 5 there
+        return (runs - 5 if runs >= 5 else runs), _filetime(last), None
+    return None, None, None
+
 def _user_activity(r):
     base = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
     rows = []
-    for name, v in r.values("%s\\RunMRU" % base).items():
-        if name in ("(default)", "MRUList"):
-            continue
-        rows.append({"kind": "Run dialog", "entry": v.get("value")})
+
+    def row(kind, entry, when=None, runs=None, in_use=None):
+        rows.append({"kind": kind, "entry": entry, "last_time": when,
+                     "runs": runs, "seconds_in_use": in_use})
+
+    vals = r.values("%s\\RunMRU" % base)
+    names, latest = _mru_order(r, "%s\\RunMRU" % base, [
+        n for n in vals if n not in ("(default)", "MRUList")])
+    written = (r.key("%s\\RunMRU" % base) or {}).get("modified")
+    for name in names:
+        text = vals[name].get("value")
+        if isinstance(text, str) and text.endswith("\\1"):
+            text = text[:-2]       # Windows ends every entry with \\1
+        row("Run dialog", text, written if [name] == latest else None)
     for name, v in r.values("%s\\TypedPaths" % base).items():
         if name == "(default)":
             continue
-        rows.append({"kind": "Typed into Explorer", "entry": v.get("value")})
+        row("Typed into Explorer", v.get("value"))
     for name, v in r.values(
             "Software\\Microsoft\\Internet Explorer\\TypedURLs").items():
         if name == "(default)":
             continue
-        rows.append({"kind": "Typed URL", "entry": v.get("value")})
+        row("Typed URL", v.get("value"))
     for k in r.subkeys("%s\\UserAssist" % base):
         for sub in r.hive.subkeys(k):
             if (sub.get("name") or "").lower() != "count":
                 continue
             for name, v in r.values(sub).items():
-                if name == "(default)":
+                # UEME_ names are Explorer's own totals, not programs.
+                if name == "(default)" or _rot13(name).startswith("UEME_"):
                     continue
-                rows.append({"kind": "Program run (UserAssist)",
-                             "entry": _rot13(name)})
-    return rows, ("What was typed and what was launched. UserAssist names are "
-                  "ROT13 in the hive and are decoded here; the counts and "
-                  "timestamps inside those values are not parsed yet."
+                runs, last, in_use = _user_assist(
+                    r.hive.value_bytes(v["offset"]))
+                row("Program run (UserAssist)", _rot13(name), last, runs,
+                    in_use)
+    return rows, ("What was typed and what was launched. The Run dialog's "
+                  "entries are most recent first; only the first has a time, "
+                  "that of the last change to the list. UserAssist counts "
+                  "programs started from the desktop, Start menu and "
+                  "Explorer: 0 runs means it was seen in use but not started "
+                  "that way."
                   if rows else None)
 
 def _recent_docs(r):
@@ -316,12 +423,13 @@ def _recent_docs(r):
         if not k:
             continue
         ext = k.get("name") if k.get("name") != "RecentDocs" else "(all)"
-        for name, v in r.values(k).items():
-            if name in ("(default)", "MRUListEx"):
-                continue
+        vals = r.values(k)
+        names, latest = _mru_order(r, k, [
+            n for n in vals if n not in ("(default)", "MRUListEx")])
+        for name in names:
             blob = None
             try:
-                blob = r.hive.value_bytes(v["offset"])
+                blob = r.hive.value_bytes(vals[name]["offset"])
             except Exception:
                 pass
             if not blob:
@@ -331,16 +439,36 @@ def _recent_docs(r):
             except Exception:
                 continue
             if text.strip():
-                rows.append({"type": ext, "document": text})
-    return rows, None
+                rows.append({"type": ext, "document": text,
+                             "last_time": k.get("modified")
+                             if [name] == latest else None})
+    return rows, ("Most recent first within each type. Only the first of each "
+                  "has a time, that of the last change to its list."
+                  if rows else None)
 
 def _accounts(r):
+    users = "SAM\\Domains\\Account\\Users"
     rows = []
-    for k in r.subkeys("SAM\\Domains\\Account\\Users\\Names"):
-        rows.append({"user": k.get("name")})
-    return rows, ("Local accounts by name. Their RIDs, login counts and last "
-                  "logon are in the binary F and V values, which are not "
-                  "parsed here." if rows else None)
+    for k in r.subkeys(users + "\\Names"):
+        # The type of the name's unnamed value is the account's RID.
+        rid = r.values(k).get("(default)", {}).get("type_id")
+        f = r.raw("%s\\%08X" % (users, rid), "F") if rid else None
+        row = {"user": k.get("name"), "rid": rid, "logon_count": None,
+               "last_logon": None, "password_set": None,
+               "last_failed_logon": None, "disabled": None}
+        if f and len(f) >= 0x44 and struct.unpack_from("<I", f, 0x30)[0] == rid:
+            last, = struct.unpack_from("<Q", f, 0x08)
+            pwd, = struct.unpack_from("<Q", f, 0x18)
+            failed, = struct.unpack_from("<Q", f, 0x28)
+            row.update({
+                "logon_count": struct.unpack_from("<H", f, 0x42)[0],
+                "last_logon": _filetime(last), "password_set": _filetime(pwd),
+                "last_failed_logon": _filetime(failed),
+                "disabled": bool(struct.unpack_from("<H", f, 0x38)[0] & 1)})
+        rows.append(row)
+    return rows, ("Local accounts. The count and times are the ones Windows "
+                  "keeps with each account."
+                  if rows else None)
 
 SECTIONS = [
     (SYSTEM, "identity", "Machine identity", _system_identity),
@@ -353,6 +481,8 @@ SECTIONS = [
     (SOFTWARE, "installed", "Installed programs", _installed),
     (NTUSER, "user_autoruns", "Auto-start programs (user)",
      lambda r: _autoruns(r, NTUSER)),
+    (NTUSER, "user_installed", "Installed programs (user)",
+     lambda r: _installed(r, NTUSER)),
     (NTUSER, "activity", "Typed paths, URLs and launched programs",
      _user_activity),
     (NTUSER, "recent", "Recent documents", _recent_docs),
@@ -407,6 +537,9 @@ def report(hive, name="", data=None, whole=True):
             out.append({"id": sid, "title": title, "rows": [],
                         "error": "Could not read: %s" % exc})
             continue
+        # The columns shown are those of the first row, so every row gets all.
+        names = list(dict.fromkeys(k for row in rows for k in row))
+        rows = [{k: row.get(k) for k in names} for row in rows]
         out.append({"id": sid, "title": title, "rows": rows,
                     "count": len(rows), "note": note})
     return {"hive": name, "kind": kind, "sections": out,

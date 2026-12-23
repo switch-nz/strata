@@ -221,7 +221,9 @@ they write values their own way, the comparison follows them:
 - A dirty hive (Amcache, SYSTEM) is read with its transaction logs, which
   are fetched beside it, on both sides.
 - ShellBags Explorer (SBECmd) is not open source, so shellbags have no
-  reference.
+  reference among the tools. They are checked, with the other Windows
+  records, against a machine that wrote down what was done on it:
+  [`CROSSCHECK-KNOWNARTEFACTS-RESULTS.md`](CROSSCHECK-KNOWNARTEFACTS-RESULTS.md).
 
  Differences
 that are understood are kept, with reasons, in
@@ -265,7 +267,7 @@ synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
 public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
 have no public test images here. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
-browser history, shellbags and the registry transaction logs have none yet. Six mail stores are compared,
+browser history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their

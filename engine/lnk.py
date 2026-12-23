@@ -135,11 +135,13 @@ def parse(data):
 
     out.update(_extra_blocks(data, pos, out))
 
-    out["target_path"] = (out.get("local_base_path")
-                          or out.get("network_path")
-                          or out.get("relative_path"))
-    if out.get("common_path_suffix") and out.get("local_base_path"):
-        out["target_path"] = out["local_base_path"] + out["common_path_suffix"]
+    base = out.get("local_base_path") or out.get("network_path")
+    suffix = out.get("common_path_suffix")
+    if base and suffix:
+        # A share's name comes without a backslash at its end, a folder's
+        # with one.
+        base += suffix if base.endswith("\\") else "\\" + suffix
+    out["target_path"] = base or out.get("relative_path")
 
     if (out["target_path"] and not created and not accessed and not written
             and not file_size):
@@ -222,7 +224,7 @@ def _extra_blocks(data, pos, out):
         elif sig == 0xA0000007:
             extra["has_shim_layer"] = True
 
-        elif sig == 0xA000000C:
+        elif sig == 0xA000000B:
             extra["has_known_folder"] = True
             if size >= 0x1C:
                 try:
