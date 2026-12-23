@@ -1017,8 +1017,17 @@ class Session:
             return data, None
 
         logs = []
-        parent = entry.get("parent")
         name = (entry.get("name") or "").lower()
+        parent = entry.get("parent")
+        if parent is None and entry.get("path"):
+            # Folders of files, containers and FAT do not say which folder
+            # an entry is in; its path does.
+            above = entry["path"].rstrip("/").rpartition("/")[0]
+            if not above:
+                parent = _root_node(fs)
+            else:
+                found = _resolve_path(fs, above)
+                parent = node_of(found) if found else None
         if parent is not None and name:
             try:
                 for sib in fs.listdir(parent):
@@ -2442,6 +2451,7 @@ class Handler(BaseHTTPRequestHandler):
             out = {"items": found, "jumplists": jumps, "stat": stat,
                    "scanned": stat["seen"] + stat["jumplists"]}
             s.keep_artefact("lnk", part, out)
+            return self._send(200, out)
 
         if path == "/api/snapshots":
             part = self._q("part", 0, int)
@@ -4090,18 +4100,18 @@ class Handler(BaseHTTPRequestHandler):
                         wanted["system"] = e
                 progress(0.65)
                 if wanted["amcache.hve"]:
-                    h = registry_mod.open_hive(
-                        fs.read_file(wanted["amcache.hve"], 512 << 20), "Amcache")
+                    h = s.hive(part, wanted["amcache.hve"])
                     if h:
                         out["amcache"] = appcompat_mod.parse_amcache(h)
+                        out["findings"] += _replay_notes(h, "Amcache.hve")
                 else:
                     out["findings"].append("No Amcache.hve on this volume.")
                 progress(0.85)
                 if wanted["system"]:
-                    h = registry_mod.open_hive(
-                        fs.read_file(wanted["system"], 512 << 20), "SYSTEM")
+                    h = s.hive(part, wanted["system"])
                     if h:
                         out["shimcache"] = appcompat_mod.shimcache_from_system(h)
+                        out["findings"] += _replay_notes(h, "SYSTEM")
                 else:
                     out["findings"].append("No SYSTEM hive on this volume.")
                 progress(1.0)
@@ -4189,20 +4199,26 @@ class Handler(BaseHTTPRequestHandler):
                 for j, e in enumerate(hives):
                     progress(0.5 + 0.5 * j / max(1, len(hives)))
                     try:
-                        h = registry_mod.open_hive(
-                            fs.read_file(e, 256 << 20), e.get("name"))
+                        h = s.hive(part, e)
                     except Exception:
                         continue
                     if not h:
                         continue
                     r = shellbags_mod.parse(h, e.get("path"))
                     if r["entries"]:
+                        r["findings"] += _replay_notes(h, e.get("name"))
                         r["user"] = _user_from_path(e.get("path"))
                         out["users"].append(r)
                 if not out["users"]:
                     out["findings"].append(
                         "No shellbags found. On Windows 10 they live in "
                         "UsrClass.dat under AppData\\Local\\Microsoft\\Windows.")
+                else:
+                    out["findings"].append(
+                        "The time of a folder is when its registry key was "
+                        "last written: when it was first opened, or later "
+                        "when a folder inside it was. Opening the same "
+                        "folder again need not change it.")
                 progress(1.0)
                 return out
 
@@ -5724,7 +5740,7 @@ def _entry_from_body(fs, body):
     fsname = (fs.name or "").upper()
     if fsname.startswith("NTFS"):
         entry["mft"] = n
-    elif fsname.startswith(("EXT", "XFS", "BTRFS")):
+    elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS")):
         entry["inode"] = n
     elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
         entry["oid"] = n
@@ -6069,6 +6085,14 @@ class _DiffSideError(ValueError):
 
 
 
+
+def _replay_notes(hive, name):
+    """What replaying a hive's transaction logs did, as a list of notes."""
+    replay = getattr(hive, "replay", None)
+    if not replay:
+        return []
+    return ["%s: %s" % (name, x) for x in
+            [replay.get("summary")] + replay.get("findings", []) if x]
 
 def _root_node(fs):
     root = getattr(fs, "root_node", None)

@@ -11,6 +11,87 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
+  ZFS writes changes to new places and keeps a way into its last 32 to 128
+  states, and Strata looks for what has gone since in each. It says between
+  which times each file was deleted, and whether its content still matches
+  the pool's own checksums. If it does, it is exactly as it was; a part that
+  was written over is refused, not shown. Everything found on three pools
+  matches what Linux had recorded before deleting it
+  ([results](docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md)). How far back this
+  goes depends on how busy the pool was: a busy one writes a state every few
+  seconds, so it can be minutes.
+- **The registry report says more.** Local accounts now have their number,
+  logon count, last logon, last failed logon, when the password was set and
+  whether the account is disabled. UserAssist has run counts, last run and
+  time in use; the Run dialog's history and recent documents are in order,
+  latest first, with a time for the latest. USB storage devices have the dates
+  first seen, last connected and last removed. Also new: the time zone,
+  programs installed for one user, and the 32-bit start-up keys.
+- **Windows' own records are checked against a machine that wrote down what
+  was done on it**
+  ([results](docs/CROSSCHECK-KNOWNARTEFACTS-RESULTS.md)): programs run,
+  documents and folders opened, shortcuts, a USB disk, web pages, accounts and
+  events on a Windows 11 machine, compared with what Strata reads from
+  prefetch, event logs, the registry, shortcuts, jump lists, shellbags,
+  ShimCache, Amcache and Edge.
+- **ZFS pools on one device, or one side of a mirror, are read**: every
+  dataset and snapshot, files with their owners, permissions, times and
+  extended attributes, where each block is, and volumes (zvols), which are
+  shown as files. A dataset is a folder of its parent and snapshots are in
+  `.zfs/snapshot`, as on Linux. Each block is checked against the pool's own
+  checksum, except BLAKE3, Skein and Edon-R ones, and content that does not
+  match is refused. The volume's details name the computer that last used
+  the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
+  in every one of over 121,000 checks
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: RAID-Z
+  and encrypted datasets.
+  Files that are only in the log of a pool that lost power are not shown, and
+  a note says so.
+
+### Fixed
+
+These were in 0.15.1 and in earlier versions. **If shortcuts, shellbags,
+Amcache or the registry report matter to a case, run them again**; saved
+results of the first three are marked as out of date.
+
+- **The scan of a volume for shortcuts and jump lists ended in "Unknown
+  route"** instead of showing what it had found.
+- **The created, modified and accessed dates Windows keeps with an opened
+  folder (shellbags) were wrong**: the date was read as the time and the time
+  as the date, giving a plausible date years off, or none. They are in the
+  shellbags results and the case file, not on the screen; when the folder was
+  opened was right. Folders on a removable drive came under a meaningless
+  identifier in place of the drive letter.
+- **Shellbags, Amcache and ShimCache left out the newest changes** when these
+  were still only in the registry's transaction logs, as on a machine that
+  was running when it was imaged, or lost power. On our running test machine
+  that was all of its shellbags. The logs are now replayed, as they already
+  were for the registry itself, and a note says so.
+- **Transaction logs were not found for a registry hive in a folder of files,
+  a logical container or a FAT or exFAT volume.** The hive was shown without
+  its newest changes, with a note that there was no log beside it.
+- **The target of a shortcut to a file on a network share was given as the
+  share only**, without the folder and file name.
+- **Amcache entries from recent Windows 11 were blank.** It no longer records
+  a path there, only the SHA-1 and the start of the name, which are now shown
+  with a note.
+- **"First seen" was always empty for USB storage**, and an identifier Windows
+  makes up for a device without a serial number was shown as its serial
+  number.
+- **Windows 11 was called Windows 10** in the registry report, because the
+  registry itself says so. The build number decides now, and a note says what
+  the registry holds.
+- **UserAssist's own totals were listed as programs that were run**, and drive
+  letters of GPT disks were shown as unreadable characters.
+- **A small FAT volume made over an old Btrfs volume opens as FAT.** In
+  0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
+  the files of the Btrfs volume that was there before. Listing and opening
+  now agree, and show the newer one. This was tried on Linux with FAT12,
+  FAT16, FAT32, ext4, XFS, Btrfs and ZFS, each made over each of the others.
+
 ## [0.15.1] - 2026-12-23
 
 **Fixes one fault in 0.15.0: Windows XP memory images.** If you listed

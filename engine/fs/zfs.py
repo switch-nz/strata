@@ -1,0 +1,993 @@
+"""ZFS file systems in a pool on one device, or one side of a mirror, read
+from the layout in OpenZFS's own headers (include/sys/dsl_dir.h,
+dsl_dataset.h, zfs_znode.h, sa_impl.h). The pool itself is in zpool.py.
+
+A pool holds datasets: file systems, their snapshots, and volumes, which are
+disks of their own. They are shown as one tree the way Linux shows them when
+nothing about it was changed: a file system is a folder of its parent, and
+its snapshots are in .zfs/snapshot. A volume is shown as a file.
+
+Nothing is written over in place, and the pool keeps the way into its last 32
+to 128 states. Deleted files, datasets and snapshots are found by going
+through those. Space that was used again since is told by the checksums, so
+what is read of a deleted file is what it held, or is refused.
+
+Each dataset has its own object numbers, so a file is a dataset and an
+object, packed here into one node number."""
+
+import base64
+import copy
+import datetime
+import stat as statmod
+import struct
+
+from .streams import UnsupportedStream
+from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
+                    Pool, Unreadable, detect, fletcher4, nvlist, on_top)
+
+__all__ = ["ZfsFS", "detect"]
+
+ZPL, ZVOL = 2, 3
+OBJECT_BITS, NODE_BITS = 34, 53
+ZFS_DIR, SNAPSHOT_DIR = (1 << OBJECT_BITS) - 1, (1 << OBJECT_BITS) - 2
+XATTR_VALUE_CAP = 4096
+MAX_DATASETS = 100000
+# Nodes of deleted files are places in the list of them, under a dataset
+# number that none can have.
+GONE = (1 << NODE_BITS - OBJECT_BITS) - 1
+GONE_BLOCKS, GONE_FILES = 50000, 500000
+CHECK_BYTES = 256 << 20         # of a deleted file, to say if it is whole
+
+TYPES = {1: "fifo", 2: "chardev", 4: "dir", 6: "blockdev", 8: "file",
+         10: "symlink", 12: "socket"}
+EPOCH = datetime.datetime(1970, 1, 1)
+
+
+def _when(seconds):
+    return _iso(struct.pack("<QQ", seconds & (1 << 63) - 1, 0))
+
+
+def _iso(raw):
+    sec, nsec = struct.unpack_from("<qQ", raw)
+    if nsec >= 1000000000:
+        nsec = 0
+    try:
+        return (EPOCH + datetime.timedelta(
+            seconds=sec, microseconds=nsec // 1000)).isoformat() + "Z"
+    except OverflowError:
+        return None
+
+
+class Dataset(object):
+    def __init__(self, number, name, raw):
+        """`raw` is what the pool has on it (dsl_dataset_phys)."""
+        self.number, self.name = number, name
+        (self.dir, self.previous) = struct.unpack_from("<QQ", raw)
+        self.snapshots_at, = struct.unpack_from("<Q", raw, 32)
+        when, self.txg = struct.unpack_from("<QQ", raw, 48)
+        self.created = _when(when)
+        self.referenced, = struct.unpack_from("<Q", raw, 72)
+        self.guid, = struct.unpack_from("<Q", raw, 112)
+        self.pointer = Pointer(raw[128:256])
+        self.children = []
+        self.snapshot_of = self.mountpoint = None
+        self.encrypted, self.why = self.pointer.encrypted, None
+        self.kind = None
+        self.gone = None        # the place in the pool's states it is from
+        self.objects = self.root = self.registry = self.layouts = None
+
+
+class Inode(object):
+    def __init__(self, dataset, num, dn, attrs):
+        self.dataset, self.num, self.dnode = dataset, num, dn
+
+        def number(name):
+            raw = attrs.get(name, b"")
+            return int.from_bytes(raw[:8], "little")
+        self.mode, self.size = number("MODE"), number("SIZE")
+        self.links, self.flags = number("LINKS"), number("FLAGS")
+        self.uid, self.gid = number("UID"), number("GID")
+        self.generation, self.xattr_dir = number("GEN"), number("XATTR")
+        self.parent = number("PARENT")
+        self.project = number("PROJID") if "PROJID" in attrs else None
+        self.atime, self.mtime, self.ctime, self.crtime = (
+            _iso(attrs[n]) if len(attrs.get(n, b"")) >= 16 else None
+            for n in ("ATIME", "MTIME", "CTIME", "CRTIME"))
+        self.link = attrs.get("SYMLINK")
+        self.inline_xattrs = attrs.get("DXATTR", b"")
+        self.kind = TYPES.get(self.mode >> 12 & 15, "")
+        self.is_dir = self.kind == "dir"
+
+
+class Gone(object):
+    """What the pool's earlier states have that this one has not."""
+
+    def __init__(self):
+        self.files = []         # [(dataset as it was, object, name)]
+        self.folders = {}       # (dataset, object, generation) -> [place]
+        self.datasets = {}      # number of a dataset -> [those in it]
+        self.snapshots = {}     # the same
+        self.unnamed = self.read = 0
+        self.whole = True
+
+
+class ZfsFS(object):
+    name = "ZFS"
+
+    def __init__(self, source):
+        self.source = self.disk = source
+        self.pool = p = Pool(source)
+        self.datasets = {}
+        top = self._dataset_tree(p.directory["root_dataset"])
+        if top is None:
+            raise ValueError("The ZFS pool's first dataset cannot be read.")
+        self.top = top
+        self.root_node = self._node(top.number, 0)
+        self._open(top)
+        self._gone = None
+
+    # --- datasets -----------------------------------------------------------------
+
+    def _bonus(self, number, size, mos=None):
+        dn = self.pool.object(mos or self.pool.mos, number)
+        if dn is None or len(dn.bonus) < size:
+            raise ValueError("A ZFS dataset's record is damaged.")
+        return dn
+
+    def _dataset_tree(self, number):
+        p, top, seen = self.pool, None, set()
+        queue = [(number, p.name, p.name, None)]
+        while queue and len(self.datasets) < MAX_DATASETS:
+            number, name, own, parent = queue.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            try:
+                dn = self._bonus(number, 96)
+                (_, head, _, _, kids) = struct.unpack_from("<5Q", dn.bonus)
+                props, = struct.unpack_from("<Q", dn.bonus, 80)
+                d = Dataset(head, name, self._bonus(head, 256).bonus)
+            except ValueError:
+                p.damaged += 1
+                continue
+            if head >= GONE:
+                continue                # no room for it in a node number
+            d.own_name = own
+            self.datasets[head] = d
+            if parent is None:
+                top = d
+            else:
+                parent.children.append(d)
+            try:
+                v = p.names(p.mos, props).get("mountpoint") if props else None
+            except ValueError:
+                v = None
+            if isinstance(v, bytes):
+                d.mountpoint = v.split(b"\0")[0].decode("utf-8", "replace")
+            try:
+                table = p.names(p.mos, kids) if kids else {}
+            except ValueError:
+                p.damaged += 1
+                table = {}
+            for child, n in sorted(table.items(), reverse=True):
+                if not child.startswith("$") and isinstance(n, int):
+                    queue.append((n, name + "/" + child, child, d))
+        return top
+
+    def snapshots(self, d):
+        """[dataset] in the order they were taken."""
+        if d.snapshot_of is not None or not d.snapshots_at:
+            return []
+        if getattr(d, "snapshots", None) is None:
+            d.snapshots = []
+            try:
+                table = self.pool.names(self.pool.mos, d.snapshots_at)
+            except ValueError:
+                self.pool.damaged += 1
+                table = {}
+            for name, n in table.items():
+                if not isinstance(n, int) or n >= GONE:
+                    continue
+                try:
+                    s = Dataset(n, d.name + "@" + name,
+                                self._bonus(n, 256).bonus)
+                except ValueError:
+                    self.pool.damaged += 1
+                    continue
+                s.own_name, s.snapshot_of = name, d
+                d.snapshots.append(s)
+                self.datasets[n] = s
+            d.snapshots.sort(key=lambda s: (s.txg, s.number))
+        return d.snapshots
+
+    def _dataset(self, number):
+        d = self.datasets.get(number)
+        if d is None:
+            for x in list(self.datasets.values()):
+                self.snapshots(x)
+            d = self.datasets.get(number)
+        if d is None and number < GONE:
+            for x in (self.gone.datasets, self.gone.snapshots):
+                for d in (d for ds in x.values() for d in ds):
+                    if d.number == number:
+                        return d
+            return None
+        return d
+
+    def _open(self, d):
+        """Reads what is needed to read a dataset's files. False when they
+        cannot be: `why` then says so."""
+        if d.kind is not None or d.why:
+            return not d.why
+        p = self.pool
+        try:
+            if d.pointer.hole:
+                raise ValueError("The dataset has nothing in it yet.")
+            d.objects = p.object_set(d.pointer)
+            d.kind = d.objects.kind
+            if d.encrypted or self._is_encrypted(d.objects):
+                d.encrypted = True
+                raise ValueError("This dataset is encrypted, and Strata does "
+                                 "not unlock ZFS.")
+            if d.kind == ZVOL:
+                size = p.names(d.objects, 2).get("size")
+                d.size = size if isinstance(size, int) else 0
+                return True
+            if d.kind != ZPL:
+                raise ValueError("The dataset is of a kind Strata does not "
+                                 "read.")
+            master = p.names(d.objects, 1)
+            d.root, d.version = master["ROOT"], master.get("VERSION")
+            d.registry, d.layouts = {}, {}
+            if master.get("SA_ATTRS"):
+                where = p.names(d.objects, master["SA_ATTRS"])
+                for name, v in p.names(d.objects, where["REGISTRY"]).items():
+                    d.registry[v & 0xFFFF] = (name.replace("ZPL_", "", 1),
+                                              v >> 24 & 0xFFFF)
+                for name, v in p.names(d.objects, where["LAYOUTS"]).items():
+                    d.layouts[int(name)] = v if isinstance(v, list) else [v]
+            return True
+        except (ValueError, KeyError, TypeError, struct.error) as exc:
+            if isinstance(exc, (KeyError, TypeError, struct.error)):
+                exc = "The dataset's own tables are damaged."
+            d.why = str(exc)
+            return False
+
+    def _is_encrypted(self, objects):
+        return any(bp.encrypted for bp in objects.meta.pointers) or any(
+            Pointer(self.pool.meta(bp)[:128]).encrypted
+            for bp in objects.meta.pointers[:1]
+            if objects.meta.levels > 1 and not bp.hole)
+
+    # --- nodes and files -----------------------------------------------------------
+
+    @staticmethod
+    def _node(dataset, num):
+        if num >> OBJECT_BITS or dataset >> NODE_BITS - OBJECT_BITS:
+            return None
+        return dataset << OBJECT_BITS | num
+
+    def _split(self, node):
+        """(dataset, object). Object 0 stands for the dataset's top folder,
+        which is there also when its files cannot be read."""
+        if node >> OBJECT_BITS == GONE:
+            at = node & (1 << OBJECT_BITS) - 1
+            return self.gone.files[at][:2] if at < len(self.gone.files) \
+                else (None, 0)
+        d = self._dataset(node >> OBJECT_BITS)
+        num = node & (1 << OBJECT_BITS) - 1
+        if d is not None and not num and self._open(d) and d.kind == ZPL:
+            num = d.root
+        return d, num
+
+    def inode(self, node):
+        if node is None or node < 0:
+            return None
+        d, num = self._split(node)
+        return self._inode(d, num) if d is not None and num and \
+            num < SNAPSHOT_DIR and self._open(d) and d.kind == ZPL else None
+
+    def _inode(self, d, num):
+        try:
+            dn = self.pool.object(d.objects, num)
+            if dn is None:
+                return None
+            if dn.bonus_kind == 17:
+                attrs = self._old(dn)
+            else:
+                attrs = self._attributes(d, dn.bonus)
+                if dn.spill is not None and not dn.spill.hole:
+                    attrs.update(self._attributes(
+                        d, self.pool.meta(dn.spill)))
+        except (Unreadable, ValueError, struct.error):
+            self.pool.damaged += 1
+            return None
+        ino = Inode(d, num, dn, attrs)
+        if ino.kind == "symlink" and ino.link is None:
+            ino.link = self.pool.read(dn, 0, min(ino.size, 65536))
+        return ino if ino.kind else None
+
+    @staticmethod
+    def _attributes(d, raw):
+        """{name: value} from a block of system attributes."""
+        if len(raw) < 8 or struct.unpack_from("<I", raw)[0] != 0x2F505A:
+            return {}
+        info, = struct.unpack_from("<H", raw, 4)
+        at, lengths, out = (info >> 10) * 8, 6, {}
+        for n in d.layouts.get(info & 0x3FF, ()):
+            name, size = d.registry.get(n, ("", None))
+            if size is None:
+                break
+            if not size:
+                if lengths + 2 > len(raw):
+                    break
+                size, = struct.unpack_from("<H", raw, lengths)
+                lengths += 2
+            out[name] = bytes(raw[at:at + size])
+            at += size + 7 & ~7
+        return out
+
+    @staticmethod
+    def _old(dn):
+        """The same from the fixed form of file systems before version 5."""
+        raw = dn.bonus
+        if len(raw) < 264:
+            raise ValueError("A ZFS file's record is damaged.")
+        out = {n: raw[i * 16:i * 16 + 16] for i, n in enumerate(
+            ("ATIME", "MTIME", "CTIME", "CRTIME"))}
+        for i, n in enumerate(("GEN", "MODE", "SIZE", "PARENT", "LINKS",
+                               "XATTR", "RDEV", "FLAGS", "UID", "GID")):
+            out[n] = raw[64 + i * 8:72 + i * 8]
+        size = int.from_bytes(out["SIZE"], "little")
+        if int.from_bytes(out["MODE"], "little") >> 12 == 10 and \
+                264 + size <= len(raw):
+            out["SYMLINK"] = raw[264:264 + size]
+        return out
+
+    # --- what has gone -----------------------------------------------------------------
+
+    @property
+    def gone(self):
+        if self._gone is None:
+            self._gone = Gone()
+            damaged = self.pool.damaged
+            self._find_gone(self._gone)
+            self.pool.damaged = damaged     # none of it is part of the pool
+        return self._gone
+
+    def _find_gone(self, g):
+        for d in list(self.datasets.values()):
+            self._open(d)
+            self.snapshots(d)
+        seen, found, waiting = set(), {}, {}
+        lost = set()
+        for place, (txg, _, bp) in enumerate(self.pool.states):
+            try:
+                mos = self.pool.object_set(bp)
+                top = self.pool.names(mos, 1)["root_dataset"]
+                rows = list(self._tree_then(mos, top))
+            except (ValueError, KeyError, TypeError, struct.error):
+                continue
+            for number, own, parent, raw, snapshot in rows:
+                live = self.datasets.get(number)
+                if live is not None and live.guid != struct.unpack_from(
+                        "<Q", raw, 112)[0]:
+                    continue            # another one has its number now
+                if live is None:
+                    # A dataset that has been destroyed. The newest state
+                    # that has it is the one to show it from.
+                    if number not in lost and number < GONE:
+                        lost.add(number)
+                        self._lost(g, place, number, own, parent, raw,
+                                   snapshot)
+                elif not snapshot and live.kind == ZPL and \
+                        live.snapshot_of is None:
+                    self._gone_from(g, live, place, raw, seen, found,
+                                    waiting)
+        g.unnamed = len(waiting)
+
+    def _tree_then(self, mos, number):
+        """(dataset, own name, dataset it is in, its record, whether it is a
+        snapshot) of all there were in an earlier state."""
+        p, seen = self.pool, set()
+        queue = [(number, p.name, None)]
+        while queue and len(seen) < MAX_DATASETS:
+            number, own, parent = queue.pop()
+            if number in seen:
+                continue
+            seen.add(number)
+            try:
+                _, head, _, _, kids = struct.unpack_from(
+                    "<5Q", self._bonus(number, 96, mos).bonus)
+                raw = self._bonus(head, 256, mos).bonus
+            except ValueError:
+                continue
+            yield head, own, parent, raw, False
+            for table, snapshot in ((struct.unpack_from("<Q", raw, 32)[0],
+                                     True), (kids, False)):
+                try:
+                    names = p.names(mos, table) if table else {}
+                except ValueError:
+                    continue
+                for name, n in sorted(names.items()):
+                    if name.startswith("$") or not isinstance(n, int):
+                        continue
+                    if not snapshot:
+                        queue.append((n, name, head))
+                        continue
+                    if n in self.datasets:
+                        continue        # still there, as most will be
+                    try:
+                        yield n, name, head, self._bonus(n, 256,
+                                                         mos).bonus, True
+                    except ValueError:
+                        pass
+
+    def _lost(self, g, place, number, own, parent, raw, snapshot):
+        above = self._dataset_known(g, parent)
+        if above is None:
+            return
+        d = Dataset(number, above.name + ("@" if snapshot else "/") + own,
+                    raw)
+        d.own_name, d.gone = own, place
+        d.snapshot_of = above if snapshot else None
+        d.snapshots = []
+        (g.snapshots if snapshot else g.datasets).setdefault(
+            parent, []).append(d)
+
+    def _dataset_known(self, g, number):
+        return self.datasets.get(number) or next(
+            (d for ds in g.datasets.values() for d in ds
+             if d.number == number), None)
+
+    def _gone_from(self, g, live, place, raw, seen, found, waiting):
+        """Adds the files a dataset had in an earlier state and has not
+        now. `waiting` are those whose name was not found yet."""
+        bp = Pointer(raw[128:256])
+        if bp.hole or bp.raw == live.pointer.raw or bp.raw in seen:
+            return
+        seen.add(bp.raw)
+        try:
+            then = copy.copy(live)
+            then.objects, then.gone = self.pool.object_set(bp), place
+            then.children = []
+        except ValueError:
+            return
+        mine = [k for k in waiting if k[0] == live.number]
+        for number, block in self.pool.changed(
+                then.objects.meta, live.objects.meta, seen):
+            g.read += 1
+            if g.read > GONE_BLOCKS or len(found) > GONE_FILES:
+                g.whole = False
+                break
+            slot, slots = 0, len(block) // 512
+            while slot < slots:
+                at = slot * 512
+                kind, more = block[at], block[at + 12]
+                num = number * slots + slot
+                slot += 1 + (more if kind else 0)
+                if kind not in (19, 20) or num >= SNAPSHOT_DIR:
+                    continue
+                ino = self._inode(then, num)
+                if ino is None:
+                    continue
+                key = live.number, num, ino.generation, ino.crtime
+                if key in found or key in waiting:
+                    continue
+                now = self._inode(live, num)
+                if now is not None and (now.generation, now.crtime) == \
+                        key[2:]:
+                    continue
+                waiting[key] = None
+                mine.append(key)
+        tables = {}
+        for key in mine:
+            ino = self._inode(then, key[1])
+            if ino is None or (ino.generation, ino.crtime) != key[2:]:
+                continue
+            if ino.flags & 1:
+                del waiting[key]        # an attribute, or a folder of them
+                continue
+            if ino.parent not in tables:
+                tables[ino.parent] = self._names_then(then, ino.parent)
+            folder, names = tables[ino.parent]
+            if not names.get(key[1]):
+                continue
+            del waiting[key]
+            found[key] = True
+            for name in names[key[1]]:
+                g.folders.setdefault(folder, []).append(len(g.files))
+                g.files.append((then, key[1], name))
+
+    def _names_then(self, d, num):
+        """(what tells a folder from others, {object: [names in it]})"""
+        ino, out = self._inode(d, num), {}
+        if ino is None or not ino.is_dir:
+            return None, out
+        try:
+            for name, value in self.pool.table(d.objects, num):
+                if isinstance(value, int):
+                    out.setdefault(value & (1 << 48) - 1, []).append(name)
+        except (ValueError, struct.error):
+            pass
+        return (d.number, num, ino.generation), out
+
+    def _gone_in(self, ino, path):
+        """Entries for what is no longer in a folder."""
+        out = []
+        for at in self.gone.folders.get(
+                (ino.dataset.number, ino.num, ino.generation), ()):
+            d, num, name = self.gone.files[at]
+            x = self._inode(d, num)
+            if x is None:
+                continue
+            e = self._blank(name.decode("utf-8", "replace"), path,
+                            self._node(GONE, at), num, x.kind)
+            self._fill(e, x)
+            e["deleted"] = True
+            if d.number != self.top.number:
+                e["dataset"] = d.name
+            out.append(e)
+        return out
+
+    def _recovery(self, d, num, dn, size):
+        """What to say of something that is no longer there, and how many
+        sectors of it are something else's now."""
+        states = self.pool.states
+        txg, when, _ = states[d.gone]
+        text = ("Found in an earlier state of the pool, of %s (transaction "
+                "%d)." % (_when(when), txg))
+        until = self._until(d, num)
+        if until:
+            text += " It was deleted after that and before %s." % until
+        if dn is None:
+            return text, 0
+        damaged, bad, total, left = self.pool.damaged, 0, 0, CHECK_BYTES
+        lost = 0
+        try:
+            for _, bp in self.pool.blocks(dn, -(-size // dn.block)):
+                total += 1
+                left -= bp.psize
+                if left < 0:
+                    break
+                try:
+                    self.pool.data(bp)
+                except ValueError:
+                    bad += 1
+                    lost += -(-bp.psize // self.pool.sector)
+        except ValueError:
+            self.pool.damaged = damaged
+            return text + (" The list of its blocks has been written over "
+                           "since, so not all of its content can be read."
+                           ), lost
+        self.pool.damaged = damaged
+        known = not self.pool.unchecked & {
+            CHECKSUM.get(bp.checksum) for bp in dn.pointers}
+        if bad:
+            text += (" %d of its %d blocks have been written over since, and "
+                     "cannot be read." % (bad, total))
+        elif left < 0:
+            text += (" The first %d MB of its content are still as they "
+                     "were. The rest was not looked at."
+                     % (CHECK_BYTES >> 20))
+        elif total and known:
+            text += (" All of its content still matches the pool's "
+                     "checksums, so it is exactly as it was.")
+        elif total:
+            text += (" Its content can be read, and has a kind of checksum "
+                     "Strata cannot check, so verify it before relying on "
+                     "it.")
+        return text, lost
+
+    def _until(self, d, num):
+        """The time of the first later state that can be seen not to have
+        it."""
+        p = self.pool
+        want = self._inode(d, num) if num is not None else None
+        for place in range(d.gone - 1, -1, -1):
+            _, when, bp = p.states[place]
+            try:
+                dn = p.object(p.object_set(bp), d.number)
+                if dn is None or len(dn.bonus) < 256 or struct.unpack_from(
+                        "<Q", dn.bonus, 112)[0] != d.guid:
+                    return _when(when)
+                if want is None:
+                    continue
+                then = copy.copy(d)
+                then.objects = p.object_set(Pointer(dn.bonus[128:256]))
+                if p.object(then.objects, num) is None:
+                    return _when(when)
+                ino = self._inode(then, num)
+            except ValueError:
+                continue
+            if ino is not None and (not ino.links or (
+                    ino.generation, ino.crtime) != (
+                        want.generation, want.crtime)):
+                return _when(when)
+        return _when(p.when)
+
+    # --- content --------------------------------------------------------------------
+
+    def _for(self, entry, stream):
+        """(object, length) of what an entry has as content."""
+        if stream:
+            raise UnsupportedStream("ZFS", stream)
+        node = entry["inode"]
+        if node is None or node < 0:
+            return None, 0
+        d, _ = self._split(node)
+        if d is not None and self._open(d) and d.kind == ZVOL:
+            return self.pool.object(d.objects, 1), d.size
+        ino = self.inode(node)
+        if ino is None or ino.is_dir:
+            return None, 0
+        return (ino.link if ino.kind == "symlink" else ino.dnode), ino.size
+
+    def _read(self, what, size, off, length):
+        end = min(off + length, size)
+        if what is None or off < 0 or off >= end:
+            return b""
+        if isinstance(what, bytes):
+            return what[off:end]
+        return self.pool.content(what, off, end - off)
+
+    def read_file(self, entry, max_bytes=None, stream=""):
+        what, size = self._for(entry, stream)
+        return self._read(what, size, 0, size if max_bytes is None
+                          else max_bytes)
+
+    def read_range(self, entry, off, length, stream=""):
+        what, size = self._for(entry, stream)
+        return self._read(what, size, off, length)
+
+    def runs(self, ino):
+        """Where the content is, holes included, end to end. A compressed
+        file's are the places of its packed blocks."""
+        return self._layout(ino.dnode, ino.size)[0]
+
+    def _layout(self, dn, size):
+        """(runs, ways it is packed, blocks elsewhere, bytes in pointers,
+        blocks)"""
+        out, how, gaps, kept, count, at = [], set(), 0, 0, 0, 0
+        sector = self.pool.sector
+        size_ = -(-size // sector) * sector
+
+        def add(offset, length, logical, sparse=False, kind=None, whole=0):
+            last = out[-1] if out else None
+            if kind is None and last and "unpacked" not in last and \
+                    last["sparse"] == sparse and last["_end"] == logical and (
+                    sparse or last["offset"] + last["length"] == offset):
+                last["length"] += length
+                last["_end"] += length
+                return
+            r = {"offset": offset, "length": length,
+                 "logical": logical // sector, "sparse": sparse,
+                 "initialised": True, "_at": logical, "_end": logical + (
+                     length if kind is None else whole)}
+            if kind is not None:
+                r["compression"], r["unpacked"] = kind, whole
+            out.append(r)
+
+        for n, bp in self.pool.blocks(dn, -(-size // dn.block)):
+            start = n * dn.block
+            if start > at:
+                add(0, start - at, at, True)
+            at = start + dn.block
+            count += 1
+            kind = None if bp.compress == OFF else \
+                COMPRESSION.get(bp.compress, "unknown")
+            if kind:
+                how.add(kind)
+            if bp.embedded:
+                kept += 1
+                continue
+            copies = self.pool.pieces(bp)
+            if not copies:
+                gaps += 1
+                continue
+            for i, (place, length) in enumerate(copies[0]):
+                add(place, length, start + (0 if kind or not i else sum(
+                    x for _, x in copies[0][:i])), False, kind,
+                    0 if i else bp.lsize)
+        if size_ > at:
+            add(0, size_ - at, at, True)
+        for r in out:
+            left = max(0, size - r.pop("_at"))
+            r.pop("_end")
+            r["block"] = r["offset"] // sector
+            r["blocks"] = -(-r["length"] // sector)
+            r["used"] = r["length"] if "unpacked" in r else \
+                min(r["length"], left)
+        return out, sorted(how), gaps, kept, count
+
+    # --- folders --------------------------------------------------------------------
+
+    def listdir(self, node=None, path="/"):
+        node = self.root_node if node is None else node
+        if node < 0:
+            return []
+        d, num = self._split(node)
+        if d is None:
+            return []
+        if num == ZFS_DIR:
+            return [self._made("snapshot", d, SNAPSHOT_DIR, path)]
+        if node >> OBJECT_BITS == GONE:
+            ino = self._inode(d, num)
+            out = self._gone_in(ino, path) if ino is not None and \
+                ino.is_dir else []
+            return sorted(out, key=lambda e: (not e["is_dir"],
+                                              e["name"].lower()))
+        if num == SNAPSHOT_DIR:
+            out = [self._mounted(s, path) for s in self.snapshots(d)
+                   + self.gone.snapshots.get(d.number, [])]
+            return sorted(out, key=lambda e: e["name"].lower())
+        readable = self._open(d) and d.kind == ZPL
+        out, at_top = [], num == (d.root if readable else 0)
+        if at_top and d.snapshot_of is None:
+            if self.snapshots(d) or self.gone.snapshots.get(d.number):
+                out.append(self._made(".zfs", d, ZFS_DIR, path))
+            out += [self._mounted(c, path) for c in d.children
+                    + self.gone.datasets.get(d.number, [])]
+        ino = self._inode(d, num) if readable else None
+        if ino is not None and ino.is_dir:
+            taken = {e["name"] for e in out}
+            try:
+                for name, value in self.pool.table(d.objects, num):
+                    if not isinstance(value, int):
+                        continue
+                    e = self._entry(d, name, value, path)
+                    if e["name"] in taken and e["is_dir"] and \
+                            not self._any(d, e["number"]):
+                        continue        # where the other one is mounted
+                    out.append(e)
+            except (Unreadable, ValueError, struct.error):
+                self.pool.damaged += 1
+            if d.gone is None and d.snapshot_of is None:
+                out += [e for e in self._gone_in(ino, path)
+                        if not (e["is_dir"] and e["name"] in taken)]
+        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
+                                e["deleted"]))
+        return out
+
+    def _any(self, d, num):
+        try:
+            return any(True for _ in self.pool.table(d.objects, num))
+        except ValueError:
+            return False
+
+    def _blank(self, name, path, node, number, kind):
+        return {
+            "name": name, "path": path.rstrip("/") + "/" + name,
+            "inode": node, "number": number, "is_dir": kind == "dir",
+            "deleted": False, "type": kind, "size": 0, "mode": None,
+            "uid": None, "gid": None, "links": None, "created": None,
+            "modified": None, "accessed": None, "changed": None,
+            "deleted_at": None, "system": False, "id": "zfs:%d" % node}
+
+    def _made(self, name, d, num, path):
+        """A folder that is not in the volume: Linux makes it up too."""
+        e = self._blank(name, path, self._node(d.number, num), num, "dir")
+        e["dataset"] = d.name
+        return e
+
+    def _mounted(self, d, path):
+        """A dataset, as an entry of the folder it is shown in."""
+        if d.gone is not None:
+            damaged = self.pool.damaged
+            self._open(d)
+            self.pool.damaged = damaged
+        ok, node = self._open(d), self._node(d.number, 0)
+        if ok and d.kind == ZVOL:
+            e = self._blank(d.own_name, path, node, 1, "file")
+            e.update(size=d.size, created=d.created)
+        else:
+            e = self._blank(d.own_name, path, node, d.root or 0, "dir")
+            ino = self.inode(node) if ok else None
+            if ino is not None:
+                self._fill(e, ino)
+        e["dataset"], e["deleted"] = d.name, d.gone is not None
+        return e
+
+    def _entry(self, d, name, value, path):
+        name = name.decode("utf-8", "replace")
+        num = value & (1 << 48) - 1
+        node = self._node(d.number, num)
+        ino = self._inode(d, num) if node is not None else None
+        kind = ino.kind if ino is not None else TYPES.get(value >> 60, "")
+        # When only the name can be read the node is negative, and opens
+        # nothing.
+        e = self._blank(name, path, node if ino is not None else
+                        -(num & (1 << NODE_BITS) - 1), num, kind)
+        if ino is not None:
+            self._fill(e, ino)
+        if d is not self.top:
+            e["dataset"] = d.name
+        e["deleted"] = d.gone is not None
+        return e
+
+    @staticmethod
+    def _fill(e, ino):
+        e.update(size=0 if ino.is_dir else ino.size,
+                 mode=statmod.filemode(ino.mode), uid=ino.uid, gid=ino.gid,
+                 links=ino.links, created=ino.crtime, modified=ino.mtime,
+                 accessed=ino.atime, changed=ino.ctime)
+
+    # --- details ----------------------------------------------------------------------
+
+    def xattrs(self, ino, cap=XATTR_VALUE_CAP):
+        """[(name, value up to `cap` bytes, whole size)]"""
+        out = {}
+        if ino.xattr_dir:
+            # Each is a file, in a folder that has no name.
+            try:
+                for name, value in self.pool.table(ino.dataset.objects,
+                                                   ino.xattr_dir):
+                    x = self._inode(ino.dataset, value & (1 << 48) - 1) \
+                        if isinstance(value, int) else None
+                    if x is not None:
+                        out[name.decode("utf-8", "replace")] = (
+                            self._read(x.dnode, x.size, 0, cap), x.size)
+            except ValueError:
+                self.pool.damaged += 1
+        if len(ino.inline_xattrs) > 12:
+            try:
+                for name, v in nvlist(ino.inline_xattrs)[0].items():
+                    if isinstance(v, bytes):
+                        out[name] = v[:cap], len(v)
+            except ValueError:
+                self.pool.damaged += 1
+        return [(n, v, size) for n, (v, size) in sorted(out.items())]
+
+    def stat(self, entry):
+        node, sector = entry["inode"], self.pool.sector
+        info = {"filesystem": self.name, "cluster_size": sector,
+                "inode": entry.get("number")}
+        if node is None or node < 0:
+            info["recovery"] = (
+                "The folder has this name, and the file's own record cannot "
+                "be read.")
+            return info
+        d, num = self._split(node)
+        if d is None:
+            return info
+        info["dataset"] = d.name
+        if num in (ZFS_DIR, SNAPSHOT_DIR):
+            info["note"] = ("This folder is not in the volume. Linux makes it "
+                            "up in the same way, to show the snapshots in.")
+            return info
+        if not self._open(d):
+            info["note"] = d.why
+            if d.gone is not None:
+                info["recovery"] = self._recovery(d, None, None, 0)[0]
+            return info
+        notes = []
+        if d.kind == ZVOL:
+            dn, size = self.pool.object(d.objects, 1), d.size
+            notes.append("A ZFS volume: a disk kept inside the pool, shown "
+                         "here as a file.")
+        else:
+            ino = self._inode(d, num)
+            if ino is None:
+                info["recovery"] = "The file's own record cannot be read."
+                return info
+            info.update(uid=ino.uid, gid=ino.gid, links=ino.links,
+                        mode=statmod.filemode(ino.mode), inode=ino.num,
+                        flags="0x%X" % ino.flags, generation=ino.generation)
+            attrs = self.xattrs(ino)
+            if attrs:
+                info["xattrs"] = [
+                    {"name": n, "size": size, "truncated": size > len(v),
+                     "value": base64.b64encode(v).decode("ascii")}
+                    for n, v, size in attrs]
+            dn, size = (ino.dnode, ino.size) if ino.kind == "file" \
+                else (None, 0)
+        info["mapping"] = "none"
+        if d.gone is not None:
+            info["recovery"], lost = self._recovery(
+                d, num if node >> OBJECT_BITS == GONE else None, dn, size)
+            if lost:
+                info["blocks_reused"] = lost
+        if dn is not None:
+            try:
+                runs, how, gaps, kept, count = self._layout(dn, size)
+            except (Unreadable, ValueError) as exc:
+                info["note"] = " ".join(notes + [str(exc)])
+                return info
+            info["record_size"] = dn.block
+            if count:
+                info["mapping"] = "inline" if kept == count else "extents"
+            if kept:
+                notes.append(
+                    "Its content is small enough to be kept in the pointer "
+                    "to it, and has no place of its own." if kept == count
+                    else "%d of its %d blocks are small enough to be kept in "
+                    "the pointers to them, and have no place of their own."
+                    % (kept, count))
+            if how:
+                notes.append("Compressed with %s." % " and ".join(how))
+            if any(not r["sparse"] for r in runs) or not kept and runs:
+                info["runs"] = runs
+                if any("unpacked" in r for r in runs):
+                    info["runs_compressed"] = True
+            if gaps:
+                notes.append("%d of its blocks are not on this device.%s" % (
+                    gaps, self.pool._elsewhere()))
+        if notes:
+            info["note"] = " ".join(notes)
+        return info
+
+    # --- the volume -------------------------------------------------------------------
+
+    def waiting(self):
+        """Names of the datasets with changes that are only in their log:
+        files that a program had made safe just before power was lost."""
+        if getattr(self, "_waiting", None) is None:
+            self._waiting = [d.name for d in list(self.datasets.values())
+                             if d.snapshot_of is None and self._logged(d)]
+        return self._waiting
+
+    def _logged(self, d):
+        try:
+            objects = d.objects or self.pool.object_set(d.pointer)
+        except ValueError:
+            return False
+        bp = objects.log
+        if bp.hole or bp.embedded or bp.checksum != 9 or bp.big:
+            return False
+        for pieces in self.pool.pieces(bp):
+            raw = b"".join(self.source.read_at(at, n) for at, n in pieces)
+            if len(raw) < 192 or struct.unpack_from("<Q", raw, 144)[0] != \
+                    SELF_CHECKED:
+                continue
+            used, = struct.unpack_from("<Q", raw, 136)
+            size = -(-used // 4096) * 4096
+            if used <= 192 or size > len(raw):
+                continue
+            body = raw[:152] + struct.pack("<4Q", *bp.sum) + raw[184:size]
+            if fletcher4(body) == struct.unpack_from("<4Q", raw, 152):
+                return True
+        return False
+
+    def clean(self):
+        """False when the pool was in use when its last change was written.
+        The pool itself is always whole."""
+        return self.pool.state == 1
+
+    def info(self):
+        p = self.pool
+        rows = []
+        for d in sorted((d for d in list(self.datasets.values())
+                         if d.snapshot_of is None), key=lambda d: d.name):
+            self._open(d)
+            rows.append({
+                "name": d.name, "kind": "volume" if d.kind == ZVOL else
+                "file system", "created": d.created,
+                "referenced": d.referenced, "mountpoint": d.mountpoint,
+                "encrypted": d.encrypted, "problem": d.why,
+                "snapshots": [{"name": s.own_name, "created": s.created,
+                               "referenced": s.referenced}
+                              for s in self.snapshots(d)]})
+        used, unknown = p.features
+        return {
+            "type": self.name, "label": p.name, "uuid": "%d" % p.guid,
+            "block_size": p.sector, "cluster_size": p.sector,
+            "size": p.config["vdev_tree"].get("asize"),
+            "version": p.version, "generation": p.txg,
+            "last_written": _when(p.when),
+            "earlier_states": len(p.states),
+            "earliest_state": _when(p.states[-1][1]) if p.states else None,
+            "layout": p.layout, "device_groups": p.vdevs,
+            "device_path": p.device.get("path"),
+            "hostname": p.config.get("hostname"),
+            "hostid": "%08x" % p.config["hostid"]
+            if isinstance(p.config.get("hostid"), int) else None,
+            "datasets": rows, "features": used, "features_unknown": unknown,
+            "checksums_not_checked": sorted(p.unchecked),
+            "damaged_blocks": p.damaged, "clean": self.clean(),
+            "log_waiting": self.waiting(),
+        }
+
+    def allocated_extents(self):
+        """All space in use, from the pool's own record of it."""
+        spans = self.pool.allocated()
+        return [(0, START)] + spans if spans else []

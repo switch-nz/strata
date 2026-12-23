@@ -31,7 +31,9 @@ class ExfatOffsets(unittest.TestCase):
 class DosTimes(unittest.TestCase):
 
     def test_shellbag_dos_time_claims_no_zone(self):
-        self.assertEqual(shellbags.dos_datetime(PACKED),
+        # A shell item has the date first and the time after it.
+        item = PACKED >> 16 | (PACKED & 0xFFFF) << 16
+        self.assertEqual(shellbags.dos_datetime(item),
                          "2023-11-05T08:30:44")
 
 

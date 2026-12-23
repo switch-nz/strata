@@ -50,6 +50,12 @@ def _lfn_belongs(lfn, short11, deleted):
             return True
     return False
 
+def marked(boot):
+    """Whether a boot sector says it is of a FAT volume."""
+    return boot[54:62] in (b"FAT12   ", b"FAT16   ") or \
+        boot[82:90] == b"FAT32   "
+
+
 class FatFS:
     name = "FAT"
     root_node = 0

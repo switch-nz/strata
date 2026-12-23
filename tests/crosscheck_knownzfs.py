@@ -1,0 +1,362 @@
+"""Check what Strata reads from ZFS pools against what Linux itself said was
+in them: the sample made by tests/knownstate/linux_zfs.py on a throwaway Linux
+machine with OpenZFS (pool images and ground-truth.json).
+
+The reference is the machine: names, sizes, times, owners, links, attributes
+and content hashes were taken through Linux's own calls from the pools
+imported read-only, right before the images were hashed. ZFS does not tell
+programs where a file is, so the positions are from its own tool, zdb.
+
+Checked: every path in every dataset and snapshot is listed once and nothing
+else is; type, object number, size, owner, permissions, links, times,
+attributes, link targets; content whole and in ranges; the place of each
+block; the space in use; the list of datasets and snapshots; both sides of a
+mirror; and that a pool that needs more devices, an encrypted dataset and
+files that are only in the log are said to be so.
+
+A second sample (linux_zfs.py --gone) has deletions. ZFS keeps the way into
+its last states only, so not every deleted file can be found. Each one that is
+listed must be one Linux deleted, with all that Linux recorded of it before,
+and its content must be exactly what it was or be refused, with Strata having
+said which. How many were found is noted, by how long before the end they went.
+
+    python tests/crosscheck_knownzfs.py --sample DIR \\
+        [--results docs/CROSSCHECK-KNOWNZFS-RESULTS.md]
+"""
+
+import argparse
+import base64
+import json
+import os
+import stat
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from engine import ewf, volume  # noqa: E402
+from engine.fs import ntfs  # noqa: E402
+from crosscheck_knownlinux import (check_content, digest,  # noqa: E402
+                                   moment, parse, walk)
+from crosscheck_knownstate import Check, sha256  # noqa: E402
+
+START = 4 << 20
+
+
+def check_file(c, name, pool, fs, t, e):
+    path = t["path"]
+    size = 0 if t["type"] == "dir" else t["size"]
+    want = t["type"], t["inode"], size
+    c(name + " listing", path + " (type, object, size)",
+      (e["type"], e["number"], e["size"]) == want,
+      "Linux %s, Strata %s" % (want, (e["type"], e["number"], e["size"])))
+    want = t["uid"], t["gid"], stat.filemode(t["mode"]), t["links"]
+    got = e["uid"], e["gid"], e["mode"], e["links"]
+    c(name + " owners and permissions", path, want == got,
+      "Linux %s, Strata %s" % (want, got))
+    for key in ("created", "modified", "accessed", "changed"):
+        if t[key]:
+            c(name + " times", "%s %s" % (path, key),
+              parse(e[key]) == moment(t[key]),
+              "Linux %s, Strata %s" % (moment(t[key]), e[key]))
+    if t["type"] == "symlink":
+        c(name + " links", path, fs.read_file(e) ==
+          bytes.fromhex(t["target_hex"]), "differs")
+    info = fs.stat(e)
+    if t["type"] in ("file", "dir"):
+        want = {k: base64.b64decode(v) for k, v in t["xattrs"].items()}
+        got = {a["name"]: base64.b64decode(a["value"])
+               for a in info.get("xattrs") or []}
+        if want or got:
+            c(name + " extended attributes", path, want == got,
+              "Linux %s, Strata %s" % (want, got))
+    if t["type"] != "file":
+        return
+    if pool.get("spread"):
+        try:
+            data = fs.read_file(e)
+        except ValueError as exc:
+            c(name + " content", path + " (refused)", "another device" in
+              str(exc), str(exc))
+            pool["refused"] = pool.get("refused", 0) + 1
+            return
+        c(name + " content", path, digest(data) == t["sha256"], "differs")
+        return
+    check_content(c, name + " content", t, fs, e)
+    if "places" not in t or pool.get("in_pieces"):
+        return
+    want = [START + at for _, _, at, kept in t["places"] if not kept]
+    have = [(r["offset"], r["offset"] + r["length"])
+            for r in info.get("runs") or [] if not r["sparse"]]
+    missing = [at for at in want
+               if not any(a <= at < b for a, b in have)]
+    kept = sum(1 for p in t["places"] if p[3])
+    c(name + " positions", path, not missing and bool(want) == bool(have)
+      and (info["mapping"] == "inline") == bool(kept and not want),
+      "zdb %s, Strata %s" % (missing[:4], have[:4]))
+
+
+def check_gone(c, name, pool, fs, gone):
+    """What is listed as deleted, against what was recorded before it was."""
+    area = name + " deleted files"
+    truth = {t["path"]: t for t in pool["deleted"]}
+    under = {}
+    for t in pool["lost_dataset"]:
+        under["/data/sub" + t["path"]] = t
+    found, whole, sub = {}, 0, [0, 0]
+    for path, hits in gone.items():
+        if path in ("/data/sub", pool["lost_snapshot"]):
+            c(area, path + " (destroyed)", len(hits) == 1 and
+              hits[0]["type"] == "dir", "%s" % hits)
+            continue
+        if path.startswith("/data/sub/.zfs") or \
+                path.startswith(pool["lost_snapshot"] + "/"):
+            continue                    # compared as the dataset's own
+        t = truth.get(path) or under.get(path)
+        if not c(area, path, t is not None and len(hits) == 1,
+                 "listed %d times, and Linux deleted %s" % (
+                     len(hits), "it" if t else "no such file")):
+            continue
+        e = hits[0]
+        info = fs.stat(e)
+        want = (t["type"], t["inode"], 0 if t["type"] == "dir" else
+                t["size"], t["uid"], t["gid"], stat.filemode(t["mode"]))
+        got = tuple(e[k] for k in ("type", "number", "size", "uid", "gid",
+                                   "mode"))
+        c(area, path + " (type, object, size, owner, permissions)",
+          want == got, "Linux %s, Strata %s" % (want, got))
+        for key in ("created", "modified"):
+            if t["type"] == "dir" and key == "modified":
+                continue                # emptied before it went
+            c(area, "%s %s" % (path, key), not t[key] or
+              parse(e[key]) == moment(t[key]), "Linux %s, Strata %s" % (
+                  moment(t[key]), e[key]))
+        if path in truth:
+            found[path] = True
+            text = info.get("recovery", "")
+            lo, hi = (moment(divmod(n, 10 ** 9)) for n in
+                      t["deleted_between"])
+            times = [parse(x.rstrip(".")) for x in text.replace(
+                ",", "").split() if x[:2] == "20" and "T" in x]
+            c(area, path + " (when)", len(times) == 2 and times[0] <= hi
+              and times[1] >= lo.replace(microsecond=0),
+              "Linux %s to %s, Strata %s" % (lo, hi, text))
+        if t["type"] == "symlink":
+            c(area, path + " (target)", fs.read_file(e) ==
+              bytes.fromhex(t["target_hex"]), "differs")
+        if t["type"] != "file":
+            continue
+        said = "exactly as it was" in info.get("recovery", "") or \
+            not t["size"]
+        try:
+            good = digest(fs.read_file(e)) == t["sha256"]
+        except ValueError:
+            good = None
+        whole += bool(good)
+        if path in under:
+            sub[0] += 1
+            sub[1] += bool(good)
+        c(area, path + " (content)", good if said else good is None or good,
+          "said to be whole: %s, reads right: %s" % (said, good))
+    path = pool["lost_snapshot"] + "/in-snapshot.txt"
+    if c(area, path, len(gone.get(path, ())) == 1, "not listed"):
+        try:
+            good = digest(fs.read_file(gone[path][0])) == truth[
+                "/data/in-snapshot.txt"]["sha256"]
+        except ValueError:
+            good = True                 # refused
+        c(area, path + " (content)", good, "differs")
+    rows = {}
+    for t in pool["deleted"]:
+        n = t["states_later"]
+        n = "0 to 9" if n < 10 else "10 to 29" if n < 30 else "30 or more"
+        row = rows.setdefault(n, [0, 0])
+        row[0] += t["path"] in found
+        row[1] += 1
+    for n, (a, b) in sorted(rows.items()):
+        c.note(area, "found", "%d of %d that went %s rounds of work before "
+               "the end" % (a, b, n))
+    c.note(area, "content", "%d files read back whole, of which %d of %d "
+           "are from the destroyed dataset" % (whole, sub[1], sub[0]))
+
+
+def check_pool(c, pool, img, base, label):
+    name = pool["name"] + label
+    part = volume.scan(img)["partitions"][0]
+    c(name + " pool", "found", (part["detected"], part["offset"],
+                                part["label"]) == ("ZFS", base, pool["name"]),
+      "%s" % part)
+    fs = ntfs.open_fs(ewf.OffsetReader(img, base, part["size"]))
+    note = part.get("note") or ""
+    info = fs.info()
+    if pool.get("spread"):
+        c(name + " pool", "said to be one of several", "spread over" in note,
+          note)
+    listed = {}
+    for p, e in walk(fs, fs.root_node):
+        listed.setdefault(p, []).append(e)
+    if pool.get("crashed"):
+        c(name + " pool", "files in the log are said to be missing",
+          info["clean"] is False and info["log_waiting"] == [pool["name"]]
+          and "log" in note, "%s %s" % (info["log_waiting"], note))
+        shown = [p for p in listed if p.startswith("/late-")]
+        c.note(name + " log", "names", "%d files were only in the log, and "
+               "Strata lists %d of them" % (len(pool["late"]), len(shown)))
+        for p in shown:
+            del listed[p]
+    else:
+        c(name + " pool", "exported", info["clean"] and
+          not info["log_waiting"] and
+          bool(note) == bool(pool.get("spread")), note)
+        want = pool["status"]
+        c(name + " pool", "name, number and sector", (
+            info["label"], info["uuid"], info["block_size"]) == (
+            pool["name"], want["guid"], 1 << pool["ashift"]), "%s" % info)
+        if not pool.get("spread"):
+            got = sum(b - a for a, b in fs.allocated_extents()) - START
+            c(name + " pool", "space in use", got == want["allocated"],
+              "zdb %s, Strata %d" % (want["allocated"], got))
+        got = {}
+        for d in info["datasets"]:
+            got[d["name"]] = d
+            for s in d["snapshots"]:
+                got["%s@%s" % (d["name"], s["name"])] = s
+        c(name + " datasets", "names", set(got) == {
+            d["name"] for d in pool["datasets"]}, "%s" % sorted(got))
+        for d in pool["datasets"]:
+            g = got.get(d["name"])
+            when = moment([int(d["creation"]), 0]).isoformat() + "Z"
+            if g:
+                c(name + " datasets", d["name"], (
+                    g["created"], g["referenced"]) == (
+                    when, int(d["referenced"])), "Linux %s, Strata %s" % (
+                    d, g))
+    # Linux shows a dataset where it is mounted, Strata under its parent.
+    for t in pool["files"]:
+        path = t["path"]
+        if path.startswith("/elsewhere/deep"):
+            path = "/moved" + path[15:]
+        elif path == "/elsewhere":
+            continue
+        t = dict(t, path=path)
+        hits = [e for e in listed.get(path, ()) if not e["deleted"]]
+        listed[path] = [e for e in listed.get(path, ()) if e["deleted"]]
+        if path == "/secret":
+            c(name + " encryption", path, len(hits) == 1 and "encrypted" in
+              fs.stat(hits[0]).get("note", ""), "not said to be encrypted")
+            continue
+        if path.startswith("/secret/"):
+            c(name + " encryption", path, not hits, "listed")
+            continue
+        if c(name + " listing", path, len(hits) == 1,
+             "listed %d times" % len(hits)):
+            check_file(c, name, pool, fs, t, hits[0])
+    for vol, want in pool["volumes"].items():
+        path = "/" + vol.split("/", 1)[1]
+        hits = listed.pop(path, [])
+        c(name + " volumes", path, len(hits) == 1 and digest(
+            fs.read_file(hits[0])) == want, "content differs")
+    gone = {p: [e for e in es if e["deleted"]] for p, es in listed.items()
+            if any(e["deleted"] for e in es)}
+    if pool.get("deleted"):
+        check_gone(c, name, pool, fs, gone)
+    elif gone:
+        c.note(name + " deleted files", "names", "%d listed, and not checked"
+               % len(gone))
+    for p, es in listed.items():
+        if all(e["deleted"] for e in es):
+            continue
+        if p.split("/")[-1] in (".zfs", "snapshot") or \
+                p.split("/")[-2] == "snapshot":
+            continue            # the folders snapshots are shown in
+        if p in ("/elsewhere", "/elsewhere/deep"):
+            continue
+        c(name + " listing", p, False, "Linux does not list it")
+    if pool.get("refused"):
+        c.note(name + " content", "files", "%d need the other devices, as "
+               "Strata says" % pool["refused"])
+
+
+def check_sample(folder, only=None):
+    with open(os.path.join(folder, "ground-truth.json"),
+              encoding="utf-8") as fh:
+        truth = json.load(fh)
+    c = Check()
+    for pool in truth["pools"]:
+        if only and pool["name"] != only:
+            continue
+        for i, image in enumerate(pool["images"]):
+            label = " (side %d)" % (i + 1) if len(pool["images"]) > 1 else ""
+            path = os.path.join(folder, image)
+            if sha256(path) != pool["sha256"][i]:
+                raise SystemExit("%s is not the image the machine made."
+                                 % path)
+            img = ewf.open_image(path)
+            if pool["name"] != "zfs-raidz":
+                check_pool(c, pool, img, pool.get("partition", 0), label)
+                continue
+            try:
+                ntfs.open_fs(img)
+                got = "opened"
+            except ValueError as exc:
+                got = str(exc)
+            note = volume.scan(img)["partitions"][0].get("note") or ""
+            c("zfs-raidz pool", "refused, with the reason",
+              "RAID-Z" in got and "RAID-Z" in note, got)
+    return truth, c
+
+
+def write_results(path, truth, c):
+    lines = [
+        "# Known-state ZFS check results", "",
+        "Generated by `tests/crosscheck_knownzfs.py`: what Strata reads from "
+        "ZFS pools against what Linux itself reported about them just before "
+        "they were hashed (`tests/knownstate/linux_zfs.py`).", "",
+        "Sample: %s, kernel %s, %s, marker `%s`, made %s." % (
+            truth["os"], truth["kernel"], truth["zfs"], truth["marker"],
+            truth["started"]), "",
+        "| Area | Agree | Differ | Noted, not counted |", "|---|---|---|---|"]
+    for a in dict.fromkeys(r[0] for r in c.rows):
+        rs = [r[2] for r in c.rows if r[0] == a]
+        lines.append("| %s | %d | %d | %d |" % (
+            a, rs.count(True), rs.count(False), rs.count(None)))
+    bad = [r for r in c.rows if not r[2]]
+    if bad:
+        lines += ["", "## Differences, and what is noted but not counted", ""]
+        lines += ["- %s: %s %s: %s" % (
+            "noted" if r[2] is None else "DIFFERS", r[0],
+            r[1].encode("unicode_escape").decode(), r[3]) for r in bad]
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sample", required=True)
+    ap.add_argument("--results")
+    ap.add_argument("--only", help="one pool, by its name in the sample")
+    args = ap.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    truth, c = check_sample(args.sample, args.only)
+    print("%s (marker %s): %d checks agree, %d differ, %d noted" % (
+        truth["os"], truth["marker"], sum(1 for r in c.rows if r[2]),
+        len(c.failed), sum(1 for r in c.rows if r[2] is None)))
+    shown = {}
+    for area, item, good, detail in c.rows:
+        if good:
+            continue
+        shown[area, good] = shown.get((area, good), 0) + 1
+        if shown[area, good] <= 12:
+            print("  %s %s: %s %s" % ("NOTED" if good is None else "DIFF",
+                                      area, item, detail[:300]))
+    for (area, good), n in shown.items():
+        if n > 12:
+            print("  ... %s: %d in all" % (area, n))
+    if args.results:
+        write_results(args.results, truth, c)
+    return 1 if c.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

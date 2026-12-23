@@ -35,6 +35,23 @@ makes a third: seven ext4, XFS and Btrfs volumes that lost power in the middle
 of over a thousand changes. One has a small log that was written round several
 times.
 
+## ZFS pools
+
+    apt install zfs-dkms zfsutils-linux    # from Debian's contrib section
+    python3 linux_zfs.py /root/zfs
+
+ZFS is not in Debian's kernel, so the first command compiles it, which takes
+some ten minutes on one processor. The script makes seven pools in under
+three minutes: one disk with a dataset for each compression and checksum, a
+mirror, a pool of the old version 28 on a partition, one whose blocks are in
+pieces, one device each of a stripe and of a RAID-Z, and one that lost power.
+`tests/crosscheck_knownzfs.py` compares Strata with the result.
+
+    python3 linux_zfs.py /root/zfs-gone --gone
+
+makes three pools with deletions, each recorded first and done at a different
+time, with other work after it.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

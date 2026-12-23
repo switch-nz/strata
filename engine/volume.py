@@ -174,6 +174,9 @@ def volume_label(source, offset, detected):
         if fs == "BTRFS":
             return _clean_label(source.read_at(offset + 0x1012B, 256)
                                 .split(b"\0")[0].decode("utf-8", "replace"))
+        if fs == "ZFS":
+            return _clean_label(_zfs(source, offset, max(
+                0, getattr(source, "size", 0) - offset)).pool.name)
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -189,6 +192,8 @@ def _volume_note(source, offset, size, detected):
     with a part of it on another device."""
     if detected == "Btrfs":
         return _btrfs_note(source, offset, size)
+    if detected == "ZFS":
+        return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
     if not (detected or "").startswith("ext"):
@@ -281,6 +286,36 @@ def _btrfs_note(source, offset, size):
                         "is not changed." % did["items"])
     return " ".join(said) or None
 
+def _zfs(source, offset, size):
+    from .ewf import OffsetReader
+    from .fs.zfs import ZfsFS
+    return ZfsFS(OffsetReader(source, offset, size))
+
+def _zfs_note(source, offset, size):
+    try:
+        fs = _zfs(source, offset, size)
+        waiting = fs.waiting()
+    except (ValueError, OSError, struct.error) as exc:
+        return str(exc) if isinstance(exc, ValueError) else None
+    pool, said = fs.pool, []
+    if pool.vdevs > 1:
+        said.append("This ZFS pool is spread over %d devices or groups of "
+                    "them, and this is one of them. Files with a part on "
+                    "another cannot be read." % pool.vdevs)
+    if pool.txg != pool.newest:
+        said.append("The newest state of this ZFS pool cannot be read. It is "
+                    "shown as it was a little earlier.")
+    if waiting:
+        said.append("This ZFS pool was in use when it was last written, and "
+                    "files saved just before are only in its log (%s). Strata "
+                    "does not replay that log." % ", ".join(waiting[:5])
+                    + MISSING)
+    if pool.features[1]:
+        said.append("This ZFS pool uses features Strata does not know (%s), "
+                    "so some of it may not be read."
+                    % ", ".join(pool.features[1]))
+    return " ".join(said) or None
+
 def identify_fs(source, offset):
     got = probe_vbr(source, offset)
     return None if got == BOOTABLE_UNKNOWN else got
@@ -289,6 +324,9 @@ def probe_vbr(source, offset):
     d = source.read_at(offset, 512)
     if len(d) < 512:
         return None
+    from .fs import zfs
+    if zfs.on_top(source, offset):
+        return "ZFS"
     for at, sig, name in VBR_SIGS:
         if d[at:at + len(sig)] == sig:
             return name
@@ -322,6 +360,8 @@ def probe_vbr(source, offset):
     # Last, as its mark is 64 KB in and can outlive a later format.
     if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
         return "Btrfs"
+    if zfs.detect(source, offset):
+        return "ZFS"
     if d[510:512] == b"\x55\xAA":
         return BOOTABLE_UNKNOWN
     return None

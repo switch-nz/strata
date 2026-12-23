@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""Makes ZFS pools with known files in them, using OpenZFS itself, and records
+what Linux reports about them. The output is the sample for
+tests/crosscheck_knownzfs.py.
+
+Run as root, ONLY on a throwaway Linux virtual machine, with OpenZFS (on
+Debian: zfs-dkms and zfsutils-linux from contrib), acl, attr and fdisk
+installed, and linux_filesystems.py beside this file:
+
+    python3 linux_zfs.py OUT [--gone]
+
+It works on image files under OUT and touches no disk of the machine. For
+each pool, in order: the images are filled with a stale pattern; the pool and
+its datasets are made, one for each way of packing and each checksum; files
+are written, a snapshot is taken, and some are changed and deleted; the pool
+is exported, imported read-only, and every file in every dataset and snapshot
+is recorded; it is exported again, zdb says where each block is, and the
+images are hashed. The last pool is stopped as if power was lost.
+
+--gone makes pools with deletions instead. Files, folders, a dataset and a
+snapshot are recorded and then deleted at different times, with other work in
+between, as ZFS keeps a way into its last states only.
+
+Nothing is sent anywhere.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import linux_filesystems as known
+from linux_filesystems import MB, Maker, record, run, sha, stale, statx
+
+known.extents = lambda path: []         # ZFS has no FIEMAP: zdb is asked
+
+
+def mounts():
+    out = {}
+    for line in open("/proc/mounts"):
+        dev, where, kind = line.split()[:3]
+        if kind == "zfs":
+            out[where.encode().decode("unicode_escape")] = dev
+    return out
+
+
+def record_pool(root, snaps):
+    """Every file in the pool, snapshots too, with the dataset it is in."""
+    out = []
+    tops = [root] + [os.path.join(root, s) for s in snaps]
+    for top in tops:
+        os.listdir(top)                 # a snapshot is mounted when it is used
+        for at, dirs, files in os.walk(os.fsencode(top)):
+            for n in sorted(dirs + files):
+                out.append(record(os.fsencode(root), os.path.join(at, n)))
+    where = mounts()
+    for t in out:
+        at = os.path.join(root, os.fsdecode(bytes.fromhex(t["path_hex"])[1:]))
+        while at not in where:
+            at = os.path.dirname(at)
+        t["dataset"] = where[at]
+    return out
+
+
+def places(folder, dataset):
+    """{object: [[number, device, address, kept in the pointer]]} by zdb."""
+    text = subprocess.run(["zdb", "-e", "-p", folder, "-ddddd", dataset],
+                          capture_output=True).stdout.decode("utf-8",
+                                                             "replace")
+    out, now, wait, here = {}, None, False, False
+    for line in text.splitlines():
+        # For the first dataset zdb goes on to every other one.
+        if line.startswith("Dataset "):
+            here, now = line.split(" [")[0] == "Dataset " + dataset, None
+        elif not here:
+            continue
+        elif line.lstrip().startswith("Object  lvl"):
+            wait = True
+        elif wait:
+            now, wait = out.setdefault(int(line.split()[0]), []), False
+        else:
+            m = re.match(r"\s*([0-9a-f]+)\s+L0 (EMBEDDED|(\d+):([0-9a-f]+):"
+                         r"(?!0 ))", line)      # one of no size is a hole
+            if m and now is not None:
+                now.append([int(m.group(1), 16), int(m.group(3) or 0),
+                            int(m.group(4) or "0", 16),
+                            m.group(2) == "EMBEDDED"])
+    return out
+
+
+def some(m, folder):
+    """A few files of each kind, for a dataset with an option to test."""
+    p = folder + "/" if folder else ""
+    for n in (0, 1, 60, 111, 112, 113, 511, 512, 513, 4096, 5000, 131072,
+              131073, 700001):
+        m.write(p + "text-%d.txt" % n, n)
+    with open(m.p(p + "random.bin"), "wb") as fh:
+        fh.write(os.urandom(300000))
+    with open(m.p(p + "zeros.bin"), "wb") as fh:
+        fh.write(bytes(300000))
+    with open(m.p(p + "runs.bin"), "wb") as fh:
+        for i in range(3000):
+            fh.write(bytes([i & 255]) * (i % 90) + bytes(i * 7 % 200))
+    m.write_at(p + "holes.bin", [(0, 5000), (900000, 5000)], 2000000)
+    os.mkdir(m.p(p + "folder"))
+    m.write(p + "folder/inside.txt", 1234)
+    os.symlink("folder/inside.txt", m.p(p + "link"))
+    os.setxattr(m.p(p + "text-60.txt"), "user.known", m.marker.encode())
+    os.setxattr(m.p(p + "text-60.txt"), "user.long", b"v" * 3000)
+
+
+def import_(folder, pool, *opts):
+    run("zpool", "import", "-d", folder, "-o", "cachefile=none", "-R",
+        "/mnt/" + pool, *opts, pool)
+
+
+def finish(out, pool, folder, images, extra):
+    """Records an exported pool as Linux shows it."""
+    root = "/mnt/" + pool
+    import_(folder, pool, "-o", "readonly=on")
+    rows = [line.split("\t") for line in run(
+        "zfs", "list", "-Hp", "-t", "all", "-r", "-o",
+        "name,type,creation,referenced,mountpoint,guid", pool).splitlines()]
+    where = {v: k for k, v in mounts().items()}
+    snaps = []
+    for name, kind, *_ in rows:
+        if kind == "snapshot" and name.split("@")[0] in where:
+            fs, snap = name.split("@")
+            snaps.append(os.path.relpath(where[fs] + "/.zfs/snapshot/" + snap,
+                                         root))
+    files = record_pool(root, snaps)
+    volumes = {n: sha("/dev/zvol/" + n) for n, kind, *_ in rows
+               if kind == "volume"}
+    status = dict(line.split("\t") for line in run(
+        "zpool", "get", "-Hp", "-o", "property,value",
+        "guid,ashift", pool).splitlines())
+    top = statx(root)
+    run("zpool", "export", pool)
+    # Found by going through every block, not from the pool's record of it.
+    walked = subprocess.run(["zdb", "-e", "-p", folder, "-b", pool],
+                            capture_output=True).stdout.decode()
+    # When the two are not the same zdb gives the second one as well.
+    found = re.search(r"!= alloc (\d+)", walked) or \
+        re.search(r"bp allocated:\s*(\d+)", walked)
+    status["allocated"] = int(found.group(1)) if found else None
+    status["zdb"] = walked
+    at = {n: places(folder, n) for n in {t["dataset"] for t in files}}
+    for t in files:
+        if t["type"] == "file":
+            t["places"] = at[t["dataset"]].get(t["inode"], [])
+    v = {"name": pool, "images": [os.path.basename(i) for i in images],
+         "sha256": [sha(i) for i in images], "root": top, "files": files,
+         "datasets": [dict(zip(("name", "type", "creation", "referenced",
+                                "mountpoint", "guid"), r)) for r in rows],
+         "volumes": volumes, "status": status}
+    v.update(extra)
+    print(pool, len(files), "files", flush=True)
+    return v
+
+
+def images(out, marker, pool, count, mb):
+    folder = os.path.join(out, "." + pool)
+    os.makedirs(folder)
+    names = []
+    for i in range(count):
+        at = os.path.join(folder, "%s-%d.img" % (pool, i))
+        stale(at, mb * MB, marker)
+        names.append(at)
+    return folder, names
+
+
+def move(out, names):
+    for n in names:
+        os.replace(n, os.path.join(out, os.path.basename(n)))
+
+
+def create(pool, *args):
+    run("zpool", "create", "-f", "-o", "cachefile=none", "-R", "/mnt/" + pool,
+        "-O", "mountpoint=/", "-O", "acltype=posixacl", *args)
+
+
+def make_single(out, marker):
+    pool = "zfs-single"
+    folder, names = images(out, marker, pool, 1, 400)
+    create(pool, "-o", "ashift=12", pool, names[0])
+    m = Maker(marker, "/mnt/" + pool)
+    known.populate(m, False, 4096)
+    for n, opts in (
+            ("lzjb", ["compression=lzjb"]), ("gzip", ["compression=gzip-9"]),
+            ("zle", ["compression=zle"]), ("lz4", ["compression=lz4"]),
+            ("zstd", ["compression=zstd"]),
+            ("zstd-19", ["compression=zstd-19", "recordsize=1M"]),
+            ("zstd-fast", ["compression=zstd-fast-10"]),
+            ("off", ["compression=off"]),
+            ("fletcher2", ["checksum=fletcher2"]),
+            ("sha256", ["checksum=sha256"]),
+            ("sha512", ["checksum=sha512"]), ("skein", ["checksum=skein"]),
+            ("edonr", ["checksum=edonr"]), ("blake3", ["checksum=blake3"]),
+            ("small", ["recordsize=512", "compression=off"]),
+            ("large", ["recordsize=16M", "compression=lz4"]),
+            ("copies", ["copies=2", "dedup=sha256"]),
+            ("xattr-dir", ["xattr=dir"]),
+            ("dnodes", ["dnodesize=auto", "xattr=sa"]),
+            ("folded", ["casesensitivity=insensitive",
+                        "normalization=formD"]),
+            ("moved", ["mountpoint=/elsewhere/deep"]),
+            ("version4", ["version=4"])):
+        run("zfs", "create", *sum((["-o", o] for o in opts), []),
+            pool + "/" + n)
+        some(m, "elsewhere/deep" if n == "moved" else n)
+    # A dataset in a dataset, a folder it is mounted over that has a file,
+    # and one that is encrypted.
+    run("zfs", "create", pool + "/lz4/below")
+    some(m, "lz4/below")
+    run("zfs", "create", "-o", "encryption=on", "-o", "keyformat=passphrase",
+        "-o", "keylocation=prompt", pool + "/secret",
+        data=b"correct horse battery\n" * 2)
+    m.write("secret/hidden.txt", 5000)
+    run("zfs", "create", "-V", "16M", pool + "/disk")
+    run("udevadm", "settle")
+    run("mkfs.ext4", "-q", "-L", "in-zvol", "/dev/zvol/%s/disk" % pool)
+    # Snapshots, and changes after them.
+    m.write("changed.txt", 200000)
+    run("zfs", "snapshot", "-r", pool + "@first")
+    m.write_at("changed.txt", [(131072, 40), (300000, 5000)])
+    for i in range(0, 2500, 3):
+        os.unlink(m.p("many/entry-%05d-%s" % (i, "abcdefghij"[:i % 11])))
+    os.unlink(m.p("sizes/100000.bin"))
+    os.rename(m.p("links/one.txt"), m.p("links/renamed.txt"))
+    m.write("lz4/later.txt", 9000)
+    os.unlink(m.p("lz4/text-5000.txt"))
+    run("zfs", "snapshot", pool + "/lz4@second")
+    run("zfs", "clone", pool + "/lz4@first", pool + "/clone")
+    m.write("clone/new.txt", 3000)
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {"ashift": 12})
+    move(out, names)
+    return v
+
+
+def make_mirror(out, marker):
+    pool = "zfs-mirror"
+    folder, names = images(out, marker, pool, 2, 200)
+    create(pool, "-o", "ashift=9", "-O", "compression=off", pool, "mirror",
+           *names)
+    m = Maker(marker, "/mnt/" + pool)
+    known.populate(m, False, 4096)
+    run("zfs", "create", "-o", "atime=off", pool + "/child")
+    some(m, "child")
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {"ashift": 9})
+    move(out, names)
+    return v
+
+
+def make_old(out, marker):
+    """The oldest form still in use, on a partition: a pool of version 28,
+    with file systems of version 4."""
+    pool = "zfs-old"
+    folder, names = images(out, marker, pool, 1, 200)
+    run("sfdisk", "-q", names[0], data=b"label: gpt\nstart=2048, type="
+        b"6A898CC3-1DD2-11B2-99A6-080020736631\n")
+    loop = run("losetup", "-fP", "--show", names[0]).strip()
+    run("udevadm", "settle")
+    create(pool, "-o", "version=28", "-O", "version=4", "-o", "ashift=9",
+           "-O", "compression=lzjb", pool, loop + "p1")
+    m = Maker(marker, "/mnt/" + pool)
+    known.populate(m, False, 4096)
+    run("zfs", "create", pool + "/child")
+    some(m, "child")
+    run("zfs", "snapshot", pool + "/child@old")
+    run("zpool", "export", pool)
+    link = "/run/known-zfs-old"
+    os.makedirs(link, exist_ok=True)
+    if not os.path.islink(link + "/disk"):
+        os.symlink(loop + "p1", link + "/disk")
+    v = finish(out, pool, link, names, {"ashift": 9, "partition": MB})
+    os.unlink(link + "/disk")
+    run("losetup", "-d", loop)
+    v["sha256"] = [sha(names[0])]
+    move(out, names)
+    return v
+
+
+def make_pieces(out, marker):
+    """Blocks in pieces, as in a pool with no long stretch of free space."""
+    pool = "zfs-pieces"
+    folder, names = images(out, marker, pool, 1, 200)
+    base = "/sys/module/zfs/parameters/metaslab_force_ganging"
+    before = {}
+    for name, value in ((base, "4096"), (base + "_pct", "60")):
+        if os.path.exists(name):
+            before[name] = open(name).read()
+            open(name, "w").write(value)
+    create(pool, "-o", "ashift=9", pool, names[0])
+    m = Maker(marker, "/mnt/" + pool)
+    some(m, "")
+    m.write("large.bin", 5 * MB)
+    run("zfs", "create", "-o", "compression=off", pool + "/plain")
+    some(m, "plain")
+    run("zpool", "export", pool)
+    for name, value in before.items():
+        open(name, "w").write(value)
+    v = finish(out, pool, folder, names, {"ashift": 9, "in_pieces": True})
+    move(out, names)
+    return v
+
+
+def make_spread(out, marker, kind):
+    """What one device is not enough to read."""
+    pool = "zfs-" + (kind or "stripe")
+    folder, names = images(out, marker, pool, 3 if kind else 2, 80)
+    create(pool, "-o", "ashift=12", pool, *([kind] if kind else []), *names)
+    some(Maker(marker, "/mnt/" + pool), "")
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {"ashift": 12, "spread": True})
+    for n in names[1:]:
+        os.unlink(n)
+    v["images"], v["sha256"] = v["images"][:1], v["sha256"][:1]
+    move(out, names[:1])
+    return v
+
+
+def make_crashed(out, marker):
+    """Stopped with files that are only in the log."""
+    pool = "zfs-crashed"
+    folder, names = images(out, marker, pool, 1, 200)
+    create(pool, "-o", "ashift=12", "-O", "atime=off", pool, names[0])
+    m = Maker(marker, "/mnt/" + pool)
+    some(m, "")
+    run("zpool", "sync", pool)
+    files = record_pool("/mnt/" + pool, [])
+    # From here only what is made safe is written, and only to the log.
+    run("zpool", "freeze", pool)
+    for i in range(20):
+        m.write("late-%d.bin" % i, 3000 * i + 1, True)
+    run("cp", "--sparse=never", names[0], names[0] + ".copy")
+    subprocess.run(["zpool", "export", "-f", pool])
+    os.replace(names[0] + ".copy", names[0])
+    kept = names[0] + ".kept"
+    run("cp", names[0], kept)
+    import_(folder, pool, "-f")
+    late = sorted(n for n in os.listdir("/mnt/" + pool)
+                  if n.startswith("late-"))
+    run("zpool", "export", pool)
+    os.replace(kept, names[0])
+    print(pool, len(files), "files,", len(late), "in the log", flush=True)
+    v = {"name": pool, "images": [os.path.basename(names[0])],
+         "sha256": [sha(names[0])], "files": files, "late": late,
+         "crashed": True, "ashift": 12, "datasets": [], "volumes": {}}
+    move(out, names)
+    return v
+
+
+def make_gone(out, marker, pool, ashift, rounds, opts):
+    folder, names = images(out, marker, pool, 1, 300)
+    root = "/mnt/" + pool
+    create(pool, "-o", "ashift=%d" % ashift, "-O", "atime=off", *opts, pool,
+           names[0])
+    m = Maker(marker, root)
+    gone = []
+
+    def forget(paths, how):
+        """Records these and what is in them, and then lets `how` remove
+        them."""
+        run("zpool", "sync", pool)
+        found = []
+        for p in paths:
+            at = os.fsencode(os.path.join(root, p))
+            found.append(record(os.fsencode(root), at))
+            for top, dirs, files in os.walk(at):
+                if not os.path.islink(at):
+                    found += [record(os.fsencode(root), os.path.join(top, n))
+                              for n in sorted(dirs + files)]
+        start = time.time_ns()
+        how()
+        run("zpool", "sync", pool)
+        for t in found:
+            t["deleted_between"] = [start, time.time_ns()]
+            t["states_later"] = 0
+        gone.extend(found)
+
+    def busy(n):
+        """Ordinary work, a state of the pool at a time."""
+        for i in range(n):
+            for k in range(25):
+                m.write("work/%d.txt" % (k * 7 % 40), 100 + 997 * k + i)
+            m.write("work/grows.bin", 40000 * (i % 9))
+            run("zpool", "sync", pool)
+            for t in gone:
+                t["states_later"] += 1
+
+    os.mkdir(m.p("work"))
+    run("zfs", "create", pool + "/data")
+    for i in range(400):
+        m.write("data/keep-%d.txt" % i, i * 50)
+    for r in range(rounds):
+        base = "data/round-%d" % r
+        os.mkdir(m.p(base))
+        for n in (0, 50, 3000, 131072, 400000):
+            m.write(base + "/size-%d.bin" % n, n)
+        with open(m.p(base + "/random.bin"), "wb") as fh:
+            fh.write(os.urandom(200000))
+        os.symlink("size-50.bin", m.p(base + "/link"))
+        os.link(m.p(base + "/size-3000.bin"), m.p(base + "/second.bin"))
+        os.setxattr(m.p(base + "/size-50.bin"), "user.known", b"round %d" % r)
+        os.mkdir(m.p(base + "/folder"))
+        m.write(base + "/folder/inside.txt", 700 + r)
+        m.write(base + "/stays.txt", 10)
+        m.write(base + "/before-rename.txt", 10)
+        busy(3)
+        forget([base + "/size-0.bin", base + "/size-50.bin",
+                base + "/size-131072.bin", base + "/random.bin",
+                base + "/link"], lambda: [os.unlink(m.p(base + n)) for n in (
+                    "/size-0.bin", "/size-50.bin", "/size-131072.bin",
+                    "/random.bin", "/link")])
+        busy(1)
+        # One of two names, and a new name, which is no deletion.
+        forget([base + "/second.bin"],
+               lambda: os.unlink(m.p(base + "/second.bin")))
+        os.rename(m.p(base + "/before-rename.txt"),
+                  m.p(base + "/after-rename.txt"))
+        forget([base + "/folder", base + "/size-3000.bin"], lambda: [
+            os.unlink(m.p(base + "/folder/inside.txt")),
+            os.rmdir(m.p(base + "/folder")),
+            os.unlink(m.p(base + "/size-3000.bin"))])
+        # Written over by a rename, and an object number used again.
+        m.write(base + "/new.bin", 5000)
+        forget([base + "/size-400000.bin"], lambda: os.rename(
+            m.p(base + "/new.bin"), m.p(base + "/size-400000.bin")))
+        busy(5)
+    m.write("large.bin", 20 * MB)
+    forget(["large.bin"], lambda: os.unlink(m.p("large.bin")))
+    run("zfs", "create", pool + "/data/sub")
+    some(m, "data/sub")
+    run("zfs", "snapshot", pool + "/data/sub@one")
+    run("zfs", "snapshot", pool + "/data@kept")
+    m.write("data/in-snapshot.txt", 9000)
+    run("zfs", "snapshot", pool + "/data@removed")
+    forget(["data/in-snapshot.txt"],
+           lambda: os.unlink(m.p("data/in-snapshot.txt")))
+    run("zfs", "destroy", pool + "/data@removed")
+    run("zpool", "sync", pool)
+    sub = root + "/data/sub"
+    lost = record_pool(sub, [])
+    run("zfs", "destroy", "-r", pool + "/data/sub")
+    run("zpool", "sync", pool)
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {
+        "ashift": ashift, "deleted": gone, "lost_dataset": lost,
+        "lost_snapshot": "/data/.zfs/snapshot/removed"})
+    move(out, names)
+    print(len(gone), "deleted", flush=True)
+    return v
+
+
+def main():
+    gone = sys.argv[2:] == ["--gone"]
+    if os.geteuid() or len(sys.argv) != 2 + gone:
+        raise SystemExit(__doc__)
+    out = os.path.abspath(sys.argv[1])
+    os.makedirs(out)
+    marker = os.urandom(8).hex()
+    os.umask(0o022)
+    run("modprobe", "zfs")
+    truth = {
+        "marker": marker, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                   time.gmtime()),
+        "os": dict(x.split("=", 1) for x in open("/etc/os-release").read()
+                   .replace('"', "").splitlines() if "=" in x)["PRETTY_NAME"],
+        "kernel": os.uname().release,
+        "zfs": run("zfs", "version").split()[0], "pools": []}
+    for make in [lambda *a, v=v: make_gone(*a, *v) for v in (
+            ("zfs-gone", 12, 8, []),
+            ("zfs-gone-small", 9, 12, ["-O", "compression=off"]),
+            ("zfs-gone-old", 9, 4, ["-o", "version=28", "-O", "version=4"]))
+            ] if gone else (make_single, make_mirror, make_old,
+                            make_pieces,
+                            lambda *a: make_spread(*a, None),
+                            lambda *a: make_spread(*a, "raidz"),
+                            make_crashed):
+        truth["pools"].append(make(out, marker))
+        with open(os.path.join(out, "ground-truth.json"), "w") as fh:
+            json.dump(truth, fh, indent=1)
+    for n in os.listdir(out):
+        if n.startswith("."):
+            os.rmdir(os.path.join(out, n))
+
+
+if __name__ == "__main__":
+    main()
