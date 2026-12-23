@@ -108,3 +108,36 @@ folders (some written over since), the change journal and the Recycle Bin.
 
    It takes two to four minutes, and refuses a disk that is not blank.
 3. Zip what is in the output folder. It comes to a few megabytes.
+
+## Windows' own records (prefetch, event logs, registry, shortcuts, Edge)
+
+`artefacts.ps1` does a fixed list of things the way a person would, by
+opening windows, double-clicking and typing, and writes down what it did and
+when. `collect_artefacts.py` then takes the files Windows keeps such records
+in off the machine's disk. `tests/crosscheck_knownartefacts.py` compares
+Strata with the list; its opening comment says what is checked.
+
+1. Give the throwaway VM a USB storage controller. In VirtualBox, with the
+   machine off: `VBoxManage modifyvm VM --usb-xhci on`, then
+   `VBoxManage storagectl VM --name USB --add usb --portcount 8`. Make two
+   blank disks of 128 MB. Give it all its processors, and no network.
+2. From an elevated Windows PowerShell in the desktop session of its user:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File .\artefacts.ps1 -Out C:\knownart
+   ```
+
+   It takes about seven minutes; leave the mouse and keyboard alone. When it
+   asks for the USB disk, attach the first blank disk (`VBoxManage
+   storageattach VM --storagectl USB --port 0 --type hdd --medium a.vdi`), and
+   `--medium none` when it asks for it out; then the same with the second.
+   VirtualBox does not let go of a disk taken out until the machine is off,
+   hence two.
+3. Copy out `C:\knownart`, shut the machine down, and do not start it again
+   before its disk is read.
+4. `python tests/knownstate/collect_artefacts.py DISK.vdi DIR`, with the
+   script's output in the same `DIR`, and zip `DIR`.
+
+What we learned making it: Windows writes no prefetch file for a program
+started from a scheduled task with the usual (low) priority, however often it
+runs, so the script has Explorer start them.
