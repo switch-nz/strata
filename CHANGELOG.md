@@ -21,51 +21,37 @@ records, not how the code changed.
   each block confirms. RAID-Z that was widened by a disk is read too, but not
   if it stopped part way. Eight pools of 42 disks match what Linux reported
   ([results](docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md)). dRAID is not read.
-- **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
-  ZFS writes changes to new places and keeps a way into its last 32 to 128
-  states, and Strata looks for what has gone since in each. It says between
-  which times each file was deleted, and whether its content still matches
-  the pool's own checksums. If it does, it is exactly as it was; a part that
-  was written over is refused, not shown. Everything found on three pools
-  matches what Linux had recorded before deleting it
-  ([results](docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md)). On a busy pool
-  those states can cover only minutes.
-- **The registry report says more.** Local accounts now have their number,
-  logon count, last logon, last failed logon, when the password was set and
-  whether the account is disabled. UserAssist has run counts, last run and
-  time in use; the Run dialog's history and recent documents are in order,
-  latest first, with a time for the latest. USB storage devices have the dates
-  first seen, last connected and last removed. Also new: the time zone,
-  programs installed for one user, and the 32-bit start-up keys.
-- **Windows' own records are checked against a machine that wrote down what
-  was done on it**
-  ([results](docs/CROSSCHECK-KNOWNARTEFACTS-RESULTS.md)): programs run,
-  documents and folders opened, shortcuts, a USB disk, web pages, accounts and
-  events on a Windows 11 machine, compared with what Strata reads from
-  prefetch, event logs, the registry, shortcuts, jump lists, shellbags,
-  ShimCache, Amcache and Edge.
-- **Older deleted files on ZFS are found in free space**, where the pool's
-  old records stay until the space is used again. When they were deleted is
-  then not known, and one whose name is gone is listed by its number. Of 246
-  deletions on three test pools 217 are now found, and all but 5 of the rest
-  are a second name (hard link) of a file that stayed. Up to 2 GB of free
-  space is searched, the gaps between what is in use first, and the top
-  folder's details say if that was not all of it.
-- **LZ4, LZO, Snappy and Zstandard data with long runs of one pattern is
-  unpacked much faster** where the native helper is not in use.
-- **ZFS pools on one device, or one side of a mirror, are read**: every
-  dataset and snapshot, files with their owners, permissions, times and
-  extended attributes, where each block is, and volumes (zvols), which are
-  shown as files. A dataset is a folder of its parent and snapshots are in
-  `.zfs/snapshot`, as on Linux. Each block is checked against the pool's own
-  checksum, except BLAKE3, Skein and Edon-R ones, and content that does not
-  match is refused. The volume's details name the computer that last used
-  the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
-  in every one of over 121,000 checks
-  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet:
-  encrypted datasets.
-  Files that are only in the log of a pool that lost power are not shown, and
-  a note says so.
+
+## [0.15.2] - 2026-12-24
+
+**Some results from 0.15.1 and earlier were wrong or incomplete and should
+be redone.** If any of these matter to a case, run them again with this
+version:
+
+- **Shellbags, Amcache and ShimCache**: the newest changes could be missing
+  from a machine that was imaged while running or lost power. Shellbags also
+  gave wrong created, modified and accessed dates, and Amcache entries from
+  recent Windows 11 were blank.
+- **Any registry hive from a folder of files, a logical container or a FAT or
+  exFAT volume**: its newest changes were not applied.
+- **Shortcuts to files on a network share**: the folder and file name were
+  missing.
+- **The registry report**: USB storage had no "first seen" date, a made-up
+  identifier could be shown as its serial number, and Windows 11 was called
+  Windows 10.
+- **Browser history**: visits could be missing, or have no address or time.
+- **SRUM, Windows Search before Windows 11 and other ESE databases**: they
+  could not be opened.
+
+**Known limits of what is new:**
+
+- **ZFS** is read from one device, or one side of a mirror. RAID-Z and
+  encrypted datasets are not. It was tested on pools made with OpenZFS 2.3 on
+  Linux, and not on ones from FreeBSD, illumos or a NAS.
+- **A ZFS pool made over an exFAT, HFS or APFS volume** can still be shown as
+  the older volume.
+- **Windows' own records** were compared on one Windows 11 machine. Older
+  versions of Windows may differ.
 
 ### Fixed
 
@@ -102,13 +88,85 @@ results of the first three are marked as out of date.
   the registry holds.
 - **UserAssist's own totals were listed as programs that were run**, and drive
   letters of GPT disks were shown as unreadable characters.
-- **"Assemble RAID set" shows only what applies to the chosen level.** The
-  chunk size and layout stayed in view for a mirror, which has neither.
+- **ESE databases could not be opened at all.** SRUM (`SRUDB.dat`), Windows
+  Search before Windows 11 and other databases of this kind ended in an
+  error in every earlier version. They now open, with packed and very long
+  values, several values in one column and rows in key order. A page or a
+  value that cannot be read is said to be so. Every value is checked against
+  Windows' own engine (`tests/crosscheck_ese.py`), at each page size.
+- **Browser history could be missing visits**, in every earlier version.
+  **Read browser history again if it matters to a case**; saved results are
+  marked as out of date.
+  - Changes still in a database's `-wal` file were not read. Firefox and some
+    Chrome databases keep the newest there while the browser is open, or if
+    it did not close normally. They are now read, and a note says so. Rows
+    the `-wal` file deletes are listed as recovered.
+  - Only 20,000 visits were read from each browser profile, without saying
+    so, and not always the latest. All are now read, and when more than
+    20,000 are found the list shows the latest and says how many there are.
+  - Visits made before a browser update added a column had no address and no
+    time.
+- **The SQLite viewer** now uses the `-wal` file too, lists rows in order,
+  and names every column of tables that have been changed. Long values in
+  tables without row numbers were cut short or garbled.
 - **A small FAT volume made over an old Btrfs volume opens as FAT.** In
   0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
   the files of the Btrfs volume that was there before. Listing and opening
   now agree, and show the newer one. This was tried on Linux with FAT12,
   FAT16, FAT32, ext4, XFS, Btrfs and ZFS, each made over each of the others.
+
+### Added
+
+- **ZFS pools on one device, or one side of a mirror, are read**: every
+  dataset and snapshot, files with their owners, permissions, times and
+  extended attributes, where each block is, and volumes (zvols), which are
+  shown as files. A dataset is a folder of its parent and snapshots are in
+  `.zfs/snapshot`, as on Linux. Each block is checked against the pool's own
+  checksum, except BLAKE3, Skein and Edon-R ones, and content that does not
+  match is refused. The volume's details name the computer that last used
+  the pool. Pools made with OpenZFS 2.3 match what Linux reported about them
+  in every one of over 121,000 checks
+  ([results](docs/CROSSCHECK-KNOWNZFS-RESULTS.md)). Not read yet: RAID-Z
+  and encrypted datasets.
+  Files that are only in the log of a pool that lost power are not shown, and
+  a note says so.
+- **Deleted files on ZFS are listed**, with folders, datasets and snapshots.
+  ZFS writes changes to new places and keeps a way into its last 32 to 128
+  states, and Strata looks for what has gone since in each. It says between
+  which times each file was deleted, and whether its content still matches
+  the pool's own checksums. If it does, it is exactly as it was; a part that
+  was written over is refused, not shown. Everything found on three pools
+  matches what Linux had recorded before deleting it
+  ([results](docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md)). On a busy pool
+  those states can cover only minutes.
+- **Older deleted files on ZFS are found in free space**, where the pool's
+  old records stay until the space is used again. When they were deleted is
+  then not known, and one whose name is gone is listed by its number. Of 246
+  deletions on three test pools 217 are now found, and all but 5 of the rest
+  are a second name (hard link) of a file that stayed. Up to 2 GB of free
+  space is searched, the gaps between what is in use first, and the top
+  folder's details say if that was not all of it.
+- **The registry report says more.** Local accounts now have their number,
+  logon count, last logon, last failed logon, when the password was set and
+  whether the account is disabled. UserAssist has run counts, last run and
+  time in use; the Run dialog's history and recent documents are in order,
+  latest first, with a time for the latest. USB storage devices have the dates
+  first seen, last connected and last removed. Also new: the time zone,
+  programs installed for one user, and the 32-bit start-up keys.
+- **Windows' own records are checked against a machine that wrote down what
+  was done on it**
+  ([results](docs/CROSSCHECK-KNOWNARTEFACTS-RESULTS.md)): programs run,
+  documents and folders opened, shortcuts, a USB disk, web pages, accounts and
+  events on a Windows 11 machine, compared with what Strata reads from
+  prefetch, event logs, the registry, shortcuts, jump lists, shellbags,
+  ShimCache, Amcache and Edge.
+- **LZ4, LZO, Snappy and Zstandard data with long runs of one pattern is
+  unpacked much faster** where the native helper is not in use.
+- **The examiner validation pack for 0.15.1**
+  ([docs/validation/0.15.1.md](docs/validation/0.15.1.md)), which also
+  covers 0.15.0. New in it: XFS, Btrfs, volumes that lost power and a
+  Windows 11 hibernation file checked against what the machines that made
+  them reported, and the results from earlier versions that need redoing.
 
 ## [0.15.1] - 2026-12-23
 
@@ -2587,7 +2645,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.2...HEAD
+[0.15.2]: https://github.com/switch-nz/strata/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/switch-nz/strata/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/switch-nz/strata/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2

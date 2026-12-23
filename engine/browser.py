@@ -36,6 +36,10 @@ def unix_millis(v):
     except (OverflowError, ValueError, TypeError):
         return None
 
+def _firefox_expiry(v):
+    """In seconds, and since 2025 in milliseconds."""
+    return unix_millis(v if v and v > 1 << 36 else (v or 0) * 1000)
+
 def identify(db):
     names = {t["name"] for t in db.tables()}
     if {"urls", "visits"} <= names:
@@ -60,7 +64,7 @@ def _rows(db, table, limit):
     got = db.read_table(table, limit)
     return got["rows"] if got else []
 
-def history(db, limit=20000):
+def history(db, limit=None):
     kind = identify(db)
     if kind == "chromium_history":
         return _chromium_history(db, limit)
@@ -129,7 +133,7 @@ def _firefox_history(db, limit):
     out.sort(key=lambda r: r.get("visited_at") or "", reverse=True)
     return out
 
-def downloads(db, limit=5000):
+def downloads(db, limit=None):
     kind = identify(db)
     names = {t["name"] for t in db.tables()}
     out = []
@@ -164,7 +168,7 @@ def downloads(db, limit=5000):
     out.sort(key=lambda r: r.get("started_at") or "", reverse=True)
     return out
 
-def cookies(db, limit=20000):
+def cookies(db, limit=None):
     kind = identify(db)
     if kind == "chromium_cookies" or "cookies" in {t["name"] for t in db.tables()}:
         return [{
@@ -182,7 +186,7 @@ def cookies(db, limit=20000):
         return [{
             "host": c.get("host"), "name": c.get("name"), "path": c.get("path"),
             "created_at": unix_micros(c.get("creationTime")),
-            "expires_at": unix_millis((c.get("expiry") or 0) * 1000),
+            "expires_at": _firefox_expiry(c.get("expiry")),
             "last_access": unix_micros(c.get("lastAccessed")),
             "secure": bool(c.get("isSecure")),
             "http_only": bool(c.get("isHttpOnly")),
