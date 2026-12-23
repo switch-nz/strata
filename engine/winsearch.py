@@ -110,7 +110,7 @@ def mark_gone(items, paths):
         if not path or path[1:2] != ":":
             continue
         low = path[2:].replace("\\", "/").lower().rstrip("/")
-        if not low or low.split("/")[1] not in tops:
+        if not low.startswith("/") or low.split("/")[1] not in tops:
             continue
         if low not in paths and unquote(low) not in paths:
             it["gone"] = True

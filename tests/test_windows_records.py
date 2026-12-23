@@ -268,6 +268,14 @@ class Search(unittest.TestCase):
         self.assertTrue(by["file:C:/Users/a/Kept 1%.txt"]["entry"])
         self.assertEqual(got["gone"], 1)
 
+    def test_odd_addresses_are_not_judged(self):
+        items = [{"path": winsearch.path_of(u)} for u in (
+            "file:C:foo", "file:C:", "file:C:/", "file:", "file:///", "x",
+            "file:C://", "file://server/share/a.txt", None, 5)]
+        for paths in ({"/users", "/users/a"}, set(), {""}):
+            self.assertEqual(winsearch.mark_gone(items, paths), 0)
+        self.assertFalse([x for x in items if x.get("gone")])
+
     def test_another_database_is_not_an_index(self):
         con = sqlite3.connect(self.path)
         con.execute("DROP TABLE SystemIndex_1_PropertyStore")
