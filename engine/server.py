@@ -5991,8 +5991,11 @@ def _resolve_path(fs, path):
         hit = None
         for e in listing:
             if (e.get("name") or "").lower() == want.lower():
-                hit = e
-                break
+                # A deleted entry only when nothing there now has the name.
+                if hit is None or hit.get("deleted"):
+                    hit = e
+                if not hit.get("deleted"):
+                    break
         if hit is None:
             return None
         if i == len(parts) - 1:

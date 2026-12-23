@@ -181,9 +181,9 @@ def volume_label(source, offset, detected):
         return None
     return None
 
-def _volume_note(source, offset, detected):
+def _volume_note(source, offset, size, detected):
     """What to say of a volume Strata names but does not read, and of an
-    ext volume whose journal was never replayed."""
+    ext volume with changes left in its journal."""
     if detected in NOT_READ:
         return ("Strata does not read %s. The volume's raw bytes can be "
                 "viewed, searched and carved." % detected)
@@ -192,11 +192,32 @@ def _volume_note(source, offset, detected):
     sb = source.read_at(offset + 1024, 100)
     if len(sb) < 100 or not struct.unpack("<I", sb[96:100])[0] & 0x04:
         return None
-    return ("This %s volume was not unmounted cleanly: its last changes are "
-            "in the journal and were never written to their places. Strata "
-            "shows the volume as it is on disk, without them, so recent "
-            "files, renames and deletions can be missing here that Linux "
-            "would show once it mounts the volume." % detected)
+    text = "This %s volume was not unmounted cleanly" % detected
+    from .ewf import OffsetReader
+    from .fs.ext4 import Ext4FS
+    try:
+        fs = Ext4FS(OffsetReader(source, offset, size))
+        replayed = fs.replayed
+    except (ValueError, OSError, struct.error):
+        replayed = None
+    if replayed is None:
+        return (text + ": its last changes are in a journal that Strata "
+                "could not read. The volume is shown as it is on disk, "
+                "without them, so recent files, renames and deletions can "
+                "be missing here that Linux would show once it mounts the "
+                "volume.")
+    if not replayed["blocks"]:
+        return text + ", but its journal has no change waiting."
+    text += (": its last changes are in the journal and were never written "
+             "to their places. Strata shows the volume with them in place, "
+             "as Linux would once it mounts it: %d blocks from %d "
+             "transactions. This is done in memory. The raw bytes of the "
+             "volume, and tools that do not replay the journal, show it "
+             "without them." % (replayed["blocks"], replayed["transactions"]))
+    if replayed.get("fast_commits"):
+        text += (" It also has fast commits, which Strata does not replay, "
+                 "so the very last changes can be missing.")
+    return text
 
 def identify_fs(source, offset):
     got = probe_vbr(source, offset)
@@ -759,7 +780,7 @@ def scan(source):
             }
             notes = [n for n in (
                 _short_fat_note(source, 0, source.size, at_zero),
-                _volume_note(source, 0, at_zero)) if n]
+                _volume_note(source, 0, source.size, at_zero)) if n]
             if notes:
                 whole["note"] = " ".join(notes)
             return {"scheme": "None (unpartitioned)",
@@ -832,7 +853,7 @@ def scan(source):
             p["note"] = _absent_fs_note(source, p)
         for extra in (_short_fat_note(source, p["offset"], p["size"],
                                       detected),
-                      _volume_note(source, p["offset"], detected)):
+                      _volume_note(source, p["offset"], p["size"], detected)):
             if extra:
                 p["note"] = (p["note"] + " " + extra) if p.get("note") \
                     else extra
