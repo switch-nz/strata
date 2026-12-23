@@ -25,7 +25,8 @@ What does the locking:
   level is lowered to Low, which may not write to anything of ordinary
   (Medium) integrity. A job object stops it starting other programs. Windows
   applies integrity levels only where a volume keeps permissions, so not on
-  FAT or exFAT; hold_evidence() is what covers those.
+  FAT or exFAT; hold_evidence() is what covers those. The network is not
+  closed here: that is left to the Python-level block.
 * macOS: a sandbox profile that denies writing, networking, starting programs
   and asking other services to do so. Apple marks sandbox_init() deprecated
   but supplies nothing else a script can use on itself.
@@ -234,6 +235,10 @@ def _windows_api():
             (k, "SetInformationJobObject", w.BOOL,
              [w.HANDLE, ctypes.c_int, vp, dw]),
             (k, "AssignProcessToJobObject", w.BOOL, [w.HANDLE, w.HANDLE]),
+            (k, "GetVolumePathNameW", w.BOOL, [w.LPCWSTR, w.LPWSTR, dw]),
+            (k, "GetVolumeInformationW", w.BOOL,
+             [w.LPCWSTR, w.LPWSTR, dw, vp, vp, ctypes.POINTER(dw), w.LPWSTR,
+              dw]),
             (k, "CreateFileW", w.HANDLE,
              [w.LPCWSTR, dw, dw, vp, dw, dw, w.HANDLE]),
             (a, "OpenProcessToken", w.BOOL,
@@ -347,19 +352,41 @@ class _Held(list):
             k.CloseHandle(self.pop())
 
 
+def _keeps_permissions(k, w, path):
+    """Whether the volume `path` is on stores permissions (NTFS and ReFS do,
+    FAT and exFAT do not)."""
+    root = ctypes.create_unicode_buffer(32768)
+    flags = w.DWORD()
+    if not k.GetVolumePathNameW(path, root, len(root)) or \
+            not k.GetVolumeInformationW(root.value, None, 0, None, None,
+                                        ctypes.byref(flags), None, 0):
+        return False
+    return bool(flags.value & 0x8)                  # FILE_PERSISTENT_ACLS
+
+
 def hold_evidence(paths):
     """Called by Strata, not by the plugin: on Windows, hold each evidence
     file open so that no process can open it to write, or delete it, until
-    released. The file system enforces it, so it also covers what an
-    integrity level does not reach: FAT and exFAT drives and network shares.
-    Raises LockUnavailable if something already has one open for writing.
-    Nothing is needed elsewhere: Landlock and the macOS sandbox apply to
-    every file system."""
+    released. The file system enforces it, so it also covers volumes that
+    keep no permissions, where an integrity level may not. Raises
+    LockUnavailable if something already has one open for writing.
+
+    A folder cannot be held like that, and on a FAT or exFAT volume a locked
+    process was seen to create a folder, so evidence that is a folder on such
+    a volume is refused. Nothing is needed on other systems: Landlock and
+    the macOS sandbox apply to every file system."""
     held = _Held()
     if sys.platform != "win32":
         return held
-    k = _windows_api()[0]
+    k, _a, w = _windows_api()
     for p in paths:
+        if os.path.isdir(p):
+            if not _keeps_permissions(k, w, os.path.abspath(p)):
+                held.release()
+                raise LockUnavailable("%s is a folder on a drive that keeps "
+                                      "no permissions, so nothing would stop "
+                                      "a plugin adding to it" % p)
+            continue
         # GENERIC_READ, sharing only reading, OPEN_EXISTING
         h = k.CreateFileW(os.path.abspath(p), 0x80000000, 0x1, None, 3, 0,
                           None)

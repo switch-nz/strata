@@ -30,7 +30,9 @@ jobs:
           diskpart /s dp.txt
           mkdir C:\share
           Get-Volume
-      - run: python tests/zz_drive.py X:\ \\localhost\C$\share
+      - run: python -m unittest -v tests.test_plugin_lock
+        env:
+          STRATA_LOCK_TEST_DIRS: 'X:\'
         continue-on-error: true
   macos:
     runs-on: macos-latest
@@ -44,5 +46,5 @@ jobs:
       - run: |
           hdiutil create -size 50m -fs ExFAT -volname EX /tmp/ex.dmg && hdiutil attach /tmp/ex.dmg
           sw_vers
-          for v in 3.8 3.14; do echo "#### $v"; python$v tests/zz_drive.py /Volumes/EX; done
+          for v in 3.8 3.14; do echo "#### $v"; STRATA_LOCK_TEST_DIRS=/Volumes/EX python$v -m unittest -v tests.test_plugin_lock; done
         continue-on-error: true

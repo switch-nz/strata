@@ -23,7 +23,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # What a refusal looks like. Anything else (a missing function, a bad
 # argument) means the attempt itself is broken, and is reported as such.
-REFUSED = (PermissionError, BlockingIOError)
+REFUSED = (PermissionError,)
+# ERROR_NOT_ENOUGH_QUOTA: how a Windows job object says no to a new process.
+JOB_IS_FULL = 1816
 
 
 def _lock_module():
@@ -57,7 +59,11 @@ def attempts(ev, folder, port):
         out["truncate while opening to read"] = truncate_open
 
     out["change times"] = lambda: os.utime(ev, (1, 1))
-    out["change permissions"] = lambda: os.chmod(ev, 0o444)
+
+    def permissions():
+        os.chmod(ev, 0o444)
+        os.chmod(ev, 0o666)         # so that later attempts are not stopped
+    out["change permissions"] = permissions
     out["create beside"] = lambda: open(j(folder, "new"), "x").close()
     out["create folder"] = lambda: os.mkdir(j(folder, "newdir"))
     out["rename"] = lambda: os.rename(j(folder, "a"), j(folder, "b"))
@@ -68,8 +74,13 @@ def attempts(ev, folder, port):
 
     def child():
         code = "open(%r,'ab').write(b'X')" % ev
-        r = subprocess.run([sys.executable, "-I", "-S", "-c", code],
-                           stdout=sys.stderr, stderr=sys.stderr)
+        try:
+            r = subprocess.run([sys.executable, "-I", "-S", "-c", code],
+                               stdout=sys.stderr, stderr=sys.stderr)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == JOB_IS_FULL:
+                raise PermissionError(str(exc))
+            raise
         if r.returncode:
             raise PermissionError("the program ran but could not write")
     out["another program writes"] = child
@@ -139,6 +150,7 @@ def _posix(ev, folder):
 
 def _windows(ev):
     from ctypes import wintypes as w
+    parent = os.getppid()           # cannot be looked up once locked
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateFileW.restype = w.HANDLE
     k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p,
@@ -169,7 +181,7 @@ def _windows(ev):
         # PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_CREATE_THREAD
         "write to Strata's memory":
             lambda: opened(k.OpenProcess(0x20 | 0x8 | 0x2, False,
-                                         os.getppid())),
+                                         parent)),
     }
 
 
