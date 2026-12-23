@@ -63,7 +63,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, zfs-2.3.9-0+d
 | zfs-stripe extended attributes | 1 | 0 | 0 |
 | zfs-raidz pool | 1 | 0 | 0 |
 | zfs-crashed pool | 2 | 0 | 0 |
-| zfs-crashed log | 0 | 0 | 1 |
+| zfs-crashed log | 21 | 0 | 0 |
 | zfs-crashed listing | 42 | 0 | 0 |
 | zfs-crashed owners and permissions | 21 | 0 | 0 |
 | zfs-crashed times | 84 | 0 | 0 |
@@ -75,4 +75,3 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, zfs-2.3.9-0+d
 
 - noted: zfs-single deleted files names: 836 listed, and not checked
 - noted: zfs-stripe content files: 6 need the other devices, as Strata says
-- noted: zfs-crashed log names: 20 files were only in the log, and Strata lists 0 of them

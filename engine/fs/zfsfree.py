@@ -230,6 +230,7 @@ class Finder(object):
     def _then(d, objects):
         then = copy.copy(d)
         then.objects, then.gone, then.children = objects, -1, []
+        then.log = None
         return then
 
     def _told(self, raw, how):
@@ -354,7 +355,10 @@ class Finder(object):
         if key not in self.now:
             if len(self.now) > 200000:
                 self.now.clear()
-            self.now[key] = self.fs._inode(d, num)
+            # As the pool has it, without what is only in the log.
+            saved = copy.copy(d)
+            saved.log = None
+            self.now[key] = self.fs._inode(saved, num)
         return self.now[key]
 
     def _versions(self, d, num):

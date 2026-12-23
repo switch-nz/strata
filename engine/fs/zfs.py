@@ -22,11 +22,12 @@ import stat as statmod
 import struct
 
 from ..text import t as _t
-from . import zfskeys
+from . import zfskeys, zfslog
 from .streams import UnsupportedStream
 from .zfsfree import Finder
-from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
-                    Pool, Unreadable, detect, fletcher4, nvlist, on_top)
+from .zfslog import IN_LOG, Body
+from .zpool import (CHECKSUM, COMPRESSION, OFF, START, Pointer, Pool,
+                    Unreadable, detect, nvlist, on_top)
 
 __all__ = ["ZfsFS", "detect"]
 
@@ -81,6 +82,7 @@ class Dataset(object):
         self.locked, self.record, self.mos = False, None, None
         self.kind = None
         self.gone = None        # the place in the pool's states it is from
+        self.log, self.folds = None, False
         self.objects = self.root = self.registry = self.layouts = None
 
 
@@ -91,7 +93,7 @@ class Inode(object):
         def number(name):
             raw = attrs.get(name, b"")
             return int.from_bytes(raw[:8], "little")
-        self.mode, self.size = number("MODE"), number("SIZE")
+        self.mode, self.size = number("MODE") & 0xFFFF, number("SIZE")
         self.links, self.flags = number("LINKS"), number("FLAGS")
         self.uid, self.gid = number("UID"), number("GID")
         self.generation, self.xattr_dir = number("GEN"), number("XATTR")
@@ -102,6 +104,7 @@ class Inode(object):
             for n in ("ATIME", "MTIME", "CTIME", "CRTIME"))
         self.link = attrs.get("SYMLINK")
         self.inline_xattrs = attrs.get("DXATTR", b"")
+        self.change = None              # what the log has about it
         self.kind = TYPES.get(self.mode >> 12 & 15, "")
         self.is_dir = self.kind == "dir"
 
@@ -134,7 +137,7 @@ class ZfsFS(object):
         self.top = top
         self.root_node = self._node(top.number, 0)
         self._open(top)
-        self._gone = None
+        self._gone = self._waiting = None
 
     # --- datasets -----------------------------------------------------------------
 
@@ -240,12 +243,14 @@ class ZfsFS(object):
             if d.kind == ZVOL:
                 size = p.names(d.objects, 2).get("size")
                 d.size = size if isinstance(size, int) else 0
+                self._replay(d)
                 return True
             if d.kind != ZPL:
                 raise ValueError("The dataset is of a kind Strata does not "
                                  "read.")
             master = p.names(d.objects, 1)
             d.root, d.version = master["ROOT"], master.get("VERSION")
+            d.folds = bool(master.get("casesensitivity"))
             d.registry, d.layouts = {}, {}
             if master.get("SA_ATTRS"):
                 where = p.names(d.objects, master["SA_ATTRS"])
@@ -254,12 +259,32 @@ class ZfsFS(object):
                                               v >> 24 & 0xFFFF)
                 for name, v in p.names(d.objects, where["LAYOUTS"]).items():
                     d.layouts[int(name)] = v if isinstance(v, list) else [v]
+            self._replay(d)
             return True
         except (ValueError, KeyError, TypeError, struct.error) as exc:
             if isinstance(exc, (KeyError, TypeError, struct.error)):
                 exc = "The dataset's own tables are damaged."
             d.why = str(exc)
             return False
+
+    def _replay(self, d):
+        """Does again, in memory, what only the dataset's log has."""
+        if d.gone is None and d.snapshot_of is None and \
+                not d.objects.log.hole:
+            log = zfslog.Log(self, d)
+            if log.count or log.astray or log.problem:
+                d.log = log
+
+    def _table(self, d, num):
+        """The names in a folder, with what the log has changed."""
+        if d.log is None:
+            return self.pool.table(d.objects, num)
+        there, c = d.log.names.get(num, {}), d.log.files.get(num)
+        out = [(n, v) for n, v in there.items() if v is not None]
+        if c is None or not c.new:
+            out += [(n, v) for n, v in self.pool.table(d.objects, num)
+                    if n not in there]
+        return out
 
     def _unlock(self, d):
         """Reads an encrypted dataset's objects again, with its key."""
@@ -322,11 +347,15 @@ class ZfsFS(object):
             num < SNAPSHOT_DIR and self._open(d) and d.kind == ZPL else None
 
     def _inode(self, d, num):
+        change = d.log.files.get(num) if d.log is not None else None
         try:
-            dn = self.pool.object(d.objects, num)
+            dn = None if change is not None and change.new else \
+                self.pool.object(d.objects, num)
             if dn is None:
-                return None
-            if dn.bonus_kind == 17:
+                if change is None or not change.new:
+                    return None
+                attrs = {}
+            elif dn.bonus_kind == 17:
                 attrs = self._old(dn)
             else:
                 attrs = self._attributes(d, dn.bonus)
@@ -336,9 +365,13 @@ class ZfsFS(object):
         except (Unreadable, ValueError, struct.error):
             self.pool.damaged += 1
             return None
+        if change is not None:
+            attrs.update(change.attrs)
+            dn = change.body or dn
         ino = Inode(d, num, dn, attrs)
+        ino.change = change
         if ino.kind == "symlink" and ino.link is None:
-            ino.link = self.pool.read(dn, 0, min(ino.size, 65536))
+            ino.link = self._read(dn, ino.size, 0, 65536)
         return ino if ino.kind else None
 
     @staticmethod
@@ -394,6 +427,19 @@ class ZfsFS(object):
             self._open(d)
             self.snapshots(d)
         seen, found, waiting = set(), {}, {}
+        for d in list(self.datasets.values()):
+            for num, name, folder, generation, c in \
+                    d.log.removed if d.log is not None else ():
+                then = copy.copy(d)
+                then.gone, then.children = IN_LOG, []
+                then.log = zfslog.Frozen(num, c)
+                ino = self._inode(then, num)
+                if ino is None:
+                    continue
+                found[d.number, num, ino.generation, ino.crtime] = True
+                g.folders.setdefault((d.number, folder, generation),
+                                     []).append(len(g.files))
+                g.files.append((then, num, name))
         lost = set()
         for place, (txg, _, bp) in enumerate(self.pool.states):
             try:
@@ -485,7 +531,7 @@ class ZfsFS(object):
         try:
             then = copy.copy(live)
             then.objects = self.pool.object_set(bp, live.objects.key)
-            then.gone = place
+            then.gone, then.log = place, None
             then.children = []
         except ValueError:
             return
@@ -569,6 +615,10 @@ class ZfsFS(object):
     def _recovery(self, d, num, dn, size, at=None):
         """What to say of something that is no longer there, and how many
         sectors of it are something else's now."""
+        if d.gone == IN_LOG:
+            return ("Deleted just before the pool stopped. Only the pool's "
+                    "log says so, and the pool still has all of it that was "
+                    "written. When it was deleted is not in the log.", 0)
         if d.gone < 0:
             text = ("Found in free space, in an old copy of the pool's "
                     "records. When it was deleted is not known.")
@@ -661,7 +711,7 @@ class ZfsFS(object):
             return None, 0
         d, _ = self._split(node)
         if d is not None and self._open(d) and d.kind == ZVOL:
-            return self.pool.object(d.objects, 1), d.size
+            return self._volume(d), d.size
         ino = self.inode(node)
         if ino is None or ino.is_dir:
             return None, 0
@@ -673,6 +723,8 @@ class ZfsFS(object):
             return b""
         if isinstance(what, bytes):
             return what[off:end]
+        if isinstance(what, Body):
+            return what.read(off, end - off, self.pool)
         return self.pool.content(what, off, end - off)
 
     def read_file(self, entry, max_bytes=None, stream=""):
@@ -684,6 +736,10 @@ class ZfsFS(object):
         what, size = self._for(entry, stream)
         return self._read(what, size, off, length)
 
+    def _volume(self, d):
+        c = d.log.files.get(1) if d.log is not None else None
+        return c.body if c is not None else self.pool.object(d.objects, 1)
+
     def runs(self, ino):
         """Where the content is, holes included, end to end. A compressed
         file's are the places of its packed blocks."""
@@ -694,6 +750,8 @@ class ZfsFS(object):
         blocks)"""
         out, how, gaps, kept, count, at = [], set(), 0, 0, 0, 0
         sector = self.pool.sector
+        if dn is None or isinstance(dn, Body):
+            return out, [], 0, 0, 0
         size_ = -(-size // sector) * sector
 
         def add(offset, length, logical, sparse=False, kind=None, whole=0):
@@ -784,7 +842,7 @@ class ZfsFS(object):
         if ino is not None and ino.is_dir:
             taken = {e["name"] for e in out}
             try:
-                for name, value in self.pool.table(d.objects, num):
+                for name, value in self._table(d, num):
                     if not isinstance(value, int):
                         continue
                     e = self._entry(d, name, value, path)
@@ -803,7 +861,7 @@ class ZfsFS(object):
 
     def _any(self, d, num):
         try:
-            return any(True for _ in self.pool.table(d.objects, num))
+            return any(True for _ in self._table(d, num))
         except ValueError:
             return False
 
@@ -874,8 +932,7 @@ class ZfsFS(object):
         if ino.xattr_dir:
             # Each is a file, in a folder that has no name.
             try:
-                for name, value in self.pool.table(ino.dataset.objects,
-                                                   ino.xattr_dir):
+                for name, value in self._table(ino.dataset, ino.xattr_dir):
                     x = self._inode(ino.dataset, value & (1 << 48) - 1) \
                         if isinstance(value, int) else None
                     if x is not None:
@@ -890,6 +947,10 @@ class ZfsFS(object):
                         out[name] = v[:cap], len(v)
             except ValueError:
                 self.pool.damaged += 1
+        for name, v in ino.change.xattrs.items() if ino.change else ():
+            out.pop(name, None)
+            if v is not None:
+                out[name] = v[:cap], len(v)
         return [(n, v, size) for n, (v, size) in sorted(out.items())]
 
     def stat(self, entry):
@@ -916,9 +977,11 @@ class ZfsFS(object):
             return info
         notes = []
         if d.kind == ZVOL:
-            dn, size = self.pool.object(d.objects, 1), d.size
+            dn, size = self._volume(d), d.size
             notes.append("A ZFS volume: a disk kept inside the pool, shown "
                          "here as a file.")
+            if isinstance(dn, Body):
+                notes.append(zfslog.note(d.log.files[1]))
         else:
             ino = self._inode(d, num)
             if ino is None:
@@ -935,9 +998,11 @@ class ZfsFS(object):
                     for n, v, size in attrs]
             dn, size = (ino.dnode, ino.size) if ino.kind == "file" \
                 else (None, 0)
+            if ino.change is not None and (ino.change.new or
+                                           ino.change.said):
+                notes.append(zfslog.note(ino.change))
         g = self._gone
         if d is self.top and num == d.root and g is not None:
-            notes = []
             if not g.whole:
                 notes.append(
                     "Not all of the pool was searched for older deleted "
@@ -963,7 +1028,8 @@ class ZfsFS(object):
             except (Unreadable, ValueError) as exc:
                 info["note"] = " ".join(notes + [str(exc)])
                 return info
-            info["record_size"] = dn.block
+            if dn.block:
+                info["record_size"] = dn.block
             if count:
                 info["mapping"] = "inline" if kept == count else "extents"
             if kept:
@@ -989,33 +1055,31 @@ class ZfsFS(object):
     # --- the volume -------------------------------------------------------------------
 
     def waiting(self):
-        """Names of the datasets with changes that are only in their log:
-        files that a program had made safe just before power was lost."""
-        if getattr(self, "_waiting", None) is None:
-            self._waiting = [d.name for d in list(self.datasets.values())
-                             if d.snapshot_of is None and self._logged(d)]
+        """Names of the datasets with changes in their log that are not
+        shown: those still locked, and any with a log that cannot be read to
+        its end."""
+        if self._waiting is None:
+            self._waiting = []
+            for d in list(self.datasets.values()):
+                if d.snapshot_of is None and not self._open(d) and \
+                        d.objects is not None and next(zfslog.records(
+                            self.pool, d.objects), None) or \
+                        d.log is not None and d.log.problem:
+                    self._waiting.append(d.name)
         return self._waiting
 
-    def _logged(self, d):
-        try:
-            objects = d.objects or self.pool.object_set(d.pointer)
-        except ValueError:
-            return False
-        bp = objects.log
-        if bp.hole or bp.embedded or bp.checksum != 9 or bp.big:
-            return False
-        for raw in self.pool.forms(bp):
-            if len(raw) < 192 or struct.unpack_from("<Q", raw, 144)[0] != \
-                    SELF_CHECKED:
-                continue
-            used, = struct.unpack_from("<Q", raw, 136)
-            size = -(-used // 4096) * 4096
-            if used <= 192 or size > len(raw):
-                continue
-            body = raw[:152] + struct.pack("<4Q", *bp.sum) + raw[184:size]
-            if fletcher4(body) == struct.unpack_from("<4Q", raw, 152):
-                return True
-        return False
+    def away(self):
+        """Names of the datasets whose log goes on, or starts, on a device
+        that is not here."""
+        self.waiting()
+        return [d.name for d in list(self.datasets.values())
+                if d.objects is not None and d.snapshot_of is None and
+                d.gone is None and d.objects.log_away]
+
+    def replayed(self):
+        """{dataset: how many records of its log were done again}"""
+        return {d.name: d.log.count for d in list(self.datasets.values())
+                if self._open(d) and d.log is not None and d.log.count}
 
     def clean(self):
         """False when the pool was in use when its last change was written.
@@ -1056,7 +1120,8 @@ class ZfsFS(object):
             "datasets": rows, "features": used, "features_unknown": unknown,
             "checksums_not_checked": sorted(p.unchecked),
             "damaged_blocks": p.damaged, "clean": self.clean(),
-            "log_waiting": self.waiting(),
+            "log_waiting": self.waiting(), "log_replayed": self.replayed(),
+            "log_elsewhere": self.away(),
         }
 
     def allocated_extents(self):
