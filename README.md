@@ -63,8 +63,7 @@ fails is reported rather than silently returned.
 ## Filesystems
 
 Every one of these is parsed directly. File slack and unallocated space are
-reachable throughout, and deleted entries where the table says so. Btrfs
-volumes are named but not read.
+reachable throughout, and deleted entries where the table says so.
 
 | Filesystem | What is read |
 |---|---|
@@ -73,6 +72,7 @@ volumes are named but not read.
 | **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, slack |
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such. Deleted files are listed by name for as long as the journal keeps them, and a volume that lost power is shown with its journal replayed in memory |
 | **XFS** (versions 4 and 5) | inodes, extent lists and trees, folders of every form, symlinks, extended attributes; deleted files by name for as long as their folder has the name, with the blocks they were in. The log is not replayed, and a volume that needs it says so |
+| **Btrfs** (one device) | subvolumes and snapshots, extents, inline files, zlib, LZO and Zstandard compression, symlinks, extended attributes; deleted files, folders and subvolumes from the tree blocks that have been replaced, with whether their space has been used again. The log is not replayed, and a volume that needs it says so |
 | **APFS** | container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
 | **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, symbolic links, transparently compressed files (zlib, LZVN, LZFSE, stored), and volumes inside an HFS wrapper |
 | **HFS** (Mac OS Standard) | master directory block, catalog and extents-overflow B-trees, both forks, Finder type and creator, Mac Roman names, local-time timestamps |
