@@ -1,0 +1,88 @@
+name: Known-state Windows records
+
+# Compares what Strata reads from prefetch, event logs, the registry,
+# shortcuts, jump lists, shellbags, Amcache, ShimCache and Edge with a record
+# of what was done on the machine: the sample tests/knownstate/artefacts.ps1
+# made, once, on a throwaway Windows 11 VM. It is an asset of a draft
+# release, not public. See tests/knownstate/README.md.
+#
+# On a branch other than main the results are written and committed back to
+# the branch. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/appcompat.py"
+      - "engine/blockfilecache.py"
+      - "engine/browser.py"
+      - "engine/browsercache.py"
+      - "engine/evtx.py"
+      - "engine/jumplist.py"
+      - "engine/lnk.py"
+      - "engine/lzxpress.py"
+      - "engine/prefetch.py"
+      - "engine/reglog.py"
+      - "engine/registry.py"
+      - "engine/regreport.py"
+      - "engine/shellbags.py"
+      - "tests/crosscheck_knownartefacts.py"
+      - ".github/workflows/crosscheck-knownartefacts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownartefacts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownartefacts:
+    name: Known-state Windows records
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release the
+      # sample is kept on, and commit the results.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownartefacts && cd ~/knownartefacts
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-artefacts-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "0865d074889ac782c3691add37eb14745bba3b96e6ce55b2c54a4783abea69fd  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what the machine reported
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_knownartefacts.py --sample ~/knownartefacts \
+            --results docs/CROSSCHECK-KNOWNARTEFACTS-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-KNOWNARTEFACTS-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Known-state Windows records results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0
