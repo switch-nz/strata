@@ -5,11 +5,12 @@ import base64
 import os
 import struct
 import unittest
+from unittest import mock
 
 import imagebuild_zfs as build
 from imagebuild_zfs import CONTENT
 from engine import volume
-from engine.fs import ntfs, zfs, zpool
+from engine.fs import ntfs, zfs, zfsfree, zpool
 
 
 class Bytes(object):
@@ -271,6 +272,54 @@ class Deleted(unittest.TestCase):
             "inode"])
         self.assertEqual({n: e["deleted"] for n, e in snaps.items()},
                          {"monday": False, "sunday": True})
+
+    def test_from_free_space(self):
+        for forget in (1, 2):
+            fs = mount(build.build(drop=self.NAMES, forget=forget))
+            self.assertEqual(fs.pool.states, [])
+            root = named(fs)
+            gone = {n: e for n, e in root.items() if e["deleted"]}
+            self.assertEqual(set(gone), set(self.NAMES))
+            for name, want in ("plain.txt", "plain"), ("large.bin", "large"):
+                info = fs.stat(gone[name])
+                self.assertIn("Found in free space", info["recovery"])
+                self.assertIn("exactly as it was", info["recovery"])
+                self.assertEqual(fs.read_file(gone[name]), CONTENT[want])
+            inside = fs.listdir(gone["folder"]["inode"])
+            self.assertEqual([e["name"] for e in inside], ["inside.txt"])
+            self.assertEqual(fs.read_file(inside[0]), b"hello")
+
+    def test_a_block_that_only_looks_right(self):
+        """Files made in one tick of the clock look the same but for their
+        content."""
+        fs = mount(build.build())
+        find = zfsfree.Finder(fs, zfs.Gone(), {})
+        d = fs.top
+        raw = fs.pool.read(d.objects.meta, 32 * 512, 32 * 512)
+        one = bytearray(16384)
+        one[8 * 512:9 * 512] = raw[8 * 512:9 * 512]     # object 40
+        self.assertEqual(find._by_live(bytes(one)), (d, 1))
+        one[8 * 512 + 64 + 8] ^= 1                      # is elsewhere
+        self.assertIsNone(find._by_live(bytes(one)))
+        # In another place in the block it is not this file either.
+        one = bytearray(16384)
+        one[9 * 512:10 * 512] = raw[8 * 512:9 * 512]
+        self.assertIsNone(find._by_live(bytes(one)))
+
+    def test_newer_than_the_pool(self):
+        """What was being written when the pool stopped was not deleted."""
+        fs = mount(build.build(drop=self.NAMES, forget=1))
+        fs.pool.txg = 4
+        self.assertFalse(any(e["deleted"] for e in fs.listdir()))
+        self.assertIn("records of 4 files that are newer", fs.stat(
+            {"inode": fs.root_node})["note"])
+
+    def test_not_all_was_searched(self):
+        with mock.patch.object(zfsfree, "FREE_READ", 1):
+            fs = mount(build.build())
+            fs.listdir()
+        self.assertIn("Not all of the pool", fs.stat(
+            {"inode": fs.root_node})["note"])
 
     def test_nothing_deleted(self):
         fs = mount(build.build())

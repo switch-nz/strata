@@ -9,7 +9,7 @@ its snapshots are in .zfs/snapshot. A volume is shown as a file.
 
 Nothing is written over in place, and the pool keeps the way into its last 32
 to 128 states. Deleted files, datasets and snapshots are found by going
-through those. Space that was used again since is told by the checksums, so
+through those, and older deleted files by searching free space (zfsfree.py). Space that was used again since is told by the checksums, so
 what is read of a deleted file is what it held, or is refused.
 
 Each dataset has its own object numbers, so a file is a dataset and an
@@ -22,6 +22,7 @@ import stat as statmod
 import struct
 
 from .streams import UnsupportedStream
+from .zfsfree import Finder
 from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
                     Pool, Unreadable, detect, fletcher4, nvlist, on_top)
 
@@ -107,7 +108,9 @@ class Gone(object):
         self.folders = {}       # (dataset, object, generation) -> [place]
         self.datasets = {}      # number of a dataset -> [those in it]
         self.snapshots = {}     # the same
-        self.unnamed = self.read = 0
+        self.nameless, self.astray = set(), set()       # places in files
+        self.read = self.searched = self.free = self.unplaced = 0
+        self.newer = 0
         self.whole = True
 
 
@@ -384,7 +387,8 @@ class ZfsFS(object):
                         live.snapshot_of is None:
                     self._gone_from(g, live, place, raw, seen, found,
                                     waiting)
-        g.unnamed = len(waiting)
+        # What is older than those states is looked for in free space.
+        Finder(self, g, {k: v for k, v in waiting.items() if v}).run()
 
     def _tree_then(self, mos, number):
         """(dataset, own name, dataset it is in, its record, whether it is a
@@ -478,7 +482,7 @@ class ZfsFS(object):
                 if now is not None and (now.generation, now.crtime) == \
                         key[2:]:
                     continue
-                waiting[key] = None
+                waiting[key] = then
                 mine.append(key)
         tables = {}
         for key in mine:
@@ -530,16 +534,23 @@ class ZfsFS(object):
             out.append(e)
         return out
 
-    def _recovery(self, d, num, dn, size):
+    def _recovery(self, d, num, dn, size, at=None):
         """What to say of something that is no longer there, and how many
         sectors of it are something else's now."""
-        states = self.pool.states
-        txg, when, _ = states[d.gone]
-        text = ("Found in an earlier state of the pool, of %s (transaction "
-                "%d)." % (_when(when), txg))
-        until = self._until(d, num)
-        if until:
-            text += " It was deleted after that and before %s." % until
+        if d.gone < 0:
+            text = ("Found in free space, in an old copy of the pool's "
+                    "records. When it was deleted is not known.")
+            if at in self.gone.nameless:
+                text += " Its name was not found."
+            if at in self.gone.astray:
+                text += (" The folder it was in was not found, so it is shown "
+                         "in the top one.")
+        else:
+            txg, when, _ = self.pool.states[d.gone]
+            text = ("Found in an earlier state of the pool, of %s "
+                    "(transaction %d)." % (_when(when), txg))
+            text += " It was deleted after that and before %s." % self._until(
+                d, num)
         if dn is None:
             return text, 0
         damaged, bad, total, left = self.pool.damaged, 0, 0, CHECK_BYTES
@@ -881,10 +892,26 @@ class ZfsFS(object):
                     for n, v, size in attrs]
             dn, size = (ino.dnode, ino.size) if ino.kind == "file" \
                 else (None, 0)
+        g = self._gone
+        if d is self.top and num == d.root and g is not None:
+            notes = []
+            if not g.whole:
+                notes.append(
+                    "Not all of the pool was searched for older deleted "
+                    "files%s." % (": %.1f of %.1f GB of free space" % (
+                        g.searched / 1e9, g.free / 1e9) if g.free else ""))
+            if g.newer:
+                notes.append(
+                    "Free space has records of %d files that are newer than "
+                    "the pool's last whole state. They were being written "
+                    "when it stopped, and are not listed." % g.newer)
+            if notes:
+                info["note"] = " ".join(notes)
         info["mapping"] = "none"
         if d.gone is not None:
             info["recovery"], lost = self._recovery(
-                d, num if node >> OBJECT_BITS == GONE else None, dn, size)
+                d, num if node >> OBJECT_BITS == GONE else None, dn, size,
+                node & (1 << OBJECT_BITS) - 1)
             if lost:
                 info["blocks_reused"] = lost
         if dn is not None:

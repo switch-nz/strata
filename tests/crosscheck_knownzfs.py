@@ -101,10 +101,12 @@ def check_gone(c, name, pool, fs, gone):
     """What is listed as deleted, against what was recorded before it was."""
     area = name + " deleted files"
     truth = {t["path"]: t for t in pool["deleted"]}
+    numbered = {(t["path"].rsplit("/", 1)[0], t["inode"]): t
+                for t in pool["deleted"]}
     under = {}
     for t in pool["lost_dataset"]:
         under["/data/sub" + t["path"]] = t
-    found, whole, sub = {}, 0, [0, 0]
+    found, whole, sub, free = {}, 0, [0, 0], 0
     for path, hits in gone.items():
         if path in ("/data/sub", pool["lost_snapshot"]):
             c(area, path + " (destroyed)", len(hits) == 1 and
@@ -114,6 +116,11 @@ def check_gone(c, name, pool, fs, gone):
                 path.startswith(pool["lost_snapshot"] + "/"):
             continue                    # compared as the dataset's own
         t = truth.get(path) or under.get(path)
+        if "(name not found) object " in path:
+            c.note(area, path, "found without its name")
+            t = numbered.get((path.rsplit("/", 1)[0],
+                              int(path.rsplit(" ", 1)[1])))
+            path = t["path"] if t else path
         if not c(area, path, t is not None and len(hits) == 1,
                  "listed %d times, and Linux deleted %s" % (
                      len(hits), "it" if t else "no such file")):
@@ -139,7 +146,9 @@ def check_gone(c, name, pool, fs, gone):
                       t["deleted_between"])
             times = [parse(x.rstrip(".")) for x in text.replace(
                 ",", "").split() if x[:2] == "20" and "T" in x]
-            c(area, path + " (when)", len(times) == 2 and times[0] <= hi
+            free += "free space" in text
+            c(area, path + " (when)", "free space" in text and not times or
+              len(times) == 2 and times[0] <= hi
               and times[1] >= lo.replace(microsecond=0),
               "Linux %s to %s, Strata %s" % (lo, hi, text))
         if t["type"] == "symlink":
@@ -177,6 +186,7 @@ def check_gone(c, name, pool, fs, gone):
     for n, (a, b) in sorted(rows.items()):
         c.note(area, "found", "%d of %d that went %s rounds of work before "
                "the end" % (a, b, n))
+    c.note(area, "free space", "%d of those are from there" % free)
     c.note(area, "content", "%d files read back whole, of which %d of %d "
            "are from the destroyed dataset" % (whole, sub[1], sub[0]))
 

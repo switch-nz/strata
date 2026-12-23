@@ -28,10 +28,7 @@ def _copy_match(out, offset, length):
         out += out[start:start + length]
         return
     # overlapping copy: the pattern repeats
-    while length > 0:
-        take = min(offset, length)
-        out += out[start:start + take]
-        length -= take
+    out += (out[start:] * (length // offset + 1))[:length]
 
 
 def snappy_decompress(data, limit):
