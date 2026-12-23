@@ -11,6 +11,14 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **The examiner validation pack for 0.15.1**
+  ([docs/validation/0.15.1.md](docs/validation/0.15.1.md)), which also
+  covers 0.15.0. New in it: XFS, Btrfs, volumes that lost power and a
+  Windows 11 hibernation file checked against what the machines that made
+  them reported, and the results from earlier versions that need redoing.
+
 ## [0.15.1] - 2026-12-23
 
 **Fixes one fault in 0.15.0: Windows XP memory images.** If you listed
