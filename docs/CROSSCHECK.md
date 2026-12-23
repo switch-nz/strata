@@ -266,7 +266,7 @@ FileVault is compared on one public volume of each kind (dfVFS's) plus
 synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
 public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
-have no public test images here. Of the artefact parsers, ESE databases (SRUM, Windows Search), SQLite
+have no public test images here. Of the artefact parsers, SQLite
 browser history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The

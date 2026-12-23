@@ -76,6 +76,12 @@ results of the first three are marked as out of date.
   the registry holds.
 - **UserAssist's own totals were listed as programs that were run**, and drive
   letters of GPT disks were shown as unreadable characters.
+- **ESE databases could not be opened at all.** SRUM (`SRUDB.dat`), Windows
+  Search before Windows 11 and other databases of this kind ended in an
+  error in every earlier version. They now open, with packed and very long
+  values, several values in one column and rows in key order. A page or a
+  value that cannot be read is said to be so. Every value is checked against
+  Windows' own engine (`tests/crosscheck_ese.py`), at each page size.
 
 ## [0.15.1] - 2026-12-23
 
