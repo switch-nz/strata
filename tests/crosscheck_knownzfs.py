@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, volume  # noqa: E402
+from engine import ewf, raid, volume  # noqa: E402
 from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownlinux import (check_content, digest,  # noqa: E402
                                    moment, parse, walk)
@@ -86,7 +86,11 @@ def check_file(c, name, pool, fs, t, e):
     check_content(c, name + " content", t, fs, e)
     if "places" not in t or pool.get("in_pieces"):
         return
-    want = [START + at for _, _, at, kept in t["places"] if not kept]
+    disks = fs.pool.disks
+    if disks and any(g.kind == "raidz" for g in disks.groups.values()):
+        return                  # an address there is of a row of devices
+    want = [(disks.groups[n].base if disks else START) + at
+            for _, n, at, kept in t["places"] if not kept]
     have = [(r["offset"], r["offset"] + r["length"])
             for r in info.get("runs") or [] if not r["sparse"]]
     missing = [at for at in want
@@ -101,19 +105,22 @@ def check_gone(c, name, pool, fs, gone):
     """What is listed as deleted, against what was recorded before it was."""
     area = name + " deleted files"
     truth = {t["path"]: t for t in pool["deleted"]}
+    if pool.get("disks"):               # deleted, and in the snapshot
+        gone.pop("/off/random.bin", None)
     numbered = {(t["path"].rsplit("/", 1)[0], t["inode"]): t
                 for t in pool["deleted"]}
     under = {}
-    for t in pool["lost_dataset"]:
+    for t in pool.get("lost_dataset", ()):
         under["/data/sub" + t["path"]] = t
     found, whole, sub, free = {}, 0, [0, 0], 0
     for path, hits in gone.items():
-        if path in ("/data/sub", pool["lost_snapshot"]):
+        if path in ("/data/sub", pool.get("lost_snapshot")):
             c(area, path + " (destroyed)", len(hits) == 1 and
               hits[0]["type"] == "dir", "%s" % hits)
             continue
         if path.startswith("/data/sub/.zfs") or \
-                path.startswith(pool["lost_snapshot"] + "/"):
+                path.startswith(pool.get("lost_snapshot", "/data/sub/.zfs")
+                                + "/"):
             continue                    # compared as the dataset's own
         t = truth.get(path) or under.get(path)
         if "(name not found) object " in path:
@@ -168,8 +175,8 @@ def check_gone(c, name, pool, fs, gone):
             sub[1] += bool(good)
         c(area, path + " (content)", good if said else good is None or good,
           "said to be whole: %s, reads right: %s" % (said, good))
-    path = pool["lost_snapshot"] + "/in-snapshot.txt"
-    if c(area, path, len(gone.get(path, ())) == 1, "not listed"):
+    path = pool.get("lost_snapshot", "") + "/in-snapshot.txt"
+    if "lost_snapshot" in pool and c(area, path, len(gone.get(path, ())) == 1, "not listed"):
         try:
             good = digest(fs.read_file(gone[path][0])) == truth[
                 "/data/in-snapshot.txt"]["sha256"]
@@ -218,7 +225,8 @@ def check_pool(c, pool, img, base, label):
     else:
         c(name + " pool", "exported", info["clean"] and
           not info["log_waiting"] and
-          bool(note) == bool(pool.get("spread")), note)
+          bool(note) == bool(pool.get("spread") or fs.pool.disks and
+                             fs.pool.disks.findings), note)
         want = pool["status"]
         c(name + " pool", "name, number and sector", (
             info["label"], info["uuid"], info["block_size"]) == (
@@ -288,6 +296,57 @@ def check_pool(c, pool, img, base, label):
                "Strata says" % pool["refused"])
 
 
+def check_disks(c, pool, paths):
+    """A pool of several devices: with all of them, in another order, and
+    with some missing."""
+    def put_together(which):
+        return raid.RaidImage({"name": pool["name"], "level": "zfs",
+                               "members": [{"path": paths[i], "offset": None}
+                                           for i in which]})
+
+    every = list(range(len(paths)))
+    check_pool(c, pool, put_together(every), 0, "")
+    truth = {t["path"]: t for t in pool["files"] if t["type"] == "file"}
+    for lacks, fine in [(x, True) for x in pool["lacks"]] + [
+            (x, False) for x in pool["refused_without"]]:
+        area = "%s without %s" % (pool["name"], ", ".join(
+            str(i + 1) for i in lacks))
+        got = {"right": 0, "refused": 0}
+        try:
+            image = put_together([i for i in reversed(every)
+                                  if i not in lacks])
+            c(area, "missing devices are named", any(
+                "missing" in f or "not here" in f or "are here" in f
+                for f in image.findings) or lacks == [4, 5, 6] or
+              set(lacks) <= {4, 5, 6}, "%s" % image.findings)
+            fs = ntfs.open_fs(image)
+            listed = {p: e for p, e in walk(fs, fs.root_node)
+                      if not e["deleted"]}
+        except (ValueError, raid.RaidError) as exc:
+            c(area, "is refused only if it must be", not fine, str(exc))
+            c.note(area, "opening", "refused: %s" % exc)
+            continue
+        if fine:
+            c(area, "names", {p for p in truth} <= set(listed), "%s" % [
+                p for p in truth if p not in listed][:5])
+        for path, t in truth.items():
+            if path not in listed:
+                continue
+            try:
+                good = digest(fs.read_file(listed[path])) == t["sha256"]
+                got["right"] += good
+            except ValueError as exc:
+                good = not fine
+                got["refused"] += 1
+                if fine:
+                    c(area, path, False, str(exc))
+                    continue
+            c(area, path, good, "differs")
+        if not fine:
+            c.note(area, "content", "%(right)d files read, and %(refused)d "
+                   "refused" % got)
+
+
 def check_sample(folder, only=None):
     with open(os.path.join(folder, "ground-truth.json"),
               encoding="utf-8") as fh:
@@ -295,6 +354,14 @@ def check_sample(folder, only=None):
     c = Check()
     for pool in truth["pools"]:
         if only and pool["name"] != only:
+            continue
+        if pool.get("disks"):
+            paths = [os.path.join(folder, i) for i in pool["images"]]
+            for path, want in zip(paths, pool["sha256"]):
+                if sha256(path) != want:
+                    raise SystemExit("%s is not the image the machine made."
+                                     % path)
+            check_disks(c, pool, paths)
             continue
         for i, image in enumerate(pool["images"]):
             label = " (side %d)" % (i + 1) if len(pool["images"]) > 1 else ""

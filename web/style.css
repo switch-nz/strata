@@ -2210,6 +2210,7 @@ menu.save-first .solid { order: 2; }
 
 /* RAID set assembly */
 .dlg-raid { min-width: min(760px, 94vw); }
+.raid-params [hidden] { display: none; }
 .raid-params { flex-wrap: wrap; gap: 10px; align-items: center; }
 .raid-members { margin: 6px 0; }
 .raid-row {

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine import casedb, raid, treecache                        # noqa: E402
 import imagebuild_fat                                             # noqa: E402
 import imagebuild_raid as build                                   # noqa: E402
+import imagebuild_zfs                                             # noqa: E402
 import test_notes_api                                             # noqa: E402
 from test_notes_api import Client                                 # noqa: E402
 
@@ -169,6 +170,30 @@ class Open(Base):
         renamed = dict(d, name="Another name")
         self.open(renamed, add=True)
         self.assertEqual(len(case.summary()["evidence"]), 3)
+
+    def test_a_zfs_pool_with_a_disk_missing(self):
+        paths = []
+        for i, data in enumerate(imagebuild_zfs.build(rows=(4, 1))):
+            paths.append(os.path.join(self.dir, "disk%d.img" % i))
+            with open(paths[-1], "wb") as fh:
+                fh.write(data)
+        d = {"name": "Pool", "level": "zfs", "members": [
+            {"path": p, "offset": None} for p in (paths[3], paths[0],
+                                                  paths[1])]}
+        status, r = self.c.call("POST", "/api/raid/check", {"definition": d})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(r["volumes"][0]["fs"], "ZFS")
+        self.assertIn("1 of the 4 devices", r["info"]["findings"][0])
+        status, r = self.open(d)
+        self.assertEqual(status, 200, r)
+        _, listing = self.c.call("GET", "/api/dir?part=0")
+        self.assertIn("plain.txt", self.names(listing))
+        self.c.call("POST", "/api/case/close", {})
+        status, r = self.c.call("POST", "/api/case/open", {
+            "path": self.case_path(), "examiner": "Alice"})
+        self.assertEqual(status, 200, r)
+        _, listing = self.c.call("GET", "/api/dir?part=0")
+        self.assertIn("plain.txt", self.names(listing))
 
     def test_a_case_opens_the_set_again_from_its_definition(self):
         self.open(self.definition())

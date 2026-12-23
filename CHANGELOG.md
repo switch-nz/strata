@@ -11,6 +11,17 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **ZFS pools of several disks are read**: stripes, mirrors, and RAID-Z1, 2
+  and 3. Choose "ZFS pool" in "Assemble RAID set" and give the images you
+  have, in any order; ZFS records on each disk how they fit together. RAID-Z
+  is read with as many disks missing as it has parity, and where a disk has
+  damaged content the parity is used to put it right, which the checksum of
+  each block confirms. RAID-Z that was widened by a disk is read too, but not
+  if it stopped part way. Eight pools of 42 disks match what Linux reported
+  ([results](docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md)). dRAID is not read.
+
 ## [0.15.2] - 2026-12-24
 
 **Some results from 0.15.1 and earlier were wrong or incomplete and should
