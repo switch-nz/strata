@@ -11,6 +11,23 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Scheduled tasks, SRUM and the Windows 11 search index**, three new
+  artefacts in Triage. Each is checked against a Windows 11 machine that
+  wrote down what was done on it.
+  - *Tasks*: what each runs, when, as whom and when it last ran, from the
+    task files, the registry and old `.job` files together. It says when a
+    task is hidden from Windows' own tools, when its file was changed after
+    it was registered, and when the file or the registry record is gone.
+  - *SRUM*: what each program sent, received, read and wrote for each user,
+    when it was last running and how long it was in focus, for about the
+    last month or two.
+  - *Search index*: the files, folders and mail Windows Search knows of, with
+    dates, owner and the start of the text. Files no longer on the volume
+    come first. The index of Windows 10 and earlier is not read here; it can
+    be opened as a database.
+
 ## [0.15.2] - 2026-12-24
 
 **Some results from 0.15.1 and earlier were wrong or incomplete and should

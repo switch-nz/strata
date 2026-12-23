@@ -24,8 +24,14 @@ on:
       - "engine/reglog.py"
       - "engine/registry.py"
       - "engine/regreport.py"
+      - "engine/schedtasks.py"
       - "engine/shellbags.py"
+      - "engine/esedb.py"
+      - "engine/sqlitedb.py"
+      - "engine/srum.py"
+      - "engine/winsearch.py"
       - "tests/crosscheck_knownartefacts.py"
+      - "tests/crosscheck_knownrecords.py"
       - ".github/workflows/crosscheck-knownartefacts.yml"
   workflow_dispatch:
 
@@ -86,3 +92,31 @@ jobs:
           fi
       - name: Result
         run: test "${{ steps.compare.outputs.rc }}" = 0
+
+  knownrecords:
+    # Scheduled tasks, SRUM and Windows Search (tests/knownstate/records.ps1).
+    name: Known-state tasks, SRUM and search
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownrecords && cd ~/knownrecords
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-records-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "83f23824764d3b1da6029b7e45826433ea66300f97fbbe3519e5b6d47905e47f  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what the machine reported
+        run: python3 tests/crosscheck_knownrecords.py --sample ~/knownrecords

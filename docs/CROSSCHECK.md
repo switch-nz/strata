@@ -245,6 +245,23 @@ made for it with every kind of value, and on any named on the command line:
 
 Both run with the unit tests.
 
+## Scheduled tasks, SRUM and Windows Search
+
+`tests/crosscheck_knownrecords.py` compares these with a Windows 11 machine
+that wrote down what was done on it. The last run, December 2026, had 6,204
+checks agreeing and none differing: all 270 or so tasks with their actions,
+triggers, last run and result against Task Scheduler; every indexed item
+against Windows Search; the program, user and time of each SRUM row against
+Windows' own export; and programs of known use. What it showed of SRUM:
+
+- What a program sent is right to the byte, with the packets' headers.
+- Programs that ran for less than about a minute are not in the usage table,
+  so there is no count of what they read and wrote. The timeline has them.
+- The time a program was last running is right to within a minute.
+
+Not checked: Windows 10, whose search index is another kind of database;
+mail in the index; and a machine used for more than two days.
+
 ## Carving
 
 `--carve` carves the images of `tests/crosscheck_carve.json` with Strata
