@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.14.2 (2026-12-23) | [0.14.2.md](0.14.2.md) | [0.14.2-test-data.md](0.14.2-test-data.md) |
 | 0.14.1 (2026-12-23) | [0.14.1.md](0.14.1.md) | [0.14.1-test-data.md](0.14.1-test-data.md) |
 | 0.14.0 (2026-12-21) | [0.14.0.md](0.14.0.md) | [0.14.0-test-data.md](0.14.0-test-data.md) |
 | 0.13.1 (2026-12-19) | [0.13.1.md](0.13.1.md) | [0.13.1-test-data.md](0.13.1-test-data.md) |
@@ -54,7 +55,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.14.1      (or the tag of the release you use)
+    git checkout v0.14.2      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -127,7 +128,11 @@ Windows 10 image; it compares Strata with itself, not with another tool.
 The known-state check (from 0.14.1, `tests/crosscheck_knownstate.py`)
 compares Strata with what a Windows machine reported about itself. The
 project's own capture is not published; `tests/knownstate/README.md` says
-how to make one on a throwaway virtual machine.
+how to make one on a throwaway virtual machine. From 0.14.2 the same is
+done for file systems written by Windows (`tests/crosscheck_knownfs.py`),
+and for volumes and memory from a Linux machine
+(`tests/crosscheck_knownlinux.py` and `tests/crosscheck_knownlinuxmem.py`,
+see `tests/knownstate/LINUX.md`).
 
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:
@@ -139,8 +144,9 @@ left byte-identical and that writes onto evidence are refused, run with:
 
 1. Once the release is tagged, run the cross-checks on the tag and make
    sure they pass: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
-   (public images and carving), `crosscheck-artefacts.yml` and
-   `kernel-symbols.yml` (memory), each dispatched by hand on the release
+   (public images and carving), `crosscheck-artefacts.yml`,
+   `kernel-symbols.yml` (memory), `crosscheck-knownfs.yml` and
+   `crosscheck-knownlinux.yml` (known state), each dispatched by hand on the release
    tag, and `tests/crosscheck_hashverify.py` and
    `tests/crosscheck_memory.py` run by hand.
 2. Write the test data appendix from the manifests at the release commit:
