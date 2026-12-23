@@ -376,7 +376,8 @@ def check_logged(c, pool, paths):
               "is on a device that is not here" in note, note)
     info = fs.info()
     c(name + " pool", "all of the log is read", info["clean"] is False and
-      not info["log_waiting"], "%s" % info["log_waiting"])
+      not info["log_waiting"] and not info["log_skipped"],
+      "%s %s" % (info["log_waiting"], info["log_skipped"]))
     listed, gone = {}, {}
     for p, e in walk(fs, fs.root_node):
         (gone if e["deleted"] else listed).setdefault(p, []).append(e)

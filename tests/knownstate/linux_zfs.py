@@ -679,7 +679,7 @@ def late_changes(m, f):
     os.rename(m.p(p + "text-112.txt"), m.p(p + "text-113.txt"))
     os.rename(m.p(p + "folder"), m.p(p + "late-folder/moved"))
     m.write(p + "late-folder/moved/new.txt", 700)
-    os.chmod(m.p(p + "text-511.txt"), 0o4711)
+    os.chmod(m.p(p + "text-511.txt"), 0o4700)
     os.chown(m.p(p + "text-512.txt"), 1234, 5678)
     os.utime(m.p(p + "text-1.txt"), ns=(1111111111 * 10**9 + 5,
                                         1222222222 * 10**9 + 7))

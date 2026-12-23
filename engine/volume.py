@@ -311,9 +311,21 @@ def _zfs_note(source, offset, size):
     if replayed:
         said.append("This ZFS pool was in use when it was last written: what "
                     "was done just before is only in its log. Strata has "
-                    "replayed the log in memory (%d items), as Linux does "
+                    "replayed the log in memory (%d item%s), as Linux does "
                     "when it imports the pool. The evidence is not changed."
-                    % sum(replayed.values()))
+                    % (sum(replayed.values()),
+                       "" if sum(replayed.values()) == 1 else "s"))
+    skipped = fs.skipped()
+    if skipped:
+        rows = ["%d in %s" % (n, name) for name, n in skipped.items()]
+        more = len(rows) - 5
+        said.append("Some records in this ZFS pool's log could not be applied "
+                    "and were skipped: %s%s. That can be harmless, such as a "
+                    "write to a file that was deleted soon after, but it can "
+                    "also mean that something done just before the pool "
+                    "stopped is not shown."
+                    % (", ".join(rows[:5]), " and in %d more datasets" % more
+                       if more > 0 else ""))
     if waiting:
         said.append("This ZFS pool was in use when it was last written, and "
                     "not all that is in the log of %s could be replayed, "

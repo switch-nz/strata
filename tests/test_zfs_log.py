@@ -5,6 +5,7 @@ import unittest
 
 import imagebuild_zfs as build
 from imagebuild_zfs import entry, made, put
+from engine import volume
 from test_fs_zfs import mount, named
 
 
@@ -99,6 +100,25 @@ class Ends(unittest.TestCase):
         fs, now, _ = child([[made(50, b"a"), entry(77, 1), made(51, b"b")]])
         self.assertEqual(sorted(now), ["a", "in-child.txt"])
         self.assertIn("tank/child", fs.waiting())
+
+    def test_records_that_cannot_be_applied(self):
+        def note(fs):
+            return volume.scan(fs.source)["partitions"][0]["note"]
+        fs, now, _ = child([[made(50, b"a"), put(99, 0, b"no such file"),
+                             entry(5, 34, b"no such name\0")]])
+        self.assertEqual(sorted(now), ["a", "in-child.txt"])
+        info = fs.info()
+        self.assertEqual((info["log_replayed"], info["log_skipped"]),
+                         ({"tank/child": 1}, {"tank/child": 2}))
+        self.assertIn("(1 item)", note(fs))
+        self.assertIn("skipped: 2 in tank/child.", note(fs))
+        # Also when there is nothing else in the log.
+        fs, _, _ = child([[put(99, 0, b"no such file")]])
+        self.assertIn("skipped: 1 in tank/child.", note(fs))
+        self.assertIs(fs.clean(), False)
+        fs, _, _ = child([[made(50, b"a")]])
+        self.assertEqual(fs.info()["log_skipped"], {})
+        self.assertNotIn("skipped", note(fs))
 
     def test_the_other_system(self):
         """FreeBSD has other numbers for what a record sets."""

@@ -1081,6 +1081,11 @@ class ZfsFS(object):
         return {d.name: d.log.count for d in list(self.datasets.values())
                 if self._open(d) and d.log is not None and d.log.count}
 
+    def skipped(self):
+        """{dataset: how many records of its log could not be applied}"""
+        return {d.name: d.log.astray for d in list(self.datasets.values())
+                if self._open(d) and d.log is not None and d.log.astray}
+
     def clean(self):
         """False when the pool was in use when its last change was written.
         The pool itself is always whole."""
@@ -1121,7 +1126,7 @@ class ZfsFS(object):
             "checksums_not_checked": sorted(p.unchecked),
             "damaged_blocks": p.damaged, "clean": self.clean(),
             "log_waiting": self.waiting(), "log_replayed": self.replayed(),
-            "log_elsewhere": self.away(),
+            "log_skipped": self.skipped(), "log_elsewhere": self.away(),
         }
 
     def allocated_extents(self):

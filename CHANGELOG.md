@@ -22,7 +22,8 @@ records, not how the code changed.
   log are listed as deleted. Three pools, one of them encrypted, match what
   Linux made of them
   ([results](docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md)). Changes to access
-  lists are mentioned but not shown.
+  lists are mentioned but not shown. If part of a log could not be applied,
+  Strata says how many records, and in which dataset.
 - **Encrypted ZFS datasets can be unlocked** with their passphrase, or with
   their key as a file or typed in. The window lists what is encrypted in the
   pool. One pool can hold datasets with different keys, so what you enter is
