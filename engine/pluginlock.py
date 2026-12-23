@@ -23,10 +23,12 @@ What does the locking:
   the session bus (through which another process could be asked to write).
 * Windows: every privilege is removed from the process token and its integrity
   level is lowered to Low, which may not write to anything of ordinary
-  (Medium) integrity. A job object stops it starting other programs. Windows
-  applies integrity levels only where a volume keeps permissions, so not on
-  FAT or exFAT; hold_evidence() is what covers those. The network is not
-  closed here: that is left to the Python-level block.
+  (Medium) integrity. A job object stops it starting other programs. That
+  rests on the permissions a volume keeps. On exFAT, which keeps none,
+  writing to files was still refused when tried, but creating a folder was
+  not; hold_evidence() is the answer there. A locked process cannot open
+  files on a network share at all. The network itself is not closed here:
+  that is left to the Python-level block.
 * macOS: a sandbox profile that denies writing, networking, starting programs
   and asking other services to do so. Apple marks sandbox_init() deprecated
   but supplies nothing else a script can use on itself.
