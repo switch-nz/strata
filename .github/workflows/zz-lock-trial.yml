@@ -1,0 +1,48 @@
+name: Lock trial (temporary)
+on:
+  push:
+    branches: [claude/project-thread-xk3f2x]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Make an exFAT disk
+        shell: pwsh
+        run: |
+          @"
+          create vdisk file=C:\exfat.vhd maximum=200 type=expandable
+          select vdisk file=C:\exfat.vhd
+          attach vdisk
+          create partition primary
+          format fs=exfat quick
+          assign letter=X
+          "@ | Set-Content dp.txt
+          diskpart /s dp.txt
+          mkdir C:\share
+          Get-Volume
+      - run: python tests/zz_drive.py X:\ \\localhost\C$\share
+        continue-on-error: true
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.8
+            3.14
+      - run: |
+          hdiutil create -size 50m -fs ExFAT -volname EX /tmp/ex.dmg && hdiutil attach /tmp/ex.dmg
+          sw_vers
+          for v in 3.8 3.14; do echo "#### $v"; python$v tests/zz_drive.py /Volumes/EX; done
+        continue-on-error: true
