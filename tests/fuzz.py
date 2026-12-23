@@ -692,6 +692,13 @@ def run_zfs(data):
     whole, at = bytearray(_zfs_whole["image"]), b.START + 4096
     data = data[:len(whole) - 2 * b.LABEL - at]
     whole[at:at + len(data)] = data
+    for i in range(at, at + len(data) - 8191, 512):
+        # The checksum of a block of the log is never left out.
+        if whole[i + 144:i + 152] == b.LOG_MAGIC:
+            block = whole[i:i + 8192]
+            if struct.unpack_from("<Q", block, 136)[0] <= 8192:
+                b.seal(block)
+                whole[i:i + 8192] = block
     run_fs(bytes(whole))
 
 

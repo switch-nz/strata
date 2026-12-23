@@ -7,7 +7,7 @@ Run as root, ONLY on a throwaway Linux virtual machine, with OpenZFS (on
 Debian: zfs-dkms and zfsutils-linux from contrib), acl, attr and fdisk
 installed, and linux_filesystems.py beside this file:
 
-    python3 linux_zfs.py OUT [--gone | --disks | --locked]
+    python3 linux_zfs.py OUT [--gone | --disks | --locked | --log]
 
 It works on image files under OUT and touches no disk of the machine. For
 each pool, in order: the images are filled with a stale pattern; the pool and
@@ -26,18 +26,25 @@ between, as ZFS keeps a way into its last states only.
 --locked makes pools with encrypted datasets. The passphrases and keys are
 made up here, and recorded.
 
+--log makes pools that are stopped while changes of every kind are only in
+their log. The files are recorded as they were then, and as they are once
+Linux has replayed the log.
+
 Nothing is sent anywhere.
 """
 
+import ctypes
+import fcntl
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
 
 import linux_filesystems as known
-from linux_filesystems import MB, Maker, record, run, sha, stale, statx
+from linux_filesystems import MB, Maker, libc, record, run, sha, stale, statx
 
 known.extents = lambda path: []         # ZFS has no FIEMAP: zdb is asked
 
@@ -637,6 +644,159 @@ def make_locked_whole(out, marker):
     return v
 
 
+def late_changes(m, f):
+    """Changes of each kind, in the folder `f`. Everything here is only in
+    the log, as the pool no longer writes anything else."""
+    p = f + "/" if f else ""
+    for i in range(12):
+        m.write(p + "late-%d.bin" % i, 3000 * i + 1, True)
+    # Large enough for the log to only point at the content.
+    m.write(p + "late-large.bin", 3 * MB + 77, True)
+    m.write_at(p + "late-holes.bin", [(500000, 700), (2000000, 100000)],
+               3000000)
+    for i in range(300):
+        m.write(p + "many/late-%d.txt" % i, i * 7)
+    os.mkdir(m.p(p + "late-folder"), 0o750)
+    os.mkdir(m.p(p + "late-folder/deeper"))
+    m.write(p + "late-folder/deeper/file.txt", 5000)
+    os.symlink("late-folder/deeper/file.txt", m.p(p + "late-link"))
+    os.link(m.p(p + "text-513.txt"), m.p(p + "late-folder/second-name"))
+    os.mkfifo(m.p(p + "late-fifo"))
+    # Files that were there: written into, made longer and shorter.
+    m.write_at(p + "text-131073.txt", [(100, 50), (131000, 300)])
+    m.write_at(p + "random.bin", [(131072, 131072)])
+    m.write_at(p + "holes.bin", [(400000, 10)])
+    with open(m.p(p + "text-5000.txt"), "ab") as fh:
+        fh.write(b"added at the end\n" * 9)
+    os.truncate(m.p(p + "text-700001.txt"), 200001)
+    os.truncate(m.p(p + "text-4096.txt"), 1000)
+    os.truncate(m.p(p + "text-4096.txt"), 9000)
+    os.truncate(m.p(p + "text-60.txt"), 0)
+    run("fallocate", "-p", "-o", "10000", "-l", "150000",
+        os.fsdecode(m.p(p + "runs.bin")))
+    # Names and what is said of a file.
+    os.rename(m.p(p + "text-111.txt"), m.p(p + "renamed.txt"))
+    os.rename(m.p(p + "text-112.txt"), m.p(p + "text-113.txt"))
+    os.rename(m.p(p + "folder"), m.p(p + "late-folder/moved"))
+    m.write(p + "late-folder/moved/new.txt", 700)
+    os.chmod(m.p(p + "text-511.txt"), 0o4700)
+    os.chown(m.p(p + "text-512.txt"), 1234, 5678)
+    os.utime(m.p(p + "text-1.txt"), ns=(1111111111 * 10**9 + 5,
+                                        1222222222 * 10**9 + 7))
+    os.setxattr(m.p(p + "zeros.bin"), "user.late", m.marker.encode())
+    os.setxattr(m.p(p + "late-3.bin"), "user.late", b"w" * 5000)
+    os.removexattr(m.p(p + "with-attribute"), "user.gone")
+    # Blocks that two files share, and two names that change places.
+    run("cp", "--reflink=always", os.fsdecode(m.p(p + "text-131072.txt")),
+        os.fsdecode(m.p(p + "late-clone.bin")))
+    m.write_at(p + "late-clone.bin", [(5000, 60)])
+    if libc.syscall(316, -100, m.p(p + "text-0.txt"), -100,
+                    m.p(p + "late-folder/deeper"), 2):  # renameat2, x86-64
+        raise OSError(ctypes.get_errno(), "renameat2")
+
+
+def late_removals(m, f):
+    """What is deleted then: files that were there, one that was only ever
+    in the log, and a folder."""
+    p, out = f + "/" if f else "", []
+    m.write(p + "late-gone.bin", 40000, True)
+    for name in ("removed.bin", "removed-large.bin", "late-gone.bin",
+                 "removed-folder/inside.txt", "removed-folder"):
+        out.append(record(os.fsencode(m.root), os.fsencode(m.p(p + name))))
+        (os.rmdir if name == "removed-folder" else os.unlink)(m.p(p + name))
+    # A name that is used again.
+    out.append(record(os.fsencode(m.root), os.fsencode(m.p(p + "again.txt"))))
+    os.unlink(m.p(p + "again.txt"))
+    m.write(p + "again.txt", 321)
+    return out
+
+
+def make_logged(out, marker, pool, disks, layout, options=(), lock=None):
+    keys, folder, names = [], *images(out, marker, pool, disks, 220)
+    create(pool, "-o", "ashift=12", "-O", "atime=off", pool,
+           *[names[x] if isinstance(x, int) else x for x in layout])
+    m, tops = Maker(marker, "/mnt/" + pool), []
+    for n, opts in options:
+        how, key = key_for(keys, pool + "/" + n, "passphrase",
+                           lock + marker) if lock else ([], None)
+        run("zfs", "create", *sum((["-o", o] for o in opts), []), *how,
+            pool + "/" + n, data=key)
+        tops.append(n)
+    for f in tops:
+        some(m, f)
+        os.mkdir(m.p(f + "/many"))
+        os.mkdir(m.p(f + "/removed-folder"))
+        m.write(f + "/removed-folder/inside.txt", 2000)
+        m.write(f + "/removed.bin", 70000)
+        m.write(f + "/removed-large.bin", 2 * MB)
+        m.write(f + "/again.txt", 1000)
+        m.write(f + "/with-attribute", 10)
+        os.setxattr(m.p(f + "/with-attribute"), "user.gone", b"1")
+    disk = pool + "/" + tops[0] + "/disk"
+    run("zfs", "create", "-V", "16M", disk)
+    run("udevadm", "settle")
+    # In the log, and then in the pool too: this is not to be done twice.
+    # Kept open: ZFS starts its count of records again when a volume is
+    # closed, and only waits for the pool to be written if that can be.
+    volume_fd = os.open("/dev/zvol/" + disk, os.O_RDWR)
+
+    def in_volume(spans):
+        for at, n in spans:
+            os.pwrite(volume_fd, m.data("disk", n, at), at)
+        os.fsync(volume_fd)
+
+    in_volume([(0, 65536)])
+    for f in tops:
+        m.write(f + "/both.bin", 9000, True)
+        os.rename(m.p(f + "/both.bin"), m.p(f + "/both-renamed.bin"))
+        m.write(f + "/both.bin", 90, True)
+    run("zpool", "sync", pool)
+    run("zpool", "freeze", pool)
+    gone = []
+    for f in tops:
+        late_changes(m, f)
+        gone += late_removals(m, f)
+    in_volume([(8192, 4096), (1 << 20, 199680)])
+    fcntl.ioctl(volume_fd, 0x1277, struct.pack("<QQ", 32768, 16384))
+    in_volume([(3 << 20, 512)])
+    for f in tops:
+        fd = os.open(m.p(f), os.O_RDONLY)
+        run("sync", "-f", os.fsdecode(m.p(f)))
+        os.close(fd)
+    live = record_pool("/mnt/" + pool, [])
+    volume = sha("/dev/zvol/" + disk)
+    for n in names:
+        run("cp", "--sparse=never", n, n + ".copy")
+    os.close(volume_fd)
+    subprocess.run(["zpool", "export", "-f", pool])
+    for n in names:
+        os.replace(n + ".copy", n)
+        run("cp", n, n + ".kept")
+    kept = {n: n + ".kept" for n in names}
+    aside = os.path.join(out, ".kept-" + pool)
+    os.makedirs(aside)
+    for n, k in kept.items():
+        os.replace(k, os.path.join(aside, os.path.basename(n)))
+    import_(folder, pool, "-f", keys=keys)
+    run("udevadm", "settle")
+    files = record_pool("/mnt/" + pool, [])
+    volumes = {disk: sha("/dev/zvol/" + disk)}
+    run("zpool", "export", pool)
+    for n in names:
+        os.replace(os.path.join(aside, os.path.basename(n)), n)
+    os.rmdir(aside)
+    print(pool, len(live), "files,", len(files), "once replayed", flush=True)
+    v = {"name": pool, "images": [os.path.basename(n) for n in names],
+         "sha256": [sha(n) for n in names], "live": live, "files": files,
+         "logged": True, "ashift": 12, "datasets": [], "volumes": volumes,
+         "live_volumes": {disk: volume}, "deleted_in_log": gone,
+         "keys": keys, "log": subprocess.run(
+             ["zdb", "-e", "-p", folder, "-iiii", pool],
+             capture_output=True).stdout.decode("utf-8", "replace")}
+    move(out, names)
+    return v
+
+
 def widen(m, pool, names):
     """A device more in the RAID-Z group, and files from after it."""
     run("zpool", "attach", pool, "raidz2-0", names[-1])
@@ -683,11 +843,24 @@ def make_all_disks():
            lacks=[[4], [0], [1, 2], [0, 4]]))
 
 
+LOGGED = (
+    ("log-one", 1, [0], [
+        ("plain", ["xattr=sa"]), ("small", ["recordsize=4k", "xattr=dir"]),
+        ("pointed", ["logbias=throughput", "compression=zstd"])]),
+    ("log-z1", 4, ["raidz1", 0, 1, 2, "log", 3], [
+        ("plain", ["xattr=sa", "recordsize=1M"])]),
+    ("log-locked", 1, [0], [
+        ("gcm", ["encryption=aes-256-gcm", "xattr=sa"]),
+        ("ccm", ["encryption=aes-128-ccm", "logbias=throughput"])],
+     "the log is locked too "))
+
+
 def main():
     gone = sys.argv[2:] == ["--gone"]
     disks = sys.argv[2:] == ["--disks"]
     locked = sys.argv[2:] == ["--locked"]
-    if os.geteuid() or len(sys.argv) != 2 + gone + disks + locked:
+    log = sys.argv[2:] == ["--log"]
+    if os.geteuid() or len(sys.argv) != 2 + gone + disks + locked + log:
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -702,7 +875,9 @@ def main():
         "kernel": os.uname().release,
         "zfs": run("zfs", "version").split()[0], "pools": []}
     for make in (make_locked, make_locked_whole) if locked else \
-            make_all_disks() if disks else [lambda *a, v=v: make_gone(*a, *v) for v in (
+            make_all_disks() if disks else [
+                lambda *a, v=v: make_logged(*a, *v) for v in LOGGED] \
+            if log else [lambda *a, v=v: make_gone(*a, *v) for v in (
             ("zfs-gone", 12, 8, []),
             ("zfs-gone-small", 9, 12, ["-O", "compression=off"]),
             ("zfs-gone-old", 9, 4, ["-o", "version=28", "-O", "version=4"]))

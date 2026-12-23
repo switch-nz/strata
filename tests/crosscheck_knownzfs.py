@@ -68,6 +68,9 @@ def check_file(c, name, pool, fs, t, e):
         want = {k: base64.b64decode(v) for k, v in t["xattrs"].items()}
         got = {a["name"]: base64.b64decode(a["value"])
                for a in info.get("xattrs") or []}
+        for a in info.get("xattrs") or []:
+            if a["truncated"] and len(want.get(a["name"], b"")) == a["size"]:
+                want[a["name"]] = want[a["name"]][:len(got[a["name"]])]
         if want or got:
             c(name + " extended attributes", path, want == got,
               "Linux %s, Strata %s" % (want, got))
@@ -257,14 +260,17 @@ def check_pool(c, pool, img, base, label):
     for p, e in walk(fs, fs.root_node):
         listed.setdefault(p, []).append(e)
     if pool.get("crashed"):
-        c(name + " pool", "files in the log are said to be missing",
-          info["clean"] is False and info["log_waiting"] == [pool["name"]]
-          and "log" in note, "%s %s" % (info["log_waiting"], note))
-        shown = [p for p in listed if p.startswith("/late-")]
-        c.note(name + " log", "names", "%d files were only in the log, and "
-               "Strata lists %d of them" % (len(pool["late"]), len(shown)))
+        c(name + " pool", "the log is said to be replayed",
+          info["clean"] is False and not info["log_waiting"] and
+          list(info["log_replayed"]) == [pool["name"]]
+          and "replayed the log" in note, "%s %s" % (info, note))
+        shown = {p for p in listed if p.startswith("/late-")}
+        c(name + " log", "names", shown == {"/" + n for n in pool["late"]},
+          "Linux %s, Strata %s" % (pool["late"], sorted(shown)))
         for p in shown:
-            del listed[p]
+            e = listed.pop(p)[0]
+            c(name + " log", p + " length", e["size"] == 3000 * int(
+                p[6:].split(".")[0]) + 1, "%d" % e["size"])
     else:
         c(name + " pool", "exported", info["clean"] and
           not info["log_waiting"] and
@@ -339,6 +345,82 @@ def check_pool(c, pool, img, base, label):
                "Strata says" % pool["refused"])
 
 
+def check_logged(c, pool, paths):
+    """A pool whose last changes are only in its log. Linux's own account is
+    of the files as they were then, and as they are once it has replayed the
+    log."""
+    name = pool["name"]
+    image = ewf.open_image(paths[0]) if len(paths) == 1 else raid.RaidImage({
+        "name": name, "level": "zfs",
+        "members": [{"path": p, "offset": None} for p in paths]})
+    note = volume.scan(image)["partitions"][0].get("note") or ""
+    if pool["keys"]:
+        vault = zfs.open_vault(image)
+        shut = {k["dataset"] for k in pool["keys"]}
+        c(name + " pool", "locked datasets have something in the log",
+          set(vault.filesystem.waiting()) - set(pool["volumes"]) == shut and
+          "locked" in note, "%s %s" % (vault.filesystem.waiting(), note))
+        for k in pool["keys"]:
+            vault.unlock(bytes.fromhex(k["key"]).decode())
+        fs = vault.filesystem
+    else:
+        fs = ntfs.open_fs(image)
+        c(name + " pool", "the log is said to be replayed",
+          "replayed the log" in note, note)
+        if len(paths) > 1:              # the last one is for the log
+            less = raid.RaidImage({
+                "name": name, "level": "zfs", "members": [
+                    {"path": p, "offset": None} for p in paths[:-1]]})
+            note = volume.scan(less)["partitions"][0].get("note") or ""
+            c(name + " pool", "without the log's own device, that is said",
+              "is on a device that is not here" in note, note)
+    info = fs.info()
+    c(name + " pool", "all of the log is read", info["clean"] is False and
+      not info["log_waiting"] and not info["log_skipped"],
+      "%s %s" % (info["log_waiting"], info["log_skipped"]))
+    listed, gone = {}, {}
+    for p, e in walk(fs, fs.root_node):
+        (gone if e["deleted"] else listed).setdefault(p, []).append(e)
+    live = {t["path"]: t for t in pool["live"]}
+    for t in pool["files"]:
+        path, then = t["path"], live[t["path"]]
+        hits = listed.pop(path, [])
+        if not c(name + " listing", path, len(hits) == 1,
+                 "listed %d times" % len(hits)):
+            continue
+        e = hits[0]
+        # The log has no time for what it says was written.
+        known = dict(t, created=then["created"], modified=0, accessed=0,
+                     changed=0)
+        known.pop("places", None)
+        check_file(c, name, pool, fs, known, e)
+        said = "log" in fs.stat(e).get("note", "")
+        for key in ("modified", "accessed", "changed"):
+            got, want = e[key] and parse(e[key]), moment(then[key])
+            c(name + " times", "%s %s" % (path, key),
+              (got is None or got <= want) if said else got == want,
+              "Linux %s, Strata %s" % (want, e[key]))
+        if t["type"] == "file":
+            c(name + " content", path + " as it was", digest(
+                fs.read_file(e)) == then["sha256"], "differs")
+    for p in listed:
+        if p.split("/")[-1] not in (".zfs", "snapshot") and \
+                p[1:] not in {v.split("/", 1)[1] for v in pool["volumes"]}:
+            c(name + " listing", p, False, "Linux does not list it")
+    for vol, want in pool["volumes"].items():
+        hits = listed.get("/" + vol.split("/", 1)[1], [])
+        c(name + " volumes", vol, len(hits) == 1 and digest(
+            fs.read_file(hits[0])) == want, "content differs")
+    for t in pool["deleted_in_log"]:
+        hits = [e for e in gone.get(t["path"], ()) if
+                e["type"] == t["type"] and "log" in
+                fs.stat(e).get("recovery", "")]
+        if c(name + " deleted files", t["path"], len(hits) == 1,
+             "listed %d times" % len(hits)) and t["type"] == "file":
+            c(name + " deleted files", t["path"] + " content", digest(
+                fs.read_file(hits[0])) == t["sha256"], "differs")
+
+
 def check_disks(c, pool, paths):
     """A pool of several devices: with all of them, in another order, and
     with some missing."""
@@ -404,13 +486,14 @@ def check_sample(folder, only=None):
     for pool in truth["pools"]:
         if only and pool["name"] != only:
             continue
-        if pool.get("disks"):
+        if pool.get("disks") or pool.get("logged"):
             paths = [os.path.join(folder, i) for i in pool["images"]]
             for path, want in zip(paths, pool["sha256"]):
                 if sha256(path) != want:
                     raise SystemExit("%s is not the image the machine made."
                                      % path)
-            check_disks(c, pool, paths)
+            (check_logged if pool.get("logged") else check_disks)(
+                c, pool, paths)
             continue
         for i, image in enumerate(pool["images"]):
             label = " (side %d)" % (i + 1) if len(pool["images"]) > 1 else ""

@@ -124,6 +124,32 @@ class Key(object):
         return bytes(out)
 
 
+    def decrypt_log(self, bp, raw, used):
+        """A block of the log. What each record is, and pointers to blocks,
+        are not encrypted."""
+        out, at, parts = bytearray(raw), 184, []
+        while at + 32 <= used:
+            kind, size = struct.unpack_from("<QQ", raw, at)
+            if size < 32 or size > used - at:
+                break
+            kind &= (1 << 63) - 1
+            if kind == 9 and size >= 192:
+                parts.append((at + 32, at + 64))
+                if size > 192:
+                    parts.append((at + 192, at + size))
+            elif kind == 24:
+                parts.append((at + 32, min(at + 64, at + size)))
+            elif size > 32:
+                parts.append((at + 32, at + size))
+            at += size
+        plain = self._crypt(bp, b"".join(raw[a:b] for a, b in parts))
+        done = 0
+        for a, b in parts:
+            out[a:b] = plain[done:done + b - a]
+            done += b - a
+        return bytes(out)
+
+
 class Keyring(object):
     """The secrets given for a pool, and the keys they opened. It is only
     ever kept in memory."""

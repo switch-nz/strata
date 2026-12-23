@@ -13,6 +13,17 @@ records, not how the code changed.
 
 ### Added
 
+- **The log of a ZFS pool that lost power is replayed**, in memory, as Linux
+  does when it imports the pool. Files written, changed, renamed or deleted
+  in the last seconds are now shown, and before this Strata only said they
+  were missing. Each file's details say what came from the log. The log does
+  not record when a file was written, so Strata gives no time for that, and a
+  new file's permissions can be wider than they were. Files deleted in the
+  log are listed as deleted. Three pools, one of them encrypted, match what
+  Linux made of them
+  ([results](docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md)). Changes to access
+  lists are mentioned but not shown. If part of a log could not be applied,
+  Strata says how many records, and in which dataset.
 - **Encrypted ZFS datasets can be unlocked** with their passphrase, or with
   their key as a file or typed in. The window lists what is encrypted in the
   pool. One pool can hold datasets with different keys, so what you enter is

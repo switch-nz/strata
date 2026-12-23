@@ -294,7 +294,7 @@ def _zfs(source, offset, size):
 def _zfs_note(source, offset, size):
     try:
         fs = _zfs(source, offset, size)
-        waiting = fs.waiting()
+        waiting, replayed = fs.waiting(), fs.replayed()
     except (ValueError, OSError, struct.error) as exc:
         return str(exc) if isinstance(exc, ValueError) else None
     pool, said = fs.pool, []
@@ -308,11 +308,35 @@ def _zfs_note(source, offset, size):
     if pool.txg != pool.newest:
         said.append("The newest state of this ZFS pool cannot be read. It is "
                     "shown as it was a little earlier.")
+    if replayed:
+        said.append("This ZFS pool was in use when it was last written: what "
+                    "was done just before is only in its log. Strata has "
+                    "replayed the log in memory (%d item%s), as Linux does "
+                    "when it imports the pool. The evidence is not changed."
+                    % (sum(replayed.values()),
+                       "" if sum(replayed.values()) == 1 else "s"))
+    skipped = fs.skipped()
+    if skipped:
+        rows = ["%d in %s" % (n, name) for name, n in skipped.items()]
+        more = len(rows) - 5
+        said.append("Some records in this ZFS pool's log could not be applied "
+                    "and were skipped: %s%s. That can be harmless, such as a "
+                    "write to a file that was deleted soon after, but it can "
+                    "also mean that something done just before the pool "
+                    "stopped is not shown."
+                    % (", ".join(rows[:5]), " and in %d more datasets" % more
+                       if more > 0 else ""))
     if waiting:
         said.append("This ZFS pool was in use when it was last written, and "
-                    "files saved just before are only in its log (%s). Strata "
-                    "does not replay that log." % ", ".join(waiting[:5])
-                    + MISSING)
+                    "not all that is in the log of %s could be replayed, "
+                    "because it is locked or damaged."
+                    % ", ".join(waiting[:5]) + MISSING)
+    away = fs.away()
+    if away:
+        said.append("The log of %s is on a device that is not here. What was "
+                    "done just before the pool stopped can be missing, and "
+                    "a file deleted then would still be listed."
+                    % ", ".join(away[:5]))
     if pool.features[1]:
         said.append("This ZFS pool uses features Strata does not know (%s), "
                     "so some of it may not be read."

@@ -518,6 +518,90 @@ def files(img, old=False, drop=()):
     return img.objects(2, d)
 
 
+LOG_MAGIC, LOG_SEED = struct.pack("<Q", 0x0210DA7AB10C7A11), (11, 22, 3)
+
+
+def entry(kind, *what, txg=TXG + 1):
+    """A record of the log, without its number: numbers and bytes."""
+    body = b"".join(x if isinstance(x, bytes) else struct.pack("<Q", x)
+                    for x in what)
+    body += bytes(-len(body) % 8)
+    return struct.pack("<QQQ", kind, 32 + len(body), txg), body
+
+
+def made(number, name, folder=34, mode=8 << 12 | 0o666, kind=1, more=b""):
+    return entry(kind, folder, number, mode, 1000, 1001, TXG + 1, WHEN + 5, 0,
+                 0, name + b"\0" + more)
+
+
+def put(number, at, data):
+    return entry(9, number, at, len(data), 0, bytes(128), data)
+
+
+def some_records(img):
+    """Of each kind there is, over the dataset "child"."""
+    far = img.pointer(b"far".ljust(4096, b"."), 19)
+    return [
+        made(50, b"new.txt"), put(50, 0, b"first words"),
+        made(51, b"sub", mode=4 << 12 | 0o755, kind=2),
+        made(52, b"below", 51), put(52, 8000, b"after a hole"),
+        entry(9, 52, 4096, 4096, 0, far), entry(10, 52, 4100, 100),
+        made(53, b"way", mode=10 << 12 | 0o777, kind=4, more=b"sub/below\0"),
+        entry(7, 34, 50, b"second\0"), entry(8, 34, 51, b"new.txt\0moved\0"),
+        entry(11, 50, 0x43, 0o600, 7, 0, 0, 0, 0, 0, 0),
+        entry(11, 50, 8, 0, 0, 0, 5, 0, 0, 0, 0),
+        entry(21, 50, 3, b"user.a\0one"), entry(21, 50, 3, b"user.b\0two"),
+        entry(21, 50, 0, b"user.a\0"),
+        entry(24, 50, 4096, 4096, 4096, 1, far),
+        made(54, b"brief"), put(54, 0, b"was here"), entry(5, 34, b"brief\0"),
+        made(55, b"brief"), entry(20, 55, 0, 10, 0, bytes(128)),
+        entry(22, 34, 51, b"brief\0below\0"),
+        entry(3, 40, 56, 4 << 12 | 0o700, 0, 0, 1, 0, 0, 0),
+        made(57, b"user.old", 56), put(57, 0, b"way"),
+        entry(8, 34, 34, b"in-child.txt\0renamed\0"),
+        put(99, 0, b"nothing has this number"),
+        entry(2, 34, 58, 4 << 12 | 0o755, 0, 0, 1, 0, 0, 0, b"gone\0"),
+        entry(6, 34, b"gone\0"), entry(13, 40, 0),
+        put(40, 1, b"H")]
+
+
+def seal(block):
+    """The checksum of a block of the log, which starts from what its
+    pointer has. That has the number of the block, which is kept in the
+    first bytes, that nothing uses."""
+    used, = struct.unpack_from("<Q", block, 136)
+    struct.pack_into("<4Q", block, 152, *LOG_SEED, block[0])
+    struct.pack_into("<4Q", block, 152, *fletcher4(bytes(
+        block[:-(-used // 4096) * 4096])))
+
+
+def chain(img, device, blocks):
+    """The pointer to the first of these blocks of records. Their place is
+    kept first, as each one has the pointer to the next."""
+    size, number, pointers = 8192, 0, []
+    for i in range(len(blocks) + 1):
+        pointers.append(struct.pack(
+            "<16Q", device << 32 | 16, img.store(bytes(size)) // 512, 0, 0,
+            0, 0, 15 | 15 << 16 | 2 << 32 | 9 << 40 | 9 << 48 | 1 << 63, 0, 0,
+            0, TXG, 0, *LOG_SEED, i + 1))
+    for i, rows in enumerate(blocks):
+        body = bytearray(size)
+        body[0], body[8:136], body[144:152] = i + 1, pointers[i + 1], \
+            LOG_MAGIC
+        at = 184
+        for head, rest in rows:
+            number += 1
+            raw = head + struct.pack("<Q", number) + rest
+            body[at:at + len(raw)] = raw
+            at += len(raw)
+        assert at <= size and len(body) == size
+        struct.pack_into("<Q", body, 136, at)
+        seal(body)
+        where = struct.unpack_from("<Q", pointers[i], 8)[0] * 512
+        img.data[START + where:START + where + size] = body
+    return pointers[0]
+
+
 def build(old=False, state=1, log=False, device=0, children=1,
           txgs=(TXG,), tree=None, checksum=7, ashift=9, whole=True,
           drop=(), forget=0, rows=None, lock=None):
@@ -531,16 +615,8 @@ def build(old=False, state=1, log=False, device=0, children=1,
     tree = img.tree() if rows else tree
     record = bytes(128)
     if log:
-        # One block of a log: the pointer has what its checksum starts from.
-        body = bytearray(4096)
-        struct.pack_into("<QQ", body, 136, 300, 0x0210DA7AB10C7A11)
-        seed = [11, 22, 3, 1]
-        struct.pack_into("<4Q", body, 152, *seed)
-        struct.pack_into("<4Q", body, 152, *fletcher4(bytes(body)))
-        at = img.store(bytes(body))
-        record = struct.pack("<16Q", device << 32 | 8, at // 512, 0, 0, 0, 0,
-                             7 | 7 << 16 | 2 << 32 | 9 << 40 | 9 << 48 |
-                             1 << 63, 0, 0, 0, TXG, 0, *seed)
+        record = chain(img, device, log if isinstance(log, list) else
+                       [some_records(img)])
     # With `lock`, the dataset "secret" is encrypted and can be unlocked.
     if lock:
         img.lock = lock

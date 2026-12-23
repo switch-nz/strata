@@ -173,11 +173,15 @@ class Forms(unittest.TestCase):
 
     def test_files_in_the_log(self):
         fs = mount(build.build(state=0, log=True))
-        self.assertEqual(fs.waiting(), ["tank/child", "tank/secret"])
+        # The one that is locked keeps what it has.
+        self.assertEqual(fs.waiting(), ["tank/secret"])
+        self.assertEqual(list(fs.replayed()), ["tank/child"])
         self.assertIs(fs.clean(), False)
-        self.assertIn("only in its log", volume.scan(fs.source)[
-            "partitions"][0]["note"])
-        self.assertEqual(mount(build.build(state=0)).waiting(), [])
+        note = volume.scan(fs.source)["partitions"][0]["note"]
+        self.assertIn("replayed the log in memory", note)
+        self.assertIn("tank/secret", note)
+        fs = mount(build.build(state=0))
+        self.assertEqual((fs.waiting(), fs.replayed()), ([], {}))
 
     def test_one_of_several_devices(self):
         fs = mount(build.build(device=1, children=3))

@@ -62,6 +62,13 @@ read without.
 makes a pool with a dataset for each cipher and kind of key, and a RAID-Z1
 that is encrypted as a whole. The keys are in `ground-truth.json`.
 
+    python3 linux_zfs.py /root/zfs-log --log
+
+makes three pools that stop with their last changes only in the log: one
+disk, a RAID-Z1 with a disk for the log, and encrypted datasets. The files are
+recorded before the pool stops, and again after Linux has replayed the log on
+a copy.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

@@ -326,7 +326,10 @@ class ObjectSet(object):
         self.meta, self.key = Dnode(raw[:512], key), key
         self.kind, = struct.unpack_from("<Q", raw, 704)
         self.log = Pointer(raw[528:656])
+        self.log.key, self.log_away = key, False
         self.log_claimed, self.log_done = struct.unpack_from("<QQ", raw, 512)
+        self.log_blocks, self.log_flags, self.log_records = \
+            struct.unpack_from("<3Q", raw, 656)
 
 
 class Pool(object):
