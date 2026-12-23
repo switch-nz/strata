@@ -24,7 +24,7 @@ import struct
 from .streams import UnsupportedStream
 from .zfsfree import Finder
 from .zpool import (CHECKSUM, COMPRESSION, OFF, SELF_CHECKED, START, Pointer,
-                    Pool, Unreadable, detect, fletcher4, nvlist)
+                    Pool, Unreadable, detect, fletcher4, nvlist, on_top)
 
 __all__ = ["ZfsFS", "detect"]
 

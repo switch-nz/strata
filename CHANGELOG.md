@@ -47,6 +47,19 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A small FAT volume made over an old Btrfs volume opens as FAT.** In
+  0.15.0 and 0.15.1 one of FAT12 was listed as FAT12, but opening it showed
+  the files of the Btrfs volume that was there before. Listing and opening
+  now agree, and show the newer one. This was tried on Linux with FAT12,
+  FAT16, FAT32, ext4, XFS, Btrfs and ZFS, each made over each of the others.
+
+## [0.15.1] - 2026-12-23
+
+**Fixes one fault in 0.15.0: Windows XP memory images.** If you listed
+processes from one with 0.15.0, list them again. Nothing else has changed.
+
+### Fixed
+
 - **Command lines and environments in Windows XP memory images are read
   again.** 0.15.0 refused nearly all of them, saying the page "holds other
   data": 75 of 77 on two public XP images. Its new check for a page that
@@ -2517,7 +2530,8 @@ Corroborate results in these areas with another tool before relying on them.
   ([#15](https://github.com/switch-nz/strata/issues/15),
   [#19](https://github.com/switch-nz/strata/issues/19)).
 
-[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/switch-nz/strata/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/switch-nz/strata/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/switch-nz/strata/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/switch-nz/strata/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/switch-nz/strata/compare/v0.14.0...v0.14.1
