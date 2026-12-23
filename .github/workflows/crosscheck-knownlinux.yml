@@ -22,6 +22,8 @@ on:
       - "engine/fs/zfs.py"
       - "engine/fs/zfsdisks.py"
       - "engine/fs/zfsfree.py"
+      - "engine/fs/zfskeys.py"
+      - "engine/crypto/ctr.py"
       - "engine/fs/zpool.py"
       - "engine/snappy.py"
       - "engine/lzo.py"
@@ -94,6 +96,8 @@ jobs:
             519c60576b72bad7ca041522d43337d444ce9c64ed545878e1a96fed68b6fe2d
           fetch known-zfs-gone-debian13.zip ~/zfs-gone \
             6fa5570dca2f31e7b5957a72a64019c88c25a94d89ee67c53c62cfc5d63a3922
+          fetch known-zfs-locked-debian13.zip ~/zfs-locked \
+            3edaf2dc4afa344e7461bd4c548cf405b82d116f0abbfa6493bf2e638ffdaa59
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -117,6 +121,9 @@ jobs:
           a=$((a + $?))
           python3 tests/crosscheck_knownzfs.py --sample ~/zfs-gone \
             --results docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md
+          a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs-locked \
+            --results docs/CROSSCHECK-KNOWNZFS-LOCKED-RESULTS.md
           a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md

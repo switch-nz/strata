@@ -57,6 +57,11 @@ time, with other work after it.
 makes eight pools of several devices, and records which of them each can be
 read without.
 
+    python3 linux_zfs.py /root/zfs-locked --locked
+
+makes a pool with a dataset for each cipher and kind of key, and a RAID-Z1
+that is encrypted as a whole. The keys are in `ground-truth.json`.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

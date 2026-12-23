@@ -2,9 +2,13 @@
 one. Only what the reader looks at is filled in."""
 
 import hashlib
+import hmac
 import re
 import struct
 import zlib
+
+from engine.crypto import ctr
+from engine.crypto.aes import AES
 
 SIZE = 8 << 20
 START, LABEL, TXG, SECTOR = 4 << 20, 256 << 10, 50, 512
@@ -136,7 +140,85 @@ def lz4(data):
     return struct.pack(">I", len(out)) + out
 
 
+class Lock(object):
+    """The key of an encrypted dataset, and what it does to a block. This is
+    done here a block of the cipher at a time."""
+
+    KINDS = {3: (16, "ccm"), 5: (32, "ccm"), 8: (32, "gcm")}
+    # Those of what is used here that are encrypted.
+    ENCRYPTED = (10, 19, 20, 23, 44, 45, 46, 47)
+
+    def __init__(self, suite, form, secret, rounds=1000):
+        self.suite, self.form, self.rounds = suite, form, rounds
+        self.length, self.mode = self.KINDS[suite]
+        self.master = bytes(range(7, 7 + self.length))
+        self.wrapping = secret if form < 3 else hashlib.pbkdf2_hmac(
+            "sha1", secret, struct.pack("<Q", 0x5A17), rounds, 32)
+
+    def _stream(self, key, iv, data):
+        cipher, out = AES(key), b""
+        for i in range(-(-len(data) // 16)):
+            out += cipher.encrypt_block(
+                iv + struct.pack(">I", i + 2) if self.mode == "gcm" else
+                b"\2" + iv + (i + 1).to_bytes(3, "big"))
+        return bytes(a ^ b for a, b in zip(data, out))
+
+    def record(self):
+        """The pool's record of it."""
+        iv, plain = b"iv of the key"[:12], self.master + bytes(range(64))
+        guid = 0xFEED
+        extra = struct.pack("<3Q", guid, self.suite, 1)
+        body = self._stream(self.wrapping, iv, plain)
+        if self.mode == "gcm":
+            mac = ctr.gcm_tag(self.wrapping, iv, body, extra)
+        else:
+            cipher = AES(self.wrapping)
+            mac = bytes(16)
+            for part in (b"\x7a" + iv + len(plain).to_bytes(3, "big"),
+                         pad(struct.pack(">H", 24) + extra, 16),
+                         pad(plain, 16)):
+                for i in range(0, len(part), 16):
+                    mac = cipher.encrypt_block(bytes(
+                        a ^ b for a, b in zip(mac, part[i:i + 16])))
+            mac = bytes(a ^ b for a, b in zip(mac, cipher.encrypt_block(
+                b"\2" + iv + bytes(3))))
+        out = {"DSL_CRYPTO_SUITE": self.suite, "DSL_CRYPTO_GUID": guid,
+               "DSL_CRYPTO_IV": iv, "DSL_CRYPTO_MAC": mac,
+               "DSL_CRYPTO_MASTER_KEY_1": body[:self.length].ljust(
+                   32, b"\0"),
+               "DSL_CRYPTO_HMAC_KEY_1": body[self.length:],
+               "DSL_CRYPTO_ROOT_DDOBJ": 12, "DSL_CRYPTO_VERSION": 1,
+               "keyformat": self.form}
+        if self.form == 3:
+            out.update(pbkdf2salt=0x5A17, pbkdf2iters=self.rounds)
+        return out
+
+    def block(self, raw, kind, number):
+        """(encrypted, salt, iv)"""
+        salt = struct.pack("<Q", 77 + number % 2)
+        iv = struct.pack("<QI", number * 0x9E3779B97F4A7C15 % (1 << 64),
+                         number)
+        first = hmac.new(b"", self.master, hashlib.sha512).digest()
+        key = hmac.new(first, salt + b"\1", hashlib.sha512).digest()[
+            :self.length]
+        if kind != 10:
+            return self._stream(key, iv, raw), salt, iv
+        # Only what is beside each object, which are of 512 bytes here.
+        spans = []
+        for at in range(0, len(raw), 512):
+            if raw[at] and raw[at + 4] == 44:
+                spans.append((at + 64 + 128 * raw[at + 3],
+                              at + (384 if raw[at + 7] & 4 else 512)))
+        body = self._stream(key, iv, b"".join(raw[a:b] for a, b in spans))
+        out = bytearray(raw)
+        for a, b in spans:
+            out[a:b], body = body[:b - a], body[b - a:]
+        return bytes(out), salt, iv
+
+
 class Image(object):
+    lock = None                         # while a dataset with one is made
+
     def __init__(self, device=0, checksum=7, ashift=9):
         self.checksum, self.ashift = checksum, ashift
         self.data = bytearray(SIZE)
@@ -161,26 +243,37 @@ class Image(object):
             return bytes(128)
         # What did not change between two states is not written again.
         key = data, kind, level, how, checksum, pieces, copies, device
+        key = key, self.lock
         if key not in self.written:
-            self.written[key] = self._pointer(*key)
+            self.written[key] = self._pointer(*key[0])
         return self.written[key]
 
     def _pointer(self, data, kind, level, how, checksum, pieces, copies,
                  device):
+        lock, shut = self.lock, None
+        if lock and kind == 10:
+            how = None
         method, raw = (15, lz4(data)) if how == "lz4" else how or (2, data)
         checksum = checksum or self.checksum
         if self.checksum == 2:
             checksum = 2
         raw = pad(raw, SECTOR)
+        if lock and not level and kind in lock.ENCRYPTED:
+            raw, *shut = lock.block(raw, kind, len(self.written) + 1)
         s = fletcher4(raw) if checksum == 7 else list(struct.unpack(
             ">4Q", hashlib.sha256(raw).digest())) if checksum == 8 \
             else [1, 2, 3, 4]
+        if lock and kind != 11:
+            # Half the checksum, and a signature that is not checked.
+            s = [s[0] ^ s[2], s[1] ^ s[3]] if checksum == 7 else s[:2]
+            s += [0xBAD, 0xBAD]
         words = [0] * 16
         for i in range(copies):
             if pieces:
-                cut = len(raw) // 1024 * 512
+                cut, self.lock = len(raw) // 1024 * 512, None
                 head = b"".join(self.pointer(x, kind) for x in (
                     raw[:cut], raw[cut:])) + bytes(128 + 88)
+                self.lock = lock
                 at = self.store(head + struct.pack(
                     "<5Q", 0x0210DA7AB10C7A11, 0, 0, 0, 0))
             else:
@@ -192,6 +285,12 @@ class Image(object):
                     method << 32 | checksum << 40 | kind << 48 |
                     level << 56 | 1 << 63)
         words[10], words[11] = TXG, 1
+        if lock:
+            words[6] |= 1 << 61
+        if shut:
+            words[4], = struct.unpack("<Q", shut[0])
+            words[5], high = struct.unpack("<QI", shut[1])
+            words[11] |= high << 32
         words[12:16] = s
         return struct.pack("<16Q", *words)
 
@@ -421,7 +520,7 @@ def files(img, old=False, drop=()):
 
 def build(old=False, state=1, log=False, device=0, children=1,
           txgs=(TXG,), tree=None, checksum=7, ashift=9, whole=True,
-          drop=(), forget=0, rows=None):
+          drop=(), forget=0, rows=None, lock=None):
     """With `drop`, those names were deleted after the state before this
     one, with a dataset and a snapshot. With `forget` 1 the pool has no way
     into that state any more, and with 2 the start of its file system has
@@ -442,6 +541,11 @@ def build(old=False, state=1, log=False, device=0, children=1,
         record = struct.pack("<16Q", device << 32 | 8, at // 512, 0, 0, 0, 0,
                              7 | 7 << 16 | 2 << 32 | 9 << 40 | 9 << 48 |
                              1 << 63, 0, 0, 0, TXG, 0, *seed)
+    # With `lock`, the dataset "secret" is encrypted and can be unlocked.
+    if lock:
+        img.lock = lock
+        secret, secret_then = files(img, old, drop), files(img, old)
+        img.lock = None
     before = files(img, old)
     main = files(img, old, drop) if drop else before
     child = img.objects(2, {
@@ -457,18 +561,18 @@ def build(old=False, state=1, log=False, device=0, children=1,
     disk = img.objects(3, {1: img.dnode(23, CONTENT["plain"], 8192),
                            2: img.dnode(24, micro({"size": 16384}))})
 
-    def folder(head, kids=0, props=0):
-        return img.dnode(12, bonus_kind=12, bonus=struct.pack(
+    def folder(head, kids=0, props=0, more=b""):
+        return img.dnode(12, more, bonus_kind=12, bonus=struct.pack(
             "<11Q", WHEN, head, 0, 0, kids, 0, 0, 0, 0, 0, props).ljust(
                 256, b"\0"))
 
-    def dataset(bp, snaps=0, txg=TXG, hidden=False):
+    def dataset(bp, snaps=0, txg=TXG, hidden=False, at=2):
         if hidden:
             w = list(struct.unpack("<16Q", bp))
             w[6] |= 1 << 61
             bp = struct.pack("<16Q", *w)
         return img.dnode(16, bonus_kind=16, bonus=(struct.pack(
-            "<8Q", 2, 0, 0, 0, snaps, 0, WHEN + txg, txg) + bytes(8) +
+            "<8Q", at, 0, 0, 0, snaps, 0, WHEN + txg, txg) + bytes(8) +
             struct.pack("<Q", 12345) + bytes(32) + struct.pack(
                 "<Q", 0xABCD)).ljust(128, b"\0") + bp + bytes(64))
 
@@ -510,12 +614,18 @@ def build(old=False, state=1, log=False, device=0, children=1,
         "<QQQ", 0, 32, 0), 7) for x in (old_, new))
     mos[25] = img.dnode(1, micro({"com.delphix:ms_unflushed_phys_txgs": 27}))
     mos[27] = img.dnode(6, struct.pack("<Q", 0x30))
+    if lock:
+        mos[12] = folder(13, more=micro({"com.datto:crypto_key_obj": 31}))
+        mos[13] = dataset(secret, at=12)
+        mos[31] = img.dnode(1, fat(lock.record()), 4096)
     root, earlier = img.objects(1, mos), {}
     if drop:
         mos[3] = dataset(before, 7)
         mos[4] = img.dnode(15, micro({"child": 8, "disk": 10, "secret": 12,
                                       "was": 28}, 1024), 1024)
         mos[7] = img.dnode(1, micro({"monday": 15, "sunday": 30}))
+        if lock:
+            mos[13] = dataset(secret_then, at=12)
         mos[28], mos[29], mos[30] = folder(29), dataset(child), dataset(
             child, txg=30)
         if not forget:

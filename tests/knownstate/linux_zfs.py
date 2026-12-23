@@ -7,7 +7,7 @@ Run as root, ONLY on a throwaway Linux virtual machine, with OpenZFS (on
 Debian: zfs-dkms and zfsutils-linux from contrib), acl, attr and fdisk
 installed, and linux_filesystems.py beside this file:
 
-    python3 linux_zfs.py OUT [--gone | --disks]
+    python3 linux_zfs.py OUT [--gone | --disks | --locked]
 
 It works on image files under OUT and touches no disk of the machine. For
 each pool, in order: the images are filled with a stale pattern; the pool and
@@ -22,6 +22,9 @@ snapshot are recorded and then deleted at different times, with other work in
 between, as ZFS keeps a way into its last states only.
 
 --disks makes pools of several devices, whose images are all kept.
+
+--locked makes pools with encrypted datasets. The passphrases and keys are
+made up here, and recorded.
 
 Nothing is sent anywhere.
 """
@@ -113,15 +116,26 @@ def some(m, folder):
     os.setxattr(m.p(p + "text-60.txt"), "user.long", b"v" * 3000)
 
 
-def import_(folder, pool, *opts):
-    run("zpool", "import", "-d", folder, "-o", "cachefile=none", "-R",
+def typed(key):
+    """A key as it is given on standard input."""
+    data = bytes.fromhex(key["key"])
+    return data if key["format"] == "raw" else data + b"\n"
+
+
+def import_(folder, pool, *opts, keys=()):
+    run("zpool", "import", "-N", "-d", folder, "-o", "cachefile=none", "-R",
         "/mnt/" + pool, *opts, pool)
+    for k in keys:
+        run("zfs", "load-key", "-L", "prompt", k["dataset"], data=typed(k))
+    run("zfs", "mount", "-a")
 
 
 def finish(out, pool, folder, images, extra):
     """Records an exported pool as Linux shows it."""
     root = "/mnt/" + pool
-    import_(folder, pool, "-o", "readonly=on")
+    import_(folder, pool, "-o", "readonly=on", keys=extra.get("keys", ()))
+    if extra.get("keys"):
+        run("udevadm", "settle")
     rows = [line.split("\t") for line in run(
         "zfs", "list", "-Hp", "-t", "all", "-r", "-o",
         "name,type,creation,referenced,mountpoint,guid", pool).splitlines()]
@@ -178,9 +192,10 @@ def move(out, names):
         os.replace(n, os.path.join(out, os.path.basename(n)))
 
 
-def create(pool, *args):
+def create(pool, *args, data=None):
     run("zpool", "create", "-f", "-o", "cachefile=none", "-R", "/mnt/" + pool,
-        "-O", "mountpoint=/", "-O", "acltype=posixacl", *args)
+        "-O", "mountpoint=/", "-O", "acltype=posixacl", *args,
+        data=data)
 
 
 def make_single(out, marker):
@@ -500,6 +515,128 @@ def make_disks(out, marker, pool, count, mb, ashift, layout, opts=(),
     return v
 
 
+def key_for(keys, dataset, form, secret=None, option="-o"):
+    """Options for a new encrypted dataset and what to give the command on
+    its standard input, which is the key. It is noted in `keys`."""
+    if form == "raw":
+        data = os.urandom(32)
+    elif form == "hex":
+        data = os.urandom(32).hex().encode()
+    else:
+        data = secret.encode()
+    keys.append({"dataset": dataset, "format": form, "key": data.hex()})
+    return [option, "keyformat=" + form, option, "keylocation=prompt"], \
+        typed(keys[-1])
+
+
+def deletions(m, pool, folder, count):
+    gone = []
+    for i in range(count):
+        name = "%s/gone-%d.bin" % (folder, i)
+        m.write(name, i * 9000)
+        run("zpool", "sync", pool)
+        gone.append(record(os.fsencode(m.root), os.fsencode(m.p(name))))
+        start = time.time_ns()
+        os.unlink(m.p(name))
+        run("zpool", "sync", pool)
+        gone[-1]["deleted_between"] = [start, time.time_ns()]
+        gone[-1]["states_later"] = count - i
+    return gone
+
+
+def make_locked(out, marker):
+    """Encrypted datasets of every cipher and form of key, beside one that
+    is not, with one that was made from an encrypted copy."""
+    pool, keys = "locked", []
+    folder, names = images(out, marker, pool, 1, 500)
+    create(pool, "-o", "ashift=12", pool, names[0])
+    m = Maker(marker, "/mnt/" + pool)
+    m.write("open.txt", 5000)
+    pass_ = "correct horse battery " + marker
+    for n, cipher, form, secret, opts in (
+            ("words", "aes-256-gcm", "passphrase", pass_, []),
+            ("same-words", "aes-256-ccm", "passphrase", pass_,
+             ["-o", "compression=off"]),
+            ("accents", "aes-192-gcm", "passphrase", "p\u00e4ssw\u00f6rd " +
+             marker, ["-o", "pbkdf2iters=100000", "-o", "dnodesize=auto",
+                      "-o", "xattr=sa"]),
+            ("hex", "aes-192-ccm", "hex", None,
+             ["-o", "compression=zstd", "-o", "recordsize=1M"]),
+            ("raw", "aes-128-ccm", "raw", None,
+             ["-o", "recordsize=4k", "-o", "checksum=sha256"]),
+            ("raw-gcm", "aes-128-gcm", "raw", None,
+             ["-o", "compression=gzip", "-o", "checksum=blake3",
+              "-o", "copies=2"])):
+        how, key = key_for(keys, pool + "/" + n, form, secret)
+        run("zfs", "create", "-o", "encryption=" + cipher, *opts, *how,
+            pool + "/" + n, data=key)
+        some(m, n)
+    # Below an encrypted dataset: with its key, with one of its own, a
+    # volume, a clone, and one whose passphrase was changed.
+    run("zfs", "create", pool + "/words/below")
+    some(m, "words/below")
+    how, key = key_for(keys, pool + "/words/own", "passphrase",
+                       "another one " + marker)
+    run("zfs", "create", *how, pool + "/words/own", data=key)
+    some(m, "words/own")
+    run("zfs", "create", "-V", "16M", pool + "/words/disk")
+    run("udevadm", "settle")
+    run("mkfs.ext4", "-q", "-L", "in-zvol",
+        "/dev/zvol/%s/words/disk" % pool)
+    for i in range(1500):
+        m.write("words/many-%d.txt" % i, i)
+    m.write("words/large.bin", 5 * MB)
+    m.write("words/changed.txt", 200000)
+    run("zfs", "snapshot", pool + "/words@first")
+    m.write_at("words/changed.txt", [(131072, 40), (300000, 5000)])
+    run("zfs", "clone", pool + "/words@first", pool + "/words/clone")
+    m.write("words/clone/new.txt", 3000)
+    how, key = key_for([], pool + "/rekeyed", "passphrase", "the first one")
+    run("zfs", "create", "-o", "encryption=on", *how, pool + "/rekeyed",
+        data=key)
+    some(m, "rekeyed")
+    how, key = key_for(keys, pool + "/rekeyed", "passphrase",
+                       "the second one " + marker)
+    run("zfs", "change-key", *how, pool + "/rekeyed", data=key)
+    # As a backup is made without the key being there.
+    raw = subprocess.run(["zfs", "send", "-w", pool + "/words@first"],
+                         stdout=subprocess.PIPE, check=True).stdout
+    run("zfs", "receive", "-u", pool + "/received", data=raw)
+    keys.append(dict(keys[0], dataset=pool + "/received"))
+    # Mounted once, for there to be a folder for it.
+    run("zfs", "load-key", "-L", "prompt", pool + "/received",
+        data=typed(keys[-1]))
+    run("zfs", "mount", pool + "/received")
+    gone = deletions(m, pool, "words", 8)
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {"ashift": 12, "keys": keys,
+                                          "deleted": gone})
+    move(out, names)
+    return v
+
+
+def make_locked_whole(out, marker):
+    """The whole of a pool is encrypted, in RAID-Z."""
+    pool, keys = "locked-z1", []
+    folder, names = images(out, marker, pool, 3, 100)
+    how, key = key_for(keys, pool, "passphrase", "all of it " + marker, "-O")
+    create(pool, "-o", "ashift=12", "-O", "encryption=on", *how,
+           pool, "raidz1", *names, data=key)
+    m = Maker(marker, "/mnt/" + pool)
+    known.populate(m, False, 4096)
+    run("zfs", "create", pool + "/child")
+    some(m, "child")
+    run("zfs", "snapshot", "-r", pool + "@first")
+    os.unlink(m.p("child/text-5000.txt"))
+    gone = deletions(m, pool, "child", 6)
+    run("zpool", "export", pool)
+    v = finish(out, pool, folder, names, {
+        "ashift": 12, "disks": True, "lacks": [[1]], "refused_without": [],
+        "keys": keys, "deleted": gone})
+    move(out, names)
+    return v
+
+
 def widen(m, pool, names):
     """A device more in the RAID-Z group, and files from after it."""
     run("zpool", "attach", pool, "raidz2-0", names[-1])
@@ -549,7 +686,8 @@ def make_all_disks():
 def main():
     gone = sys.argv[2:] == ["--gone"]
     disks = sys.argv[2:] == ["--disks"]
-    if os.geteuid() or len(sys.argv) != 2 + gone + disks:
+    locked = sys.argv[2:] == ["--locked"]
+    if os.geteuid() or len(sys.argv) != 2 + gone + disks + locked:
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -563,7 +701,8 @@ def main():
                    .replace('"', "").splitlines() if "=" in x)["PRETTY_NAME"],
         "kernel": os.uname().release,
         "zfs": run("zfs", "version").split()[0], "pools": []}
-    for make in make_all_disks() if disks else [lambda *a, v=v: make_gone(*a, *v) for v in (
+    for make in (make_locked, make_locked_whole) if locked else \
+            make_all_disks() if disks else [lambda *a, v=v: make_gone(*a, *v) for v in (
             ("zfs-gone", 12, 8, []),
             ("zfs-gone-small", 9, 12, ["-O", "compression=off"]),
             ("zfs-gone-old", 9, 4, ["-o", "version=28", "-O", "version=4"]))

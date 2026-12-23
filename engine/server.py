@@ -90,6 +90,7 @@ from . import version as version_mod
 from .fs import ntfs as ntfs_mod
 from .fs import streams as streams_mod
 from .fs import apfs as apfs_mod
+from .fs import zfs as zfs_mod
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "web")
@@ -1209,6 +1210,8 @@ class Session:
                 return cs
             if head[32:36] == b"NXSB":
                 return apfs_mod.open_vault(src, size)
+            if part.get("detected") == "ZFS":
+                return zfs_mod.open_vault(src, size)
             return None
 
         v = (REGISTRY.shared("vault", ev.path, offset, build)
@@ -1871,6 +1874,13 @@ class Handler(BaseHTTPRequestHandler):
                                         "task": s.ensure_index(ikey, fs,
                                                                ev=ev)})
             entries = fs.listdir(handle, self._q("path", "/"))
+            # Datasets below one that is locked are listed, with a notice.
+            locked = fs.locked_at(handle) if hasattr(fs, "locked_at") \
+                else None
+            if locked and all(e["name"] == ".zfs" for e in entries):
+                return self._send(200, {
+                    "entries": [], "encrypted": True, "kind": "zfs",
+                    "part": off, "error": locked})
             typed = capped = 0
             if self._q("types", "") in ("1", "true"):
                 for e in entries:
@@ -1891,6 +1901,7 @@ class Handler(BaseHTTPRequestHandler):
                     typed += 1
             return self._send(200, {"entries": entries, "fs": fs.info(),
                                     "part": off, "root_node": root,
+                                    "locked": locked,
                                     "types_checked": typed,
                                     "types_skipped": capped})
 
@@ -2293,7 +2304,8 @@ class Handler(BaseHTTPRequestHandler):
             info = v.info()
             info["encrypted"] = True
             info["part"] = part
-            info["unlocked"] = part in s.unlocked
+            # In a ZFS pool there can be more to unlock after the first.
+            info["unlocked"] = part in s.unlocked and not info.get("locked")
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
                 info["memory_keys"] = len(s.memory_keys)
@@ -4644,8 +4656,9 @@ class Handler(BaseHTTPRequestHandler):
             is_bde = isinstance(v, bitlocker_mod.BitLocker)
             bek_key = None
             is_cs = isinstance(v, filevault_mod.CoreStorage)
+            is_zfs = isinstance(v, zfs_mod.ZfsVault)
             if keyfile_path:
-                if not is_bde and not is_cs:
+                if not is_bde and not is_cs and not is_zfs:
                     return self._send(400, {
                         "error": _t("server.unlock.startup_key_file_only")})
                 try:
@@ -4662,6 +4675,11 @@ class Handler(BaseHTTPRequestHandler):
                     s.case.log("volume.unlock.wipekey", {
                         "part": part, "file": keyfile_path,
                         "sha256": hashlib.sha256(bek_data).hexdigest()})
+                elif is_zfs:
+                    bek_key = bek_data
+                    if not bek_key:
+                        return self._send(400, {
+                            "error": _t("server.unlock.enter_password_key")})
                 else:
                     bek_key = bitlocker_mod.parse_bek_file(bek_data)
                     if bek_key is None:
@@ -4721,7 +4739,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": _t("server.unlock.enter_password_key")})
 
             def run(progress):
-                kwargs = {"bek_key": bek_key} if is_bde else {}
+                kwargs = {"bek_key": bek_key} if is_bde or is_zfs else {}
                 r = v.unlock(secret, progress=progress, **kwargs)
                 if r.get("unlocked"):
                     s.unlocked[part] = v
@@ -6615,11 +6633,15 @@ def _triage(s):
                 continue            # its logical partitions are listed
             det = p.get("detected")
             if det in ("BitLocker", "LUKS", "Core Storage") or (
-                    det == "APFS" and s.vault(p["offset"], ev=ev) is not None):
+                    det in ("APFS", "ZFS") and
+                    s.vault(p["offset"], ev=ev) is not None):
                 enc.append({"exhibit": ev.label, "slot": p["slot"],
                             "type": det, "part": p["offset"],
                             "evidence": ev.evidence_id,
-                            "unlocked": p["offset"] in ev.unlocked})
+                            "unlocked": p["offset"] in ev.unlocked and
+                            not getattr(getattr(
+                                s.vault(p["offset"], ev=ev), "filesystem",
+                                None), "locked", False)})
             elif not det or det in volume_mod.NOT_READ:
                 blind.append({"exhibit": ev.label, "slot": p["slot"],
                               "note": p.get("note"), "size": p.get("size")})

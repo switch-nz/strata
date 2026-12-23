@@ -166,7 +166,9 @@ class Finder(object):
         {what tells a file from others: the dataset as it was}."""
         self.fs, self.g = fs, gone
         self.live = [d for d in list(fs.datasets.values())
-                     if d.snapshot_of is None and fs._open(d) and d.kind == 2]
+                     if d.snapshot_of is None and fs._open(d) and d.kind == 2
+                     # What is needed to decrypt a block is not beside it.
+                     and not d.encrypted]
         self.files = {}         # what tells it -> [(changed, links, then)]
         self.folders = {}       # (dataset, object, generation) -> [(.., then)]
         self.at = {}            # (dataset, object) -> {what tells it}

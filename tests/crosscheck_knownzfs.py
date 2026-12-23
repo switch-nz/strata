@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from engine import ewf, raid, volume  # noqa: E402
-from engine.fs import ntfs  # noqa: E402
+from engine.fs import ntfs, zfs  # noqa: E402
 from crosscheck_knownlinux import (check_content, digest,  # noqa: E402
                                    moment, parse, walk)
 from crosscheck_knownstate import Check, sha256  # noqa: E402
@@ -107,6 +107,8 @@ def check_gone(c, name, pool, fs, gone):
     truth = {t["path"]: t for t in pool["deleted"]}
     if pool.get("disks"):               # deleted, and in the snapshot
         gone.pop("/off/random.bin", None)
+    if pool.get("keys"):                # the same
+        gone.pop("/child/text-5000.txt", None)
     numbered = {(t["path"].rsplit("/", 1)[0], t["inode"]): t
                 for t in pool["deleted"]}
     under = {}
@@ -198,13 +200,54 @@ def check_gone(c, name, pool, fs, gone):
            "are from the destroyed dataset" % (whole, sub[1], sub[0]))
 
 
+def check_keys(c, name, pool, source):
+    """Locked first, then with each key, and each opens only its own."""
+    area = name + " encryption"
+    vault = zfs.open_vault(source)
+    fs = vault.filesystem
+    c(area, "locked at first", fs.locked and not vault.unlocked, "")
+    shut = {d["name"]: d["mountpoint"] for d in fs.info()["datasets"]
+            if d["locked"]}
+    c(area, "datasets", set(shut) == {
+        d["name"] for d in pool["datasets"] if d["type"] != "snapshot" and any(
+            (d["name"] + "/").startswith(k["dataset"] + "/")
+            for k in pool["keys"])}, "%s" % sorted(shut))
+    secret = {t["path"] for t in pool["files"]
+              if t["dataset"].split("@")[0] in shut}
+    seen = secret & {p for p, _ in walk(fs, fs.root_node)}
+    tops = {"/" + "/".join(n.split("/")[1:]) for n in shut}
+    c(area, "no names while locked", not {
+        p for p in seen if p not in tops and "/.zfs" not in p},
+      "%s" % sorted(seen)[:5])
+    r = vault.unlock("not the passphrase")
+    c(area, "a wrong passphrase", not r["unlocked"] and not vault.unlocked,
+      "%s" % r)
+    done = set()
+    for k in pool["keys"]:
+        if k["dataset"] in done:
+            continue
+        data = bytes.fromhex(k["key"])
+        # A key file where it is one, and a passphrase as it is typed.
+        r = vault.unlock(None, bek_key=data) if k["format"] != "passphrase" \
+            else vault.unlock(data.decode())
+        want = {x["dataset"] for x in pool["keys"] if x["key"] == k["key"]}
+        done |= want
+        c(area, "%s, with a %s" % (k["dataset"], k["format"]),
+          r["unlocked"] and set(r["still_locked"]) == {
+              x["dataset"] for x in pool["keys"]} - done, "%s" % r)
+    c(area, "all open", not vault.filesystem.locked, "")
+    return vault.filesystem
+
+
 def check_pool(c, pool, img, base, label):
     name = pool["name"] + label
     part = volume.scan(img)["partitions"][0]
     c(name + " pool", "found", (part["detected"], part["offset"],
                                 part["label"]) == ("ZFS", base, pool["name"]),
       "%s" % part)
-    fs = ntfs.open_fs(ewf.OffsetReader(img, base, part["size"]))
+    source = ewf.OffsetReader(img, base, part["size"])
+    fs = check_keys(c, name, pool, source) if pool.get("keys") else \
+        ntfs.open_fs(source)
     note = part.get("note") or ""
     info = fs.info()
     if pool.get("spread"):
@@ -319,7 +362,13 @@ def check_disks(c, pool, paths):
                 "missing" in f or "not here" in f or "are here" in f
                 for f in image.findings) or lacks == [4, 5, 6] or
               set(lacks) <= {4, 5, 6}, "%s" % image.findings)
-            fs = ntfs.open_fs(image)
+            if pool.get("keys"):
+                vault = zfs.open_vault(image)
+                for k in pool["keys"]:
+                    vault.unlock(None, bek_key=bytes.fromhex(k["key"]))
+                fs = vault.filesystem
+            else:
+                fs = ntfs.open_fs(image)
             listed = {p: e for p, e in walk(fs, fs.root_node)
                       if not e["deleted"]}
         except (ValueError, raid.RaidError) as exc:

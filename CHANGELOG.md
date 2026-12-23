@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Encrypted ZFS datasets can be unlocked** with their passphrase, or with
+  their key as a file or typed in. The window lists what is encrypted in the
+  pool. One pool can hold datasets with different keys, so what you enter is
+  tried on all of them and Strata says what is still locked. The rest of the
+  pool can be read without a key. All six ciphers are read, and two pools
+  match what Linux reported
+  ([results](docs/CROSSCHECK-KNOWNZFS-LOCKED-RESULTS.md)). Keys are held for
+  the session only. Deleted files in these datasets are found in the pool's
+  last states, but not in its free space.
 - **Scheduled tasks, SRUM and the Windows 11 search index**, three new
   artefacts in Triage. Each is checked against a Windows 11 machine that
   wrote down what was done on it.

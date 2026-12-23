@@ -1361,7 +1361,7 @@ async function selectPartition(ev, p) {
     return previewNone(txt('messages.unpartitioned_space_filesystem_list'));
   }
   if (p.memory) return showMemProcesses();
-  if (await maybeUnlock(p)) return;
+  if (await maybeUnlock(p, false)) return;
   previewRoot(p);
 }
 
@@ -1506,25 +1506,31 @@ $('#dlg-remove')?.addEventListener('close', async () => {
   switchTo(r);
 });
 
+function lockedNote(holder, part, why, depth) {
+  const el = document.createElement('div');
+  el.className = 'empty locked';
+  el.style.paddingLeft = (8 + depth * 14) + 'px';
+  el.innerHTML = `${esc(why)} <button class="linkish" type="button">${
+    txt('ui.list_into.unlock')}</button>`;
+  $('button', el).addEventListener('click', async ev => {
+    ev.stopPropagation();
+    if (await maybeUnlock(part)) return;
+    renderTree();
+  });
+  holder.appendChild(el);
+}
+
 async function listInto(holder, part, nodeId, depth, path, dirName) {
   const r = await fetchDir(part.offset, nodeId, path, part.ev_id);
   if (r.error) {
     const pad = `padding-left:${8 + depth * 14}px`;
-    if (r.encrypted) {
-      holder.innerHTML = `<div class="empty locked" style="${pad}">${
-        esc(r.error)} <button class="linkish" type="button">${txt('ui.list_into.unlock')}</button></div>`;
-      holder.querySelector('button')?.addEventListener('click', async ev => {
-        ev.stopPropagation();
-        if (await maybeUnlock(part)) return;
-        renderTree();
-      });
-      return;
-    }
+    if (r.encrypted) return lockedNote(holder, part, r.error, depth);
     holder.innerHTML = `<div class="empty" style="${pad}">${esc(r.error)}</div>`;
     return false;
   }
 
   const frag = document.createDocumentFragment();
+  if (r.locked) lockedNote(frag, part, r.locked, depth);
   for (const e of r.entries) {
     const childId = nodeValue(e);
     frag.appendChild(node({
@@ -1533,7 +1539,7 @@ async function listInto(holder, part, nodeId, depth, path, dirName) {
         ? ([e.source_size != null ? fmt.bytes(e.source_size)
                                   : e.source_size_text,
             e.filesystem].filter(Boolean).join(' \u00b7 ') || null)
-        : null,
+        : (e.locked ? txt('ui.tree.locked') : null),
       tag: e.tree_slot !== undefined ? e.tree_slot
            : (e.is_dir ? '' : fmt.bytes(e.size)),
       cls: (e.deleted ? 'deleted ' : '') + (e.system ? 'system' : ''),
@@ -4889,20 +4895,29 @@ function previewNone(msg) {
   pvSet(txt('ui.preview.preview_title'), '', `<p class="empty">${msg}</p>`);
 }
 
-async function maybeUnlock(part) {
+// Volumes whose encrypted part was left locked. Each is asked about once,
+// and again when its Unlock button is used.
+const leftLocked = new Set();
+
+async function maybeUnlock(part, asked = true) {
   let enc;
   try {
     enc = await api.get('encryption', { part: part.offset });
   } catch { return false; }
   if (!enc || !enc.encrypted) return false;
   if (enc.unlocked) return false;
+  const leftKey = `${S.evidenceId ?? 0}|${part.offset}`;
+  if (enc.optional && !asked && leftLocked.has(leftKey)) return false;
 
   S.encInfo = enc;
   const dlg = $('#dlg-unlock');
   const kinds = enc.accepts || [];
   const isBde = enc.type === 'bitlocker';
 
-  $('#unlock-title').textContent = isBde ? txt('ui.bitlocker_volume') : 'LUKS volume';
+  const isZfs = enc.type === 'zfs';
+
+  $('#unlock-title').textContent = isBde ? txt('ui.bitlocker_volume')
+    : isZfs ? txt('ui.unlock.zfs_title') : 'LUKS volume';
   $('#unlock-summary').textContent = [
     part.slot, enc.encryption,
     enc.description || enc.uuid || '', fmt.bytes(part.size),
@@ -4931,7 +4946,11 @@ async function maybeUnlock(part) {
   $('#unlock-memkeys').textContent = txt('ui.unlock.memory_keys', { n: memKeys.toLocaleString() });
   $('#unlock-label').textContent = kinds.includes('recovery')
     ? (kinds.includes('password') ? txt('ui.unlock.unlock_label') : txt('ui.recovery_key'))
-    : 'Password';
+    : isZfs ? txt('ui.unlock.zfs_label') : 'Password';
+  $('#unlock-keyfile-label').textContent = isZfs
+    ? txt('ui.unlock.zfs_key_file') : txt('ui.unlock.startup_key_path');
+  $('#unlock-secret').placeholder = isZfs ? '' : txt('tooltips.who.password_48_digits_eight_groups');
+  $('#unlock-keyfile').placeholder = isZfs ? '' : txt('tooltips.unlock.bek_path');
   $('#unlock-cancel').textContent = canTry ? 'Not now' : 'Close';
   // A clear-key protector's own advice (info()'s findings, via _advice())
   // already says no secret is needed whenever one is present, so there is
@@ -4944,7 +4963,7 @@ async function maybeUnlock(part) {
   $('#unlock-show').checked = false;
   $('#unlock-keyfile').value = '';
 
-  previewNone(canTry
+  if (!enc.optional) previewNone(canTry
     ? txt('help.volume_encrypted_unlock_list_contents')
     : txt('messages.volume_encrypted_cannot_opened_image'));
 
@@ -4955,7 +4974,11 @@ async function maybeUnlock(part) {
   return await new Promise(resolve => {
     const done = async () => {
       dlg.removeEventListener('close', done);
-      if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'memkeys') return resolve(true);
+      if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'memkeys') {
+        // What is not encrypted can still be read.
+        if (enc.optional) leftLocked.add(leftKey);
+        return resolve(!enc.optional || asked);
+      }
       const secret = $('#unlock-secret').value;
       const keyfile = $('#unlock-keyfile').value.trim();
       const t = await api.post('unlock', dlg.returnValue === 'memkeys'
@@ -4968,7 +4991,11 @@ async function maybeUnlock(part) {
       if (r && r.unlocked) {
         toast(r.from ? txt('ui.unlock.memory_keys_done', { from: r.from })
           : `Unlocked with the ${r.protector || 'key slot ' + r.slot}`
-            + `${r.verified ? ' — verified against the volume header' : ''}.`);
+            + `${r.verified && !isZfs ? ' — verified against the volume header' : ''}.`);
+        if (r.still_locked?.length) {
+          leftLocked.add(leftKey);
+          toast(txt('ui.unlock.zfs_more', { names: r.still_locked.join(', ') }));
+        }
         dirCache.clear();
         walkCache.clear();
         S.encInfo = null;
