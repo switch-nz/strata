@@ -162,3 +162,22 @@ report.
 
 The machine's search service is left off and one document deleted, so restore
 its disk afterwards.
+
+## Chrome and Firefox
+
+`browsers.ps1` installs both browsers, opens pages in them from a web server
+of its own and downloads a file. `tests/crosscheck_knownbrowsers.py` compares
+what Strata reads with the script's record and the server's log.
+
+1. Get the two installers from google.com and mozilla.org, as `.msi` files,
+   and copy them in. The machine needs no network.
+2. Stop the virtual machine from setting the clock while it runs; the
+   script's own notes say why and how.
+3. In the machine, elevated:
+   `browsers.ps1 -Out C:\knownbr -Chrome chrome.msi -Firefox firefox.msi`.
+   Firefox shows a window about its terms of use. The script leaves it alone
+   and types no address into Firefox; if you have accepted the terms
+   yourself, add `-TypeInFirefox`.
+4. Copy `browsers.json` out to a folder DIR and shut the machine down.
+5. `python tests/knownstate/collect_browsers.py DISK.vdi DIR`
+6. `python tests/crosscheck_knownbrowsers.py --sample DIR`

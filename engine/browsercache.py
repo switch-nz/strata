@@ -165,6 +165,14 @@ def _unix_seconds(v):
         return None
 
 
+def cache2_encrypted(data):
+    """Whether a Firefox cache2 entry says it is encrypted (version 4)."""
+    if len(data) < 8:
+        return False
+    version, offset = struct.unpack_from(">II", data, len(data) - 8)
+    return version == 4 and bool(offset & 0x80000000)
+
+
 def parse_cache2_entry(data):
     """Firefox cache2 entry -> row or None.
 
@@ -173,14 +181,19 @@ def parse_cache2_entry(data):
     — damaged evidence must still parse), one uint16 chunk hash per
     256 KiB chunk, a big-endian CacheFileMetadataHeader (32 B for
     version >= 2, 28 B for version 1), the key, then NUL-separated
-    ``key\\0value\\0`` element pairs.
+    ``key\\0value\\0`` element pairs. An entry without a body, such as a
+    redirect, starts with its metadata.
+
+    Version 4 has the version once more, before the offset; an encrypted
+    entry of it is refused (see cache2_encrypted).
     """
-    if len(data) < 40:
+    if len(data) < 40 or cache2_encrypted(data):
         return None
-    meta_offset = struct.unpack_from(">I", data, len(data) - 4)[0]
-    if meta_offset <= 0 or len(data) - 4 - meta_offset < 36:
+    before, meta_offset = struct.unpack_from(">II", data, len(data) - 8)
+    end = len(data) - (8 if before == 4 else 4)
+    if end - meta_offset < 36:
         return None
-    block = data[meta_offset:len(data) - 4]
+    block = data[meta_offset:end]
     hash_count = -(-meta_offset // CHUNK_SIZE)
     hdr_at = 4 + hash_count * 2
     if hdr_at + 32 > len(block):
@@ -192,7 +205,7 @@ def parse_cache2_entry(data):
         (version, fetch_count, last_fetched, last_modified, _frecency,
          _expiration, key_size) = struct.unpack_from(">7I", block, hdr_at)
         flags = 0
-    elif version not in (2, 3):
+    elif version not in (2, 3, 4):
         return None
     hdr_size = 32 if version >= 2 else 28
     key_at = hdr_at + hdr_size
@@ -335,7 +348,7 @@ def collect(fs, entries, progress=None, limit=20000):
     "index_present"}; never raises.
     """
     rows, findings = [], []
-    parsed = skipped = blockfile = 0
+    parsed = skipped = blockfile = encrypted = 0
     index_present = False
     folders = {}
     total = max(1, len(entries))
@@ -361,11 +374,16 @@ def collect(fs, entries, progress=None, limit=20000):
         if len(rows) >= limit:
             skipped += 1
             continue
+        locked = False
         try:
-            row = parse_entry(fs.read_file(e, READ_CAP), e)
+            data = fs.read_file(e, READ_CAP)
+            locked = kind == "firefox" and cache2_encrypted(data)
+            row = parse_entry(data, e)
         except Exception:
             row = None
-        if row is None:
+        if locked:
+            encrypted += 1
+        elif row is None:
             skipped += 1
         else:
             rows.append(row)
@@ -400,6 +418,11 @@ def collect(fs, entries, progress=None, limit=20000):
         findings.append(
             "A Chromium cache index (index-dir/the-real-index) is present; "
             "entry files were read directly and the index was not parsed.")
+    if encrypted:
+        findings.append(
+            "%d Firefox cache entr%s encrypted by Firefox and %s not read."
+            % (encrypted, "y is" if encrypted == 1 else "ies are",
+               "was" if encrypted == 1 else "were"))
     if skipped:
         findings.append(
             "%d cache entry file%s could not be read or parsed."

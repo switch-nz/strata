@@ -7009,7 +7009,7 @@ function drawBrowserList(box, items, product, what, asDownloads) {
           <span class="kind">${txt('ui.draw_browser_list.download')}</span>
           <span class="off">${h.total_bytes ? fmt.bytes(h.total_bytes) : ''}</span>
         </div>
-        <div class="name">${esc(h.target_path || h.filename || h.url || '')}</div>
+        <div class="name">${esc(h.target || h.url || '')}</div>
         <div class="path">${esc(h.url || '')}</div>
         <div class="meta">${h.started_at ? fmt.time(h.started_at) : 'no timestamp'}${
           h.state ? ' · ' + esc(String(h.state)) : ''}</div>
