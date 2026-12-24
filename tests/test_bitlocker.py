@@ -90,6 +90,21 @@ class SyntheticVolume(unittest.TestCase):
         self.assertEqual(set(by_kind), {"none", "keyfile", "recovery", "password"})
         self.assertTrue(all(p.usable for p in v.protectors))
 
+    def test_metadata_larger_than_4_kib_is_read_whole(self):
+        # A Windows 11 system drive with a TPM protector has 17 KB of it.
+        img = bytearray(self.image)
+        at = build.META_OFF + 64
+        size = struct.unpack_from("<I", img, at)[0]
+        entries = bytes(img[at + 48:at + size])
+        big = struct.pack("<HHHH", 14408, 0x11, 7, 1) + bytes(14400)
+        img[at + 48:at + size + len(big)] = big + entries
+        struct.pack_into("<I", img, at, size + len(big))
+        struct.pack_into("<I", img, at + 12, size + len(big))
+        v = self.vault(bytes(img))
+        self.assertTrue(v.valid, v.findings)
+        self.assertEqual(len(v.protectors), 4)
+        self.assertTrue(v.unlock(build.PASSWORD)["unlocked"])
+
     def test_info_reports_every_usable_kind_as_accepted(self):
         info = self.vault().info()
         self.assertTrue(info["recoverable"])

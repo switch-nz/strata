@@ -380,8 +380,11 @@ class BitLocker:
         block = self.source.read_at(offset, 512)
         if len(block) < 64 or block[0:8] != SIGNATURE:
             return False
-        size = struct.unpack_from("<H", block, 8)[0]
-        blob = self.source.read_at(offset, max(size + 64, 4096))
+        # The whole of it, up to the 64 KiB a metadata block has: a system
+        # drive with a TPM protector fills some 17 KB.
+        size = 64 + struct.unpack_from("<I", self.source.read_at(
+            offset + 64, 4))[0]
+        blob = self.source.read_at(offset, min(max(size, 4096), 0x10000))
         # The block header (libbde's "FVE metadata block header"): the
         # conversion state, and how far encryption has got -- sectors
         # from `encrypted_size` on are still plaintext on a volume part

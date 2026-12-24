@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import imagebuild_zfs as build                                    # noqa: E402
 from engine import raid, volume                                   # noqa: E402
-from engine.fs import ntfs, zfsdisks                              # noqa: E402
+from engine.fs import ntfs, zfsdisks, zfsdraid                    # noqa: E402
 from imagebuild_zfs import CONTENT                                # noqa: E402
 
 
@@ -94,6 +94,85 @@ class Whole(unittest.TestCase):
                     raw[at + 100] ^= 0x55
                 devices["disk%d.img" % i] = bytes(raw)
             self.check(devices)
+
+    def test_draid(self):
+        for count, parity, data, spares, ashift in (
+                (5, 1, 2, 0, 9), (7, 2, 3, 1, 12), (9, 3, 4, 2, 9)):
+            devices = build.build(rows=(count, parity, data, spares),
+                                  ashift=ashift)
+            image, fs, root = self.check(named(devices))
+            self.assertEqual(image.findings, [])
+            self.assertEqual(
+                image.info()["format"], "ZFS pool %s (dRAID%d with %d data "
+                "and %d spare, %d of %d devices)" % (
+                    build.NAME, parity, data, spares, count, count))
+            info = fs.stat(root["large.bin"])
+            got = b"".join(image.read_at(r["offset"], r["length"])
+                           for r in info["runs"])
+            self.assertEqual(got[:len(CONTENT["large"])], CONTENT["large"])
+            for gone in list(itertools.combinations(range(count),
+                                                    parity))[::5]:
+                left = [i for i in range(count) if i not in gone]
+                image, _, _ = self.check(named(devices, left))
+                self.assertIn("worked out from the parity",
+                              image.findings[0])
+        image = pool(named(devices, range(4, 9)))
+        self.assertIn("devices of dRAID group 1 are missing",
+                      image.findings[0])
+        self.assertRaises(ValueError, ntfs.open_fs, image)
+
+    def test_draid_with_its_spare_in_use(self):
+        devices = build.build(rows=(6, 1, 3, 1, 2))
+        left = [0, 1, 3, 4, 5]
+        image, fs, _ = self.check(named(devices, left))
+        self.assertEqual(fs.pool.disks.groups[0].spared, {2: 0})
+        # One more can be missing, also the one that has the spare.
+        for gone in left:
+            self.check(named(devices, [i for i in left if i != gone]))
+
+    def test_draid_places(self):
+        """Against OpenZFS's own way to say it, for each sector."""
+        tree = {"nparity": 1, "draid_ndata": 4, "draid_nspares": 1,
+                "draid_ngroups": 6}
+        layout = zfsdraid.Layout(tree, 7, 4096)
+        orders, row, width, active = zfsdraid.orders(7), 4096, 5, 6
+        self.assertEqual(sorted(orders[255]), list(range(7)))
+        seen = set()
+        for group in (0, 1, 5, 6, 7, 11, 12, 6 * 7 * 256 + 3):
+            for inside in (0, 4, 5, 20479):
+                turn, start = group // 6, group * width % active
+                down = turn * 5 + group % 6 * width // active
+                column = start + inside % width
+                if column >= active:
+                    column, down = column - active, down + 1
+                turn %= 7 * 256
+                want = (orders[turn // 7][column] + turn % 7) % 7, \
+                    down * row + inside // width
+                self.assertEqual(layout.place(group * row * width + inside),
+                                 want)
+                seen.add(want)
+        self.assertEqual(len(seen), 32)
+        for wrong in ({"draid_ngroups": 5}, {"nparity": 4},
+                      {"draid_ndata": 0}, {"draid_nspares": None},
+                      {"draid_ndata": 7}):
+            self.assertRaises(ValueError, zfsdraid.Layout,
+                              dict(tree, **wrong), 7, 4096)
+
+    def test_draid_block_in_two_groups(self):
+        layout = zfsdraid.Layout({"nparity": 1, "draid_ndata": 2,
+                                  "draid_nspares": 0, "draid_ngroups": 5},
+                                 5, 4096)
+        group = object.__new__(zfsdisks.Group)
+        group.draid, group.sector, group.parity = layout, 4096, 1
+        end = layout.size - 6               # two rows before the end
+        parts = group._parts(end * 4096, 7 * 4096, 5)
+        self.assertEqual([n for _, n in parts], [4 * 4096, 3 * 4096])
+        self.assertEqual(parts[0][0], [[end, end + 3], [end + 1, end + 4],
+                                       [end + 2, end + 5]])
+        end = layout.size
+        self.assertEqual(parts[1][0], [[end, end + 3], [end + 1, end + 4],
+                                       [end + 2]])
+        self.assertEqual(group._parts((end + 1) * 4096, 4096, 5), [])
 
     def test_deleted(self):
         names = ("plain.txt", "large.bin", "folder")

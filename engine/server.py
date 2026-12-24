@@ -3521,6 +3521,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, s.start_task(
                 "Carve for files", run, keep=("carve", part or 0)))
 
+        if path == "/api/free-space":
+            part = int(body.get("part") or 0)
+            ev = s.evidence(body.get("ev")) or s.current
+            try:
+                fs = s.fs(part, ev=ev)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            if not hasattr(fs, "search_free_space"):
+                return self._send(400, {"error": _t(
+                    "server.free_space.not_here")})
+
+            def run(progress):
+                more = fs.search_free_space(progress)
+                g = fs.gone
+                done = {"part": part, "found": more, "searched": g.searched,
+                        "free": g.free}
+                s.case.log("deleted.free_space", done)
+                return done
+            return self._send(200, s.start_task(
+                "Search free space for deleted files", run))
+
         if path == "/api/search":
             part = body.get("part")
             src = s.region(part) if part is not None else s.image

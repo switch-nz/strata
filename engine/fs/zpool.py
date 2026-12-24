@@ -13,6 +13,7 @@ import hashlib
 import itertools
 import struct
 import sys
+import threading
 import zlib
 from array import array
 
@@ -53,7 +54,7 @@ READ_FEATURES = {
     "com.delphix:bookmark_written", "com.klarasystems:fast_dedup",
     "com.truenas:block_cloning_endian", "org.zfsonlinux:longname",
     "com.klarasystems:dynamic_gang_header",
-    "org.openzfs:raidz_expansion"}
+    "org.openzfs:raidz_expansion", "org.openzfs:draid"}
 
 
 class Unreadable(ValueError):
@@ -337,7 +338,7 @@ class Pool(object):
         self.source = source
         self.disks = _disks(source)     # when there are several devices
         self.damaged = 0
-        self._cache = collections.OrderedDict()
+        self._cache, self._lock = collections.OrderedDict(), threading.Lock()
         self._cached = 0
         self._last = (None, b"")
         self.unchecked = set()          # checksums there is no code for
@@ -363,10 +364,12 @@ class Pool(object):
         if self.layout in ("raidz", "draid") and self.disks is None:
             kids = tree.get("children")
             raise ValueError(
-                "This is one of %d devices of a ZFS pool in RAID-Z (%s). Its "
+                "This is one of %d devices of a ZFS pool in %s (%s). Its "
                 "files are spread over all of them. Open them together, as a "
                 "ZFS pool in Assemble RAID set." % (
-                    len(kids) if isinstance(kids, list) else 0, self.name))
+                    len(kids) if isinstance(kids, list) else 0,
+                    "dRAID" if self.layout == "draid" else "RAID-Z",
+                    self.name))
         self.ashift = tree.get("ashift") or 9
         if not 9 <= self.ashift <= 16:
             raise ValueError("The ZFS label's sizes do not agree.")
@@ -582,15 +585,18 @@ class Pool(object):
             raise Unreadable("A ZFS block was written by a computer with the "
                              "other byte order, which Strata does not read.")
         key = bp.raw
-        got = self._cache.get(key)
-        if got is not None:
-            self._cache.move_to_end(key)
-            return got
+        with self._lock:
+            got = self._cache.get(key)
+            if got is not None:
+                self._cache.move_to_end(key)
+                return got
         got = self.data(bp)
-        self._cache[key] = got
-        self._cached += len(got)
-        while self._cached > CACHE_BYTES:
-            self._cached -= len(self._cache.popitem(last=False)[1])
+        with self._lock:
+            if key not in self._cache:
+                self._cache[key] = got
+                self._cached += len(got)
+            while self._cached > CACHE_BYTES:
+                self._cached -= len(self._cache.popitem(last=False)[1])
         return got
 
     # --- objects ----------------------------------------------------------------
@@ -869,8 +875,11 @@ class Pool(object):
                         flushed is None or txg >= flushed[slab]):
                     late.setdefault(slab, []).append((kind, at, run))
         out = []
+        draid = self.disks and self.disks.groups[home].draid
         for slab in range(count):
             first, spans = slab << per, Spans()
+            if draid:           # each starts at a whole row of a dRAID
+                first = -(-first // draid.width) * draid.width
             for kind, at, run, vdev in (
                     self._space_map(maps[slab]) if maps[slab] else ()):
                 (spans.cut if kind else spans.add)(first + at, run)

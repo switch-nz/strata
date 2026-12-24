@@ -13,12 +13,15 @@ than one place, is left out."""
 
 import collections
 import copy
+import datetime
+import functools
 import struct
+import zlib
 
 from ..snappy import CorruptStream, lz4_block_decompress
 from .zpool import ObjectSet, lzjb
 
-FREE_READ = 2 << 30             # of free space is searched
+FREE_READ = 2 << 30             # of free space is searched unasked
 MAX_FOUND = 50000               # blocks of records that are kept
 BLOCK = 16384
 SLOTS = BLOCK // 512
@@ -35,10 +38,17 @@ class Blocks(object):
 
     def slot(self, number, count):
         block, slot = divmod(number, SLOTS)
-        raw = self.own.get(block)
+        raw = self.own.get(block) or self.rest.get(block)
         if raw is None:
-            raw = self.rest.get(block, b"")
-        return raw[slot * 512:(slot + count) * 512]
+            return b""
+        return _whole(raw)[slot * 512:(slot + count) * 512]
+
+
+@functools.lru_cache(256)
+def _whole(packed):
+    """There can be tens of thousands of these blocks, so they are kept
+    packed."""
+    return zlib.decompress(packed)
 
 
 def _records(raw):
@@ -80,35 +90,50 @@ def free(pool):
     return sorted(out, key=lambda s: (s[1] - s[0], s[0]))
 
 
-def search(pool, spans):
-    """({content of a block of records}, [object set], bytes searched, whether
+def _starts(raw, size, step):
+    """The places a packed block, or the start of one, can be at: only a
+    sector that starts with a zero."""
+    first, at = raw[0:size:step], -1
+    while True:
+        at = first.find(0, at + 1)
+        if at < 0:
+            return
+        yield at * step
+
+
+def search(pool, spans, limit=None, progress=None):
+    """([block of records, packed], [object set], bytes searched, whether
     that was all)."""
     blocks, sets = {}, {}
+    limit = FREE_READ if limit is None else limit
+    every = sum(b - a for a, b in spans) or 1
     done = 0
     for start, end in spans:
         at = start
         group = next((g for a, b, g in pool.spaces() if a <= start < b), None)
         step = group.sector if group else pool.sector
-        rows = group if group and group.kind == "raidz" else None
+        rows = group if group and group.striped else None
         while at < end:
-            if done >= FREE_READ or len(blocks) >= MAX_FOUND:
+            if done >= limit or len(blocks) >= MAX_FOUND:
                 return list(blocks), list(sets), done, False
             size = min(CHUNK, end - at)
             raw = pool.source.read_at(at, size + BLOCK)
             if not raw:
                 break
             done += size
-            if not any(raw):
+            if progress:
+                progress(min(1.0, done / every))
+            if raw.count(0) == len(raw):
                 at += size
                 continue
-            for off in range(0, min(size, len(raw) - 8), step):
+            for off in _starts(raw, min(size, len(raw) - 8), step):
                 got = None
-                if not raw[off] and not raw[off + 1]:
+                if not raw[off + 1]:
                     n = raw[off + 2] << 8 | raw[off + 3]
                     if 16 < n <= BLOCK * 7 // 8:
                         got = _lz4(raw, off, n, step) if not rows else \
                             _lz4_in_rows(rows, at + off - rows.base, n, step)
-                if got is None and not raw[off] and raw[off + 1] in (
+                if got is None and raw[off + 1] in (
                         FILE, FOLDER) and raw[off + 5] in (17, 44):
                     # LZJB has no length, but starts with eight plain bytes.
                     try:
@@ -118,7 +143,7 @@ def search(pool, spans):
                 if got is None:
                     continue
                 if _records(got):
-                    blocks[got] = True
+                    blocks[zlib.compress(got, 1)] = True
                 elif len(got) in (1024, 2048, 4096) and got[0] == 10 and \
                         struct.unpack_from("<Q", got, 704)[0] == 2:
                     sets[got] = True
@@ -177,21 +202,31 @@ class Finder(object):
         for key, then in leftover.items():
             self.add(then, key[1])
 
-    def run(self):
+    def run(self, limit=None, progress=None):
         fs, g = self.fs, self.g
         spans = free(fs.pool)
         if spans is None:
             g.whole = False
             return
-        blocks, sets, g.searched, whole = search(fs.pool, spans)
+        blocks, sets, g.searched, whole = search(
+            fs.pool, spans, limit, progress and (
+                lambda done: progress(done * 0.9)))
+        g.full = len(blocks) >= MAX_FOUND
         g.whole = g.whole and whole
         seen = set()
         for raw in sets:
             self._set(raw, seen)
         # Those that can be told by what is still there, and then those that
         # can be by the folders these had.
-        left = [b for b in blocks if not self._told(b, self._by_live)]
+        left = []
+        for i, b in enumerate(blocks):
+            if progress and not i % 100:
+                progress(0.9 + 0.08 * i / len(blocks))
+            if not self._told(b, self._by_live):
+                left.append(b)
         while left:
+            if progress:
+                progress(0.98)
             more = [b for b in left if not self._told(b, self._by_folder)]
             if len(more) == len(left):
                 break
@@ -224,7 +259,7 @@ class Finder(object):
         for number, block in fs.pool.changed(objects.meta, d.objects.meta,
                                              seen):
             if len(block) == BLOCK:
-                self._keep(then, number, block)
+                self._keep(then, number, zlib.compress(block, 1))
 
     @staticmethod
     def _then(d, objects):
@@ -247,6 +282,7 @@ class Finder(object):
         """[(place in the block, file)] of a block, with the numbers it
         would have if it was the first."""
         then, out, slot = self._then(d, Blocks({0: raw}, {})), [], 0
+        raw = _whole(raw)
         while slot < SLOTS:
             kind, more = raw[slot * 512], raw[slot * 512 + 12]
             if kind in (FILE, FOLDER):
@@ -293,17 +329,24 @@ class Finder(object):
     def _agrees(self, d, block, inodes):
         """Whether nothing speaks against a block being there. A number is
         only used again after the file that had it has gone, so what has it
-        now is the same file or a later one."""
+        now is the same file or a later one. And no file is from before the
+        top folder of its dataset."""
+        top = self._now(d, d.root)
         for slot, ino in inodes:
             num = block * SLOTS + slot
+            if top is not None and ino.generation < top.generation:
+                return False
             now = self._now(d, num)
             if now is not None and not now.flags & 1:
                 if same(now, ino):
                     if self._is(d, num, ino) is None:
                         return False
-                elif now.generation <= ino.generation:
+                elif now.generation <= ino.generation and not (
+                        now.generation == ino.generation and
+                        redated(now.crtime, ino.crtime)):
                     return False
             if any(key[2] == ino.generation and key[3] != ino.crtime
+                   and not redated(key[3], ino.crtime)
                    for key in self.at.get((d.number, num), ())):
                 return False
         return True
@@ -379,7 +422,7 @@ class Finder(object):
         for slot, _ in self._inodes(then, raw):
             self.add(then, block * SLOTS + slot)
         # The first place of the first block is not a file's, any other is.
-        if block and raw[0] in (FILE, FOLDER):
+        if block and _whole(raw)[0] in (FILE, FOLDER):
             self.add(then, block * SLOTS)
 
     def add(self, then, num):
@@ -397,15 +440,19 @@ class Finder(object):
 
     def _list(self):
         fs, g = self.fs, self.g
-        listed = {(d.number, num) + identity(fs._inode(d, num))
+        # The number is certain here, so a file is told by the transaction
+        # it was made in. When it was created can be changed on FreeBSD.
+        listed = {(d.number, num, fs._inode(d, num).generation)
                   for d, num, _ in g.files if fs._inode(d, num) is not None}
-        chosen = []
+        chosen, files = [], {}
         for key, rows in self.files.items():
+            files.setdefault(key[:3], []).extend(rows)
+        for key, rows in files.items():
             if key in listed:
                 continue
             live = fs.datasets[key[0]]
             now = fs._inode(live, key[1])
-            if now is not None and identity(now) == key[2:]:
+            if now is not None and now.generation == key[2]:
                 continue
             if key[2] > fs.pool.txg:
                 # Of a state that was never finished, so it is newer than
@@ -415,7 +462,7 @@ class Finder(object):
             # The last form of it that still had a name.
             rows.sort(key=lambda r: (r[1] > 0, r[0]))
             chosen.append((key, rows[-1][2]))
-        there = {k[:3] for k in listed} | {k[:3] for k, _ in chosen}
+        there = listed | {k for k, _ in chosen}
         for key, then in chosen:
             ino = fs._inode(then, key[1])
             folder, name = self._name(key, ino)
@@ -425,7 +472,7 @@ class Finder(object):
                 folder = key[0], ino.parent, up.generation
             if folder not in there and not (
                     folder and up is not None and
-                    up.generation == folder[2]) or folder == key[:3]:
+                    up.generation == folder[2]) or folder == key:
                 live = fs.datasets[key[0]]
                 top = fs._inode(live, live.root)
                 folder = key[0], live.root, top.generation
@@ -454,6 +501,17 @@ class Finder(object):
 
 def identity(ino):
     return ino.generation, ino.crtime
+
+
+def redated(a, b):
+    """Whether two times of creation can be of one file, made in one
+    transaction: FreeBSD changes it when a file is given an earlier time.
+    Two files of one transaction are made within seconds."""
+    try:
+        a, b = (datetime.datetime.fromisoformat(x[:19]) for x in (a, b))
+    except (TypeError, ValueError):
+        return False
+    return abs(a - b) > datetime.timedelta(hours=1)
 
 
 def same(a, b):

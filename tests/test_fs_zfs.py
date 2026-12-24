@@ -4,7 +4,10 @@ with what Linux says of them, are in crosscheck_knownzfs.py."""
 import base64
 import os
 import struct
+import sys
+import threading
 import unittest
+import zlib
 from unittest import mock
 
 import imagebuild_zfs as build
@@ -302,13 +305,13 @@ class Deleted(unittest.TestCase):
         raw = fs.pool.read(d.objects.meta, 32 * 512, 32 * 512)
         one = bytearray(16384)
         one[8 * 512:9 * 512] = raw[8 * 512:9 * 512]     # object 40
-        self.assertEqual(find._by_live(bytes(one)), (d, 1))
+        self.assertEqual(find._by_live(zlib.compress(one)), (d, 1))
         one[8 * 512 + 64 + 8] ^= 1                      # is elsewhere
-        self.assertIsNone(find._by_live(bytes(one)))
+        self.assertIsNone(find._by_live(zlib.compress(one)))
         # In another place in the block it is not this file either.
         one = bytearray(16384)
         one[9 * 512:10 * 512] = raw[8 * 512:9 * 512]
-        self.assertIsNone(find._by_live(bytes(one)))
+        self.assertIsNone(find._by_live(zlib.compress(one)))
 
     def test_newer_than_the_pool(self):
         """What was being written when the pool stopped was not deleted."""
@@ -324,6 +327,72 @@ class Deleted(unittest.TestCase):
             fs.listdir()
         self.assertIn("Not all of the pool", fs.stat(
             {"inode": fs.root_node})["note"])
+
+    def test_the_rest_is_searched_when_asked(self):
+        data = build.build(drop=self.NAMES, forget=2)
+        with mock.patch.object(zfsfree, "FREE_READ", 1):
+            fs = mount(data)
+            self.assertFalse(any(e["deleted"] for e in fs.listdir()))
+            left = fs.info()["free_search"]
+            self.assertLess(left["searched"], left["free"])
+            steps = []
+            more = fs.search_free_space(steps.append)
+        gone = {e["name"]: e for e in fs.listdir() if e["deleted"]}
+        self.assertEqual(set(gone), set(self.NAMES))
+        self.assertEqual(more, len(fs.gone.files))
+        self.assertEqual(fs.read_file(gone["plain.txt"]), CONTENT["plain"])
+        self.assertIsNone(fs.info()["free_search"])
+        self.assertEqual(steps, sorted(steps))
+        self.assertLessEqual(steps[-1], 1)
+
+    def test_two_asking_at_once(self):
+        """The app lists a folder and looks for more at the same time."""
+        fs, got = mount(build.build(drop=self.NAMES)), []
+
+        def ask():
+            try:
+                got.append(sorted((e["name"], e["size"], e["deleted"])
+                                  for e in fs.listdir()))
+            except Exception as exc:
+                got.append(exc)
+        was = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            all_ = [threading.Thread(target=ask) for _ in range(6)]
+            for t in all_:
+                t.start()
+            for t in all_:
+                t.join()
+        finally:
+            sys.setswitchinterval(was)
+        want = sorted((e["name"], e["size"], e["deleted"])
+                      for e in mount(fs.source.data).listdir())
+        self.assertEqual(got, [want] * 6)
+
+    def test_what_was_listed_keeps_its_number(self):
+        fs = mount(build.build(drop=self.NAMES, forget=2))
+        fs.listdir()
+        found = list(fs.gone.files)
+        # As if the first search had only come upon one, the last.
+        g = fs.gone
+        last = len(found) - 1
+        g.folders = {k: [0] for k, rows in g.folders.items() if last in rows}
+        g.files, g.nameless, g.astray = [found[last]], set(), set()
+        self.assertEqual(fs.search_free_space(), last)
+        self.assertEqual([r[1:] for r in fs.gone.files][0], found[last][1:])
+        self.assertEqual(sorted(r[1:] for r in fs.gone.files),
+                         sorted(r[1:] for r in found))
+        self.assertEqual({e["name"] for e in fs.listdir() if e["deleted"]},
+                         set(self.NAMES))
+
+    def test_stopping_leaves_what_was_there(self):
+        fs = mount(build.build(drop=self.NAMES, forget=2))
+        before = [e["name"] for e in fs.listdir()]
+
+        def stop(_):
+            raise RuntimeError("stop")
+        self.assertRaises(RuntimeError, fs.search_free_space, stop)
+        self.assertEqual([e["name"] for e in fs.listdir()], before)
 
     def test_nothing_deleted(self):
         fs = mount(build.build())

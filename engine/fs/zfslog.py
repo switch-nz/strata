@@ -23,14 +23,16 @@ CONTENT = 192                   # where it is in a record of a write
 RECORD = struct.Struct("<4Q")   # type, length, transaction, number
 MAX_BLOCKS, MAX_RECORDS = 1 << 18, 1 << 20
 END = 1 << 63
+CREATED = 1                     # in the mask of the attributes few have
 IN_LOG = -2                     # where something is gone from: see Dataset
 WRITE, CLONE = 9, 24
 ATTRIBUTES = "its extended attributes were changed"
 WRITTEN, NAMES = "it was written to", "names in it were changed"
 # What an attribute record sets has other numbers on each system.
-LINUX = {"MODE": 1, "UID": 2, "GID": 4, "SIZE": 8, "ATIME": 16, "MTIME": 32}
+LINUX = {"MODE": 1, "UID": 2, "GID": 4, "SIZE": 8, "ATIME": 16, "MTIME": 32,
+         "MORE": 1 << 31}
 FREEBSD = {"MODE": 2, "UID": 4, "GID": 8, "SIZE": 0x80, "ATIME": 0x100,
-           "MTIME": 0x200}
+           "MTIME": 0x200, "MORE": 0x10000}
 
 
 def blocks(pool, objects):
@@ -531,6 +533,21 @@ class Log(object):
             if mask & bits[name]:
                 c.set(name, bytes(raw[at:at + 16]))
                 c.say("its times were set")
+        if mask & bits["MORE"]:
+            self._more(c, raw[112:])
+
+    @staticmethod
+    def _more(c, raw):
+        """What only some systems have: how many words of mask, the mask,
+        the flags, and the time of creation."""
+        words, asked = struct.unpack_from("<2I", raw)
+        if asked & CREATED and 1 <= words <= 8:
+            at = 8 * words          # as OpenZFS counts it
+            if len(raw) >= at + 16:
+                c.set("CRTIME", bytes(raw[at:at + 16]))
+                c.say("its time of creation was set")
+        if asked & ~CREATED:
+            c.say("its flags were changed, which are not shown as changed")
 
 
 class Unsupported(Exception):

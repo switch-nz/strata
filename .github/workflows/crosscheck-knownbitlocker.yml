@@ -1,0 +1,57 @@
+name: Known-state BitLocker
+
+# Compares what Strata reads from 11 BitLocker volumes with what Windows read
+# from them once unlocked: the sample tests/knownstate/bitlocker.ps1 made,
+# once, on a throwaway Windows 11 VM. It is an asset of a draft release, not
+# public. See tests/knownstate/README.md.
+
+on:
+  push:
+    paths:
+      - "engine/bitlocker.py"
+      - "engine/crypto/**"
+      - "engine/native.py"
+      - "native/**"
+      - "tests/crosscheck_knownbitlocker.py"
+      - ".github/workflows/crosscheck-knownbitlocker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownbitlocker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownbitlocker:
+    name: Known-state BitLocker
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build Strata's native sidecar
+        # Without it, decrypting every volume whole takes over an hour.
+        run: |
+          ./native/build.sh
+          python3 -c "from engine import native; assert native.available(), 'sidecar did not load'"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownbitlocker && cd ~/knownbitlocker
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-bitlocker-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "e4b4ee6b7eb13e03f9de585da1ea33197d44f7ab34acc7efe608466ed911bce4  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what Windows read
+        run: python3 tests/crosscheck_knownbitlocker.py --sample ~/knownbitlocker

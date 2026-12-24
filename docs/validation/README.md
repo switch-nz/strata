@@ -140,7 +140,8 @@ see `tests/knownstate/LINUX.md`). After 0.15.0 it is also done for the
 records Windows keeps of what was done on it
 (`tests/crosscheck_knownartefacts.py`), and for scheduled tasks, SRUM and
 Windows Search (`tests/crosscheck_knownrecords.py`). After 0.16.0 Chrome and
-Firefox are checked in the same way (`tests/crosscheck_knownbrowsers.py`).
+Firefox are checked in the same way (`tests/crosscheck_knownbrowsers.py`),
+and after 0.16.1 BitLocker volumes (`tests/crosscheck_knownbitlocker.py`).
 
 Strata's own unit tests, including the tests that every evidence file is
 left byte-identical and that writes onto evidence are refused, run with:
@@ -154,7 +155,7 @@ left byte-identical and that writes onto evidence are refused, run with:
    sure they pass: `crosscheck.yml` (synthetic), `crosscheck-public.yml`
    (public images and carving), `crosscheck-artefacts.yml`,
    `kernel-symbols.yml` (memory), `crosscheck-knownfs.yml`,
-   `crosscheck-knownartefacts.yml` and
+   `crosscheck-knownartefacts.yml`, `crosscheck-knownbitlocker.yml` and
    `crosscheck-knownlinux.yml` (known state), each dispatched by hand on the release
    tag, and `tests/crosscheck_hashverify.py` and
    `tests/crosscheck_memory.py` run by hand.

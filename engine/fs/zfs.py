@@ -20,6 +20,7 @@ import copy
 import datetime
 import stat as statmod
 import struct
+import threading
 
 from ..text import t as _t
 from . import zfskeys, zfslog
@@ -80,7 +81,7 @@ class Dataset(object):
         self.snapshot_of = self.mountpoint = None
         self.encrypted, self.why = self.pointer.encrypted, None
         self.locked, self.record, self.mos = False, None, None
-        self.kind = None
+        self.kind, self.ready = None, False
         self.gone = None        # the place in the pool's states it is from
         self.log, self.folds = None, False
         self.objects = self.root = self.registry = self.layouts = None
@@ -119,6 +120,7 @@ class Gone(object):
         self.snapshots = {}     # the same
         self.nameless, self.astray = set(), set()       # places in files
         self.read = self.searched = self.free = self.unplaced = 0
+        self.full = False       # more was found than is kept
         self.newer = 0
         self.whole = True
 
@@ -128,6 +130,7 @@ class ZfsFS(object):
 
     def __init__(self, source, keyring=None):
         self.source = self.disk = source
+        self._lock, self._searched = threading.RLock(), False
         self.keyring = keyring or zfskeys.Keyring()
         self.pool = p = Pool(source)
         self.datasets = {}
@@ -192,26 +195,31 @@ class ZfsFS(object):
         if d.snapshot_of is not None or not d.snapshots_at:
             return []
         if getattr(d, "snapshots", None) is None:
-            d.snapshots = []
+            with self._lock:
+                if getattr(d, "snapshots", None) is None:
+                    d.snapshots = self._snapshots(d)
+        return d.snapshots
+
+    def _snapshots(self, d):
+        out = []
+        try:
+            table = self.pool.names(self.pool.mos, d.snapshots_at)
+        except ValueError:
+            self.pool.damaged += 1
+            table = {}
+        for name, n in table.items():
+            if not isinstance(n, int) or n >= GONE:
+                continue
             try:
-                table = self.pool.names(self.pool.mos, d.snapshots_at)
+                s = Dataset(n, d.name + "@" + name,
+                            self._bonus(n, 256).bonus)
             except ValueError:
                 self.pool.damaged += 1
-                table = {}
-            for name, n in table.items():
-                if not isinstance(n, int) or n >= GONE:
-                    continue
-                try:
-                    s = Dataset(n, d.name + "@" + name,
-                                self._bonus(n, 256).bonus)
-                except ValueError:
-                    self.pool.damaged += 1
-                    continue
-                s.own_name, s.snapshot_of = name, d
-                d.snapshots.append(s)
-                self.datasets[n] = s
-            d.snapshots.sort(key=lambda s: (s.txg, s.number))
-        return d.snapshots
+                continue
+            s.own_name, s.snapshot_of = name, d
+            out.append(s)
+            self.datasets[n] = s
+        return sorted(out, key=lambda s: (s.txg, s.number))
 
     def _dataset(self, number):
         d = self.datasets.get(number)
@@ -230,8 +238,14 @@ class ZfsFS(object):
     def _open(self, d):
         """Reads what is needed to read a dataset's files. False when they
         cannot be: `why` then says so."""
-        if d.kind is not None or d.why:
-            return not d.why
+        if not d.ready:
+            with self._lock:            # the app asks for more than one thing
+                if d.kind is None and not d.why:
+                    self._open_now(d)
+                    d.ready = True
+        return not d.why
+
+    def _open_now(self, d):
         p = self.pool
         try:
             if d.pointer.hole:
@@ -244,7 +258,7 @@ class ZfsFS(object):
                 size = p.names(d.objects, 2).get("size")
                 d.size = size if isinstance(size, int) else 0
                 self._replay(d)
-                return True
+                return
             if d.kind != ZPL:
                 raise ValueError("The dataset is of a kind Strata does not "
                                  "read.")
@@ -260,12 +274,10 @@ class ZfsFS(object):
                 for name, v in p.names(d.objects, where["LAYOUTS"]).items():
                     d.layouts[int(name)] = v if isinstance(v, list) else [v]
             self._replay(d)
-            return True
         except (ValueError, KeyError, TypeError, struct.error) as exc:
             if isinstance(exc, (KeyError, TypeError, struct.error)):
                 exc = "The dataset's own tables are damaged."
             d.why = str(exc)
-            return False
 
     def _replay(self, d):
         """Does again, in memory, what only the dataset's log has."""
@@ -415,14 +427,70 @@ class ZfsFS(object):
 
     @property
     def gone(self):
-        if self._gone is None:
-            self._gone = Gone()
-            damaged = self.pool.damaged
-            self._find_gone(self._gone)
-            self.pool.damaged = damaged     # none of it is part of the pool
+        if not self._searched:
+            with self._lock:
+                if self._gone is None:
+                    self._gone = Gone()
+                    damaged = self.pool.damaged
+                    self._find_gone(self._gone)
+                    # None of it is part of the pool.
+                    self.pool.damaged = damaged
+                    self._searched = True
         return self._gone
 
-    def _find_gone(self, g):
+    def search_free_space(self, progress=None):
+        """Looks through all of the pool's free space for deleted files, not
+        only what is searched unasked. What was listed keeps its number, as
+        a bookmark can have it. Returns how many more there are."""
+        was, g = self.gone, Gone()
+        damaged = self.pool.damaged
+        try:
+            self._find_gone(g, 1 << 80, progress)
+        finally:
+            self.pool.damaged = damaged
+        self._gone = self._in_order(was, g)
+        return len(self._gone.files) - len(was.files)
+
+    def _in_order(self, was, g):
+        """The new list, with those of the old one first and in its order."""
+        def key(row):
+            ino = self._inode(row[0], row[1])
+            return (row[0].number, row[1], row[2]) + (
+                (ino.generation,) if ino is not None else ())
+
+        def folders(of):
+            return {at: k for k, rows in of.folders.items() for at in rows}
+        there = {}
+        for at, row in enumerate(g.files):
+            for k in (key(row), key(row)[:2] + key(row)[3:]):
+                there.setdefault(k, []).append(at)
+        taken, order = set(), []
+        for at, row in enumerate(was.files):
+            k = key(row)
+            # By its name too, unless that was only found now.
+            rows = there.get(k) or (there.get(k[:2] + k[3:], ()) if at in
+                                    was.nameless else ())
+            new = next((n for n in rows if n not in taken), None)
+            if new is not None:
+                taken.add(new)
+            order.append((was, at) if new is None else (g, new))
+        order += [(g, n) for n in range(len(g.files)) if n not in taken]
+        above = {id(was): folders(was), id(g): folders(g)}
+        files, g_folders, nameless, astray = [], {}, set(), set()
+        for at, (of, n) in enumerate(order):
+            files.append(of.files[n])
+            folder = above[id(of)].get(n)
+            if folder is not None:
+                g_folders.setdefault(folder, []).append(at)
+            if n in of.nameless:
+                nameless.add(at)
+            if n in of.astray:
+                astray.add(at)
+        g.files, g.folders = files, g_folders
+        g.nameless, g.astray = nameless, astray
+        return g
+
+    def _find_gone(self, g, limit=None, progress=None):
         for d in list(self.datasets.values()):
             self._open(d)
             self.snapshots(d)
@@ -436,7 +504,7 @@ class ZfsFS(object):
                 ino = self._inode(then, num)
                 if ino is None:
                     continue
-                found[d.number, num, ino.generation, ino.crtime] = True
+                found[d.number, num, ino.generation] = True
                 g.folders.setdefault((d.number, folder, generation),
                                      []).append(len(g.files))
                 g.files.append((then, num, name))
@@ -465,7 +533,8 @@ class ZfsFS(object):
                     self._gone_from(g, live, place, raw, seen, found,
                                     waiting)
         # What is older than those states is looked for in free space.
-        Finder(self, g, {k: v for k, v in waiting.items() if v}).run()
+        Finder(self, g, {k: v for k, v in waiting.items() if v}).run(
+            limit, progress)
 
     def _tree_then(self, mos, number):
         """(dataset, own name, dataset it is in, its record, whether it is a
@@ -553,19 +622,20 @@ class ZfsFS(object):
                 ino = self._inode(then, num)
                 if ino is None:
                     continue
-                key = live.number, num, ino.generation, ino.crtime
+                # Not by when it was created: FreeBSD changes that when a
+                # file is given an earlier time.
+                key = live.number, num, ino.generation
                 if key in found or key in waiting:
                     continue
                 now = self._inode(live, num)
-                if now is not None and (now.generation, now.crtime) == \
-                        key[2:]:
+                if now is not None and now.generation == key[2]:
                     continue
                 waiting[key] = then
                 mine.append(key)
         tables = {}
         for key in mine:
             ino = self._inode(then, key[1])
-            if ino is None or (ino.generation, ino.crtime) != key[2:]:
+            if ino is None or ino.generation != key[2]:
                 continue
             if ino.flags & 1:
                 del waiting[key]        # an attribute, or a folder of them
@@ -694,9 +764,8 @@ class ZfsFS(object):
                 ino = self._inode(then, num)
             except ValueError:
                 continue
-            if ino is not None and (not ino.links or (
-                    ino.generation, ino.crtime) != (
-                        want.generation, want.crtime)):
+            if ino is not None and (not ino.links or
+                                    ino.generation != want.generation):
                 return _when(when)
         return _when(p.when)
 
@@ -1003,6 +1072,10 @@ class ZfsFS(object):
                 notes.append(zfslog.note(ino.change))
         g = self._gone
         if d is self.top and num == d.root and g is not None:
+            if g.full:
+                notes.append(
+                    "Free space has more old records of files than Strata "
+                    "keeps, so some deleted files are not listed.")
             if not g.whole:
                 notes.append(
                     "Not all of the pool was searched for older deleted "
@@ -1127,7 +1200,15 @@ class ZfsFS(object):
             "damaged_blocks": p.damaged, "clean": self.clean(),
             "log_waiting": self.waiting(), "log_replayed": self.replayed(),
             "log_skipped": self.skipped(), "log_elsewhere": self.away(),
+            "free_search": self.free_search(),
         }
+
+    def free_search(self):
+        """How much of the free space was searched for deleted files, when
+        there is more that can be."""
+        g = self._gone
+        return {"searched": g.searched, "free": g.free} if \
+            g is not None and g.searched < g.free and not g.full else None
 
     def allocated_extents(self):
         """All space in use, from the pool's own record of it."""

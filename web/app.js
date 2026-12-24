@@ -1520,6 +1520,32 @@ function lockedNote(holder, part, why, depth) {
   holder.appendChild(el);
 }
 
+function freeSpaceNote(holder, part, left, depth, again) {
+  const el = document.createElement('div');
+  el.className = 'empty';
+  el.style.paddingLeft = (8 + depth * 14) + 'px';
+  el.innerHTML = `${esc(txt('ui.free_search.note', {
+    done: fmt.bytes(left.searched), free: fmt.bytes(left.free) }))}
+    <button class="linkish" type="button">${
+    txt('ui.free_search.go')}</button>`;
+  $('button', el).addEventListener('click', async ev => {
+    ev.stopPropagation();
+    const t = await api.post('free-space',
+      { part: part.offset, ev: part.ev_id ?? undefined });
+    const r = await awaitTask(t, txt('ui.free_search.title'), {
+      modal: { title: txt('ui.free_search.title'),
+               detail: txt('ui.free_search.detail') },
+    });
+    if (!r) return;
+    toast(txt('ui.free_search.found', { count: r.found }));
+    dirCache.clear();
+    walkCache.clear();
+    again();
+    previewRoot(part);
+  });
+  holder.appendChild(el);
+}
+
 async function listInto(holder, part, nodeId, depth, path, dirName) {
   const r = await fetchDir(part.offset, nodeId, path, part.ev_id);
   if (r.error) {
@@ -1531,6 +1557,12 @@ async function listInto(holder, part, nodeId, depth, path, dirName) {
 
   const frag = document.createDocumentFragment();
   if (r.locked) lockedNote(frag, part, r.locked, depth);
+  if (r.fs?.free_search && (nodeId == null || nodeId === r.root_node)) {
+    freeSpaceNote(frag, part, r.fs.free_search, depth, () => {
+      holder.innerHTML = '';
+      listInto(holder, part, nodeId, depth, path, dirName);
+    });
+  }
   for (const e of r.entries) {
     const childId = nodeValue(e);
     frag.appendChild(node({
