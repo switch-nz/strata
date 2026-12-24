@@ -366,7 +366,7 @@ def main(argv=None):
     b = sub.add_parser("boot")
     b.add_argument("--kernel", required=True)
     b.add_argument("--out", required=True)
-    b.add_argument("--cpu", default="qemu64")
+    b.add_argument("--cpu", default="max,la57=off")
     k = sub.add_parser("check")
     k.add_argument("samples", nargs="+")
     k.add_argument("--results")
