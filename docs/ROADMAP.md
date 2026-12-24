@@ -323,7 +323,8 @@ In the order each step depends on the last:
 - [ ] **Files cached in memory**, and the page file examined together with the
       image it came from. Done: files held open or mapped, read through
       their prototype page tables and exportable with a note of the ranges
-      that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). The page
+      that came from memory, the Windows file cache's views of them
+      included (docs/CROSSCHECK-FILES-RESULTS.md). The page
       file (Windows 7 and earlier, and Windows 10 and later) is read beside the image, and Windows XP
       and Windows 8 and later hibernation files open as memory images
       (standby pages a hibernation file leaves out are read from the page
@@ -331,8 +332,7 @@ In the order each step depends on the last:
       compressed store are read through a build-keyed table labelled as not
       from Microsoft's symbols (Windows 10 22H2 and Windows 11 build 26300;
       self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state
-      results). Left: the file manager's cache
-      (SharedCacheMap), more store builds, Windows 8/8.1 page files, a
+      results). Left: more store builds, Windows 8/8.1 page files, a
       check against a real Windows 11 page file, Vista and later
       hibernation files. Samples of both, from a machine whose state is
       recorded, are on the draft release (tests/knownstate/README.md).

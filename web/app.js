@@ -2233,7 +2233,7 @@ async function showMemFiles() {
   const rows = fs.flatMap(f => f.sections.map(x => `
     <tr title="${esc(f.reached.join('\n'))}">
       <td class="nm">${esc(f.name || '—')}</td>
-      <td class="ty2">${esc(txt(x.kind === 'image' ? 'ui.mem.file_image' : 'ui.mem.file_data'))}</td>
+      <td class="ty2">${esc(txt(x.kind === 'image' ? 'ui.mem.file_image' : x.kind === 'cache' ? 'ui.mem.file_cache' : 'ui.mem.file_data'))}</td>
       <td class="num">${kib(x.size)}</td>
       <td class="num">${esc(txt('ui.mem.file_pages', { present: x.pages_in_memory.toLocaleString(), not: x.pages_not.toLocaleString() }))}</td>
       <td class="ty2">${esc(f.file_object)}</td>

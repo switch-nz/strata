@@ -29,6 +29,9 @@ FILES = 0xFFFF800000710000       # objects of the file, one per 0x100
 USER = 0x7FF600000000
 
 
+SCM, VACBS, VIEW = FILES + 0x2000, FILES + 0x3000, FILES + 0x80000
+
+
 def files_layout(kernel):
     layout = vad_layout(kernel)
     f = lambda off, size, typ="pointer": {  # noqa: E731
@@ -53,6 +56,13 @@ def files_layout(kernel):
         "NextSubsection": f(0x10, 8),
         "PtesInSubsection": f(0x2C, 4, "unsigned long"),
         "StartingSector": f(0x34, 4, "unsigned long")}}
+    t["_SHARED_CACHE_MAP"] = {"size": 0x200, "fields": {
+        "FileSize": f(8, 8, "_LARGE_INTEGER"),
+        "SectionSize": f(0x20, 8, "_LARGE_INTEGER"),
+        "Vacbs": f(0x58, 8)}}
+    t["_VACB"] = {"size": 0x28, "fields": {
+        "BaseAddress": f(0, 8), "SharedCacheMap": f(8, 8),
+        "Overlay": f(0x10, 8, "<anonymous-tag>")}}
     return layout
 
 
@@ -63,7 +73,7 @@ class CachedFiles(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def build(self, device_type=7, broken_segment=False, last=None,
-              start=2, count=2):
+              start=2, count=2, cache=None):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, FILES + 0x1000, TYPES):
             p.map(va)
@@ -113,6 +123,8 @@ class CachedFiles(unittest.TestCase):
         p.write_virtual(sub2, struct.pack("<QQQ", ca, protos + 16, 0))
         p.write_virtual(sub2 + 0x2C, struct.pack("<I", count))
         p.write_virtual(sub2 + 0x34, struct.pack("<I", start))
+        if cache:
+            cache(p, sop, pages)
         # The process maps the file: one VAD whose subsection is sub1.
         at = VADS + 0x110
         p.write_virtual(at - 12, b"Vad ")
@@ -226,6 +238,111 @@ class CachedFiles(unittest.TestCase):
         self.assertEqual(r["files"], [])
         self.assertIsNone(memfiles.read_section(img, ident, layout, fo,
                                                 "data"))
+
+    # --- the Windows file cache --------------------------------------------
+
+    @staticmethod
+    def cache_of(view_pages, file_size=0x3800, back=SCM, at=0, index=0,
+                 section=0x40000):
+        """A shared cache map with one view of the file at 256 KB unit
+        `index`, holding {page number: the data section's page number, or
+        None for a page of its own}."""
+        def add(p, sop, pages):
+            for va in (SCM, VACBS, VACBS + 0x1000):
+                p.map(va)
+            p.write_virtual(sop + 8, struct.pack("<Q", SCM))
+            p.write_virtual(SCM + 8, struct.pack("<Q", file_size))
+            p.write_virtual(SCM + 0x20, struct.pack("<Q", section))
+            p.write_virtual(SCM + 0x58, struct.pack("<Q", VACBS))
+            table = VACBS
+            if section > 32 << 20:      # two levels of 128 entries
+                table = VACBS + 0x1000
+                p.write_virtual(VACBS + (index >> 7) * 8,
+                                struct.pack("<Q", table))
+            vacb = SCM + 0x300
+            p.write_virtual(table + (index & 127) * 8,
+                            struct.pack("<Q", vacb))
+            p.write_virtual(vacb, struct.pack(
+                "<QQQ", VIEW, back, (index << 18) + at + 3))
+            for n, same in view_pages.items():
+                pa = p.alloc() if same is None else pages[same]
+                p.map(VIEW + n * 0x1000, pa)
+                if same is None:
+                    p.write(pa, bytes([0x61 + n]) * 0x1000)
+        return add
+
+    def listed(self, **kw):
+        img, ident, layout, proc, fo = self.build(**kw)
+        r = memfiles.cached_files(img, ident, layout, [proc])
+        return (r["files"][0]["sections"], " ".join(r["findings"]),
+                (img, ident, layout, fo, "cache"))
+
+    def test_cache_holding_only_the_sections_pages_adds_no_row(self):
+        sections, findings, at = self.listed(
+            cache=self.cache_of({0: 0, 2: 2}))
+        self.assertEqual([x["kind"] for x in sections], ["data"])
+        self.assertIn("for 1 file(s)", findings)
+        self.assertIn("adds no rows", findings)
+        # The views can still be read by themselves.
+        self.assertEqual(memfiles.read_section(*at)[1],
+                         [(0, 0x1000), (0x2000, 0x1000)])
+
+    def test_page_only_in_the_cache_is_listed_and_exported(self):
+        # Page 1 is not in the data section; page 5 lies past the end of
+        # the file, so it is not the file's.
+        sections, findings, at = self.listed(
+            cache=self.cache_of({0: 0, 1: None, 5: None}))
+        self.assertEqual(
+            [(x["kind"], x["size"], x["pages_in_memory"], x["pages_not"],
+              x.get("pages_only_here")) for x in sections],
+            [("data", 0x4000, 3, 1, None), ("cache", 0x3800, 2, 2, 1)])
+        self.assertIn("holds 1 page(s)", findings)
+        data, have, name = memfiles.read_section(*at)
+        self.assertEqual(data, b"A" * 0x1000 + b"b" * 0x1000)
+        self.assertEqual(have, [(0, 0x2000)])
+        self.assertIn("Section: cache (the Windows file cache",
+                      memfiles.coverage_note(name, at[3], "cache", len(data),
+                                             have, "mem.lime"))
+
+    def test_view_index_of_a_file_over_32_mb(self):
+        # View 300 is entry 44 of the third second-level table.
+        big = 300 << 18
+        sections, _findings, _at = self.listed(cache=self.cache_of(
+            {1: None}, file_size=big + 0x2000, index=300,
+            section=big + 0x40000))
+        img, ident, layout, fo, _kind = _at
+        self.assertEqual(sections[1]["pages_only_here"], 1)
+        f = memfiles._Files(img, ident, layout)
+        pages, _missing = f.cache_pages(f.cache_map(int(fo, 16)))
+        self.assertEqual([off for off, _pa in pages], [big + 0x1000])
+
+    def test_views_that_do_not_check_out_are_left_out(self):
+        for bad in ({"back": SCM + 0x100}, {"at": 0x40000}):
+            sections, findings, at = self.listed(
+                cache=self.cache_of({1: None}, **bad))
+            self.assertEqual([x["kind"] for x in sections], ["data"])
+            self.assertIn("1 view(s) of the Windows file cache were left "
+                          "out", findings)
+            self.assertIsNone(memfiles.read_section(*at))
+
+    def test_looping_view_index_ends(self):
+        def loop(p, sop, pages):
+            self.cache_of({}, file_size=1 << 50, section=1 << 50)(
+                p, sop, pages)
+            p.write_virtual(VACBS, struct.pack("<128Q", *[VACBS] * 128))
+        with mock.patch.object(memfiles, "MAX_INDEX_TABLES", 64):
+            sections, findings, _at = self.listed(cache=loop)
+        self.assertEqual([x["kind"] for x in sections], ["data"])
+        self.assertIn("bigger than Strata follows", findings)
+
+    def test_layout_without_the_cache_map_says_so(self):
+        img, ident, layout, proc, _fo = self.build(
+            cache=self.cache_of({1: None}))
+        del layout["types"]["_VACB"]
+        r = memfiles.cached_files(img, ident, layout, [proc])
+        self.assertEqual([x["kind"] for x in r["files"][0]["sections"]],
+                         ["data"])
+        self.assertIn("it was not read", r["findings"][-1])
 
     def test_export_name_keeps_only_the_last_part(self):
         self.assertEqual(

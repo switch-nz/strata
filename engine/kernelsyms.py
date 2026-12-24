@@ -29,6 +29,10 @@ TABLE_DIR = os.path.join(HERE, "kernels")
 FIELDS = {
     "_LIST_ENTRY": ["Flink", "Blink"],
     "_UNICODE_STRING": ["Length", "MaximumLength", "Buffer"],
+    # The cache manager's views of a file (engine/memfiles.py).
+    "_SHARED_CACHE_MAP": ["FileSize", "SectionSize", "ValidDataLength",
+                          "Vacbs"],
+    "_VACB": ["BaseAddress", "SharedCacheMap", "Overlay"],
     "_EX_FAST_REF": ["Object", "Value"],
     "_KPROCESS": ["Header", "DirectoryTableBase", "UserDirectoryTableBase",
                   "ThreadListHead", "ProcessListEntry", "ActiveProcessors"],

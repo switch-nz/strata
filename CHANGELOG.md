@@ -28,6 +28,13 @@ records, not how the code changed.
   ([results](docs/CROSSCHECK-LINUXBOOT-RESULTS.md),
   [results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). Kernel modules, open
   files and sockets are not read yet.
+- **The Windows file cache in memory images.** *Files in memory* now also
+  reads the views through which Windows caches each file. They are nearly
+  always the same pages the list already had. Where the cache holds a page
+  the file's data section does not show, the file gets a *File cache* row of
+  its own, which can be exported by itself with a note of the ranges that came
+  from memory
+  ([results](docs/CROSSCHECK-FILES-RESULTS.md)).
 - **Examiner validation packs for 0.16.0 and 0.16.1**
   ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS

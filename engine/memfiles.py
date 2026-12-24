@@ -17,10 +17,16 @@ page was not in memory.
 Files are found the way the processes reach them: through each process's
 open file handles and its mapped regions. Only files on a disk or network
 file system are read (other file objects are pipes, sockets and devices).
-A control area is used only if its segment points back at it. The file
-manager's own cache (the shared cache map) is not read here. Pages not in
-memory are left as zeros in an exported copy and listed, never filled in
-from anywhere else.
+A control area is used only if its segment points back at it.
+
+The cache manager reads a file through 256 KB views of its data section,
+which the file's shared cache map (_SHARED_CACHE_MAP) lists. A view is
+used only if it points back at the map and its file offset is the one its
+place in the map's index stands for. Its pages are normally the data
+section's own, so they are listed (as section kind "cache") only for a
+file with a page the data section does not show, or shows somewhere else;
+the two are never joined into one copy. Pages not in memory are left as
+zeros in an exported copy and listed, never filled in from anywhere else.
 """
 
 import struct
@@ -39,6 +45,11 @@ MAX_ENTRIES = 1 << 26         # page entries of one section: 256 GiB of file
 MAX_EXPORT = 16 << 30
 MAX_SUBSECTIONS = 1 << 16
 SECTIONS = (("DataSectionObject", "data"), ("ImageSectionObject", "image"))
+CACHE = "cache"
+EXPORTABLE = tuple(k for _m, k in SECTIONS) + (CACHE,)
+VIEW_SHIFT = 18               # a cache view covers 256 KB of the file
+INDEX_SHIFT = 7               # 128 entries in one table of a view index
+MAX_INDEX_TABLES = 1 << 12    # tables of one file's view index
 
 
 class _Files:
@@ -57,7 +68,15 @@ class _Files:
         ref = t.get("_EX_FAST_REF", {}).get("fields", {}).get("RefCnt")
         self.ref_mask = ~((1 << ref["bits"][1]) - 1) if ref and \
             "bits" in ref else ~0
-        self.cut = set()        # control areas not read to their end
+        self.cut = set()        # sections and maps not read to their end
+        self.bad_views = 0      # cache views that did not check out
+        self.has_cache_map = all(
+            self.r.field(*x) for x in (
+                ("_SHARED_CACHE_MAP", "FileSize"),
+                ("_SHARED_CACHE_MAP", "SectionSize"),
+                ("_SHARED_CACHE_MAP", "Vacbs"),
+                ("_VACB", "BaseAddress"), ("_VACB", "SharedCacheMap"),
+                ("_VACB", "Overlay")))
 
     def name(self, fo):
         r = self.r
@@ -145,6 +164,88 @@ class _Files:
             sub = p.canonical(nxt) if nxt else 0
         return out, missing
 
+    def cache_map(self, fo):
+        """The address of the file's shared cache map, or None."""
+        r = self.r
+        sop = r.value(fo, "_FILE_OBJECT", "SectionObjectPointer")
+        if not sop or not self.has_cache_map:
+            return None
+        scm = r.value(r.paging.canonical(sop), "_SECTION_OBJECT_POINTERS",
+                      "SharedCacheMap")
+        return r.paging.canonical(scm) if scm else None
+
+    def views(self, scm):
+        """[(file offset, address)] of the cache's views of the file."""
+        r = self.r
+        size = r.value(scm, "_SHARED_CACHE_MAP", "SectionSize")
+        index = r.value(scm, "_SHARED_CACHE_MAP", "Vacbs")
+        if not size or size >> 63 or not index:
+            return []
+        # Up to 32 MB the index is one table with an entry for each view;
+        # past that it is a tree of tables of 128 entries.
+        shift = VIEW_SHIFT
+        while size > 1 << (shift + INDEX_SHIFT):
+            shift += INDEX_SHIFT
+        out = []
+        tables = 0
+        todo = [(r.paging.canonical(index), 0, shift)]
+        while todo:
+            table, start, shift = todo.pop()
+            tables += 1
+            if tables > MAX_INDEX_TABLES:
+                self.cut.add(scm)
+                break
+            count = min(1 << INDEX_SHIFT,
+                        (size - start + (1 << shift) - 1) >> shift)
+            for i in range(count):
+                entry = r.pointer(table + i * r.ptr)
+                if not entry:
+                    continue
+                off = start + (i << shift)
+                if shift > VIEW_SHIFT:
+                    todo.append((entry, off, shift - INDEX_SHIFT))
+                    continue
+                back = r.value(entry, "_VACB", "SharedCacheMap")
+                base = r.value(entry, "_VACB", "BaseAddress")
+                # The low 16 bits count the view's users.
+                at = r.unsigned(entry + r.offset("_VACB", "Overlay"), 8)
+                if not back or not base or at is None or \
+                        r.paging.canonical(back) != scm or \
+                        at & ~0xFFFF != off:
+                    self.bad_views += 1
+                    continue
+                out.append((off, r.paging.canonical(base)))
+        return sorted(out)
+
+    def cache_pages(self, scm):
+        """[(file offset, physical address)] of the file's pages in memory
+        through the cache's views, and the number of its pages that were
+        not. A view's pages past the end of the file are not the file's
+        and are left out."""
+        size = self.r.value(scm, "_SHARED_CACHE_MAP", "FileSize")
+        if not size or size >> 63:
+            return [], 0
+        out = []
+        for off, base in self.views(scm):
+            for k in range(0, min(1 << VIEW_SHIFT, size - off), PAGE):
+                try:
+                    pa, _size, state = self.paging.translate(base + k)
+                except memvirt.Unavailable:
+                    continue
+                if state in ("valid", "transition") and \
+                        not isinstance(pa, tuple):
+                    out.append((off + k, pa))
+        return out, (size + PAGE - 1) // PAGE - len(out)
+
+    def section(self, fo, kind):
+        """(address of the control area or cache map, pages, number of
+        pages not in memory) of one section of the file, or None."""
+        if kind == CACHE:
+            at = self.cache_map(fo)
+            return None if at is None else (at,) + self.cache_pages(at)
+        at = self.control_area(fo, {k: m for m, k in SECTIONS}[kind])
+        return None if at is None else (at,) + self.pages(at)
+
     def _prototypes(self, base, count):
         """(index, physical page) for each of `count` prototype entries at
         `base` that names a page still in memory (valid, or in
@@ -188,36 +289,60 @@ def file_objects(phys, ident, layout, procs, progress=None):
 
 def cached_files(phys, ident, layout, procs, progress=None):
     """The files in memory: [{"file_object", "name", "reached",
-    "sections": [{"kind": "data" | "image", "control_area", "size",
-    "pages_in_memory", "pages_not"}]}], files with no section in memory
-    left out; and findings."""
+    "sections": [{"kind": "data" | "image" | "cache", "control_area" (the
+    shared cache map's address for "cache"), "size", "pages_in_memory",
+    "pages_not"}]}], files with no section in memory left out; and
+    findings. A "cache" section also has "pages_only_here", its pages the
+    data section does not hold at the same place in memory."""
     f = _Files(phys, ident, layout)
     found = file_objects(phys, ident, layout, procs, progress)
     out, findings = [], []
-    skipped = uncaptured = 0
+    skipped = uncaptured = cached = only_files = only_pages = 0
     done_ca = set()
+
+    def not_held(pages):
+        return sum(1 for _off, pa in pages
+                   if phys.present(pa, PAGE) != [(pa, PAGE)])
     for fo, how in sorted(found.items()):
         if not f.is_file(fo) or not f.on_disk(fo):
             skipped += 1
             continue
         sections = []
+        data = {}
         for member, kind in SECTIONS:
             ca = f.control_area(fo, member)
             if ca is None:
                 continue
             pages, missing = f.pages(ca)
+            if kind == "data":
+                data = dict(pages)
             if not pages:
                 continue
             if ca not in done_ca:
-                uncaptured += sum(
-                    1 for _off, pa in pages
-                    if phys.present(pa, PAGE) != [(pa, PAGE)])
+                uncaptured += not_held(pages)
             sections.append({
                 "kind": kind, "control_area": "0x%X" % ca,
                 "size": f.segment_size(ca),
                 "pages_in_memory": len(pages), "pages_not": missing,
                 "shared": ca in done_ca})
             done_ca.add(ca)
+        scm = f.cache_map(fo)
+        if scm is not None:
+            pages, missing = f.cache_pages(scm)
+            extra = [x for x in pages if data.get(x[0]) != x[1]]
+            if scm not in done_ca:
+                cached += bool(pages)
+                only_files += bool(extra)
+                only_pages += len(extra)
+                uncaptured += not_held(extra)
+            if extra:
+                sections.append({
+                    "kind": CACHE, "control_area": "0x%X" % scm,
+                    "size": f.r.value(scm, "_SHARED_CACHE_MAP", "FileSize"),
+                    "pages_in_memory": len(pages), "pages_not": missing,
+                    "pages_only_here": len(extra),
+                    "shared": scm in done_ca})
+            done_ca.add(scm)
         if sections:
             out.append({"file_object": "0x%X" % fo, "name": f.name(fo),
                         "reached": how, "sections": sections})
@@ -236,11 +361,28 @@ def cached_files(phys, ident, layout, procs, progress=None):
             "%d section(s) are bigger than Strata follows (%d page entries, "
             "or %d pages in memory); their counts here stop there."
             % (len(f.cut), MAX_ENTRIES, MAX_PAGES))
-    findings.append(
-        "Only pages the file's sections held in memory are listed. The "
-        "file manager's own cache (its shared cache map) is not read, so a "
-        "file read only through the cache may show fewer pages here than "
-        "were in memory.")
+    if f.bad_views:
+        findings.append(
+            "%d view(s) of the Windows file cache were left out: they do not "
+            "point back at their file, or give another place in it."
+            % f.bad_views)
+    if f.has_cache_map:
+        findings.append(
+            "The Windows file cache was read too, for %d file(s). Its pages "
+            "are normally the same ones as the file's data section. %s"
+            % (cached, "All of them were, so it adds no rows here."
+               if not only_files else
+               "For %d file(s) it holds %d page(s) the data section does not "
+               "show, and those files have a file cache row of their own. "
+               "The two can be from slightly different moments of the "
+               "capture, so they are not joined into one copy."
+               % (only_files, only_pages)))
+    else:
+        findings.append(
+            "This kernel's layout does not describe the Windows file cache "
+            "(its shared cache maps), so it was not read. A file read only "
+            "through the cache may show fewer pages here than were in "
+            "memory.")
     return {"files": out, "findings": findings}
 
 
@@ -252,15 +394,12 @@ def find_section(phys, ident, layout, file_object, kind):
     export (MAX_EXPORT)]}. section_bytes() gives its contents."""
     f = _Files(phys, ident, layout)
     fo = int(file_object, 16)
-    member = dict((k, m) for m, k in SECTIONS).get(kind)
-    if member is None or not f.is_file(fo):
+    if kind not in EXPORTABLE or not f.is_file(fo):
         return None
-    ca = f.control_area(fo, member)
-    if ca is None:
+    section = f.section(fo, kind)
+    if section is None or not section[1]:
         return None
-    found, _missing = f.pages(ca)
-    if not found:
-        return None
+    found = section[1]
     found.sort()
     pages, have = [], []
     left_out = [off for off, _ in found if off + PAGE > MAX_EXPORT]
@@ -330,9 +469,11 @@ def coverage_note(name, file_object, kind, size, have, source,
         "Memory image: %s" % source,
         "File name (from the file object): %s" % name,
         "File object: %s" % file_object,
-        "Section: %s%s" % (kind, " (pages laid out as the program is "
-                                "in memory, not as the file is on disk)"
-                           if kind == "image" else ""),
+        "Section: %s%s" % (kind, {
+            "image": " (pages laid out as the program is in memory, not as "
+                     "the file is on disk)",
+            CACHE: " (the Windows file cache's views of the file)"}.get(
+                kind, "")),
         "Exported size: %d bytes (up to the last page in memory)" % size,
         "Bytes from memory: %d; every other byte is zero because that "
         "page was not in memory." % sum(n for _, n in have),

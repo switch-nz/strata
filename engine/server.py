@@ -5042,11 +5042,11 @@ class Handler(BaseHTTPRequestHandler):
                                         _t("server.memory.no_layout")})
             fo = str(body.get("file_object") or "")
             kind = body.get("kind")
-            if kind not in ("data", "image") or \
+            from . import memfiles as memfiles_mod
+            if kind not in memfiles_mod.EXPORTABLE or \
                     not re.match(r"^0x[0-9A-Fa-f]{1,16}$", fo):
                 return self._send(400, {"error":
                                         _t("server.memory.file_bad")})
-            from . import memfiles as memfiles_mod
             section = memfiles_mod.find_section(
                 s.image, s.memory_ident, layout, fo, kind)
             if section is None:
@@ -5060,7 +5060,7 @@ class Handler(BaseHTTPRequestHandler):
                                                    "memory-files"))
             base = memfiles_mod.export_name(
                 name, "0x%X" % int(fo, 16),
-                "image" if kind == "image" else "data")
+                {"image": "image", "cache": "cache"}.get(kind, "data"))
             if os.name == "nt":
                 base = _windows_rel(base)
             safe = os.path.join(out_dir, base)
