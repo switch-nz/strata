@@ -84,8 +84,9 @@ def boot(deb, out, cpu, timeout=600):
                         if b"\nTRUTH-END" in fh.read():
                             break
                 if vm.poll() is not None or time.time() > stop:
-                    raise SystemExit("The kernel did not start; see " +
-                                     console)
+                    with open(console, errors="replace") as fh:
+                        raise SystemExit("The kernel did not start:\n"
+                                         + fh.read()[-4000:])
             with socket.socket(socket.AF_UNIX) as s:
                 s.connect(control)
                 talk = s.makefile("rw")
