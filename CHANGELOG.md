@@ -42,6 +42,13 @@ records, not how the code changed.
   ([results](docs/CROSSCHECK-DUMPS-RESULTS.md)). A dump that holds only
   kernel memory says so. Small and triage dumps, and kernel dumps from
   Windows 7 and earlier, are still refused.
+- **Network connections in Windows XP memory images** (the SP2 and SP3
+  builds in the public samples): TCP connections with both ends, and open
+  sockets with when they were opened. Every row matches Volatility 2 on two
+  real images; two rows it shows with impossible values are left out
+  ([results](docs/CROSSCHECK-NETWORK-RESULTS.md)). As for other versions, the
+  offsets are Strata's own per exact build and labelled so, and other builds
+  are not read.
 - **Examiner validation packs for 0.16.0 and 0.16.1**
   ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS

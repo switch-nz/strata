@@ -81,6 +81,70 @@
     }
    }
   },
+  "tcpip.pdb/5DAF4A45ECAA4DE9B4CA8998CEB472442": {
+   "checked_on": "jo-2009-12-11.winddramimage (Digital Corpora M57-Patents)",
+   "label": "Windows XP SP3 x86, tcpip.sys of that build",
+   "mode": "x86",
+   "pointer_size": 4,
+   "pool_tag_offset": 4,
+   "pool_unit": 8,
+   "tags": {
+    "_XP_CONNECTION": "TCPT",
+    "_XP_SOCKET": "TCPA"
+   },
+   "types": {
+    "_XP_CONNECTION": {
+     "fields": {
+      "LocalAddr": {
+       "offset": 16,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 22,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 24,
+       "size": 4
+      },
+      "RemoteAddr": {
+       "offset": 12,
+       "size": 4
+      },
+      "RemotePort": {
+       "offset": 20,
+       "size": 2
+      }
+     },
+     "size": 28
+    },
+    "_XP_SOCKET": {
+     "fields": {
+      "CreateTime": {
+       "offset": 344,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 44,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 48,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 328,
+       "size": 4
+      },
+      "Protocol": {
+       "offset": 50,
+       "size": 2
+      }
+     },
+     "size": 352
+    }
+   }
+  },
   "tcpip.pdb/822833E2F09280241D136E5E1F0877841": {
    "checked_on": "win-10_19041-2025_03.dmp (Volatility 3 test data)",
    "label": "Windows 10 2004 (build 19041) x64, tcpip.sys 10.0.19041",
@@ -353,6 +417,70 @@
      },
      "local_address": "_LOCAL_ADDRESS_WIN10_UDP",
      "size": 176
+    }
+   }
+  },
+  "tcpip.pdb/91B27CE446904F588CBF4D4E772FEB662": {
+   "checked_on": "win-xp-laptop-2005-06-25.img (Volatility 3 test data)",
+   "label": "Windows XP SP2 x86, tcpip.sys of that build",
+   "mode": "x86",
+   "pointer_size": 4,
+   "pool_tag_offset": 4,
+   "pool_unit": 8,
+   "tags": {
+    "_XP_CONNECTION": "TCPT",
+    "_XP_SOCKET": "TCPA"
+   },
+   "types": {
+    "_XP_CONNECTION": {
+     "fields": {
+      "LocalAddr": {
+       "offset": 16,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 22,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 24,
+       "size": 4
+      },
+      "RemoteAddr": {
+       "offset": 12,
+       "size": 4
+      },
+      "RemotePort": {
+       "offset": 20,
+       "size": 2
+      }
+     },
+     "size": 28
+    },
+    "_XP_SOCKET": {
+     "fields": {
+      "CreateTime": {
+       "offset": 344,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 44,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 48,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 328,
+       "size": 4
+      },
+      "Protocol": {
+       "offset": 50,
+       "size": 2
+      }
+     },
+     "size": 352
     }
    }
   }

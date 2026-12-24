@@ -166,6 +166,65 @@ class Network(unittest.TestCase):
         self.assertIn("1 of these were found in freed pool blocks",
                       r["findings"][0])
 
+    def test_windows_xp_objects(self):
+        p, _kbase, _ = build.windows_like("x86")
+        base = 0x80800000
+        p.map(base)
+        p.map(base + 0x1000)
+
+        def block(n, tag, size, kind=5):
+            head = base + n * 0x200
+            p.write_virtual(head, struct.pack(
+                "<I4s", kind << 25 | (size // 8) << 16, tag))
+            return head + 8
+
+        def conn(at, pid, port=1082):
+            p.write_virtual(at + 12, bytes([205, 161, 7, 134]) + bytes(
+                [192, 168, 2, 7]) + struct.pack(">HH", 80, port)
+                + struct.pack("<I", pid))
+
+        def sock(at, pid, port, protocol, when=TIME):
+            p.write_virtual(at + 0x2C, bytes(4) + struct.pack(">H", port)
+                            + struct.pack("<H", protocol))
+            p.write_virtual(at + 0x148, struct.pack("<I", pid))
+            p.write_virtual(at + 0x158, struct.pack("<Q", when))
+
+        conn(block(0, b"TCPT", 0x198), 912)
+        conn(block(1, b"TCPT", 0x198, kind=0), 2392)     # freed
+        sock(block(2, b"TCPA", 0x170), 912, 135, 6)
+        sock(block(3, b"TCPA", 0x170), 4, 0, 47)
+        # Refused: a PID that is not one, no real time, a small block.
+        conn(block(4, b"TCPT", 0x198), 4287933200 + 1)
+        sock(block(5, b"TCPA", 0x170), 912, 1, 17, when=1)
+        conn(block(6, b"TCPT", 0x10), 912)
+        path = os.path.join(self.tmp, "xp.lime")
+        build.write_lime(path, bytes(p.mem), [(0, len(p.mem))])
+        img = ewf.open_image(path)
+        self.addCleanup(img.close)
+        key = "tcpip.pdb/91B27CE446904F588CBF4D4E772FEB662"
+        owners = {1: {"pid": 912, "name": "svchost.exe"},
+                  2: {"pid": 4, "name": "System"},
+                  3: {"pid": 4, "name": "other"}}
+        with mock.patch.object(memnet, "tcpip_build",
+                               return_value={"base": "0x0", "key": key}), \
+                mock.patch.object(memnet, "_owner_map",
+                                  return_value=owners):
+            r = memnet.connections(img, memvirt.identify(img), None)
+        end = ("205.161.7.134", 80)
+        self.assertEqual(
+            [(c["protocol"], c["local_address"], c["local_port"],
+              c["remote_address"], c["remote_port"], c["pid"], c["process"],
+              c["freed"], c["created"]) for c in r["connections"]],
+            [("GRE", "0.0.0.0", 0, None, None, 4, None, False,
+              "2025-03-04T22:13:20Z"),
+             ("TCPv4", "0.0.0.0", 135, None, None, 912, "svchost.exe", False,
+              "2025-03-04T22:13:20Z"),
+             ("TCPv4", "192.168.2.7", 1082) + end +
+             (912, "svchost.exe", False, None),
+             ("TCPv4", "192.168.2.7", 1082) + end + (2392, None, True, None)])
+        self.assertIn("does not record a connection's state",
+                      r["findings"][0])
+
     def test_build_not_in_table_is_not_read(self):
         r = self.run_scan(key="tcpip.pdb/FFFF1")
         self.assertNotIn("connections", r)
@@ -185,6 +244,10 @@ class Network(unittest.TestCase):
             self.assertRegex(key, r"^tcpip\.pdb/[0-9A-F]{32}[0-9A-F]+$")
             self.assertIn(t["mode"], ("x64", "x86"))
             self.assertTrue(t["checked_on"])
+            if "_XP_SOCKET" in t["types"]:
+                self.assertEqual(t["mode"], "x86")
+                self.assertIn("_XP_CONNECTION", t["types"])
+                continue
             for name in ("_TCP_LISTENER", "_UDP_ENDPOINT"):
                 self.assertIn("Owner", t["types"][name]["fields"])
             if "_TCP_ENDPOINT" not in t["types"]:
