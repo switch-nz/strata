@@ -308,11 +308,12 @@ In the order each step depends on the last:
       VAD tree, with writable-and-executable or written executable regions
       listed as possible injected code (docs/CROSSCHECK-REGIONS-RESULTS.md).
 - [x] **Network** — sockets and connections, live and residual. Done for
-      Windows 10 build 19041 (and Vista SP2 listeners and UDP sockets) from
+      Windows 10 build 19041, Windows 11 build 26300, one build each of
+      Windows XP SP2 and SP3 (and Vista SP2 listeners and UDP sockets) from
       a table keyed to the exact tcpip.sys build, labelled in the view
       because those structures are not in Microsoft's public symbols
-      (docs/CROSSCHECK-NETWORK-RESULTS.md). Left: Vista TCP connections,
-      other builds, Windows XP.
+      (docs/CROSSCHECK-NETWORK-RESULTS.md). Left: Vista TCP connections
+      (every one in three captures had already closed), other builds.
 - [x] **Registry in memory** — mapped hives, which can differ from disk.
       Done: the hive list and browsing a hive from memory, including the
       keys Windows keeps only in memory (docs/CROSSCHECK-HIVES-RESULTS.md).
