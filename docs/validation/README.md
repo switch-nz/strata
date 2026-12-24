@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.17.0 (2026-12-24) | [0.17.0.md](0.17.0.md) | [0.17.0-test-data.md](0.17.0-test-data.md) |
 | 0.16.1 (2026-12-24) | [0.16.1.md](0.16.1.md) | [0.16.1-test-data.md](0.16.1-test-data.md) |
 | 0.16.0 (2026-12-24) | [0.16.0.md](0.16.0.md) | [0.16.0-test-data.md](0.16.0-test-data.md) |
 | 0.15.2 (2026-12-24) | [0.15.2.md](0.15.2.md) | [0.15.2-test-data.md](0.15.2-test-data.md) |
@@ -59,7 +60,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.16.1      (or the tag of the release you use)
+    git checkout v0.17.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -156,7 +157,8 @@ left byte-identical and that writes onto evidence are refused, run with:
    (public images and carving), `crosscheck-artefacts.yml`,
    `kernel-symbols.yml` (memory), `crosscheck-knownfs.yml`,
    `crosscheck-knownartefacts.yml`, `crosscheck-knownbitlocker.yml` and
-   `crosscheck-knownlinux.yml` (known state), each dispatched by hand on the release
+   `crosscheck-knownlinux.yml` (known state), `crosscheck-dumps.yml` and
+   `crosscheck-linuxboot.yml` (memory), each dispatched by hand on the release
    tag, and `tests/crosscheck_hashverify.py` and
    `tests/crosscheck_memory.py` run by hand.
 2. Write the test data appendix from the manifests at the release commit:

@@ -34,6 +34,10 @@ records, not how the code changed.
   drives are separate exhibits of the case. The case log says which drive and
   registry key it came from. A system drive opened with a key found in memory
   does not give these keys.
+- **Examiner validation pack for 0.17.0**
+  ([docs/validation/0.17.0.md](docs/validation/0.17.0.md)). New in it:
+  BitLocker volumes from Windows 11, deleted files in small XFS folders, ZFS
+  dRAID and FreeBSD pools, Linux processes, and Windows crash dumps.
 
 ## [0.17.0] - 2026-12-24
 
