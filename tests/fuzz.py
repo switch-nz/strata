@@ -732,7 +732,20 @@ def _zfs_disks_seed():
     return _zfs_whole["disks"][1][:1 << 20]
 
 
-def run_zfs_disks(data):
+def _zfs_draid_seed():
+    import imagebuild_zfs as b
+    _zfs_whole["draid"] = b.build(rows=(5, 2, 2, 1, 4))
+    return _zfs_whole["draid"][1][:1 << 20]
+
+
+def run_zfs_draid(data):
+    """The same in dRAID, where a spare has the place of the last one."""
+    if "draid" not in _zfs_whole:
+        _zfs_draid_seed()
+    run_zfs_disks(data, _zfs_whole["draid"][:4])
+
+
+def run_zfs_disks(data, whole=None):
     """One of four devices of a RAID-Z2 is anything at all, and one more is
     not there."""
     from engine.fs import zfsdisks
@@ -748,7 +761,7 @@ def run_zfs_disks(data):
         def read_at(self, at, n):
             return self.raw[at:at + n]
 
-    whole = list(_zfs_whole["disks"][:3])
+    whole = list(whole or _zfs_whole["disks"][:3])
     whole[1] = data[:1 << 20] + whole[1][len(data[:1 << 20]):]
     try:
         disks = zfsdisks.Disks([(str(i), zfsdisks.Device(Source(d), 0))
@@ -778,6 +791,7 @@ def targets():
     out["zfs"] = (_zfs_seed, run_zfs)
     out["zfs-locked"] = (_zfs_locked_seed, run_zfs_locked)
     out["zfs-disks"] = (_zfs_disks_seed, run_zfs_disks)
+    out["zfs-draid"] = (_zfs_draid_seed, run_zfs_draid)
     out["mbr"] = (lambda: imagebuild_fat.wrap_mbr(imagebuild_fat.build_fat(16)),
                   run_volume)
     try:

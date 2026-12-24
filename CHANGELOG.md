@@ -11,6 +11,20 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **ZFS: a file could be listed as deleted while it is still there**, on pools
+  used with FreeBSD (TrueNAS CORE and pfSense are built on it). FreeBSD moves
+  a file's time of creation back when the file is given an earlier date, and
+  Strata took that for another file. For the same reason, deleted files could
+  be shown under the wrong dataset. **Look again at deleted files of ZFS pools
+  from FreeBSD.**
+- **ZFS: the first listing of a pool could fail or be incomplete** when the
+  app asked for two things at once: an error in the tree, or deleted files and
+  snapshots missing until the folder was opened again.
+- **ZFS log from FreeBSD**: a time of creation set just before a power loss is
+  now replayed, and changed file flags are said.
+
 ### Added
 
 - **Linux processes in memory images** (x86-64). The running kernel's page
@@ -28,6 +42,17 @@ records, not how the code changed.
   ([results](docs/CROSSCHECK-LINUXBOOT-RESULTS.md),
   [results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). Kernel modules, open
   files and sockets are not read yet.
+- **ZFS dRAID pools are read**, with one to three parity devices, with as many
+  devices missing as the pool has parity, and with a failed disk whose content
+  is on the pool's distributed spare. Open the disks together as a ZFS pool in
+  Assemble RAID set.
+- **All the free space of a ZFS pool can be searched for deleted files.**
+  Strata searches the first 2 GB unasked. When there is more, the top folder
+  says so, with a link that searches the rest. Files already listed keep their
+  place, so bookmarks stay right, and the search is in the audit log.
+- **ZFS pools from FreeBSD are checked against FreeBSD itself**
+  ([results](docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md)), and FreeBSD's GPT
+  partitions are named.
 - **Examiner validation packs for 0.16.0 and 0.16.1**
   ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS
