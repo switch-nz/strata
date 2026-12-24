@@ -17,8 +17,15 @@ Checked:
 - keys: the AES keys of the three LUKS2 volumes that were open are found in
   memory, unlock those volumes, and the known file in each reads right.
 
-Strata does not read Linux page tables, processes, modules or sockets yet.
-The sample records them for when it does, and the results say so.
+- the kernel: its release, and the address of every symbol it listed
+  (/proc/kallsyms), out of its own symbol table in the image;
+- processes: each one Linux listed (/proc) just before the capture, with its
+  parent, users, start, command line and program, and the helper's
+  environment. LiME took seconds, and the machine ran on: what had ended by
+  then, and the state of what was running, is noted and not counted.
+
+Strata does not read Linux modules or sockets yet. The sample records them
+for when it does, and the results say so.
 
     python tests/crosscheck_knownlinuxmem.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md]
@@ -30,15 +37,18 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, luks, memimage, memkeys, memvirt  # noqa: E402
+from engine import (ewf, linuxmem, linuxproc, luks, memimage,  # noqa: E402
+                    memkeys, memvirt)
 from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 from crosscheck_knownlinux import Plain, walk  # noqa: E402
+from crosscheck_linuxboot import same_name  # noqa: E402
 
 PAGE = 4096
 
@@ -71,6 +81,65 @@ def check_volume(c, folder, v, keys):
         e = listed.get(name)
         c("Volume keys", v["name"] + name, e is not None and hashlib.sha256(
             fs.read_file(e, None)).hexdigest() == want, "content differs")
+
+
+def check_symbols(c, folder, kernel):
+    """Every symbol of the kernel itself in /proc/kallsyms (modules' have
+    their module's name after them)."""
+    want = {}
+    with open(os.path.join(folder, "kallsyms.txt")) as fh:
+        for line in fh:
+            va, _kind, name = line.rstrip("\n").split(" ", 2)
+            if "\t" not in name:
+                want.setdefault(name, set()).add(int(va, 16))
+    bad = [n for n, vas in want.items() if kernel.symbols.get(n) != (
+        list(vas)[0] if len(vas) == 1 else None)]
+    c("Kernel", "%d symbols" % len(want), len(want) > 100000 and not bad,
+      "%d differ: %s" % (len(bad), bad[:5]))
+
+
+def check_processes(c, img, truth):
+    r = linuxproc.processes(img)
+    for f in r["findings"]:
+        c.note("Processes", "Strata says", f)
+    listed = {p["pid"]: p for p in r["processes"] if p["on_list"]}
+    ended = {p["pid"] for p in r["processes"] if p["ended"]}
+    taken = truth["capture_started"]
+    boot = datetime.strptime(r["boot_time"][:19], "%Y-%m-%dT%H:%M:%S") \
+        .replace(tzinfo=timezone.utc).timestamp()
+    c("Processes", "start of the machine", 0 < taken - boot < 3600,
+      r["boot_time"])
+    for q in truth["processes"]:
+        p, what = listed.get(q["pid"]), "PID %d (%s) " % (q["pid"], q["name"])
+        if p is None and q["pid"] in ended:
+            c.note("Processes", what, "it had ended when the list was "
+                   "captured")
+            continue
+        if not c("Processes", what + "listed", p is not None, "it is not"):
+            continue
+        ids = [str(p[f]) for f in ("uid", "euid", "suid", "fsuid")], [
+            str(p[f]) for f in ("gid", "egid", "sgid", "fsgid")]
+        c("Processes", what + "name", same_name(q["name"], p["name"]),
+          p["name"])
+        c("Processes", what + "parent, threads and users",
+          (q["parent"], q["threads"], q["uid"], q["gid"]) ==
+          (p["ppid"], p["threads"]) + ids, "Strata %s" % p)
+        at = datetime.strptime(p["created"][:19], "%Y-%m-%dT%H:%M:%S") \
+            .replace(tzinfo=timezone.utc).timestamp()
+        c("Processes", what + "start", abs(
+            at - boot - q["start_ticks"] / 100) <= 1, p["created"])
+        if p["state"] != q["state"]:
+            c.note("Processes", what + "state", "%s, then %s" % (
+                q["state"], p["state"]))
+        d = linuxproc.details(img, int(p["task"], 16))
+        c("Process details", what + "command line",
+          (d["arguments"] or []) == q["command"], "%s" % d["arguments"])
+        c("Process details", what + "program", d["exe"] == q["exe"],
+          "%s" % d["exe"])
+        if q["pid"] == truth["helper"]["pid"]:
+            name, _, value = truth["helper"]["environment"].partition("=")
+            c("Process details", what + "environment", [name, value] in (
+                d["environment"] or []), "%s" % d["environment"])
 
 
 def check_sample(folder):
@@ -106,13 +175,21 @@ def check_sample(folder):
       (ident.get("linux_banners") or []), "Linux %r, Strata %s" % (
           truth["version"], ident.get("linux_banners")))
 
+    kernel = linuxmem.attach(img)
+    if c("Kernel", "release", kernel is not None and
+         kernel.release == truth["release"], "Strata %s" % (
+             kernel and kernel.release)) and \
+            c("Kernel", "symbols and types", not kernel.load().why_not,
+              "%s" % kernel.why_not):
+        check_symbols(c, folder, kernel)
+        check_processes(c, img, truth)
+
     keys = memkeys.find_keys(img)
     for v in truth["volumes"]:
         check_volume(c, folder, v, keys)
-    c.note("Not read yet", "Linux page tables and structures",
-           "%d processes, %d modules and the helper's sockets are recorded "
-           "in the sample and not checked" % (
-               len(truth["processes"]), len(truth["modules"].splitlines())))
+    c.note("Not read yet", "Linux modules and sockets",
+           "%d modules and the helper's sockets are recorded in the sample "
+           "and not checked" % len(truth["modules"].splitlines()))
     return truth, c
 
 

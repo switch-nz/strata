@@ -266,16 +266,18 @@ In the order each step depends on the last:
       ARM64 entries for pages not in memory are not read) is written from
       the Arm reference manual and checked on synthetic tables only: no
       public Windows ARM64 memory image was found, and no ARM64 kernel
-      build is in the structure table yet. Left: a real ARM64 sample,
-      Linux and macOS page tables.
+      build is in the structure table yet. Linux x86-64 page tables, with
+      four or five levels, are found from the kernel's own crash dump record.
+      Left: a real ARM64 sample, Linux on ARM64, and macOS page tables.
 - [ ] **Identify the operating system from the image itself**, not from what
       the examiner was told. A near-miss profile yields process lists that look
       plausible and are wrong in detail; refuse an image whose kernel cannot be
       identified rather than analyse it against a neighbour. Done for
       Windows: the exact kernel build (PDB name, GUID, age) from the
       kernel's own debug record, accepted only when the page tables map it
-      inside the PE image that names it. Linux is recognised by its version
-      string only.
+      inside the PE image that names it. Linux (x86-64) by the kernel's
+      crash dump record, accepted only when the page table it names maps the
+      kernel where it says it is.
 - [ ] **Structure definitions without a dependency.** Decided (2026-12): a
       compact table of the offsets Strata needs, generated from Microsoft's
       public symbols and keyed to the exact kernel build; an image whose
@@ -346,8 +348,11 @@ read and self-checked (pinned counts; Windows reports nothing about what it
 compressed, so those pages have no ground truth).
 A Linux one is made too (`tests/knownstate/linux_memory.py`): the LiME
 reader, physical addresses and LUKS2 key search agree with what Linux
-reported (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md), and its processes,
-modules, sockets and symbols are recorded for when Strata reads them.
+reported, and so do the kernel's symbols and its processes with their command
+lines (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md); its modules and sockets are
+recorded for when Strata reads them. Other Linux kernels are started from
+their packages with known processes, and checked against themselves and
+Volatility 3 (docs/CROSSCHECK-LINUXBOOT-RESULTS.md).
 
 The same for file systems, done: NTFS, exFAT and FAT32 disks that Windows
 wrote and reported on (docs/CROSSCHECK-KNOWNFS-RESULTS.md).

@@ -594,6 +594,7 @@
   "server.memory.file_gone": "That file section has no pages in this memory image, or its kernel records did not check out.",
   "server.memory.hive_unreadable": "This hive's header (its base block) was not in the captured memory and the kernel holds no record of its root key, so its keys cannot be read from this memory image.",
   "server.memory.not_listed": "That process is not on the kernel's active process list, so its loader data can't be read from its own address space.",
+  "server.memory.linux_not_listed": "That process is not one of the running processes found in this memory image, so it can't be opened. List the processes first.",
   "server.memory.no_kernel": "No Windows kernel has been identified in this memory image yet.",
   "server.memory.no_layout": "This kernel's structure layout is not available, so its processes and modules can't be read. Give Strata this build's PDB in the inspector.",
   "server.memory.pagefile_bad": "Choose page files from the list this case offers, each with its own number (0 to 15).",

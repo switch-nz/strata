@@ -10,9 +10,20 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, x86_64, marke
 | Known pages | 512 | 0 | 0 |
 | Kernel pages | 7058 | 0 | 0 |
 | Identification | 2 | 0 | 0 |
+| Kernel | 3 | 0 | 0 |
+| Processes | 513 | 0 | 8 |
+| Process details | 257 | 0 | 0 |
 | Volume keys | 6 | 0 | 0 |
 | Not read yet | 0 | 0 | 1 |
 
 ## Differences, and what is noted but not counted
 
-- noted: Not read yet Linux page tables and structures: 131 processes, 81 modules and the helper's sockets are recorded in the sample and not checked
+- noted: Processes Strata says: 2 processes had just ended when the task list was captured; the list was followed past them.
+- noted: Processes Strata says: On the task list but not in the PID table: cryptomgr_test (PID 664). A process can be between the two for a moment as it starts or ends; otherwise it was taken out of the table to hide it.
+- noted: Processes Strata says: 4 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.
+- noted: Processes PID 188 (kworker/u4:4-events_unbound) state: I, then R
+- noted: Processes PID 619 (python3) state: R, then S
+- noted: Processes PID 632 ((udev-worker)) : it had ended when the list was captured
+- noted: Processes PID 633 ((udev-worker)) : it had ended when the list was captured
+- noted: Processes PID 634 ((udev-worker)) : it had ended when the list was captured
+- noted: Not read yet Linux modules and sockets: 81 modules and the helper's sockets are recorded in the sample and not checked
