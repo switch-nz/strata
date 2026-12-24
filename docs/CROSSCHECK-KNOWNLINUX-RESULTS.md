@@ -50,7 +50,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs content | 2595 | 0 | 0 |
 | xfs positions | 2597 | 0 | 0 |
 | xfs links | 7 | 0 | 0 |
-| xfs deleted files | 0 | 0 | 1 |
+| xfs deleted files | 50 | 0 | 2 |
 | btrfs volume | 2 | 0 | 0 |
 | btrfs listing | 5308 | 0 | 0 |
 | btrfs owners and permissions | 2654 | 0 | 0 |
@@ -80,4 +80,5 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 - noted: ext3 deleted files /gone/tiny.txt (content): its blocks have been written over
 - noted: ext3 deleted files /gone/large.bin (content): its blocks have been written over
 - noted: ext2 deleted files names: 11 were deleted. ext2 has no journal, and Linux clears both the name and the inode, so nothing is left to list
-- noted: xfs deleted files names: 0 of the 11 deleted are listed. The others' names are no longer in their folder
+- noted: xfs deleted files /gone/large.bin (content): its blocks have been written over
+- noted: xfs deleted files names: 11 of the 11 deleted are listed. The others' names are no longer in their folder or in the log
