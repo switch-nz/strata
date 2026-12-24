@@ -53,7 +53,8 @@ records, not how the code changed.
   One that is missing from some of them is named, since that is how a process
   is hidden. Each shows its parent, users, state and start, and for a running
   one its command line, environment, program and folder, read from its own
-  memory. Kernels built without type information (BTF), as most were before
+  memory. A program run straight from memory, with no file on disk, is named
+  as Linux names it (`/memfd:name (deleted)`). Kernels built without type information (BTF), as most were before
   2020, are identified and refused with that reason. Compared with what Linux
   itself reported on a Debian 13 machine and on Ubuntu kernels from 5.15 to
   7.0, and with Volatility 3

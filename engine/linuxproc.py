@@ -440,9 +440,12 @@ def path_of(k, mnt, dentry):
             if above is None:
                 parts.append("?")
                 break
+            if dentry != root and not parts:
+                # Never had a folder: a file made in memory (memfd), which
+                # Linux names like this.
+                return "/%s (deleted)" % (_qstr(k, dentry) or "?")
             if above == mount or dentry != root:
-                # Not under the root folder: a pipe, socket or the like,
-                # or a mount that has been detached.
+                # Not under the root folder: a mount that has been detached.
                 break
             dentry = k.value(mount, "mount", "mnt_mountpoint")
             mount = above

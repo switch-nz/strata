@@ -260,6 +260,15 @@ class Details(unittest.TestCase):
         self.assertEqual(linuxproc.details(Phys(m.finish()), t)["exe"],
                          "/tmp/x (deleted)")
 
+    def test_program_run_from_memory(self):
+        # memfd_create: a file in no folder, in a mount that is nowhere.
+        m = machine()
+        mnt, d = m.path(["memfd:x"], deleted=True)
+        m.poke(d + 16, struct.pack("<Q", d))
+        t = m.process(500, b"one", args=[b"/x"], exe=(mnt, d))
+        self.assertEqual(linuxproc.details(Phys(m.finish()), t)["exe"],
+                         "/memfd:x (deleted)")
+
     def test_kernel_thread(self):
         d = self.one(kernel_name=b"worker")
         self.assertIsNone(d["arguments"])

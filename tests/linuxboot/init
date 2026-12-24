@@ -15,7 +15,7 @@ echo held > /data/inner/deep/held.txt
 ip link set lo up
 export STRATA_KNOWN="value with = and spaces"
 cp /known /data/gone
-for w in threads user folder zombie sockets noaccess; do /known $w "two words" "" last & done
+for w in threads user folder zombie sockets noaccess memory; do /known $w "two words" "" last & done
 /data/gone deleted &
 /known renamed aaaaaaaaaa &
 for i in 1 2 3 4 5 6; do /known brief $i & wait $!; done
