@@ -278,6 +278,29 @@ form that was sent, so Strata cannot tell these apart.
 Not checked: addresses typed into Firefox, profiles with a password or sync,
 and Firefox's encrypted cache, which Strata does not read.
 
+## BitLocker
+
+`tests/crosscheck_knownbitlocker.py` compares 11 BitLocker volumes made on
+Windows 11 with what Windows read from them once unlocked. In December 2026
+all 1,707 checks agreed: the kind of encryption, the ways to unlock, every
+key Windows accepts, the refusal of wrong keys, the SHA-256 of every MiB of
+the volume, and of each file. The volumes are:
+
+- each of the four AES kinds Windows 11 offers, on NTFS, FAT32 and exFAT;
+- unlocked by the 48 digits, a password, a `.BEK` file, or no key at all
+  because protection was suspended;
+- stopped part way through being encrypted, and through being decrypted;
+- with its password changed (the old one no longer opens it), with its free
+  space wiped, and with BitLocker turned off again.
+
+The system drive of the same machine, encrypted with a TPM protector and
+48 digits, was checked by hand: Strata 0.16.1 could not read its key
+information (mended since), and now opens it with the 48 digits and reads all
+563 files tried as Windows does. It is too large to keep as a sample.
+
+Not checked: the Elephant diffuser of Vista and Windows 7, which Windows 11
+cannot make, and volumes made by earlier versions of Windows.
+
 ## Carving
 
 `--carve` carves the images of `tests/crosscheck_carve.json` with Strata
@@ -311,8 +334,8 @@ ignores. Review what you share from a real image before sharing it.
 FileVault is compared on one public volume of each kind (dfVFS's) plus
 synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
-public image. BitLocker To Go on FAT and LUKS with ciphers other than AES
-have no public test images here. Of the artefact parsers, browser
+public image. LUKS with ciphers other than AES has no public test image
+here. Of the artefact parsers, browser
 history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
