@@ -36,6 +36,13 @@ records, not how the code changed.
 
 ### Added
 
+- **BitLocker data drives opened with the key on the system drive.** Windows
+  can open a second drive by itself, with a key it keeps in the system drive's
+  registry. Unlock the system drive with its recovery key, and the unlock
+  window of the data drive then offers to look for that key, also when the two
+  drives are separate exhibits of the case. The case log says which drive and registry
+  key it came from. A system drive opened with a key found in memory does not
+  give these keys.
 - **Linux processes in memory images** (x86-64). The running kernel's page
   tables, symbols and structure layout are all read from the image itself, so
   there is nothing to supply and nothing is guessed from a version number.

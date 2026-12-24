@@ -87,7 +87,9 @@ PBKDF2 keyslots), and FileVault 2 (encrypted APFS volumes, and Core Storage
 volumes from Mac OS X 10.7 to macOS 10.12, including system volumes whose
 key material sits on the Recovery HD) unlock with a password or recovery key.
 Encrypted ZFS datasets unlock with their passphrase or key. The key is held for
-the session only, and is never written into the case.
+the session only, and is never written into the case. A BitLocker data
+drive also opens with the key Windows keeps for it on its system drive, once
+that is unlocked in the same case.
 
 ## The core sample
 

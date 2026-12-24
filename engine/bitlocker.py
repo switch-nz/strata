@@ -56,6 +56,7 @@ PROTECTOR_TYPES = {
 ENTRY_VMK = 0x0002
 ENTRY_FVEK = 0x0003
 ENTRY_DESCRIPTION = 0x0007
+ENTRY_AUTO_UNLOCK = 0x000B
 ENTRY_VOLUME_HEADER = 0x000F
 VALUE_KEY = 0x0001
 VALUE_UNICODE = 0x0002
@@ -143,6 +144,45 @@ def parse_bek_file(data):
             if prop["value_type"] == VALUE_KEY and len(prop["data"]) > 4:
                 return prop["data"][4:]
     return None
+
+AUTO_UNLOCK_KEY = "Control\\FVEAutoUnlock"
+
+def auto_unlock_entries(hive):
+    """What Windows keeps in a SYSTEM hive to open data drives by itself
+    (Control\\FVEAutoUnlock): for each drive a value "Data" holding an
+    External Key entry like a .BEK file's, except that its key is wrapped
+    with a key in the system drive's own metadata. Seen on Windows 11; the
+    layout is not in libbde's notes. One dict per drive:
+    protector (the GUID of the drive's protector the key belongs to),
+    changed, wrapped, path."""
+    out, seen = [], set()
+    root = hive.root()
+    for cs in hive.subkeys(root) if root else ():
+        if not cs["name"].lower().startswith("controlset"):
+            continue
+        path = cs["name"] + "\\" + AUTO_UNLOCK_KEY
+        key = hive.open_path(path)
+        for sub in hive.subkeys(key) if key else ():
+            for v in hive.values(sub):
+                if v["name"].lower() != "data":
+                    continue
+                data = hive.value_bytes(v["offset"])
+                for e in _entries(data, 0, len(data)):
+                    if e["value_type"] != VALUE_EXTERNAL_KEY or \
+                            len(e["data"]) < 24:
+                        continue
+                    guid = _guid(e["data"][:16])
+                    for prop in _entries(e["data"], 24, len(e["data"])):
+                        if prop["value_type"] != VALUE_AES_CCM or \
+                                (guid, prop["data"]) in seen:
+                            continue
+                        seen.add((guid, prop["data"]))
+                        out.append({
+                            "protector": guid, "wrapped": prop["data"],
+                            "changed": _filetime(struct.unpack_from(
+                                "<Q", e["data"], 16)[0]),
+                            "path": path + "\\" + sub["name"]})
+    return out
 
 def _is_recovery_format(s):
     digits = "".join(c for c in s if c.isdigit())
@@ -250,6 +290,9 @@ class BitLocker:
         self.mode = None
         self.key_bytes = None
         self.volume_header = None
+        # On a system drive, once unlocked: the key that opens the keys it
+        # keeps for data drives.
+        self.auto_unlock_key = None
         self._parse()
 
     def _parse(self):
@@ -419,11 +462,15 @@ class BitLocker:
 
         self.description = None
         self._fvek_entry = None
+        self._auto_entry = None
         for e in entries:
             if e["entry_type"] == ENTRY_VMK and e["value_type"] == VALUE_VMK:
                 self.protectors.append(self._parse_vmk(e["data"]))
             elif e["entry_type"] == ENTRY_FVEK and e["value_type"] == VALUE_AES_CCM:
                 self._fvek_entry = e["data"]
+            elif e["entry_type"] == ENTRY_AUTO_UNLOCK and \
+                    e["value_type"] == VALUE_AES_CCM:
+                self._auto_entry = e["data"]
             elif e["entry_type"] == ENTRY_DESCRIPTION:
                 self.description = e["data"].decode("utf-16-le", "replace") \
                     .rstrip("\x00")
@@ -534,6 +581,7 @@ class BitLocker:
                 return {"unlocked": False,
                         "reason": _t("bitlocker.opened_volume_master_key") % p.name}
             self.fvek = fvek
+            self._open_auto_unlock_key(vmk)
             check = self.verify()
             return {"unlocked": True, "protector": p.name,
                     "protector_guid": str(p.guid),
@@ -626,6 +674,34 @@ class BitLocker:
             except Unsupported:
                 continue
         return None
+
+    def _open_auto_unlock_key(self, vmk):
+        if not getattr(self, "_auto_entry", None):
+            return
+        try:
+            self.auto_unlock_key = _ccm_open(vmk, self._auto_entry)
+        except Exception as exc:
+            self.findings.append(
+                "The key this drive keeps for unlocking data drives did not "
+                "open: %s" % (exc or type(exc).__name__))
+
+    def auto_unlock_match(self, entries):
+        """Those of a system drive's auto_unlock_entries that are for this
+        volume, by the GUID of the protector they belong to."""
+        mine = {p.guid for p in self.protectors if p.kind == "keyfile"}
+        return [e for e in entries if e["protector"] in mine]
+
+    @staticmethod
+    def open_auto_unlock_entry(entry, system):
+        """The raw external key in one of auto_unlock_entries, given the
+        unlocked system volume whose registry it came from; None if it does
+        not open."""
+        if not system.auto_unlock_key:
+            return None
+        try:
+            return _ccm_open(system.auto_unlock_key, entry["wrapped"])
+        except (ccm.MacMismatch, Unsupported):
+            return None
 
     def _unwrap_fvek(self, vmk):
         if not self._fvek_entry:

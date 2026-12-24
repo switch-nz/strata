@@ -298,7 +298,15 @@ The system drive of the same machine, encrypted with a TPM protector and
 information (mended since), and now opens it with the 48 digits and reads all
 563 files tried as Windows does. It is too large to keep as a sample.
 
-Not checked: the Elephant diffuser of Vista and Windows 7, which Windows 11
+`--auto` compares the keys Windows keeps on its system drive to open other
+drives by itself. In December 2026 all 32 checks agreed on an encrypted system
+drive and four data drives: Strata opens the two that Windows opens by itself
+(NTFS and exFAT), with the key read from the `SYSTEM` hive, and reads every
+file in them as Windows did. It finds no key for the one where this was turned
+off again, nor for the one where it was never on.
+
+Not checked: the keys Windows keeps per user for removable drives, which
+Strata does not use, the Elephant diffuser of Vista and Windows 7, which Windows 11
 cannot make, and volumes made by earlier versions of Windows.
 
 ## Carving

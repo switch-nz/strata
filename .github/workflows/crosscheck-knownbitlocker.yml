@@ -1,9 +1,10 @@
 name: Known-state BitLocker
 
 # Compares what Strata reads from 11 BitLocker volumes with what Windows read
-# from them once unlocked: the sample tests/knownstate/bitlocker.ps1 made,
-# once, on a throwaway Windows 11 VM. It is an asset of a draft release, not
-# public. See tests/knownstate/README.md.
+# from them once unlocked, and the data drives Windows opens with a key kept
+# on its system drive: the samples tests/knownstate/bitlocker.ps1 and
+# bitlocker_auto.ps1 made, once, on a throwaway Windows 11 VM. They are assets
+# of a draft release, not public. See tests/knownstate/README.md.
 
 on:
   push:
@@ -40,18 +41,26 @@ jobs:
         run: |
           ./native/build.sh
           python3 -c "from engine import native; assert native.available(), 'sidecar did not load'"
-      - name: Download the sample
+      - name: Download the samples
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p ~/knownbitlocker && cd ~/knownbitlocker
-          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '[.[].assets[] | select(.name == "known-bitlocker-win11-26300.zip")][0].id')
-          test -n "$asset" && test "$asset" != null
-          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/octet-stream" -o sample.zip \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
-          echo "e4b4ee6b7eb13e03f9de585da1ea33197d44f7ab34acc7efe608466ed911bce4  sample.zip" | sha256sum -c
-          unzip -q -o sample.zip && rm sample.zip
+          fetch() {  # asset name, SHA-256, folder
+            mkdir -p "$3" && cd "$3"
+            asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[].assets[] | select(.name == \"$1\")][0].id")
+            test -n "$asset" && test "$asset" != null
+            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/octet-stream" -o sample.zip \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+            echo "$2  sample.zip" | sha256sum -c
+            unzip -q -o sample.zip && rm sample.zip
+          }
+          fetch known-bitlocker-win11-26300.zip \
+            e4b4ee6b7eb13e03f9de585da1ea33197d44f7ab34acc7efe608466ed911bce4 ~/knownbitlocker
+          fetch known-bitlocker-auto-win11-26300.zip \
+            8d01bc8c18b73847e37f9b70a7e1c349a9f68ca2ac8c7c39ff8555bbeab1bf23 ~/knownauto
       - name: Check against what Windows read
         run: python3 tests/crosscheck_knownbitlocker.py --sample ~/knownbitlocker
+      - name: Check the drives Windows opens by itself
+        run: python3 tests/crosscheck_knownbitlocker.py --auto ~/knownauto

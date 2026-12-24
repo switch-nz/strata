@@ -196,5 +196,15 @@ of another kind, and records their keys and what Windows reads from them.
    an hour.
 4. `python tests/crosscheck_knownbitlocker.py --sample DIR`
 
-The keys and passwords in `bitlocker.json` are made up for these volumes and
+`bitlocker_auto.ps1` encrypts the machine's own system drive, and makes data
+volumes that Windows opens with keys kept on it. It needs a machine with a
+TPM and no disc in its drive, and takes about 15 minutes.
+
+1. In the machine, elevated: `bitlocker_auto.ps1 -Out C:\knownauto`. Copy
+   `C:\knownauto` out to a folder DIR and shut the machine down.
+2. `python tests/knownstate/collect_bitlocker_auto.py DISK.vdi DIR`
+3. `python tests/crosscheck_knownbitlocker.py --auto DIR`
+
+Restore the machine's disk afterwards. The keys and passwords in
+`bitlocker.json` and `auto.json` are made up for these volumes and
 protect nothing else.

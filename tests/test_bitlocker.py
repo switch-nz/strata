@@ -6,12 +6,15 @@ paths (regression) and the new clear-key and startup-key (.BEK) paths."""
 import os
 import struct
 import sys
+import types
 import unittest
+import uuid
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_bitlocker as build                              # noqa: E402
-from engine import bitlocker                                      # noqa: E402
+from engine import bitlocker, registry, server                                      # noqa: E402
 
 
 class MemImage:
@@ -179,6 +182,79 @@ class Unlock(unittest.TestCase):
         r = self.vault(self.image_no_clear).unlock(build.RECOVERY_KEY)
         self.assertTrue(r["unlocked"])
         self.assertEqual(r["protector"], "Recovery password")
+
+
+class AutoUnlock(unittest.TestCase):
+    """A data drive opened with the key Windows keeps for it in the system
+    drive's registry, wrapped with a key in that drive's own metadata."""
+
+    KEY = b"\x5A" * 32
+    KEYFILE_GUID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+
+    def setUp(self):
+        self.system = bitlocker.BitLocker(MemImage(
+            build.build_bitlocker_volume(auto_unlock_key=self.KEY)[0]))
+        self.data = bitlocker.BitLocker(MemImage(
+            build.build_bitlocker_volume(include_clear=False)[0]))
+
+    def entries(self, key=None, guid=None):
+        return bitlocker.auto_unlock_entries(registry.open_hive(
+            build.build_auto_unlock_hive(key or self.KEY, [
+                (uuid.UUID(int=0x77), b"\x01" * 32),
+                (guid or self.KEYFILE_GUID, build.BEK_KEY)]), "SYSTEM"))
+
+    def test_the_key_opens_the_data_drive(self):
+        self.assertTrue(self.system.unlock("")["unlocked"])
+        self.assertEqual(self.system.auto_unlock_key, self.KEY)
+        entries = self.entries()
+        self.assertEqual(len(entries), 2)
+        mine = self.data.auto_unlock_match(entries)
+        self.assertEqual([e["protector"] for e in mine], [self.KEYFILE_GUID])
+        self.assertIn("FVEAutoUnlock", mine[0]["path"])
+        key = self.data.open_auto_unlock_entry(mine[0], self.system)
+        self.assertEqual(key, build.BEK_KEY)
+        r = self.data.unlock("", bek_key=key)
+        self.assertTrue(r["unlocked"] and r["verified"], r)
+
+    def test_nothing_opens_while_the_system_drive_is_locked(self):
+        mine = self.data.auto_unlock_match(self.entries())
+        self.assertIsNone(self.data.open_auto_unlock_entry(
+            mine[0], self.system))
+
+    def test_a_key_wrapped_by_another_system_drive_does_not_open(self):
+        self.system.unlock("")
+        mine = self.data.auto_unlock_match(self.entries(key=b"\x11" * 32))
+        self.assertIsNone(self.data.open_auto_unlock_entry(
+            mine[0], self.system))
+
+    def test_a_drive_windows_keeps_no_key_for_has_no_match(self):
+        self.assertEqual(self.data.auto_unlock_match(
+            self.entries(guid=uuid.UUID(int=0x99))), [])
+
+    def test_the_server_finds_the_key_on_any_exhibit_of_the_case(self):
+        hive = registry.open_hive(build.build_auto_unlock_hive(
+            self.KEY, [(self.KEYFILE_GUID, build.BEK_KEY)]), "SYSTEM")
+        entry = {"path": "/Windows/System32/config/SYSTEM"}
+        other = types.SimpleNamespace(path="/e/system.E01", unlocked={
+            4096: self.system})
+        case = types.SimpleNamespace(
+            items={1: types.SimpleNamespace(path="/e/data.E01", unlocked={}),
+                   2: other},
+            fs=lambda offset, ev=None: None,
+            hive=lambda offset, e, ev=None: hive)
+        with mock.patch.object(server, "_resolve_path",
+                               lambda fs, path: entry):
+            self.assertEqual(server._auto_unlock_keys(case, self.data), [])
+            self.system.unlock("")
+            found = server._auto_unlock_keys(case, self.data)
+        self.assertEqual([f["key"] for f in found], [build.BEK_KEY])
+        self.assertIn("system.E01, partition at 4096", found[0]["from"])
+        self.assertIn("FVEAutoUnlock", found[0]["from"])
+        self.assertNotIn(build.BEK_KEY.hex(), found[0]["from"])
+
+    def test_a_drive_without_the_entry_has_no_such_key(self):
+        self.assertTrue(self.data.unlock(build.PASSWORD)["unlocked"])
+        self.assertIsNone(self.data.auto_unlock_key)
 
 
 class ElephantDiffuser(unittest.TestCase):

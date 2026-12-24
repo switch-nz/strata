@@ -18,6 +18,7 @@ import hashlib
 import struct
 import uuid
 
+import imagebuild_registry as registry_build                      # noqa: E402
 from engine import bitlocker as bitlocker_mod
 from engine.crypto import aes as aes_mod
 from engine.crypto import ccm as ccm_mod
@@ -134,6 +135,34 @@ def _external_key_entry(key_id, raw_key):
                         struct.pack("<I", 0) + raw_key)
     body = key_id.bytes_le + struct.pack("<Q", 0) + key_entry
     return _entry(0, bitlocker_mod.VALUE_EXTERNAL_KEY, body)
+
+
+def build_auto_unlock_hive(auto_unlock_key, keys):
+    """A SYSTEM hive with Control\\FVEAutoUnlock as Windows 11 writes it:
+    `keys` is [(protector GUID, raw external key)], one data drive each."""
+    b = registry_build.HiveBuilder()
+
+    def key(name, children=(), values=()):
+        kids = b.hashed_list(b"lh", list(children)) if children else 0xFFFFFFFF
+        vals = b.cell(struct.pack("<%dI" % len(values), *values)) \
+            if values else 0xFFFFFFFF
+        return b.nk(name, 0, subkeys=len(children), subkey_list=kids,
+                    values=len(values), value_list=vals)
+
+    drives = []
+    for n, (guid, raw) in enumerate(keys):
+        volume = uuid.UUID(int=0xA0 + n)
+        body = guid.bytes_le + struct.pack("<Q", 0) \
+            + _entry(0x0019, 0x0017, volume.bytes_le) \
+            + _entry(0, bitlocker_mod.VALUE_AES_CCM,
+                     _wrapped(auto_unlock_key, bytes([0x10 + n]) * 12, 0x2000,
+                              raw))
+        drives.append(key("{%s}" % volume, values=[b.vk(
+            "Data", 3, _entry(0, bitlocker_mod.VALUE_EXTERNAL_KEY, body))]))
+    root = key("ROOT", [key("ControlSet001", [key("Control", [
+        key("FVEAutoUnlock", drives)])])])
+    hbins = b.hbins()
+    return bytes(registry_build.base_block(root, len(hbins))) + hbins
 
 
 def build_bek_file(key_id, raw_key):
@@ -253,7 +282,7 @@ def build_diffuser_volume():
     return bytes(image)
 
 
-def build_bitlocker_volume(include_clear=True):
+def build_bitlocker_volume(include_clear=True, auto_unlock_key=None):
     """(image_bytes, bek_file_bytes) for a volume with four key protectors
     (clear key, startup key, recovery password, password) all wrapping the
     same VMK, and an FVEK that decrypts a relocated, minimally-valid NTFS
@@ -261,7 +290,8 @@ def build_bitlocker_volume(include_clear=True):
     controls only the clear-key protector: since a clear-key protector
     unlocks unconditionally, leave it out to exercise the other three
     protectors' own rejection of a wrong secret without it masking the
-    result."""
+    result. With auto_unlock_key the volume is a system drive's: its
+    metadata also holds that key, wrapped with the VMK."""
     guid_clear = uuid.UUID("00000000-0000-0000-0000-000000000001")
     guid_keyfile = uuid.UUID("00000000-0000-0000-0000-000000000002")
     guid_recovery = uuid.UUID("00000000-0000-0000-0000-000000000003")
@@ -283,6 +313,10 @@ def build_bitlocker_volume(include_clear=True):
         struct.pack("<QQ", VH_OFF, SECTOR_SIZE))
 
     entries = protectors + fvek_entry + volume_header_entry
+    if auto_unlock_key:
+        entries += _entry(bitlocker_mod.ENTRY_AUTO_UNLOCK,
+                          bitlocker_mod.VALUE_AES_CCM,
+                          _wrapped(VMK, b"\x06" * 12, 0x2000, auto_unlock_key))
     meta_size = 48 + len(entries)
     metadata_header = struct.pack("<4I", meta_size, 1, 48, meta_size) \
         + VOLUME_ID.bytes_le + struct.pack("<I", 0) \
