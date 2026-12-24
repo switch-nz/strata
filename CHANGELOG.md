@@ -11,6 +11,29 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **ZFS: a file could be listed as deleted while it is still there**, on pools
+  used with FreeBSD (TrueNAS CORE and pfSense are built on it). FreeBSD moves
+  a file's time of creation back when the file is given an earlier date, and
+  Strata took that for another file. For the same reason, deleted files could
+  be shown under the wrong dataset. **Look again at deleted files of ZFS pools
+  from FreeBSD.**
+- **ZFS: the first listing of a pool could fail or be incomplete** when the
+  app asked for two things at once: an error in the tree, or deleted files and
+  snapshots missing until the folder was opened again.
+- **ZFS log from FreeBSD**: a time of creation set just before a power loss is
+  now replayed, and changed file flags are said.
+- **BitLocker system drives of machines with a TPM could fail to unlock.**
+  Strata recognised the drive but said "None of the three metadata copies
+  parsed", and refused the right recovery key: it read only the first 4 KB of
+  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
+  earlier said this of a drive, try it again.
+- **A false warning on 64-bit complete crash dumps.** Strata said the header's
+  page count (often 16,843,009) did not match the memory in the file: it read
+  the count from the wrong place in the header. The memory itself was always
+  read correctly.
+
 ### Added
 
 - **Linux processes in memory images** (x86-64). The running kernel's page
@@ -69,30 +92,9 @@ records, not how the code changed.
   ([docs/CROSSCHECK.md](docs/CROSSCHECK.md#bitlocker)): startup key files,
   suspended protection, FAT32 and exFAT, and volumes only partly encrypted
   or decrypted. Strata read all of them as Windows does. The machine's own
-  system drive showed the fault below.
-
-### Fixed
-
-- **ZFS: a file could be listed as deleted while it is still there**, on pools
-  used with FreeBSD (TrueNAS CORE and pfSense are built on it). FreeBSD moves
-  a file's time of creation back when the file is given an earlier date, and
-  Strata took that for another file. For the same reason, deleted files could
-  be shown under the wrong dataset. **Look again at deleted files of ZFS pools
-  from FreeBSD.**
-- **ZFS: the first listing of a pool could fail or be incomplete** when the
-  app asked for two things at once: an error in the tree, or deleted files and
-  snapshots missing until the folder was opened again.
-- **ZFS log from FreeBSD**: a time of creation set just before a power loss is
-  now replayed, and changed file flags are said.
-- **BitLocker system drives of machines with a TPM could fail to unlock.**
-  Strata recognised the drive but said "None of the three metadata copies
-  parsed", and refused the right recovery key: it read only the first 4 KB of
-  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
-  earlier said this of a drive, try it again.
-- **A false warning on 64-bit complete crash dumps.** Strata said the header's
-  page count (often 16,843,009) did not match the memory in the file: it read
-  the count from the wrong place in the header. The memory itself was always
-  read correctly.
+  system drive showed the fault listed under Fixed.
+- **Addresses typed into Firefox** are now part of the check against a machine
+  whose browsing is known; Strata reads them correctly.
 
 ## [0.16.1] - 2026-12-24
 

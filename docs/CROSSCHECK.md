@@ -275,8 +275,8 @@ none of the results.
 Firefox says "link" both for a page that another program opened and for a
 form that was sent, so Strata cannot tell these apart.
 
-Not checked: addresses typed into Firefox, profiles with a password or sync,
-and Firefox's encrypted cache, which Strata does not read.
+Addresses typed into Firefox are read as typed. Not checked: profiles with a
+password or sync, and Firefox's encrypted cache, which Strata does not read.
 
 ## BitLocker
 
