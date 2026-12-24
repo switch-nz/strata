@@ -5,8 +5,9 @@ name: Linux memory
 # what Linux said about itself, and for one kernel with Volatility 3 (given
 # the symbols of that kernel's debug package). tests/crosscheck_linuxboot.py.
 #
-# On a branch other than main the results are written and committed back to
-# the branch. Any difference fails the job.
+# The results are in the run's summary; docs/CROSSCHECK-LINUXBOOT-RESULTS.md
+# is one such run, not updated by this job, since no two starts of a kernel
+# have quite the same processes. Any difference fails the job.
 
 on:
   push:
@@ -36,8 +37,6 @@ jobs:
     name: Linux kernels against themselves and Volatility
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    permissions:
-      contents: write                   # commit the results to a branch
     steps:
       - uses: actions/checkout@v7
         with:
@@ -96,20 +95,8 @@ jobs:
           set +e
           STRATA_VOL_PYTHON=~/vol/bin/python python3 tests/crosscheck_linuxboot.py check \
             ~/samples/5.4 ~/samples/5.15 ~/samples/6.8 ~/samples/newest \
-            --results docs/CROSSCHECK-LINUXBOOT-RESULTS.md
+            --results /tmp/results.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
-      - name: Commit the results to the branch
-        if: github.ref != 'refs/heads/main'
-        run: |
-          git add docs/CROSSCHECK-LINUXBOOT-RESULTS.md
-          if git diff --cached --quiet; then
-            echo "Results unchanged."
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Linux memory results [skip ci]"
-            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
-            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
-          fi
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
       - name: Result
         run: test "${{ steps.compare.outputs.rc }}" = 0
