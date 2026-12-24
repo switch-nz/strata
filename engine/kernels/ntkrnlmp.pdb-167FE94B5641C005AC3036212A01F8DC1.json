@@ -1887,6 +1887,31 @@
    },
    "size": 8
   },
+  "_SHARED_CACHE_MAP": {
+   "fields": {
+    "FileSize": {
+     "offset": 8,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "SectionSize": {
+     "offset": 32,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "Vacbs": {
+     "offset": 88,
+     "size": 8,
+     "type": "pointer"
+    },
+    "ValidDataLength": {
+     "offset": 40,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    }
+   },
+   "size": 552
+  },
   "_STRING32": {
    "fields": {
     "Buffer": {
@@ -1966,6 +1991,26 @@
     }
    },
    "size": 16
+  },
+  "_VACB": {
+   "fields": {
+    "BaseAddress": {
+     "offset": 0,
+     "size": 8,
+     "type": "pointer"
+    },
+    "Overlay": {
+     "offset": 16,
+     "size": 16,
+     "type": "<anonymous-tag>"
+    },
+    "SharedCacheMap": {
+     "offset": 8,
+     "size": 8,
+     "type": "pointer"
+    }
+   },
+   "size": 40
   }
  }
 }
