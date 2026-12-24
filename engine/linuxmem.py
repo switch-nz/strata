@@ -194,7 +194,7 @@ def _addresses(raw, count, base, table_va):
     signed = struct.unpack("<%di" % count, raw)
     mask = (1 << 64) - 1
     if base is not None:
-        yield [v if v >= 0 else base - 1 - v for v in signed]
+        yield [v if v >= 0 else (base - 1 - v) & mask for v in signed]
         yield [base + (v & 0xFFFFFFFF) & mask for v in signed]
     yield [table_va + 4 * i + v & mask for i, v in enumerate(signed)]
 
@@ -410,6 +410,45 @@ class Kernel:
             raise LinuxError("%s.%s is not a number." % (name, path))
         return self.unsigned(va + off, size)
 
+    def ring(self, head, limit=1 << 16):
+        """([the entries of the kernel's circular list headed at `head`],
+        whether it was walked whole). Each entry's link back is checked;
+        where one does not agree the rest is walked from the other end."""
+        nxt = self.types.offset("list_head", "next")
+        prv = self.types.offset("list_head", "prev")
+        out, seen = [], {head}
+        for ahead, back in ((nxt, prv), (prv, nxt)):
+            part, last, cur = [], head, self.pointer(head + ahead)
+            while cur and cur not in seen and len(seen) < limit and \
+                    self.pointer(cur + back) == last:
+                seen.add(cur)
+                part.append(cur)
+                last, cur = cur, self.pointer(cur + ahead)
+            if ahead == nxt:
+                out = part
+                if cur == head and self.pointer(head + prv) == last:
+                    return out, True
+            else:
+                out += reversed(part)
+        return out, False
+
+    def chain(self, node, limit=1 << 16):
+        """([the entries of a hash bucket's list that starts at `node`],
+        whether its end was reached). It ends with 0, or, in lists read
+        without a lock, with an odd number."""
+        nxt = self.types.offset("hlist_node", "next")
+        out, seen = [], set()
+        while node and not node & 1:
+            if node in seen or len(out) >= limit:
+                return out, False
+            seen.add(node)
+            after = self.pointer(node + nxt)
+            if after is None:
+                return out, False
+            out.append(node)
+            node = after
+        return out, node is not None
+
     def user(self, pgd_va):
         """The address space whose top page table is at `pgd_va`, or
         None."""
@@ -420,6 +459,15 @@ class Kernel:
         p = LinuxPaging(self.phys, pa, self.paging.five)
         p.valid_mask = self.paging.valid_mask
         return p
+
+
+def usable(kernel):
+    """`kernel` with its symbols and types read, or the reason why not."""
+    if kernel is None or kernel.load().why_not:
+        raise LinuxError(
+            kernel.why_not if kernel else
+            "No Linux kernel has been identified in this memory image.")
+    return kernel
 
 
 def find_kernels(phys):

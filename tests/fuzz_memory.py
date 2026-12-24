@@ -417,9 +417,9 @@ def run_processes(data):
 
 
 def _linux_seed(form):
-    import test_linuxmem
+    import test_linuxkernel
     if form not in _LINUX:
-        _LINUX[form] = Machine(test_linuxmem.machine(
+        _LINUX[form] = Machine(test_linuxkernel.full_machine(
             form=form, listed=form != "percpu", five=form == "place")
             .finish())
     return _LINUX[form]
@@ -429,15 +429,20 @@ _LINUX = {}
 
 
 def run_linux(data, form):
-    from engine import linuxproc, memvirt
+    from engine import linuxfiles, linuxmod, linuxnet, linuxproc, memvirt
     phys = _linux_seed(form).phys(data)
     memvirt.identify(phys)
-    try:
-        r = linuxproc.processes(phys)
-        for p in r["processes"][:50]:
+
+    def one_by_one(phys):
+        for p in linuxproc.processes(phys)["processes"][:50]:
             linuxproc.details(phys, int(p["task"], 16))
-    except linuxproc.ERRORS:
-        pass
+            linuxfiles.open_files(phys, int(p["task"], 16))
+
+    for read in (one_by_one, linuxmod.modules, linuxnet.connections):
+        try:
+            read(phys)
+        except linuxproc.ERRORS:
+            pass
 
 
 def run_modules(data):

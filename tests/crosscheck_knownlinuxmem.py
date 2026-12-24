@@ -24,8 +24,9 @@ Checked:
   environment. LiME took seconds, and the machine ran on: what had ended by
   then, and the state of what was running, is noted and not counted.
 
-Strata does not read Linux modules or sockets yet. The sample records them
-for when it does, and the results say so.
+- modules, TCP and UDP sockets: what /proc/modules and /proc/net list, and
+  the helper's own file and sockets. The module that made the capture loaded
+  after Linux was asked, and is noted.
 
     python tests/crosscheck_knownlinuxmem.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md]
@@ -43,12 +44,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import (ewf, linuxmem, linuxproc, luks, memimage,  # noqa: E402
-                    memkeys, memvirt)
+from engine import (ewf, linuxfiles, linuxmem, linuxmod,  # noqa: E402
+                    linuxnet, linuxproc, luks, memimage, memkeys, memvirt)
 from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 from crosscheck_knownlinux import Plain, walk  # noqa: E402
-from crosscheck_linuxboot import same_name  # noqa: E402
+from crosscheck_linuxboot import (as_proc_modules, as_proc_net,  # noqa: E402
+                                  from_proc_net, same_name)
 
 PAGE = 4096
 
@@ -142,6 +144,58 @@ def check_processes(c, img, truth):
                 d["environment"] or []), "%s" % d["environment"])
 
 
+def check_modules(c, img, truth):
+    r = linuxmod.modules(img)
+    c("Kernel modules", "nothing hidden", not r["findings"], r["findings"])
+    got = {m["name"]: m for m in r["modules"] if m["on_list"]}
+    lines = truth["modules"].splitlines()
+    for line in lines:
+        f = line.split()
+        m = got.pop(f[0], None)
+        mine = as_proc_modules(m).split() if m else []
+        # How often it is in use goes up and down; the rest stays.
+        c("Kernel modules", f[0], mine[:2] + mine[3:] == f[:2] + f[3:],
+          "Linux %r, Strata %r" % (line, mine))
+        if mine and mine[2] != f[2]:
+            c.note("Kernel modules", f[0] + " uses", "%s, then %s" % (
+                f[2], mine[2]))
+    c("Kernel modules", "number", len(lines) > 50, len(lines))
+    for m in got.values():
+        c.note("Kernel modules", m["name"], "loaded since (%s)" % m["state"])
+
+
+def check_helper(c, img, truth):
+    """TCP and UDP over IPv4, and what the helper has open."""
+    r = linuxnet.connections(img)
+    for f in r["findings"]:
+        c.note("Sockets", "Strata says", f)
+    want = from_proc_net("tcp", truth["tcp"].splitlines()) + \
+        from_proc_net("udp", truth["udp"].splitlines())
+    rows = [x for x in r["connections"] if x["in_table"]
+            and x["protocol"] in ("TCPv4", "UDPv4")]
+    got = [as_proc_net(img, x, {}) for x in rows]
+    # The number of a socket is known from its owner's open file.
+    h, task = truth["helper"], None
+    for p in linuxproc.processes(img)["processes"]:
+        if p["pid"] == h["pid"] and p["on_list"]:
+            task = int(p["task"], 16)
+    files = linuxfiles.open_files(img, task)["files"]
+    for w in want:
+        c("Sockets", "%s %s:%s %s" % (w[0], w[1], w[2], w[5]), any(
+            w[:6] + w[7:] == g[:6] + g[7:] for g in got), "not found")
+    c("Sockets", "no others", len(got) == len(want), "%s" % got)
+    c("Open files", "the helper's file", h["held"] in [
+        f["name"] for f in files], "%s" % [f["name"] for f in files])
+    mine = {(x["protocol"], x["local_address"], x["local_port"],
+             x["remote_port"]) for x in rows
+            if h["pid"] in [p["pid"] for p in x["processes"]]}
+    a, b, u = h["listen"], h["client"], h["udp"]
+    c("Sockets", "the helper's own", mine == {
+        ("TCPv4", a[0], a[1], None), ("TCPv4", a[0], a[1], b[1]),
+        ("TCPv4", b[0], b[1], a[1]), ("UDPv4", u[0], u[1], None)},
+      "%s" % mine)
+
+
 def check_sample(folder):
     with open(os.path.join(folder, "ground-truth.json"),
               encoding="utf-8") as fh:
@@ -183,13 +237,12 @@ def check_sample(folder):
               "%s" % kernel.why_not):
         check_symbols(c, folder, kernel)
         check_processes(c, img, truth)
+        check_modules(c, img, truth)
+        check_helper(c, img, truth)
 
     keys = memkeys.find_keys(img)
     for v in truth["volumes"]:
         check_volume(c, folder, v, keys)
-    c.note("Not read yet", "Linux modules and sockets",
-           "%d modules and the helper's sockets are recorded in the sample "
-           "and not checked" % len(truth["modules"].splitlines()))
     return truth, c
 
 

@@ -13,8 +13,10 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, x86_64, marke
 | Kernel | 3 | 0 | 0 |
 | Processes | 513 | 0 | 8 |
 | Process details | 257 | 0 | 0 |
+| Kernel modules | 83 | 0 | 2 |
+| Sockets | 13 | 0 | 1 |
+| Open files | 1 | 0 | 0 |
 | Volume keys | 6 | 0 | 0 |
-| Not read yet | 0 | 0 | 1 |
 
 ## Differences, and what is noted but not counted
 
@@ -26,4 +28,6 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, x86_64, marke
 - noted: Processes PID 632 ((udev-worker)) : it had ended when the list was captured
 - noted: Processes PID 633 ((udev-worker)) : it had ended when the list was captured
 - noted: Processes PID 634 ((udev-worker)) : it had ended when the list was captured
-- noted: Not read yet Linux modules and sockets: 81 modules and the helper's sockets are recorded in the sample and not checked
+- noted: Kernel modules sha256_ssse3 uses: 1, then 3
+- noted: Kernel modules lime: loaded since (loading)
+- noted: Sockets Strata says: 17 open sockets of other kinds (such as netlink, by which programs talk to the kernel) are not listed here; each process's open files show them.

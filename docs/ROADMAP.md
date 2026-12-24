@@ -355,10 +355,9 @@ read and self-checked (pinned counts; Windows reports nothing about what it
 compressed, so those pages have no ground truth).
 A Linux one is made too (`tests/knownstate/linux_memory.py`): the LiME
 reader, physical addresses and LUKS2 key search agree with what Linux
-reported, and so do the kernel's symbols and its processes with their command
-lines (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md); its modules and sockets are
-recorded for when Strata reads them. Other Linux kernels are started from
-their packages with known processes, and checked against themselves and
+reported, and so do the kernel's symbols, its processes with their command lines, its
+modules and its sockets (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md). Other Linux kernels are started from
+their packages with known processes, modules, files and sockets, and checked against themselves and
 Volatility 3 (docs/CROSSCHECK-LINUXBOOT-RESULTS.md).
 
 The same for file systems, done: NTFS, exFAT and FAT32 disks that Windows
