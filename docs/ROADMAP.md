@@ -140,21 +140,23 @@ recognised and refused by name today; these entries are about *reading* it.
       also say whether a deleted file's content is intact, and deleted files
       whose folder is no longer known.
 - [~] **ZFS, what is left** — pools on one device or several, with
-      stripes, mirrors and RAID-Z1 to 3, are read and checked against Linux
-      itself (docs/CROSSCHECK-KNOWNZFS-RESULTS.md,
-      docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md), and deleted files are found in
-      the states the pool keeps a way into, and in the first 2 GB of its free
-      space (docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md). The log of a pool
+      stripes, mirrors, RAID-Z1 to 3 and dRAID, are read and checked against
+      Linux itself (docs/CROSSCHECK-KNOWNZFS-RESULTS.md,
+      docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md,
+      docs/CROSSCHECK-KNOWNZFS-DRAID-RESULTS.md) and against FreeBSD
+      (docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md), and deleted files are
+      found in the states the pool keeps a way into, and in its free space:
+      the first 2 GB, or all of it when asked (docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md). The log of a pool
       that lost power is replayed in memory
       (docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md), except for access lists.
-      Not done: a way to search all the free space of a larger pool, names from old folders
+      Not done: names from old folders
       whose own record is gone, listing what a pool was writing when it
       stopped, a second name (hard link) removed from a file that stayed, earlier versions of files
-      that are still there, dRAID, a RAID-Z group
+      that are still there, a RAID-Z group
       stopped while a device was being added, deleted files of encrypted
       datasets in free space, the signatures (MACs) of encrypted blocks, pools a
       device was removed from, and checking BLAKE3, Skein and Edon-R
-      checksums. Real pools made on FreeBSD, illumos or a NAS have not been
+      checksums. Pools made on illumos or by a NAS product have not been
       tried.
 
 ### Encryption

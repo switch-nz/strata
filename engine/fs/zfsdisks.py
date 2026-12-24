@@ -12,9 +12,10 @@ needs: the parity first, then the data, each column in order from the top."""
 
 import itertools
 
+from .zfsdraid import Layout
 from .zpool import START, label_of
 
-KINDS = ("disk", "file", "mirror", "replacing", "spare", "raidz")
+KINDS = ("disk", "file", "mirror", "replacing", "spare", "raidz", "draid")
 MB = 1 << 20
 MAX_TRIES = 600
 
@@ -93,6 +94,7 @@ class Group(object):
         self.size = tree.get("asize") or 0
         self.parity = tree.get("nparity") or 0
         self.base = START
+        self.draid, self.spared = None, {}
         kids = [k for k in tree.get("children") or ()
                 if isinstance(k, dict)]
         if not 9 <= self.ashift <= 16:
@@ -106,15 +108,39 @@ class Group(object):
                                  "in the old places and part in the new. "
                                  "Strata does not read that.")
             self.sides = [self._sides(k, found) for k in kids]
+        elif self.kind == "draid":
+            self.draid = Layout(tree, len(kids), self.sector)
+            self.sides = [self._sides(k, found) for k in kids]
+            self._use_spares(kids, found)
         else:
             self.sides = [self._sides(tree, found)]
         # When devices were added to it. Older blocks keep the narrower form.
         self.grown = [t for t in tree.get("raidz_expand_txgs") or ()
                       if isinstance(t, int)]
-        self.devices = sum(1 for _ in _leaves(tree))
+        self.devices = sum(1 for v in _leaves(tree)
+                           if v.get("type") != "dspare")
         self.present = sum(len(s) for s in self.sides)
+        self.gone = [i for i, s in enumerate(self.sides)
+                     if not s and i not in self.spared]
         self.absent = sum(1 for s in self.sides if not s)
-        self.readable = self.absent <= self.parity
+        self.readable = len(self.gone) <= self.parity
+
+    @property
+    def striped(self):
+        """Whether a block is spread over devices, with parity."""
+        return self.kind in ("raidz", "draid")
+
+    def _use_spares(self, kids, found):
+        """A device that failed can have been replaced by space kept for
+        that on all the others."""
+        newest = max([d.txg for d in found.values()] or [0])
+        for i, kid in enumerate(kids):
+            spare = next((v.get("spareid") for v in _leaves(kid)
+                          if v.get("type") == "dspare"), None)
+            if isinstance(spare, int) and 0 <= spare < self.draid.spares \
+                    and all(found[v.get("guid")].txg < newest - 1
+                            for v in _leaves(kid) if v.get("guid") in found):
+                self.spared[i] = spare
 
     @staticmethod
     def _sides(tree, found):
@@ -129,8 +155,10 @@ class Group(object):
 
     def raw(self, at, length):
         """Bytes of the group's space, with zeros for what is missing."""
-        if self.kind != "raidz":
+        if not self.striped:
             return self._side(self.sides[0], at, length)
+        if self.draid:
+            return self._raw_draid(at, length)
         s, n = self.sector, len(self.sides)
         first, end = at // s, -(-(at + length) // s)
         top, rows = first // n, -(-end // n) - first // n
@@ -145,12 +173,69 @@ class Group(object):
         skip = at - top * n * s
         return bytes(out[skip:skip + length])
 
+    def _raw_draid(self, at, length):
+        s, w, size = self.sector, self.draid.width, self.draid.size
+        first, end = at // s, -(-(at + length) // s)
+        out, skip = [], at - first // w * w * s
+        n = first // w * w
+        while n < end:
+            rows = (min(end, (n // size + 1) * size) - n + w - 1) // w
+            part = bytearray(rows * w * s)
+            for i in range(w):
+                device, place = self.draid.place(n + i)
+                column = self._read(device, place, rows)
+                for r in range(rows):
+                    to = (r * w + i) * s
+                    part[to:to + s] = column[r * s:r * s + s]
+            out.append(bytes(part))
+            n += rows * w
+        return b"".join(out)[skip:skip + length]
+
+    def place(self, n):
+        """(device, sector on it) of a sector of the group's space."""
+        if self.draid:
+            return self.draid.place(n)
+        return n % len(self.sides), n // len(self.sides)
+
+    def _read(self, device, n, count, depth=0):
+        """Sectors of one of the devices, or of the spare in its place."""
+        s = self.sector
+        if device not in self.spared or depth > 3:
+            return self._side(self.sides[device], n * s, count * s)
+        out = []
+        while count:
+            row = min(count, self.draid.row - n % self.draid.row)
+            out.append(self._read(self.draid.spare(self.spared[device], n),
+                                  n, row, depth + 1))
+            n, count = n + row, count - row
+        return b"".join(out)
+
     @staticmethod
     def _side(side, at, length, which=0):
         got = side[which].read_at(START + at, length) if side else b""
         return got + bytes(length - len(got))
 
     # --- a block --------------------------------------------------------------------
+
+    def _parts(self, at, size, birth):
+        """[(columns, length)] of a block. In dRAID it is in two when it goes
+        on in the next group."""
+        if not self.draid:
+            return [(self._columns(at, size, birth), size)]
+        w, s, out = self.draid.width, self.sector, []
+        start = at // s
+        if start % w or start * s != at:
+            return []
+        while size > 0:
+            rows = self.draid.size - start % self.draid.size
+            take = min(size, rows // w * self.draid.data * s)
+            each, over = divmod(-(-take // s), self.draid.data)
+            more = over + self.parity if over else 0
+            out.append(([[start + c + r * w for r in range(each + (c < more))]
+                         for c in range(w)], take))
+            size -= take
+            start += rows
+        return out
 
     def _columns(self, at, size, birth):
         """[[sector of the group]] of each column of a block, the parity
@@ -171,10 +256,11 @@ class Group(object):
 
     def where(self, at, size, birth):
         """[(place, length)] of a block's own content."""
-        if self.kind != "raidz":
+        if not self.striped:
             return [(self.base + at, size)]
         out, s = [], self.sector
-        for column in self._columns(at, size, birth)[self.parity:]:
+        for column in (c for columns, _ in self._parts(at, size, birth)
+                       for c in columns[self.parity:]):
             for n in column:
                 take = min(s, size)
                 size -= take
@@ -189,44 +275,61 @@ class Group(object):
         more devices were wrong."""
         if not self.readable:
             return
-        if self.kind != "raidz":
+        if not self.striped:
             for which in range(len(self.sides[0])):
                 yield self._side(self.sides[0], at, size, which)
             return
-        columns = self._columns(at, size, birth)
-        s, n = self.sector, len(self.sides)
-        if at // s * s != at or max(c[-1] for c in columns) * s >= self.size:
+        s, parts = self.sector, []
+        if at // s * s != at:
             return
-        got = []
+        for columns, length in self._parts(at, size, birth):
+            if max(c[-1] for c in columns if c) * s >= self.size:
+                return
+            parts.append((columns, self._sectors(columns), length))
+        if parts:
+            yield from self._solve(parts)
+
+    def _sectors(self, columns):
+        """The same with [content] for each sector."""
+        s, got = self.sector, []
         for column in columns:
             # The sectors of a column follow each other on one device, but
             # not of a block from before the group had this many. What is on
             # a missing one is left out later.
-            if all(c % n == column[0] % n for c in column):
-                got.append(self._side(self.sides[column[0] % n],
-                                      column[0] // n * s, len(column) * s))
+            places = [self.place(c) for c in column]
+            if len({d for d, _ in places}) == 1:
+                raw = self._read(*places[0], len(column))
             else:
-                got.append(b"".join(self._side(
-                    self.sides[c % n], c // n * s, s) for c in column))
-        yield from self._solve(columns, got, size)
+                raw = b"".join(self._read(d, at, 1) for d, at in places)
+            got.append([raw[r * s:r * s + s] for r in range(len(column))])
+        return got
 
-    def _solve(self, columns, got, size):
-        n, s, p = len(self.sides), self.sector, self.parity
-        tall = max(len(c) for c in columns)
-        gone = [i for i, side in enumerate(self.sides) if not side]
+    def _lost(self, device, n, depth=0):
+        """Whether what a device had at a sector is not here. A spare is in
+        another place for each row of a dRAID."""
+        while device in self.spared and depth <= 3:
+            device, depth = self.draid.spare(self.spared[device], n), depth + 1
+        return not self.sides[device]
+
+    def _solve(self, parts):
+        n, p = len(self.sides), self.parity
+        lost = [{d for d, at in (self.place(c[0]) for c in columns if c)
+                 if self._lost(d, at)} if self.spared else set(self.gone)
+                for columns, _, _ in parts]
+        gone = set.union(*lost)
+        spare = p - max(len(x) for x in lost)
         # Each row is worked out for itself, as in a block from before the
         # group was made wider a device has not the same column in each.
-        sectors = [[got[c][r * s:r * s + s] for r in range(len(column))]
-                   for c, column in enumerate(columns)]
         tries = 0
-        for extra in range(p - len(gone) + 1):
+        for extra in range(spare + 1):
             for more in itertools.combinations(
                     [d for d in range(n) if d not in gone], extra):
-                bad = set(gone) | set(more)
+                bad = gone | set(more)
                 for skip in range(p):
                     try:
-                        yield self._with(columns, sectors, bad, tall, skip,
-                                         size)
+                        yield b"".join(
+                            self._with(*part, mine | set(more), skip)
+                            for part, mine in zip(parts, lost))
                     except ValueError:
                         break
                     tries += 1
@@ -235,16 +338,18 @@ class Group(object):
                     if not bad:
                         break
 
-    def _with(self, columns, sectors, bad, tall, skip, size):
+    def _with(self, columns, sectors, size, bad, skip):
         """The content with what is on the devices in `bad` worked out, and
         the first `skip` columns of parity left out."""
-        n, s, p = len(self.sides), self.sector, self.parity
+        s, p = self.sector, self.parity
+        tall = max(len(c) for c in columns)
         out = [[None] * len(c) for c in columns[p:]]
         for r in range(tall):
             data, parity, lost = [], {}, 0
             for c, column in enumerate(columns):
                 here = r < len(column)
-                good = here and column[r] % n not in bad
+                good = here and self.place(
+                    column[r])[0] not in bad
                 if c < p:
                     if good and c >= skip:
                         parity[c] = sectors[c][r]
@@ -356,17 +461,18 @@ class Disks(object):
             g = self.groups[at] = Group(tree, found)
             g.base = size
             size += -(-g.size // MB) * MB
+            kind = "dRAID" if g.draid else "RAID-Z"
             if not g.readable:
                 self.findings.append(
-                    "%d of the %d devices of RAID-Z group %d are missing, "
+                    "%d of the %d devices of %s group %d are missing, "
                     "and it can be read with at most %d missing. Nothing on "
-                    "it can be read." % (g.absent, len(g.sides), at + 1,
+                    "it can be read." % (g.absent, len(g.sides), kind, at + 1,
                                          g.parity))
             elif g.absent:
                 self.findings.append(
-                    "%d of the %d devices of RAID-Z group %d %s missing. What "
+                    "%d of the %d devices of %s group %d %s missing. What "
                     "was on %s is worked out from the parity." % (
-                        g.absent, len(g.sides), at + 1,
+                        g.absent, len(g.sides), kind, at + 1,
                         "is" if g.absent == 1 else "are",
                         "it" if g.absent == 1 else "them"))
             elif g.present < g.devices:
@@ -414,7 +520,9 @@ class Disks(object):
         """What the pool is made of, a line for each group."""
         out = []
         for at, g in sorted(self.groups.items()):
-            what = "RAID-Z%d" % g.parity if g.kind == "raidz" else \
+            what = "dRAID%d with %d data and %d spare" % (
+                g.parity, g.draid.data, g.draid.spares) if g.draid else \
+                "RAID-Z%d" % g.parity if g.kind == "raidz" else \
                 "mirror" if g.devices > 1 else "single device"
             out.append("%s, %d of %d devices%s" % (
                 what, g.present, g.devices, ", for the log" if g.log else ""))

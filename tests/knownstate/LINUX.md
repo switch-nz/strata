@@ -69,6 +69,24 @@ disk, a RAID-Z1 with a disk for the log, and encrypted datasets. The files are
 recorded before the pool stops, and again after Linux has replayed the log on
 a copy.
 
+    python3 linux_zfs.py /root/zfs-draid --draid
+
+makes four dRAID pools with one to three parity devices, one with blocks that
+are in pieces and one where the spare space on all the disks took the place of
+a disk that failed.
+
+### From FreeBSD
+
+    /usr/libexec/flua freebsd_zfs.lua /root/out
+
+needs nothing but FreeBSD itself: ours is 15.1 from its published cloud image,
+with 1 GB of memory. It makes four pools in a minute: one with FreeBSD's own
+defaults, one in a partition after swap space as an installer or a file server
+makes it, a RAID-Z2, and one that stops with its last changes only in the log.
+The files have what only FreeBSD writes: its access lists, file flags,
+attributes of the system namespace, and a time of creation that moves back
+when a file is given an earlier time.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

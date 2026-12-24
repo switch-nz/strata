@@ -21,6 +21,7 @@ on:
       - "engine/fs/btrfslog.py"
       - "engine/fs/zfs.py"
       - "engine/fs/zfsdisks.py"
+      - "engine/fs/zfsdraid.py"
       - "engine/fs/zfsfree.py"
       - "engine/fs/zfskeys.py"
       - "engine/fs/zfslog.py"
@@ -104,6 +105,10 @@ jobs:
             3edaf2dc4afa344e7461bd4c548cf405b82d116f0abbfa6493bf2e638ffdaa59
           fetch known-zfs-log-debian13.zip ~/zfs-log \
             a4d51bc73f32a3d9406a4bd20d92ba70d67b8ca609d84f2156cb94cda3794828
+          fetch known-zfs-draid-debian13.zip ~/zfs-draid \
+            43ba030a6a4fd0ba91b83645665854c3467fd964a551c6ee46b2049bfe52e1ee
+          fetch known-zfs-freebsd151.zip ~/zfs-freebsd \
+            152b72d71000775846747cf86888592a6161d41ea83157150535577010257c1e
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -134,6 +139,12 @@ jobs:
           python3 tests/crosscheck_knownzfs.py --sample ~/zfs-log \
             --results docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md
           a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs-draid \
+            --results docs/CROSSCHECK-KNOWNZFS-DRAID-RESULTS.md
+          a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs-freebsd \
+            --results docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md
+          a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
@@ -148,6 +159,8 @@ jobs:
             docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-LOCKED-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md \
+            docs/CROSSCHECK-KNOWNZFS-DRAID-RESULTS.md \
+            docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."

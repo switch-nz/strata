@@ -843,6 +843,43 @@ def make_all_disks():
            lacks=[[4], [0], [1, 2], [0, 4]]))
 
 
+def much(m, pool, names):
+    """More than fits in one group of a dRAID, so that blocks go on in the
+    next. It packs well, which keeps the sample small."""
+    run("zfs", "create", "-o", "compression=off", "-o", "recordsize=1M",
+        pool + "/much")
+    for i in range(8):
+        line = ("%s %d much\n" % (m.marker, i)).encode()
+        with open(m.p("much/%d.txt" % i), "wb") as fh:
+            fh.write((line * (10 * MB // len(line) + 1))[
+                :10 * MB - i * 70001])
+
+
+def spared(m, pool, names):
+    """One disk fails, and the spare that is spread over the others takes its
+    place. More is written after that."""
+    much(m, pool, names)
+    run("zpool", "offline", "-f", pool, names[2])
+    run("zpool", "replace", "-w", pool, names[2], "draid1-0-0")
+    run("zfs", "create", pool + "/after")
+    some(m, "after")
+
+
+def make_all_draid():
+    def of(*a, **k):
+        return lambda out, marker: make_disks(out, marker, *a, **k)
+    return (
+        of("spread-one", 5, 170, 12, ["draid1:2d:5c", 0, 1, 2, 3, 4],
+           then=much, lacks=[[0], [4]], refused=[[1, 3]]),
+        of("spread-two", 7, 170, 9, ["draid2:3d:7c:1s", 0, 1, 2, 3, 4, 5, 6],
+           then=much, lacks=[[2], [0, 1], [3, 6]], refused=[[1, 2, 3]]),
+        of("spread-three", 8, 110, 12, [
+            "draid3:4d:8c:1s", 7, 6, 5, 4, 3, 2, 1, 0],
+           then=in_pieces, lacks=[[1, 2, 3], [0, 7]]),
+        of("spread-spare", 6, 140, 12, ["draid1:3d:6c:1s", 0, 1, 2, 3, 4, 5],
+           then=spared, lacks=[[2], [2, 4], [5]]))
+
+
 LOGGED = (
     ("log-one", 1, [0], [
         ("plain", ["xattr=sa"]), ("small", ["recordsize=4k", "xattr=dir"]),
@@ -860,7 +897,9 @@ def main():
     disks = sys.argv[2:] == ["--disks"]
     locked = sys.argv[2:] == ["--locked"]
     log = sys.argv[2:] == ["--log"]
-    if os.geteuid() or len(sys.argv) != 2 + gone + disks + locked + log:
+    draid = sys.argv[2:] == ["--draid"]
+    if os.geteuid() or len(sys.argv) != 2 + (
+            gone + disks + locked + log + draid):
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -875,7 +914,7 @@ def main():
         "kernel": os.uname().release,
         "zfs": run("zfs", "version").split()[0], "pools": []}
     for make in (make_locked, make_locked_whole) if locked else \
-            make_all_disks() if disks else [
+            make_all_draid() if draid else make_all_disks() if disks else [
                 lambda *a, v=v: make_logged(*a, *v) for v in LOGGED] \
             if log else [lambda *a, v=v: make_gone(*a, *v) for v in (
             ("zfs-gone", 12, 8, []),

@@ -255,6 +255,7 @@
   "server.attack_tag.r_att_ck_technique": "%r is not an ATT&CK technique id — they look like T1547 or T1547.001.",
   "server.bookmark_update.such_bookmark": "No such bookmark.",
   "server.carve.bad_types": "The file types to carve for must be a list of extensions.",
+  "server.free_space.not_here": "Only ZFS volumes are searched this way.",
   "server.carve.nothing_selected": "Choose at least one file type or custom signature to carve for.",
   "server.carve.too_many_custom": "At most %d custom signatures can be used in one carve.",
   "server.case_compact.detail": "Merging the content index and rewriting the case databases to give back space left by deleted and replaced work. Nothing recorded is changed.",

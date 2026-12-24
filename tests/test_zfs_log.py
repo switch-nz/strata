@@ -126,6 +126,15 @@ class Ends(unittest.TestCase):
             11, 50, 0x82, 0o640, 0, 0, 3, 0, 0, 0, 0)]])
         self.assertEqual((now["a"]["mode"], now["a"]["size"]),
                          ("-rw-r-----", 3))
+        # What only some systems have: the time of creation, and flags.
+        words = 3 | 0x101 << 32, 0, 0x100, 5, 0, 0, 0, 0, 0
+        fs, now, _ = child([[made(50, b"a"), entry(
+            11, 50, 0x10300, 0, 0, 0, 0, 5, 0, 5, 0, *words)]])
+        self.assertEqual({now["a"][k] for k in (
+            "created", "modified", "accessed")}, {"1970-01-01T00:00:05Z"})
+        note = fs.stat(now["a"])["note"]
+        self.assertIn("its time of creation was set", note)
+        self.assertIn("its flags were changed", note)
 
     def test_deleted_from_the_pool(self):
         fs, now, gone = child([[entry(5, 34, b"in-child.txt\0"),

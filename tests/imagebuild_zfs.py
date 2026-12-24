@@ -9,6 +9,7 @@ import zlib
 
 from engine.crypto import ctr
 from engine.crypto.aes import AES
+from engine.fs import zfsdraid
 
 SIZE = 8 << 20
 START, LABEL, TXG, SECTOR = 4 << 20, 256 << 10, 50, 512
@@ -374,8 +375,8 @@ class Image(object):
 
 
 def attributes(kind, mode, size, xattr=0, link=None, uid=1000, parent=34,
-               flags=0, later=0):
-    when = [struct.pack("<QQ", WHEN + i + (later if i in (1, 2) else 0),
+               flags=0, later=0, born=0):
+    when = [struct.pack("<QQ", WHEN + i + (0, later, later, born)[i],
                         123456789) for i in range(4)]
     values = {"MODE": kind << 12 | mode, "SIZE": size, "GEN": 5, "UID": uid,
               "GID": 100, "PARENT": parent, "FLAGS": flags, "LINKS": 1,
@@ -448,6 +449,59 @@ class Rows(Image):
                              for i, (_, g) in enumerate(self.sides)]}
 
 
+class Spread(Rows):
+    """A pool in dRAID. All of it is in the first 16 MB of each device, so
+    only the first order of the devices is needed."""
+
+    def __init__(self, count, parity, ashift, data, spares, failed=None):
+        Rows.__init__(self, count, parity, ashift)
+        self.width, self.spares = data + parity, spares
+        self.order, self.failed = zfsdraid.orders(count)[0], failed
+        self.next = -(-self.next // (self.width << ashift)) * (
+            self.width << ashift)
+
+    def store(self, raw):
+        s, w, p = 1 << self.ashift, self.width, self.parity
+        rest = [raw[i:i + s].ljust(s, b"\0") for i in range(0, len(raw), s)]
+        full, over = divmod(len(rest), w - p)
+        columns = []
+        for c in range(w - p):
+            tall = full + (c < over)
+            columns.append((rest[:tall] + [bytes(s)])[:full + bool(over)])
+            del rest[:tall]
+        at = self.next
+        for r in range(len(columns[0])):
+            row = [c[r] for c in columns]
+            for which in reversed(range(p)):
+                out = [0] * s
+                for data in row[-(w - p):]:
+                    out = [self.times(a, 1 << which) ^ b
+                           for a, b in zip(out, data)]
+                row.insert(0, bytes(out))
+            for c, data in enumerate(row):
+                device = self.order[c]
+                if device == self.failed:       # the first spare has it
+                    device = self.order[-1]
+                to = START + at // w + r * s
+                self.sides[device][0][to:to + s] = data
+        self.next += w * len(columns[0]) * s
+        return at
+
+    def tree(self):
+        active = self.count - self.spares
+        groups = next(n for n in range(1, 256) if n * self.width % active == 0)
+        out = dict(Rows.tree(self), type="draid", asize=active * (
+            SIZE - START - 2 * LABEL), draid_ndata=self.width - self.parity,
+            draid_nspares=self.spares, draid_ngroups=groups)
+        if self.failed is not None:
+            out["children"][self.failed] = {
+                "type": "spare", "id": self.failed, "guid": 70, "children": [
+                    out["children"][self.failed],
+                    {"type": "dspare", "id": 1, "guid": 71, "spareid": 0,
+                     "path": "draid%d-0-0" % self.parity}]}
+        return out
+
+
 def files(img, old=False, drop=()):
     """A file system's objects, without those of the names in `drop`."""
     c, d = CONTENT, {}
@@ -475,8 +529,11 @@ def files(img, old=False, drop=()):
                     data = link
         else:
             bonus = attributes(kind, mode, size, xattr, link, 1000, parent,
-                               num in (51, 52), (9 if gone and num == 34 else 2) if kind == 4
-                               else 0)
+                               num in (51, 52),
+                               (9 if gone and num == 34 else 2)
+                               if kind == 4 else 0,
+                               # Given an earlier time on FreeBSD meanwhile.
+                               -10 ** 6 if gone and num == 42 else 0)
             what = 44
         table = 20 if kind == 4 else 19
         d[num] = img.dnode(how.pop("type", table), data, block, bonus, what,
@@ -610,8 +667,9 @@ def build(old=False, state=1, log=False, device=0, children=1,
     into that state any more, and with 2 the start of its file system has
     been written over as well."""
     # With `rows`, (devices, parity), this is a list of the devices of a pool
-    # in RAID-Z.
-    img = Rows(*rows, ashift) if rows else Image(device, checksum, ashift)
+    # in RAID-Z, and with (devices, parity, data, spares) in dRAID.
+    img = (Spread if len(rows) > 2 else Rows)(
+        *rows[:2], ashift, *rows[2:]) if rows else Image(device, checksum, ashift)
     tree = img.tree() if rows else tree
     record = bytes(128)
     if log:

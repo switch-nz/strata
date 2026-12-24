@@ -907,6 +907,14 @@
   "tree.known_good_safe_discount": "Known good — safe to discount",
   "tree.leveldb": "LevelDB",
   "tree.locked": "encrypted, locked",
+  "free_search.note": "Searched {done} of {free} of this pool's free space for deleted files.",
+  "free_search.go": "Search the rest",
+  "free_search.title": "Searching free space for deleted files",
+  "free_search.detail": "Strata reads all of the pool's free space for old records of files. A large pool can take hours, and you can cancel. Files already listed stay.",
+  "free_search.found": {
+    "one": "{count} more deleted file found.",
+    "other": "{count} more deleted files found."
+  },
   "tree.list_below": "List this folder and everything below it",
   "tree.list_file": "List file",
   "tree.list_volume": "List every file in this volume",

@@ -1,5 +1,5 @@
 """Check what Strata reads from ZFS pools against what Linux itself said was
-in them: the sample made by tests/knownstate/linux_zfs.py on a throwaway Linux
+in them: the samples made by tests/knownstate/linux_zfs.py on a throwaway Linux
 machine with OpenZFS (pool images and ground-truth.json).
 
 The reference is the machine: names, sizes, times, owners, links, attributes
@@ -50,22 +50,22 @@ def check_file(c, name, pool, fs, t, e):
     want = t["type"], t["inode"], size
     c(name + " listing", path + " (type, object, size)",
       (e["type"], e["number"], e["size"]) == want,
-      "Linux %s, Strata %s" % (want, (e["type"], e["number"], e["size"])))
+      "System %s, Strata %s" % (want, (e["type"], e["number"], e["size"])))
     want = t["uid"], t["gid"], stat.filemode(t["mode"]), t["links"]
     got = e["uid"], e["gid"], e["mode"], e["links"]
     c(name + " owners and permissions", path, want == got,
-      "Linux %s, Strata %s" % (want, got))
+      "System %s, Strata %s" % (want, got))
     for key in ("created", "modified", "accessed", "changed"):
         if t[key]:
             c(name + " times", "%s %s" % (path, key),
               parse(e[key]) == moment(t[key]),
-              "Linux %s, Strata %s" % (moment(t[key]), e[key]))
+              "System %s, Strata %s" % (moment(t[key]), e[key]))
     if t["type"] == "symlink":
         c(name + " links", path, fs.read_file(e) ==
           bytes.fromhex(t["target_hex"]), "differs")
     info = fs.stat(e)
     if t["type"] in ("file", "dir"):
-        want = {k: base64.b64decode(v) for k, v in t["xattrs"].items()}
+        want = {k: base64.b64decode(v) for k, v in (t.get("xattrs") or {}).items()}
         got = {a["name"]: base64.b64decode(a["value"])
                for a in info.get("xattrs") or []}
         for a in info.get("xattrs") or []:
@@ -73,7 +73,7 @@ def check_file(c, name, pool, fs, t, e):
                 want[a["name"]] = want[a["name"]][:len(got[a["name"]])]
         if want or got:
             c(name + " extended attributes", path, want == got,
-              "Linux %s, Strata %s" % (want, got))
+              "System %s, Strata %s" % (want, got))
     if t["type"] != "file":
         return
     if pool.get("spread"):
@@ -90,7 +90,7 @@ def check_file(c, name, pool, fs, t, e):
     if "places" not in t or pool.get("in_pieces"):
         return
     disks = fs.pool.disks
-    if disks and any(g.kind == "raidz" for g in disks.groups.values()):
+    if disks and any(g.striped for g in disks.groups.values()):
         return                  # an address there is of a row of devices
     want = [(disks.groups[n].base if disks else START) + at
             for _, n, at, kept in t["places"] if not kept]
@@ -134,7 +134,7 @@ def check_gone(c, name, pool, fs, gone):
                               int(path.rsplit(" ", 1)[1])))
             path = t["path"] if t else path
         if not c(area, path, t is not None and len(hits) == 1,
-                 "listed %d times, and Linux deleted %s" % (
+                 "listed %d times, and the system deleted %s" % (
                      len(hits), "it" if t else "no such file")):
             continue
         e = hits[0]
@@ -144,12 +144,12 @@ def check_gone(c, name, pool, fs, gone):
         got = tuple(e[k] for k in ("type", "number", "size", "uid", "gid",
                                    "mode"))
         c(area, path + " (type, object, size, owner, permissions)",
-          want == got, "Linux %s, Strata %s" % (want, got))
+          want == got, "System %s, Strata %s" % (want, got))
         for key in ("created", "modified"):
             if t["type"] == "dir" and key == "modified":
                 continue                # emptied before it went
             c(area, "%s %s" % (path, key), not t[key] or
-              parse(e[key]) == moment(t[key]), "Linux %s, Strata %s" % (
+              parse(e[key]) == moment(t[key]), "System %s, Strata %s" % (
                   moment(t[key]), e[key]))
         if path in truth:
             found[path] = True
@@ -162,7 +162,7 @@ def check_gone(c, name, pool, fs, gone):
             c(area, path + " (when)", "free space" in text and not times or
               len(times) == 2 and times[0] <= hi
               and times[1] >= lo.replace(microsecond=0),
-              "Linux %s to %s, Strata %s" % (lo, hi, text))
+              "System %s to %s, Strata %s" % (lo, hi, text))
         if t["type"] == "symlink":
             c(area, path + " (target)", fs.read_file(e) ==
               bytes.fromhex(t["target_hex"]), "differs")
@@ -244,7 +244,8 @@ def check_keys(c, name, pool, source):
 
 def check_pool(c, pool, img, base, label):
     name = pool["name"] + label
-    part = volume.scan(img)["partitions"][0]
+    parts = volume.scan(img)["partitions"]
+    part = next((p for p in parts if p["offset"] == base), parts[0])
     c(name + " pool", "found", (part["detected"], part["offset"],
                                 part["label"]) == ("ZFS", base, pool["name"]),
       "%s" % part)
@@ -266,7 +267,7 @@ def check_pool(c, pool, img, base, label):
           and "replayed the log" in note, "%s %s" % (info, note))
         shown = {p for p in listed if p.startswith("/late-")}
         c(name + " log", "names", shown == {"/" + n for n in pool["late"]},
-          "Linux %s, Strata %s" % (pool["late"], sorted(shown)))
+          "System %s, Strata %s" % (pool["late"], sorted(shown)))
         for p in shown:
             e = listed.pop(p)[0]
             c(name + " log", p + " length", e["size"] == 3000 * int(
@@ -297,7 +298,7 @@ def check_pool(c, pool, img, base, label):
             if g:
                 c(name + " datasets", d["name"], (
                     g["created"], g["referenced"]) == (
-                    when, int(d["referenced"])), "Linux %s, Strata %s" % (
+                    when, int(d["referenced"])), "System %s, Strata %s" % (
                     d, g))
     # Linux shows a dataset where it is mounted, Strata under its parent.
     for t in pool["files"]:
@@ -319,7 +320,7 @@ def check_pool(c, pool, img, base, label):
         if c(name + " listing", path, len(hits) == 1,
              "listed %d times" % len(hits)):
             check_file(c, name, pool, fs, t, hits[0])
-    for vol, want in pool["volumes"].items():
+    for vol, want in (pool.get("volumes") or {}).items():
         path = "/" + vol.split("/", 1)[1]
         hits = listed.pop(path, [])
         c(name + " volumes", path, len(hits) == 1 and digest(
@@ -339,7 +340,7 @@ def check_pool(c, pool, img, base, label):
             continue            # the folders snapshots are shown in
         if p in ("/elsewhere", "/elsewhere/deep"):
             continue
-        c(name + " listing", p, False, "Linux does not list it")
+        c(name + " listing", p, False, "the system does not list it")
     if pool.get("refused"):
         c.note(name + " content", "files", "%d need the other devices, as "
                "Strata says" % pool["refused"])
@@ -354,11 +355,11 @@ def check_logged(c, pool, paths):
         "name": name, "level": "zfs",
         "members": [{"path": p, "offset": None} for p in paths]})
     note = volume.scan(image)["partitions"][0].get("note") or ""
-    if pool["keys"]:
+    if pool.get("keys"):
         vault = zfs.open_vault(image)
         shut = {k["dataset"] for k in pool["keys"]}
         c(name + " pool", "locked datasets have something in the log",
-          set(vault.filesystem.waiting()) - set(pool["volumes"]) == shut and
+          set(vault.filesystem.waiting()) - set((pool.get("volumes") or {})) == shut and
           "locked" in note, "%s %s" % (vault.filesystem.waiting(), note))
         for k in pool["keys"]:
             vault.unlock(bytes.fromhex(k["key"]).decode())
@@ -399,15 +400,15 @@ def check_logged(c, pool, paths):
             got, want = e[key] and parse(e[key]), moment(then[key])
             c(name + " times", "%s %s" % (path, key),
               (got is None or got <= want) if said else got == want,
-              "Linux %s, Strata %s" % (want, e[key]))
+              "System %s, Strata %s" % (want, e[key]))
         if t["type"] == "file":
             c(name + " content", path + " as it was", digest(
                 fs.read_file(e)) == then["sha256"], "differs")
     for p in listed:
         if p.split("/")[-1] not in (".zfs", "snapshot") and \
-                p[1:] not in {v.split("/", 1)[1] for v in pool["volumes"]}:
-            c(name + " listing", p, False, "Linux does not list it")
-    for vol, want in pool["volumes"].items():
+                p[1:] not in {v.split("/", 1)[1] for v in (pool.get("volumes") or {})}:
+            c(name + " listing", p, False, "the system does not list it")
+    for vol, want in (pool.get("volumes") or {}).items():
         hits = listed.get("/" + vol.split("/", 1)[1], [])
         c(name + " volumes", vol, len(hits) == 1 and digest(
             fs.read_file(hits[0])) == want, "content differs")
@@ -520,8 +521,10 @@ def write_results(path, truth, c):
     lines = [
         "# Known-state ZFS check results", "",
         "Generated by `tests/crosscheck_knownzfs.py`: what Strata reads from "
-        "ZFS pools against what Linux itself reported about them just before "
-        "they were hashed (`tests/knownstate/linux_zfs.py`).", "",
+        "ZFS pools against what %s itself reported about them just before "
+        "they were hashed (`tests/knownstate/%s`)." % (
+            ("FreeBSD", "freebsd_zfs.lua") if truth.get("system") == "FreeBSD"
+            else ("Linux", "linux_zfs.py")), "",
         "Sample: %s, kernel %s, %s, marker `%s`, made %s." % (
             truth["os"], truth["kernel"], truth["zfs"], truth["marker"],
             truth["started"]), "",
