@@ -140,12 +140,12 @@ jobs:
         run: |
           mkdir -p ~/knownbrowsers && cd ~/knownbrowsers
           asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '[.[].assets[] | select(.name == "known-browsers-win11-26300.zip")][0].id')
+            --jq '[.[].assets[] | select(.name == "known-browsers-typed-win11-26300.zip")][0].id')
           test -n "$asset" && test "$asset" != null
           curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/octet-stream" -o sample.zip \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
-          echo "3c733de5d689134c9d42725296620228c8b2460b19eaa0a10aeb74c741429d44  sample.zip" | sha256sum -c
+          echo "22233f0882e3b591406ee16190653edef94993dc21140ec7f455ec85e5451cbb  sample.zip" | sha256sum -c
           unzip -q -o sample.zip && rm sample.zip
       - name: Check against what was done
         run: python3 tests/crosscheck_knownbrowsers.py --sample ~/knownbrowsers
