@@ -17,6 +17,13 @@ owner is a process object found in the same image, its address family is
 IPv4 or IPv6 and its creation time is a real time; a connection whose
 block was freed is kept and marked, since what follows a freed block's
 header may already be reused.
+
+Windows XP keeps two other kinds of object: connections (tag TCPT), which
+name both ends and the owning process, and sockets (tag TCPA, its "address
+objects"), which name one end, the IP protocol and when it was opened. They
+hold the owner's PID, not a pointer to its process object, so a candidate
+is kept only if its values are ones Windows can have written: a possible
+PID and, for a socket, a real time and protocol number.
 """
 
 import ipaddress
@@ -30,7 +37,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE_PATH = os.path.join(HERE, "nettables.json")
 TAGS = {b"TcpE": "_TCP_ENDPOINT", b"TcpL": "_TCP_LISTENER",
         b"UdpA": "_UDP_ENDPOINT"}
+XP_TAGS = {b"TCPT": "_XP_CONNECTION", b"TCPA": "_XP_SOCKET"}
 AF_INET, AF_INET6 = 2, 23
+MAX_PID = 1 << 24
+IP_PROTOCOLS = {1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP", 47: "GRE",
+                255: "Raw IP"}
+XP_NOTES = [
+    "Windows XP does not record a connection's state here, or in a socket "
+    "row whether a TCP socket was listening: it can also be the local end of "
+    "an outgoing connection.",
+    "IPv6 sockets are not read on Windows XP (a separate driver, "
+    "tcpip6.sys, keeps them)."]
 STATES = ["CLOSED", "LISTENING", "SYN_SENT", "SYN_RCVD", "ESTABLISHED",
           "FIN_WAIT1", "FIN_WAIT2", "CLOSE_WAIT", "CLOSING", "LAST_ACK",
           "", "", "TIME_WAIT", "DELETE_TCB"]
@@ -169,7 +186,7 @@ def connections(phys, ident, layout, table=None, progress=None):
     # Pool tags, as the table gives them where a build differs (Windows 11
     # tags TCP connections TTcb).
     tags = {(t.get("tags") or {}).get(v, k.decode()).encode("ascii"): v
-            for k, v in TAGS.items()}
+            for k, v in list(TAGS.items()) + list(XP_TAGS.items())}
     owners = _owner_map(phys, ident, layout)
     kernel_lo = memvirt.kernel_range(ident["mode"])[0]
     rows, seen = [], set()
@@ -182,6 +199,7 @@ def connections(phys, ident, layout, table=None, progress=None):
             size = min(SCAN_CHUNK, start + length - pos)
             data = phys.read_at(pos, size + 4)
             for tag, struct_name in tags.items():
+                # A build's table names the kinds of object it has.
                 if struct_name not in t["types"]:
                     continue
                 i = data.find(tag)
@@ -202,6 +220,8 @@ def connections(phys, ident, layout, table=None, progress=None):
     rows.sort(key=lambda x: (x["protocol"], x["local_port"] or 0,
                              x["physical"]))
     findings = [t["not_read"]] if t.get("not_read") else []
+    if "_XP_SOCKET" in t["types"]:
+        findings += XP_NOTES
     freed = sum(1 for x in rows if x["freed"])
     if freed:
         findings.append(
@@ -221,6 +241,16 @@ def _candidates(n, head, struct_name, owners, kernel_lo):
     # Pool type: the top byte of the header's first word on x64, its top
     # seven bits on x86. Zero means the block was freed.
     freed = (hdr[3] >> 1 == 0) if n.ptr == 4 else (hdr[3] == 0)
+    if struct_name in XP_TAGS.values():
+        # The object starts straight after the header and fills its block.
+        size = (struct.unpack_from("<H", hdr, 2)[0] & 0x1FF) * n.unit
+        if size < n.unit + n.t["types"][struct_name]["size"]:
+            return []
+        row = _read_xp(n, head + n.unit, struct_name, owners)
+        if row is None:
+            return []
+        row["freed"] = freed
+        return [row]
     for skip in range(n.unit, n.unit + WINDOW, n.ptr):
         pa = head + skip
         row = _read_at_physical(n, pa, struct_name, owners, kernel_lo)
@@ -228,6 +258,53 @@ def _candidates(n, head, struct_name, owners, kernel_lo):
             row["freed"] = freed
             return [row]
     return []
+
+
+def _read_xp(n, pa, struct_name, owners):
+    """A Windows XP connection or socket at physical `pa`, or None."""
+    t = n.t["types"][struct_name]
+    raw = n.phys.read_at(pa, t["size"])
+    if n.phys.present(pa, t["size"]) != [(pa, t["size"])]:
+        return None
+
+    def field(name, order="little"):
+        f = t["fields"][name]
+        return int.from_bytes(raw[f["offset"]:f["offset"] + f["size"]],
+                              order)
+
+    def address(name):
+        at = t["fields"][name]["offset"]
+        return str(ipaddress.IPv4Address(raw[at:at + 4]))
+
+    pid = field("Pid")
+    if not pid or pid % 4 or pid >= MAX_PID:
+        return None
+    named = {p.get("name") for p in owners.values() if p.get("pid") == pid}
+    row = {"physical": "0x%X" % pa, "pid": pid, "process": None,
+           "owner": None, "created": None, "state": None,
+           "remote_address": None, "remote_port": None,
+           "local_address": address("LocalAddr"),
+           "local_port": field("LocalPort", "big")}
+    if struct_name == "_XP_CONNECTION":
+        row["protocol"] = "TCPv4"
+        row["remote_address"] = address("RemoteAddr")
+        row["remote_port"] = field("RemotePort", "big")
+        if not row["local_port"] or not row["remote_port"]:
+            return None
+    else:
+        created, protocol = field("CreateTime"), field("Protocol")
+        if not memproc.FILETIME_MIN <= created <= memproc.FILETIME_MAX or \
+                not 0 < protocol < 256:
+            return None
+        row["created"] = memproc.filetime(created)
+        row["protocol"] = IP_PROTOCOLS.get(
+            protocol, "IP protocol %d" % protocol) + (
+                "v4" if protocol in (6, 17) else "")
+    # A PID can have been used again: name the process only if every one
+    # found with it has the same name.
+    if len(named) == 1:
+        row["process"] = named.pop()
+    return row
 
 
 def _read_at_physical(n, pa, struct_name, owners, kernel_lo):

@@ -13,8 +13,11 @@ The containers, each read from its own published layout:
     table at address 0) or by a .vmem/.mem extension, never by .raw/.img/.bin
     alone, which disks use too.
   * Microsoft crash dumps, "PAGEDUMP" (32-bit) and "PAGEDU64" (64-bit):
-    complete dumps, which list physical runs in the header, and bitmap dumps
-    (full "FDMP" or kernel "SDMP"), which mark each stored page in a bitmap.
+    complete dumps, which list physical runs in the header; bitmap dumps
+    (full "FDMP" or kernel "SDMP", live kernel dumps included), which mark
+    each stored page in a bitmap; and the 64-bit dumps newer debuggers
+    write (kernel, kernel and user, complete), which list the stored pages
+    as ranges after the header.
   * LiME (Linux Memory Extractor) in its lime format: a header per range,
     each giving the first and last physical address stored after it.
   * AFF4 volumes from the pmem imagers: a Map with category memory/physical
@@ -54,8 +57,13 @@ MACHINES = {0x14C: "x86 (32-bit)", 0x8664: "x64", 0xAA64: "ARM64",
 
 DUMP_TYPES = {1: "complete memory dump", 2: "kernel memory dump",
               3: "small memory dump (minidump)", 4: "triage dump",
-              5: "bitmap dump", 6: "kernel memory dump (bitmap)",
-              7: "automatic memory dump"}
+              5: "bitmap dump", 6: "live kernel dump (bitmap)",
+              7: "automatic memory dump",
+              8: "kernel memory dump (page ranges)",
+              9: "kernel and user memory dump (page ranges)",
+              10: "complete memory dump (page ranges)"}
+BITMAP_DUMPS = (5, 6)
+RANGE_DUMPS = (8, 9, 10)
 
 
 class MemImageError(Exception):
@@ -327,20 +335,29 @@ class CrashDump(_FileBacked):
         if dump_type == 1:
             runs = self._run_list(head, fields["pmb"], wide)
             self._finish(runs)
-        elif dump_type == 5:
+        elif dump_type == 5 or (wide and dump_type == 6):
             runs, size = self._bitmap()
             self._finish(runs, size)
+        elif wide and dump_type in RANGE_DUMPS:
+            self._finish(self._page_ranges())
         else:
             raise MemImageError(
-                "A Windows %s (dump type %d). Only complete and bitmap dumps "
-                "hold physical memory as pages Strata can place."
+                "A Windows %s (dump type %d), which Strata does not read."
                 % (d["dump_type"], dump_type),
-                "Kernel, small and triage dumps keep only selected pages "
-                "with their own index. Acquire a complete memory dump or a "
-                "raw image instead.")
-        if dump_type == 5 and d.get("bitmap") == "kernel (SDMP)":
+                "Small and triage dumps hold selected data, not pages of "
+                "physical memory. Kernel dumps from Windows 7 and earlier "
+                "keep an index Strata has had no sample of. If the machine "
+                "is still available, acquire a complete memory dump or a "
+                "raw image.")
+        if dump_type == 6:
             self.findings.append(
-                "A kernel bitmap dump: Windows wrote only the pages it "
+                "A live kernel dump: Windows took it while the machine kept "
+                "running, so parts of memory can be from slightly different "
+                "moments.")
+        if dump_type == 8 or (dump_type in BITMAP_DUMPS and
+                              d.get("bitmap") == "kernel (SDMP)"):
+            self.findings.append(
+                "A kernel memory dump: it holds only the pages Windows "
                 "classed as kernel memory, so user processes' memory is "
                 "largely absent. Absence of user data here is not evidence "
                 "that it did not exist.")
@@ -350,7 +367,9 @@ class CrashDump(_FileBacked):
                 "Windows architecture; the header may be damaged." % machine)
 
     def _run_list(self, head, at, wide):
-        count, pages = struct.unpack_from("<II", head, at)
+        # 64-bit headers count the pages in 8 bytes, aligned after 4 unused.
+        count, pages = struct.unpack_from("<I4xQ" if wide else "<II", head,
+                                          at)
         width = 16 if wide else 8
         first = at + (16 if wide else 8)
         limit = ((0x348 if wide else 0x320) - first) // width
@@ -381,6 +400,66 @@ class CrashDump(_FileBacked):
                 "The header says %d pages in all, but its runs add up to %d; "
                 "the runs were followed." % (pages, total))
         self.details["page_runs"] = count
+        self._trailing(offset)
+        return runs
+
+    def _page_ranges(self):
+        """The runs of a dump that lists its pages as ranges: a header of
+        0x30 bytes (marker 0x40, "RDMP", "DUMP", the size of what follows
+        the first 0x20 bytes, the first page's offset, the number of ranges
+        and of pages), then (first page, number of pages) pairs. The pages
+        follow in the same order."""
+        self._fh.seek(self.header_size)
+        head = self._fh.read(0x30)
+        if len(head) < 0x30:
+            raise MemImageError("The file ends inside the page range header.",
+                                "The file is truncated; obtain a complete "
+                                "copy.")
+        marker, sig, valid, _pad, size, first, count = struct.unpack_from(
+            "<I4s4sIQQI", head)
+        pages, = struct.unpack_from("<Q", head, 0x28)
+        if (marker, sig, valid) != (0x40, b"RDMP", b"DUMP"):
+            raise MemImageError(
+                "A crash dump whose page range header is missing or damaged "
+                "(%r)." % sig,
+                "Without its ranges no page can be placed; this file cannot "
+                "be read as memory.")
+        if not count or size != 0x10 + count * 16 or \
+                first != self.header_size + 0x20 + size:
+            raise MemImageError(
+                "The page range header is not plausible (%d ranges in %d "
+                "bytes, data at 0x%X)." % (count, size, first),
+                "The header is damaged; this file cannot be read as memory.")
+        if first > self.file_size:
+            raise MemImageError("The file ends inside the page range list.",
+                                "The file is truncated; obtain a complete "
+                                "copy.")
+        table = self._fh.read(count * 16)
+        runs, offset = [], first
+        for page, n in struct.iter_unpack("<QQ", table):
+            if (page + n) * PAGE > MAX_PHYSICAL:
+                raise MemImageError(
+                    "A page range (%d pages from page 0x%X) lies past the "
+                    "end of any machine's memory." % (n, page),
+                    "The range list is damaged; this file cannot be read as "
+                    "memory.")
+            if n:
+                runs.append((page * PAGE, offset, n * PAGE))
+                offset += n * PAGE
+        runs.sort()
+        for a, b in zip(runs, runs[1:]):
+            if a[0] + a[2] > b[0]:
+                raise MemImageError(
+                    "Two page ranges both hold physical address 0x%X."
+                    % b[0],
+                    "The range list is damaged; this file cannot be read as "
+                    "memory.")
+        total = (offset - first) // PAGE
+        if total != pages:
+            self.findings.append(
+                "The header says %d pages in all, but its ranges add up to "
+                "%d; the ranges were followed." % (pages, total))
+        self.details["page_runs"] = len(runs)
         self._trailing(offset)
         return runs
 

@@ -1,0 +1,50 @@
+name: Windows kernel dumps
+
+# Reads the kdmp-parser project's public sample dumps with Strata and with
+# kdmp-parser, and compares where each page is placed and what it holds.
+# See tests/crosscheck_dumps.py. The samples never change, so the results
+# must be exactly docs/CROSSCHECK-DUMPS-RESULTS.md.
+
+on:
+  push:
+    paths:
+      - "engine/memimage.py"
+      - "tests/crosscheck_dumps*.py"
+      - "docs/CROSSCHECK-DUMPS-RESULTS.md"
+      - ".github/workflows/crosscheck-dumps.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crosscheck-dumps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dumps:
+    name: Kernel dumps against kdmp-parser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install kdmp-parser and 7-Zip
+        run: |
+          command -v 7z || { sudo apt-get update -q; sudo apt-get install -y -q 7zip; }
+          python3 -m venv ~/kdmp
+          ~/kdmp/bin/pip install -q kdmp-parser==0.7.4
+      - name: Download the samples
+        run: |
+          curl -sSfL --retry 3 -o ~/testdatas.7z \
+            https://github.com/0vercl0k/kdmp-parser/releases/download/v0.1/testdatas.7z
+      - name: Compare
+        run: |
+          python3 tests/crosscheck_dumps.py --archive ~/testdatas.7z \
+            --ref ~/kdmp/bin/python \
+            --results docs/CROSSCHECK-DUMPS-RESULTS.md
+          git diff --exit-code docs/CROSSCHECK-DUMPS-RESULTS.md

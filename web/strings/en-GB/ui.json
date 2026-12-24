@@ -1250,6 +1250,7 @@
   "mem.files_reading": "Following each process's open files and mapped regions to the file's pages in memory…",
   "mem.files_count": "{n} files with pages in memory",
   "mem.file_section": "Section",
+  "mem.file_cache": "File cache (as the file is)",
   "mem.file_data": "Data (as the file is)",
   "mem.file_image": "Program (as loaded)",
   "mem.file_in_memory": "Pages in memory",
