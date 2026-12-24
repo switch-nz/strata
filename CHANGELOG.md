@@ -24,6 +24,11 @@ records, not how the code changed.
   snapshots missing until the folder was opened again.
 - **ZFS log from FreeBSD**: a time of creation set just before a power loss is
   now replayed, and changed file flags are said.
+- **BitLocker system drives of machines with a TPM could fail to unlock.**
+  Strata recognised the drive but said "None of the three metadata copies
+  parsed", and refused the right recovery key: it read only the first 4 KB of
+  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
+  earlier said this of a drive, try it again.
 
 ### Added
 
@@ -62,15 +67,9 @@ records, not how the code changed.
   ([docs/CROSSCHECK.md](docs/CROSSCHECK.md#bitlocker)): startup key files,
   suspended protection, FAT32 and exFAT, and volumes only partly encrypted
   or decrypted. Strata read all of them as Windows does. The machine's own
-  system drive showed the fault below.
-
-### Fixed
-
-- **BitLocker system drives of machines with a TPM could fail to unlock.**
-  Strata recognised the drive but said "None of the three metadata copies
-  parsed", and refused the right recovery key: it read only the first 4 KB of
-  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
-  earlier said this of a drive, try it again.
+  system drive showed the fault listed under Fixed.
+- **Addresses typed into Firefox** are now part of the check against a machine
+  whose browsing is known; Strata reads them correctly.
 
 ## [0.16.1] - 2026-12-24
 

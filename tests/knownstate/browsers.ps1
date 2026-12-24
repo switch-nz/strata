@@ -19,8 +19,9 @@
   addresses, is moved on by the server, sends a form and opens a page in a
   private window. Firefox first shows a window about its terms of use, over
   which no address can be typed. Its pages are therefore opened with the Run
-  dialog, behind that window, unless -TypeInFirefox says that somebody has
-  dealt with it. Chrome is closed the usual way. Firefox is stopped while it
+  dialog, behind that window. -TypeInFirefox accepts the terms, with the
+  policy Firefox has for it, and types the addresses: give it only if whoever
+  runs this accepts them. Chrome is closed the usual way. Firefox is stopped while it
   is running, so that its newest history is still in the -wal file.
 #>
 [CmdletBinding()]
@@ -94,6 +95,7 @@ reg add HKLM\SOFTWARE\Policies\Google\Chrome /v DefaultBrowserSettingEnabled /t 
 reg add HKLM\SOFTWARE\Policies\Google\Chrome /v MetricsReportingEnabled /t REG_DWORD /d 0 /f | Out-Null
 reg add HKLM\SOFTWARE\Policies\Mozilla\Firefox /v DontCheckDefaultBrowser /t REG_DWORD /d 1 /f | Out-Null
 reg add HKLM\SOFTWARE\Policies\Mozilla\Firefox /v DisableTelemetry /t REG_DWORD /d 1 /f | Out-Null
+if ($TypeInFirefox) { reg add HKLM\SOFTWARE\Policies\Mozilla\Firefox /v SkipTermsOfUse /t REG_DWORD /d 1 /f | Out-Null }
 $shell.MinimizeAll(); Start-Sleep 1
 $started = Now
 
