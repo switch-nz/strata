@@ -1865,7 +1865,9 @@ function showMemLinuxProcesses(r) {
   dirSet(title,
          txt('ui.mem.linux_count', { listed: r.listed.toLocaleString(), table: r.in_table.toLocaleString(),
                                      scanned: r.scanned.toLocaleString() }),
-         `<p><button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
+         `<p><button class="ghost" id="mem-show-modules">${esc(txt('ui.mem.modules'))}</button>
+           <button class="ghost" id="mem-show-network">${esc(txt('ui.mem.network'))}</button>
+           <button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
            <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
            <span class="hint">${esc(txt('ui.mem.linux_hint'))}</span></p>
          ${(r.findings || []).length ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : ''}
@@ -1876,6 +1878,8 @@ function showMemLinuxProcesses(r) {
              <th>${txt('ui.mem.threads')}</th><th>${txt('ui.mem.where')}</th>
              <th>${txt('ui.mem.object')}</th></tr></thead>
            <tbody>${rows}</tbody></table>`);
+  $('#mem-show-modules')?.addEventListener('click', () => showMemLinuxModules());
+  $('#mem-show-network')?.addEventListener('click', () => showMemLinuxNetwork());
   $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
   $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
   document.querySelectorAll('tr.mem-proc').forEach(tr => {
@@ -1911,6 +1915,22 @@ async function showMemLinuxProcess(p) {
     ['ui.mem.linux_groups', esc(ids('gid', 'egid', 'sgid', 'fsgid'))],
   ].filter(Boolean);
   const env = r.environment || [];
+  const open = r.open_files?.files || [];
+  const flaws = r.open_files?.findings || [];
+  const files = `<details class="mem-env" open><summary>${esc(txt('ui.mem.linux_files',
+      { n: open.length.toLocaleString() }))}</summary>
+    ${flaws.length ? `<div class="notice">${flaws.map(esc).join('<br>')}</div>` : ''}
+    <table class="dv-list"><thead><tr><th>${txt('ui.mem.linux_fd')}</th>
+      <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.linux_file_type')}</th>
+      <th>${txt('ui.mem.linux_file_access')}</th><th>${txt('ui.mem.linux_file_position')}</th>
+      <th>${txt('ui.mem.linux_inode')}</th></tr></thead>
+    <tbody>${open.map(f => `<tr>
+      <td class="num">${esc(String(f.fd))}${f.thread == null ? '' : ` (${esc(txt('ui.mem.linux_thread', { n: f.thread }))})`}</td>
+      <td class="nm">${esc(f.name ?? '—')}</td><td class="ty2">${esc(f.type ?? '—')}</td>
+      <td class="ty2">${esc(f.access ?? '—')}</td>
+      <td class="num">${esc(String(f.position ?? '—'))}</td>
+      <td class="num">${esc(String(f.inode ?? '—'))}</td></tr>`).join('')}
+    </tbody></table></details>`;
   show(`${(r.findings || []).length ? `<div class="notice">${r.findings.map(esc).join('<br>')}</div>` : ''}
     ${r.renamed_itself ? `<div class="notice">${esc(txt('ui.mem.linux_renamed'))}</div>` : ''}
     <table class="dv-list"><tbody>${rows.map(([k, v]) =>
@@ -1919,7 +1939,71 @@ async function showMemLinuxProcess(p) {
       { n: env.length.toLocaleString() }))}</summary>
       <table class="dv-list"><tbody>${env.map(([k, v]) =>
         `<tr><th class="nm">${esc(k)}</th><td class="nm">${esc(v)}</td></tr>`).join('')}
-      </tbody></table></details>` : ''}`);
+      </tbody></table></details>` : ''}
+    ${own || open.length ? files : ''}`);
+}
+
+// A list of the Linux kernel's, read in the background and shown as a table.
+async function showMemLinuxList(title, endpoint, reading, count, head, rowsOf) {
+  const token = Symbol();
+  pvToken = token;
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  const show = (sub, body) => {
+    dirSet(title, sub, back + body);
+    $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  };
+  show('', `<p class="empty">${esc(reading)}</p>`);
+  const t = await api.post(endpoint, {});
+  const r = await awaitTask(t, reading);
+  if (pvToken !== token || !r) return;
+  if (r.unavailable) return show('', `<div class="notice bad">${esc(r.unavailable)}</div>`);
+  show(count(r), `${(r.findings || []).length
+    ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : ''}
+    <table class="dv-list"><thead><tr>${head.map(k => `<th>${esc(txt(k))}</th>`).join('')}</tr></thead>
+    <tbody>${rowsOf(r)}</tbody></table>`);
+}
+
+// Kernel modules: the list, /sys/module, the address tree and the scan.
+function showMemLinuxModules() {
+  const where = m => m.on_list && m.in_sysfs && m.in_tree && m.in_scan
+    ? txt('ui.mem.linux_mod_all') : [m.on_list && 'ui.mem.linux_mod_list', m.in_sysfs && 'ui.mem.linux_mod_sysfs',
+      m.in_tree && 'ui.mem.linux_mod_tree', m.in_scan && 'ui.mem.linux_in_scan']
+      .filter(Boolean).map(k => txt(k)).join(', ');
+  return showMemLinuxList(
+    txt('ui.mem.modules'), 'memory/modules', txt('ui.mem.modules_reading'),
+    r => txt('ui.mem.linux_mod_count', { n: r.modules.length.toLocaleString(), listed: r.listed.toLocaleString() }),
+    ['ui.mem.name', 'ui.mem.base', 'ui.mem.size', 'ui.mem.linux_state', 'ui.mem.linux_mod_uses',
+     'ui.mem.linux_mod_used_by', 'ui.mem.linux_mod_taints', 'ui.mem.linux_mod_version', 'ui.mem.where'],
+    r => r.modules.map(m => `<tr>
+      <td class="nm">${esc(m.name || '—')}</td><td class="ty2">${esc(m.base ?? '—')}</td>
+      <td class="num">${m.size == null ? '—' : fmt.bytes(m.size)}</td>
+      <td class="ty2">${esc(m.state ?? '—')}</td><td class="num">${esc(String(m.uses ?? '—'))}</td>
+      <td class="nm">${esc(m.used_by.join(', '))}</td><td class="ty2">${esc(m.taints ?? '—')}</td>
+      <td class="ty2">${esc(m.version || m.srcversion || '')}</td>
+      <td class="ty2">${esc(where(m))}</td></tr>`).join(''));
+}
+
+// Sockets from the kernel's tables and the processes' open files.
+function showMemLinuxNetwork() {
+  const end = (a, p) => a == null && p == null ? '—'
+    : `${esc(a ?? '?')}${p != null ? ':' + p : ''}`;
+  return showMemLinuxList(
+    txt('ui.mem.network'), 'memory/network', txt('ui.mem.linux_net_reading'),
+    r => txt('ui.mem.network_count', { n: r.connections.length.toLocaleString() }),
+    ['ui.mem.net_proto', 'ui.mem.net_local', 'ui.mem.net_remote', 'ui.mem.net_state',
+     'ui.mem.linux_net_detail', 'ui.mem.linux_net_processes', 'ui.mem.linux_user',
+     'ui.mem.linux_net_namespace', 'ui.mem.where'],
+    r => r.connections.map(c => `<tr>
+      <td class="ty2">${esc(c.protocol)}</td>
+      <td class="nm">${end(c.local_address, c.local_port)}</td>
+      <td class="nm">${end(c.remote_address, c.remote_port)}</td>
+      <td class="ty2">${esc(c.state ?? '')}</td><td class="ty2">${esc(c.detail ?? '')}</td>
+      <td class="nm">${c.processes.map(p => esc(txt('ui.mem.linux_net_holder',
+        { name: p.name ?? '—', pid: p.pid, fd: p.fd }))).join('<br>')}</td>
+      <td class="num">${esc(String(c.uid ?? '—'))}</td>
+      <td class="ty2">${esc(c.own_namespace ? txt('ui.mem.linux_net_own') : String(c.namespace ?? '—'))}</td>
+      <td class="ty2">${esc([c.in_table && txt('ui.mem.linux_net_table'),
+        c.processes.length && txt('ui.mem.linux_net_files')].filter(Boolean).join(', '))}</td></tr>`).join(''));
 }
 
 // The kernel's active process list, read with the exact build's layout.

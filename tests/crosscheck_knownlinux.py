@@ -44,7 +44,10 @@ A second sample (linux_filesystems.py --more) has XFS version 4 and other
 block sizes, large folders with many deletions, and an XFS and a Btrfs volume
 that lost power. A third (--crashed) has volumes that lost power in the middle
 of over a thousand changes of every kind. Those must read as Linux reads them
-once it has replayed the log.
+once it has replayed the log. A fourth (--folders) has XFS volumes where
+files in small folders were renamed, moved, replaced and deleted, 2,219 in
+all. Those Strata lists as deleted must each be one of them, with its size,
+owner, times, blocks and content right. How many it finds is noted.
 
     python tests/crosscheck_knownlinux.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUX-RESULTS.md]
@@ -416,7 +419,101 @@ def check_left(c, name, vol, fs, gone):
         c(area, path + " (content)", digest(fs.read_file(
             e, t["size"])) == t["sha256"], "content differs")
     c.note(area, "names", "%d of the %d deleted are listed. The others' names "
-           "are no longer in their folder" % (found, len(truth)))
+           "are no longer in their folder or in the log" % (found, len(truth)))
+
+
+def check_went(c, name, vol, fs, gone):
+    """XFS volumes where small folders changed a lot. What Strata lists as
+    deleted must be one of the deletions, each at most once, with all that is
+    said of it right. How many it finds is noted."""
+    area, by, found = name + " deleted files", {}, set()
+    for i, t in enumerate(vol["went"]):
+        by.setdefault((t["path"], t["inode"]), []).append((i, t))
+    moved = {(t["path"], t["inode"]) for t in vol["moved"]}
+    counts = {"names": 0, "again": 0, "moved": 0, "unsure": 0, "earlier": 0}
+    # Another name of the same file can go before the log is written again.
+    spans = {}
+    for t in vol["went"]:
+        spans.setdefault(t["inode"], []).append(t["deleted_between"])
+    ms = datetime.timedelta(milliseconds=10)
+    for path, hits in sorted(gone.items()):
+        for e in hits:
+            tag = "%s (inode %d)" % (path, e["number"])
+            could = [(i, t) for i, t in by.get((path, e["number"]), ())
+                     if i not in found and t["type"] == e["type"]]
+            if e["inode"] < 0 and not could and \
+                    (path, e["number"]) in moved:
+                counts["moved"] += 1
+                continue
+            if not could and not e["deleted_at"] and \
+                    (path, e["number"]) in moved:
+                counts["earlier"] += 1
+                continue
+            if e["deleted_at"]:
+                at = parse(e["deleted_at"])
+                near = any(moment(divmod(lo, 10 ** 9)) - ms <= at <=
+                           moment(divmod(hi, 10 ** 9))
+                           for lo, hi in spans.get(e["number"], ()))
+                ino = fs.inode(e["inode"])
+                if ino.logged and not ino.sure or ino.freed:
+                    # Strata says that this may be another file's.
+                    could = [(i, t) for i, t in could if near and moment(
+                        divmod(t["deleted_between"][0], 10 ** 9)) - ms <= at]
+                    if could and moment(could[-1][1]["modified"]) \
+                            != parse(e["modified"]):
+                        counts["unsure"] += 1
+                        found.add(could[-1][0])
+                        continue
+                elif near and not could and (path, e["number"]) in moved:
+                    counts["earlier"] += 1
+                    continue
+                else:
+                    could = [(i, t) for i, t in could if near and (
+                        t["links"] > 1 or moment(divmod(
+                            t["deleted_between"][0], 10 ** 9)) - ms <= at <=
+                        moment(divmod(t["deleted_between"][1], 10 ** 9)))]
+            if not c(area, tag, bool(could), "no such deletion: %s" % e):
+                continue
+            i, t = could[-1]
+            found.add(i)
+            if e["mode"] is None:
+                counts["names"] += 1
+                continue
+            c(area, tag + " (owner and permissions)",
+              (e["uid"], e["gid"], e["mode"]) ==
+              (t["uid"], t["gid"], stat.filemode(t["mode"])),
+              "Linux %s, Strata %s" % (t, e))
+            if t["type"] == "dir":
+                continue
+            c(area, tag + " (modified)", e["modified"] ==
+              moment(t["modified"]).isoformat() + "Z", "Linux %s, Strata %s"
+              % (moment(t["modified"]), e["modified"]))
+            c(area, tag + " (size)", e["size"] == t["size"],
+              "Linux %d, Strata %d" % (t["size"], e["size"]))
+            if t["type"] == "symlink":
+                c(area, tag + " (target)", fs.read_file(e).hex() ==
+                  t["target_hex"], "target differs")
+                continue
+            want = join((x[1], x[2]) for x in t["extents"])
+            got = join((r["offset"], r["length"])
+                       for r in fs.stat(e).get("runs") or []
+                       if not r["sparse"])
+            c(area, tag + " (blocks)", want == got, "Linux %s, Strata %s"
+              % (want[:4], got[:4]))
+            there = b"".join(fs.source.read_at(at, n) for at, n in want)
+            if digest(there[:t["size"]]) != t["sha256"]:
+                counts["again"] += 1
+                continue
+            c(area, tag + " (content)", digest(fs.read_file(e)) ==
+              t["sha256"], "content differs")
+    c.note(area, "names", "%d of the %d deleted are listed: %d by name only, "
+           "%d with content that has been written over. %d more names are of "
+           "files that were moved, %d are the earlier name of a file that "
+           "was renamed and then deleted, and %d are shown with a later "
+           "file's data, as Strata says they may be" % (
+               len(found), len(vol["went"]), counts["names"],
+               counts["again"], counts["moved"], counts["earlier"],
+               counts["unsure"]))
 
 
 def rec_created(t):
@@ -425,7 +522,8 @@ def rec_created(t):
 
 def check_volume(c, vol, fs):
     name = vol["name"]
-    crashed = "-crashed" in name or not vol["deleted"]
+    went = "went" in vol
+    crashed = "-crashed" in name or not (vol["deleted"] or went)
     info = fs.info()
     c(name + " volume", "label, UUID and block size",
       (info["label"], info["uuid"], info["block_size"]) ==
@@ -465,6 +563,9 @@ def check_volume(c, vol, fs):
                 gone.setdefault(p, []).append(e)
             else:
                 c(name + " listing", p, False, "Linux does not list it")
+    if went:
+        check_went(c, name, vol, fs, gone)
+        return
     if crashed and name != "ext4-crashed":
         # Linux was not asked about files that went before the power did.
         if vol.get("restamped"):

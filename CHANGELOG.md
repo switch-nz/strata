@@ -13,6 +13,61 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Linux memory images with a damaged symbol table** could make the process
+  list fail with an error. The processes that can still be read are now
+  listed.
+
+### Added
+
+- **Kernel modules, open files and sockets in Linux memory images.** Kernel
+  modules come from four places side by side: the module list, `/sys/module`,
+  the kernel's address lookup, and a scan of module memory. A module missing
+  from some of them is named, since that is how a rootkit hides. A process
+  shows its open files with their paths, how each was opened and where in the
+  file it had got to. Network connections and sockets come from the kernel's
+  own tables, for containers too, and from each process's open files. One
+  that a process holds but the kernel's tables leave out is named.
+- **BitLocker data drives opened with the key on the system drive.** Windows
+  can open a second drive by itself, with a key it keeps in the system drive's
+  registry. Unlock the system drive with its recovery key, and the unlock
+  window of the data drive then offers to look for that key, also when the two
+  drives are separate exhibits of the case. The case log says which drive and
+  registry key it came from. A system drive opened with a key found in memory
+  does not give these keys.
+
+## [0.17.0] - 2026-12-24
+
+**Look again at three kinds of evidence read with 0.16.1 or earlier:**
+
+- **BitLocker system drives of machines with a TPM.** Strata could refuse
+  one even with the right recovery key. If it said "None of the three
+  metadata copies parsed", that was Strata's fault and not the drive's or the
+  key's: try it again.
+- **XFS volumes.** Files deleted from small folders were not listed, and
+  nothing said so.
+- **ZFS pools from FreeBSD**, for deleted files: a file that is still there
+  could be listed as deleted, and a deleted one under the wrong dataset.
+
+New are processes from Linux memory images, network connections from Windows XP
+ones, more kinds of Windows crash dump, and ZFS dRAID.
+
+**Known limits:**
+
+- **BitLocker** system drives with a TPM were checked by hand on one Windows
+  11 machine. They still need the recovery key or another key that Strata
+  can use: the TPM's own key cannot be had from an image. Volumes made by
+  earlier versions of Windows were not part of this check.
+- **Deleted files on XFS** are found for as long as their folder or the
+  volume's log still has the name. In the check, 82 to 92 in 100 were listed,
+  depending on the volume, and the content of about half to 60 in 100 of those
+  had been written over. An XFS folder with no deleted files listed is not
+  proof that nothing was deleted.
+- **Linux memory** is read for x86-64 kernels with type information (BTF).
+  Kernel modules, open files and sockets are not read yet.
+- **ZFS** pools from illumos or made by a NAS product have not been tried.
+
+### Fixed
+
 - **ZFS: a file could be listed as deleted while it is still there**, on pools
   used with FreeBSD (TrueNAS CORE and pfSense are built on it). FreeBSD moves
   a file's time of creation back when the file is given an earlier date, and
@@ -36,13 +91,15 @@ records, not how the code changed.
 
 ### Added
 
-- **BitLocker data drives opened with the key on the system drive.** Windows
-  can open a second drive by itself, with a key it keeps in the system drive's
-  registry. Unlock the system drive with its recovery key, and the unlock
-  window of the data drive then offers to look for that key, also when the two
-  drives are separate exhibits of the case. The case log says which drive and registry
-  key it came from. A system drive opened with a key found in memory does not
-  give these keys.
+- **XFS: files deleted from small folders are listed.** XFS keeps a small
+  folder, up to about ten names, in a place where a deleted name was not found
+  before, so **such folders looked as if nothing had been deleted. Look again
+  at XFS volumes.** The names come from the end of the folder's record and
+  from older entries in the volume's log. For a file that is still in the log,
+  Strata also shows its size, owner, permissions and times as they were, and
+  its content if the blocks were not used again. That includes files deleted
+  from larger folders
+  ([results](docs/CROSSCHECK-KNOWNXFS-FOLDERS-RESULTS.md)).
 - **Linux processes in memory images** (x86-64). The running kernel's page
   tables, symbols and structure layout are all read from the image itself, so
   there is nothing to supply and nothing is guessed from a version number.
@@ -51,7 +108,8 @@ records, not how the code changed.
   One that is missing from some of them is named, since that is how a process
   is hidden. Each shows its parent, users, state and start, and for a running
   one its command line, environment, program and folder, read from its own
-  memory. Kernels built without type information (BTF), as most were before
+  memory. A program run straight from memory, with no file on disk, is named
+  as Linux names it (`/memfd:name (deleted)`). Kernels built without type information (BTF), as most were before
   2020, are identified and refused with that reason. Compared with what Linux
   itself reported on a Debian 13 machine and on Ubuntu kernels from 5.15 to
   7.0, and with Volatility 3

@@ -86,11 +86,7 @@ class Tasks:
     """Reads task structures; `base` addresses are kernel virtual."""
 
     def __init__(self, kernel):
-        if kernel is None or kernel.load().why_not:
-            raise linuxmem.LinuxError(
-                kernel.why_not if kernel else
-                "No Linux kernel has been identified in this memory image.")
-        self.k = kernel
+        self.k = linuxmem.usable(kernel)
         t = kernel.types
         self.boot = boot_time(kernel)
         self.state = "__state" if t.has("task_struct", "__state") else \
@@ -408,7 +404,7 @@ def processes(phys, progress=None):
 
 # --- one process -----------------------------------------------------------------------
 
-def _qstr(k, dentry):
+def entry_name(k, dentry):
     n = k.value(dentry, "dentry", "d_name.len")
     at = k.value(dentry, "dentry", "d_name.name")
     if n is None or not at or n > 4096:
@@ -440,9 +436,12 @@ def path_of(k, mnt, dentry):
             if above is None:
                 parts.append("?")
                 break
+            if dentry != root and not parts:
+                # Never had a folder: a file made in memory (memfd), which
+                # Linux names like this.
+                return "/%s (deleted)" % (entry_name(k, dentry) or "?")
             if above == mount or dentry != root:
-                # Not under the root folder: a pipe, socket or the like,
-                # or a mount that has been detached.
+                # Not under the root folder: a mount that has been detached.
                 break
             dentry = k.value(mount, "mount", "mnt_mountpoint")
             mount = above
@@ -450,7 +449,7 @@ def path_of(k, mnt, dentry):
                 parts.append("?")
                 break
             continue
-        parts.append(_qstr(k, dentry) or "?")
+        parts.append(entry_name(k, dentry) or "?")
         dentry = parent
     return "/" + "/".join(reversed(parts)) + (" (deleted)" if gone else "")
 

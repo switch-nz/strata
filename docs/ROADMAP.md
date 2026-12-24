@@ -131,8 +131,10 @@ recognised and refused by name today; these entries are about *reading* it.
       synthetic images only.
 - [~] **XFS, what is left** — versions 4 and 5 are read and checked against
       Linux itself. A log left by lost power is
-      replayed in memory. Not done: deleted inodes with no
-      name left for them, and files on a real-time device.
+      replayed in memory, and deleted files are listed from the log's older
+      entries. Not done: deleted inodes with no
+      name left for them, names in the log from folders too large to be kept
+      in their inode, and files on a real-time device.
 - [~] **Btrfs, what is left** — volumes on one device are read and checked
       against Linux itself. A log left by lost power is
       replayed in memory. Not done: volumes striped over several devices,
@@ -276,7 +278,9 @@ In the order each step depends on the last:
       public Windows ARM64 memory image was found, and no ARM64 kernel
       build is in the structure table yet. Linux x86-64 page tables, with
       four or five levels, are found from the kernel's own crash dump record.
-      Left: a real ARM64 sample, Linux on ARM64, and macOS page tables.
+      Left: a real ARM64 sample, and Linux on ARM64. macOS memory waits for
+      a sample from a recent Mac: the only public ones found are of OS X
+      10.8 and 10.9 and macOS 10.12, all on Intel.
 - [ ] **Identify the operating system from the image itself**, not from what
       the examiner was told. A near-miss profile yields process lists that look
       plausible and are wrong in detail; refuse an image whose kernel cannot be
@@ -357,10 +361,9 @@ read and self-checked (pinned counts; Windows reports nothing about what it
 compressed, so those pages have no ground truth).
 A Linux one is made too (`tests/knownstate/linux_memory.py`): the LiME
 reader, physical addresses and LUKS2 key search agree with what Linux
-reported, and so do the kernel's symbols and its processes with their command
-lines (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md); its modules and sockets are
-recorded for when Strata reads them. Other Linux kernels are started from
-their packages with known processes, and checked against themselves and
+reported, and so do the kernel's symbols, its processes with their command lines, its
+modules and its sockets (docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md). Other Linux kernels are started from
+their packages with known processes, modules, files and sockets, and checked against themselves and
 Volatility 3 (docs/CROSSCHECK-LINUXBOOT-RESULTS.md).
 
 The same for file systems, done: NTFS, exFAT and FAT32 disks that Windows

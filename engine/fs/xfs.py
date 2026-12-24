@@ -8,16 +8,20 @@ same way, so neither is a plain count from the start of the volume.
 
 Deleting a file frees its folder entry and its inode and clears little of
 either. The folder keeps the name with all but the top of its inode number,
-and the inode keeps the list of blocks but not the file's size or type."""
+and the inode keeps the list of blocks but not the file's size or type. A
+folder small enough to be kept in its inode closes the gap instead, and what
+was at its end stays behind that. The log has more: see xfsgone."""
 
 import base64
 import datetime
 import stat as statmod
 import struct
+import threading
 
 from . import xlog
 from .ranges import read_runs
 from .streams import UnsupportedStream
+from .xfsgone import LOGGED, History
 
 FTYPE = 0x1             # sb_features_incompat
 BIGTIME = 0x8
@@ -79,6 +83,10 @@ class Inode(object):
             return _iso(*struct.unpack_from(">iI", raw, at))
         self.atime, self.mtime, self.ctime = when(32), when(40), when(48)
         self.crtime = when(144) if self.version >= 3 else None
+        # From the log, as it was before it was deleted, and when that was.
+        # `sure` is whether the log also has its name and its folders'.
+        self.logged, self.deleted, self.known = False, None, True
+        self.sure = False
 
     @property
     def kind(self):
@@ -134,6 +142,8 @@ class XfsFS(object):
             raise ValueError("The XFS superblock's sizes do not agree.")
         self.dir_block = self.block_size << dirblklog
         self._inodes = {}
+        self.fork_at = 176 if self.v5 else 100
+        self._gone, self._lock = None, threading.RLock()
         self.meta_uuid = sb[248:264] if incompat & 4 and self.v5 \
             else sb[32:48]
         self._clean = self.replayed = None
@@ -161,8 +171,50 @@ class XfsFS(object):
         return None if at is None else at + self.inode_size * (
             num & (1 << self.inopblog) - 1)
 
+    @property
+    def gone(self):
+        """What the log still has of deleted files."""
+        if self._gone is None:
+            with self._lock:
+                if self._gone is None:
+                    self._gone = History(self)
+        return self._gone
+
+    def log(self):
+        """The volume's log as it is on disk, or None."""
+        start = self._byte(self.logstart) if self.logstart else None
+        if start is None:
+            return None                 # it is on another device
+        log = xlog.Log(self, start, self.logblocks * self.block_size // 512)
+        log.source = self.disk
+        return log
+
+    def form(self, num, raw, known):
+        """An inode as the log has it. `known` is whether its block list or
+        content is there too."""
+        ino = Inode(self, num, raw, self.inode_offset(num))
+        ino.known = known
+        return ino
+
+    def listed(self, ino):
+        """Whether all of a deleted file's block list is still there. The
+        blocks of a large one can have been used again."""
+        if ino.format not in (EXTENTS, BTREE):
+            return True
+        ext = self._map(ino.fork, ino.format, ino.nextents)
+        return len(ext) == ino.nextents and all(
+            n and None not in (self._byte(b), self._byte(b + n - 1))
+            for _, b, n, _ in ext)
+
+    def names_in(self, ino):
+        return [row for row in self._names(ino)[0]
+                if row[0] not in (b".", b"..")]
+
     def inode(self, num):
         """The inode, or None. One that has been freed is given as it is."""
+        if num >= LOGGED:
+            files, at = self.gone.files, num - LOGGED
+            return files[at] if at < len(files) else None
         if num not in self._inodes:
             at, got = self.inode_offset(num), None
             if at is not None:
@@ -238,7 +290,7 @@ class XfsFS(object):
             ext = self._left_extents(ino)
             size = sum(e[2] for e in ext) and \
                 (ext[-1][0] + ext[-1][2]) * self.block_size
-        elif ino.format not in (EXTENTS, BTREE) or \
+        elif not ino.known or ino.format not in (EXTENTS, BTREE) or \
                 ino.flags & REALTIME and ino.kind == "file":
             return []
         else:
@@ -310,6 +362,9 @@ class XfsFS(object):
         return self.inode(node) if node > 0 else None
 
     def _refuse(self, ino):
+        if not ino.known and (ino.size or ino.nextents):
+            raise ValueError("This file was deleted, and where its content "
+                             "was is not known.")
         if ino.flags & REALTIME and ino.kind == "file":
             raise ValueError("This file's content is on the volume's "
                              "real-time device, which is not in this image.")
@@ -385,6 +440,13 @@ class XfsFS(object):
             elif magic not in (b"XD2D", b"XDD3"):
                 continue
             at = 64 if magic in (b"XDB3", b"XDD3") else 16
+            # The blocks of a deleted folder can be another's now. Only some
+            # say whose they are.
+            if ino.logged and ino.num != (
+                    struct.unpack_from(">Q", b, 40)[0] if at == 64 else
+                    struct.unpack_from(">Q", b, 16)[0] if magic == b"XD2B"
+                    else None):
+                continue
             while at + 12 <= end:
                 if b[at:at + 2] == b"\xff\xff":
                     size, = struct.unpack_from(">H", b, at + 2)
@@ -400,6 +462,41 @@ class XfsFS(object):
                                  b[at + 9 + n] if self.ftype else 0))
                 at += size
         return live, left
+
+    def _tail_names(self, ino):
+        """Names behind the end of a folder that is kept in its inode. Only
+        what was at the end of a longer form is there, and the first of it
+        can be cut, so each has to be right in all its parts. A new folder
+        does not clear what the one before it left in the inode."""
+        if not (ino.freed or ino.is_dir and ino.format == LOCAL) or \
+                self.gone.since_made(ino.num, ino.generation - ino.freed
+                                     & 0xFFFFFFFF):
+            return []
+        out, at = [], 6 if ino.freed else ino.size
+        base = 176 if ino.version >= 3 else 100
+        f = ino.fork if not ino.freed else ino.raw[base:]
+        first = 96 if self.v5 else 48   # after "." and ".." in a block
+        while at + 8 < len(f):
+            n = f[at]
+            end = at + 3 + n
+            name, place = bytes(f[at + 3:end]), f[at + 1] << 8 | f[at + 2]
+            kind = f[end] if self.ftype and end < len(f) else 0
+            if n and place >= first and not place % 8 and min(
+                    name or b"\0") >= 32 and b"/" not in name and (
+                        not self.ftype or kind in TYPES):
+                end += 1 if self.ftype else 0
+                for wide in (4, 8):
+                    num = int.from_bytes(f[end:end + wide], "big")
+                    if end + wide <= len(f) and num and \
+                            self.inode(num) is not None:
+                        out.append((name, num, kind))
+                        at = end + wide
+                        break
+                else:
+                    at += 1
+            else:
+                at += 1
+        return out
 
     def _entry_size(self, n):
         return 9 + n + (1 if self.ftype else 0) + 2 + 7 & ~7
@@ -427,10 +524,13 @@ class XfsFS(object):
     def listdir(self, node=None, path="/"):
         ino = self.inode(self.root_node if node is None else node) \
             if node is None or node > 0 else None
-        if ino is None or not ino.is_dir:
+        if ino is None or not (ino.is_dir or ino.freed):
             return []
         out, here = [], set()
         live, left = self._names(ino)
+        left += self._tail_names(ino)
+        if ino.logged:                  # all of it went with the folder
+            live, left = [], live + left
         for name, num, kind in live:
             if name in (b".", b".."):
                 continue
@@ -442,28 +542,49 @@ class XfsFS(object):
                 out.append(self._entry(name, num, kind, None, path))
                 continue
             out.append(self._entry(name, num, kind, child, path))
+        told, key = set(), (ino.num, ino.generation - ino.freed & 0xFFFFFFFF)
+        for g in self.gone.names.get(key, ()):
+            told.add((g.name, g.num))
+            child = self.inode(g.num) if g.node is None else \
+                self.inode(g.node)
+            if g.node is None and (child is None or not child.freed or
+                                   child.generation - 1 & 0xFFFFFFFF
+                                   != g.generation):
+                child = None            # the inode is another file's now
+            e = self._entry(g.name, g.num, g.kind, child, path, g.node)
+            e["deleted_at"] = g.when
+            e["deleted"] = True
+            out.append(e)
         for name, num, kind in dict.fromkeys(left):
-            if num in here or name in (b".", b".."):
+            if num in here or name in (b".", b"..") or (name, num) in told:
                 continue                # renamed in this folder
-            child = self.inode(num)
+            child, was = self.inode(num), None
             if child is not None and child.freed:
-                e = self._entry(name, num, kind, child, path)
+                was = self.gone.freed_as(child)
+                other = self.gone.named(num, child.generation - 1
+                                        & 0xFFFFFFFF) if was else ()
+                if other and (key, name) not in other or was and kind and \
+                        TYPES.get(kind) != self.inode(was).kind:
+                    child = was = None  # a later file had the inode last
+                elif was:
+                    child = self.inode(was)
             else:
-                e = self._entry(name, num, kind, None, path)
+                child = None
+            e = self._entry(name, num, kind, child, path, was)
             e["deleted"] = True
             out.append(e)
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
                                 e["deleted"]))
         return out
 
-    def _entry(self, name, num, kind, child, path):
+    def _entry(self, name, num, kind, child, path, was=None):
         """`child` is None when only the name is known. The entry's node is
         then negative: opening it must not show the file that has the
-        number now."""
+        number now. `was` is the node of a file as the log has it."""
         name = name.decode("utf-8", "replace")
         known = child is not None and not child.freed
         kind = child.kind if known else TYPES.get(kind, "")
-        node = num if child is not None else -num
+        node = was or (num if child is not None else -num)
         return {
             "name": name, "path": path.rstrip("/") + "/" + name,
             "inode": node, "number": num, "is_dir": kind == "dir",
@@ -478,8 +599,8 @@ class XfsFS(object):
             "modified": child.mtime if child is not None else None,
             "accessed": child.atime if child is not None else None,
             "changed": child.ctime if child is not None else None,
-            "deleted_at": child.ctime if child is not None and child.freed
-            else None,
+            "deleted_at": None if child is None else child.ctime
+            if child.freed else child.deleted,
             "system": False, "id": "xfs:%d" % node,
         }
 
@@ -577,9 +698,10 @@ class XfsFS(object):
         ino = self.inode(node) if node > 0 else None
         if ino is None:
             info["recovery"] = (
-                "Only the name is left, in the unused part of the folder. "
-                "Inode %d belongs to another file now, or to this one if it "
-                "was moved to another folder." % -node if entry.get("deleted")
+                "Only the name is left. Inode %d belongs to another file "
+                "now, or to this one if it was moved to another folder. In a "
+                "small folder the name can also be from an earlier folder "
+                "that had the same inode." % -node if entry.get("deleted")
                 else "The folder has this name, and inode %d is empty or "
                 "damaged." % abs(node))
             return info
@@ -602,6 +724,23 @@ class XfsFS(object):
                     "somewhere in the last one. They may have been used "
                     "again, so verify the content before relying on it.")
             return info
+        if ino.logged:
+            info["recovery"] = (
+                "Deleted, and still in the volume's log as it was before: "
+                "its size, owner, permissions and times are from there. ")
+            if not ino.sure:
+                info["recovery"] += (
+                    "The log does not have its name or that of a folder it "
+                    "was in. If the inode was used more than once, this is "
+                    "its last use, which may be another file's. ")
+            if not ino.known:
+                info["recovery"] += (
+                    "Where its content was is not known, so it cannot be "
+                    "shown.")
+            elif ino.kind == "file" and runs:
+                info["recovery"] += (
+                    "The blocks it was in are known, and may have been used "
+                    "again, so verify the content before relying on it.")
         info.update(mode=statmod.filemode(ino.mode), links=ino.links,
                     mapping={LOCAL: "inline", EXTENTS: "extents",
                              BTREE: "extent tree"}.get(ino.format, "none"))

@@ -4927,9 +4927,12 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 from . import linuxproc as linuxproc_mod
+                from . import linuxfiles as linuxfiles_mod
+                task = int(match[0]["task"], 16)
                 try:
-                    return linuxproc_mod.details(s.image,
-                                                 int(match[0]["task"], 16))
+                    r = linuxproc_mod.details(s.image, task)
+                    r["open_files"] = linuxfiles_mod.open_files(s.image, task)
+                    return r
                 except linuxproc_mod.ERRORS as exc:
                     return {"unavailable": exc.message}
 
@@ -4947,6 +4950,14 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
+                if s.memory_ident.get("os") == "Linux" and \
+                        path == "/api/memory/modules":
+                    from . import linuxmod as linuxmod_mod
+                    from . import linuxproc as linuxproc_mod
+                    try:
+                        return linuxmod_mod.modules(s.image)
+                    except linuxproc_mod.ERRORS as exc:
+                        return {"os": "Linux", "unavailable": exc.message}
                 _find_memory_layout(s, s.case)
                 layout = s.memory_layout
                 if not isinstance(layout, dict):
@@ -5025,7 +5036,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/memory/network":
             # TCP connections and TCP/UDP sockets, read with Strata's own
-            # table for the exact tcpip.sys build (not Microsoft symbols).
+            # table for the exact tcpip.sys build (not Microsoft symbols);
+            # on Linux with the kernel's own type information.
             if not getattr(s.image, "memory", False):
                 return self._send(400, {"error": "Not a memory image."})
 
@@ -5033,6 +5045,13 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
+                if s.memory_ident.get("os") == "Linux":
+                    from . import linuxnet as linuxnet_mod
+                    from . import linuxproc as linuxproc_mod
+                    try:
+                        return linuxnet_mod.connections(s.image, progress)
+                    except linuxproc_mod.ERRORS as exc:
+                        return {"os": "Linux", "unavailable": exc.message}
                 _find_memory_layout(s, s.case)
                 layout = s.memory_layout
                 if not isinstance(layout, dict):
@@ -5047,8 +5066,8 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._send(200, s.start_task(
                 "memory-network", run, label="Listing network connections",
-                detail="Scanning memory for TCP and UDP objects and "
-                       "checking each one's owner against the processes."))
+                detail="Finding TCP and UDP objects in memory, and which "
+                       "process each belongs to."))
 
         if path == "/api/memory/files":
             # Files the processes hold open or have mapped, with how many

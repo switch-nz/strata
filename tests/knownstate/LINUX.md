@@ -35,6 +35,12 @@ makes a third: seven ext4, XFS and Btrfs volumes that lost power in the middle
 of over a thousand changes. One has a small log that was written round several
 times.
 
+    python3 linux_filesystems.py /root/folders --folders
+
+makes a fourth: four XFS volumes with small folders, where files are made,
+renamed, moved, replaced and deleted in many rounds, each one recorded just
+before it goes. One has a log so short that it is written round.
+
 ## ZFS pools
 
     apt install zfs-dkms zfsutils-linux    # from Debian's contrib section
@@ -99,8 +105,7 @@ Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel
 memory image holds everything on the machine, so disconnect its network and
 start it afresh first.
 
-Strata does not read Linux page tables, processes, modules or sockets yet.
-What it would need to be checked against is in the sample: the process list,
+What Strata reads is checked against what is in the sample: the process list,
 modules and sockets, the helper's memory map with the physical address of
 each known page, the symbol table (`kallsyms.txt`) and the kernel's type
 information (`vmlinux.btf`).

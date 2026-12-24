@@ -47,29 +47,37 @@ jobs:
       - name: Install QEMU and Volatility
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio
+          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd
           python3 -m venv ~/vol
           ~/vol/bin/pip install -q volatility3==2.28.2
       - name: Download the kernels
-        # The first is refused (no type information), and the last is the
-        # newest Ubuntu offers. The others are release versions, which stay
-        # in the archive.
+        # The first is refused (no type information), so it needs no modules,
+        # and the last is the newest Ubuntu offers. The others are release
+        # versions, which stay in the archive.
         run: |
           mkdir -p ~/kernels && cd ~/kernels
           curl -sSfL --retry 3 -o 5.4.deb "$POOL/linux-signed/linux-image-5.4.0-26-generic_5.4.0-26.30_amd64.deb"
           curl -sSfL --retry 3 -o 5.15.deb "$POOL/linux-signed/linux-image-5.15.0-25-generic_5.15.0-25.25_amd64.deb"
           curl -sSfL --retry 3 -o 6.8.deb "$POOL/linux-signed/linux-image-6.8.0-31-generic_6.8.0-31.31_amd64.deb"
-          newest=$(curl -sSfL --retry 3 http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.gz \
-            | zcat | grep -oE '^Filename: .*/linux-signed-hwe-[^/]*/linux-image-[0-9][^/]*-generic_[^/]*_amd64.deb$' \
+          curl -sSfL --retry 3 -o 5.15-modules.deb "$POOL/linux/linux-modules-5.15.0-25-generic_5.15.0-25.25_amd64.deb"
+          curl -sSfL --retry 3 -o 6.8-modules.deb "$POOL/linux/linux-modules-6.8.0-31-generic_6.8.0-31.31_amd64.deb"
+          curl -sSfL --retry 3 http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.gz \
+            | zcat > packages
+          newest=$(grep -oE '^Filename: .*/linux-signed-hwe-[^/]*/linux-image-[0-9][^/]*-generic_[^/]*_amd64.deb$' packages \
             | cut -d' ' -f2 | sort -V | tail -1)
           echo "$newest"
           curl -sSfL --retry 3 -o newest.deb "http://archive.ubuntu.com/ubuntu/$newest"
+          name=$(basename "$newest")
+          modules=$(grep -F "/linux-modules-${name#linux-image-}" packages | cut -d' ' -f2)
+          echo "$modules"
+          curl -sSfL --retry 3 -o newest-modules.deb "http://archive.ubuntu.com/ubuntu/$modules"
       - name: Start them and save their memory
         run: |
-          for k in 5.4 5.15 newest; do
-            python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/$k.deb --out ~/samples/$k
+          python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/5.4.deb --out ~/samples/5.4
+          for k in 5.15 newest; do
+            python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/$k.deb --modules ~/kernels/$k-modules.deb --out ~/samples/$k
           done
-          python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/6.8.deb --out ~/samples/6.8 --cpu max
+          python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/6.8.deb --modules ~/kernels/6.8-modules.deb --out ~/samples/6.8 --cpu max
       - name: Symbols for Volatility, if kept
         id: isf
         uses: actions/cache@v6

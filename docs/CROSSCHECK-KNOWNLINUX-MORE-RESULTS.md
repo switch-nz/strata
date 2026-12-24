@@ -23,7 +23,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-more content | 2297 | 0 | 0 |
 | xfs-more positions | 2299 | 0 | 0 |
 | xfs-more links | 7 | 0 | 0 |
-| xfs-more deleted files | 1485 | 0 | 1 |
+| xfs-more deleted files | 1630 | 0 | 2 |
 | xfs-v4 volume | 2 | 0 | 0 |
 | xfs-v4 listing | 4636 | 0 | 0 |
 | xfs-v4 owners and permissions | 2318 | 0 | 0 |
@@ -32,7 +32,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-v4 content | 2296 | 0 | 0 |
 | xfs-v4 positions | 2298 | 0 | 0 |
 | xfs-v4 links | 7 | 0 | 0 |
-| xfs-v4 deleted files | 1506 | 0 | 1 |
+| xfs-v4 deleted files | 1620 | 0 | 2 |
 | xfs-small volume | 2 | 0 | 0 |
 | xfs-small listing | 4636 | 0 | 0 |
 | xfs-small owners and permissions | 2318 | 0 | 0 |
@@ -41,7 +41,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-small content | 2296 | 0 | 0 |
 | xfs-small positions | 2298 | 0 | 0 |
 | xfs-small links | 7 | 0 | 0 |
-| xfs-small deleted files | 1485 | 0 | 1 |
+| xfs-small deleted files | 1630 | 0 | 2 |
 | btrfs-dup volume | 2 | 0 | 0 |
 | btrfs-dup listing | 4652 | 0 | 0 |
 | btrfs-dup owners and permissions | 2326 | 0 | 0 |
@@ -143,9 +143,12 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 - noted: ext4-more deleted files /many/entry-00395-abcdefghij (deletion time): not known: its inode was given to another file in the same transaction
 - noted: ext4-more deleted files /many/entry-00402-abcdef (deletion time): not known: its inode was given to another file in the same transaction
 - noted: ext4-more deleted files /many/entry-00409-ab (deletion time): not known: its inode was given to another file in the same transaction
-- noted: xfs-more deleted files names: 297 of the 399 deleted are listed. The others' names are no longer in their folder
-- noted: xfs-v4 deleted files names: 302 of the 399 deleted are listed. The others' names are no longer in their folder
-- noted: xfs-small deleted files names: 297 of the 399 deleted are listed. The others' names are no longer in their folder
+- noted: xfs-more deleted files /gone/large.bin (content): its blocks have been written over
+- noted: xfs-more deleted files names: 339 of the 399 deleted are listed. The others' names are no longer in their folder or in the log
+- noted: xfs-v4 deleted files /gone/large.bin (content): its blocks have been written over
+- noted: xfs-v4 deleted files names: 337 of the 399 deleted are listed. The others' names are no longer in their folder or in the log
+- noted: xfs-small deleted files /gone/large.bin (content): its blocks have been written over
+- noted: xfs-small deleted files names: 339 of the 399 deleted are listed. The others' names are no longer in their folder or in the log
 - noted: btrfs-packed deleted files /gone/large.bin (content): part of its space is another file's now, as Strata says
 - noted: xfs-crashed deleted files names: 2 listed, and not checked
 - noted: btrfs-crashed deleted files names: 0 listed, and not checked

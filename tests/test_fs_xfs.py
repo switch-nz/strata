@@ -145,6 +145,76 @@ class Reads(unittest.TestCase):
             self.assertNotIn(19 * 1024, [a for a, _ in got])
 
 
+class SmallFolders(unittest.TestCase):
+    """Names deleted from a folder that is kept in its inode."""
+
+    def small(self, *args, **kw):
+        fs = mount(build.with_history(*args, **kw))
+        return fs, named(fs, named(fs)["small"]["inode"], "/small")
+
+    def test_from_the_log(self):
+        for v5 in (True, False):
+            with self.subTest(v5=v5):
+                fs, got = self.small(v5)
+                self.assertEqual(
+                    {n for n, e in got.items() if not e["deleted"]},
+                    {"final.txt", "new.txt"})
+                # draft.txt is final.txt now: a rename, not a deletion.
+                self.assertEqual({n for n, e in got.items() if e["deleted"]},
+                                 {"report.txt", "old.txt", "tail.txt"})
+                e = got["report.txt"]
+                self.assertEqual(
+                    (e["size"], e["uid"], e["mode"], e["modified"],
+                     e["deleted_at"], e["number"]),
+                    (1300, 70000, "-rw-r--r--", "2023-11-14T22:13:20.123456Z",
+                     "2023-11-14T22:14:20.123456Z", build.REPORT))
+                self.assertEqual(fs.read_file(e), build.text("re", 1300))
+                self.assertIn("in the volume's log",
+                              fs.stat(e)["recovery"])
+                self.assertNotIn("another", fs.stat(e)["recovery"])
+
+    def test_inode_that_is_another_files_now(self):
+        for v5 in (True, False):
+            fs, got = self.small(v5)
+            self.assertEqual(fs.read_file(got["old.txt"]),
+                             build.text("ol", 1200))
+            # When it went is not in the log, only that it had gone.
+            self.assertIsNone(got["old.txt"]["deleted_at"])
+            self.assertEqual(fs.read_file(got["new.txt"]),
+                             build.CONTENT["one"])
+            self.assertNotEqual(got["old.txt"]["id"], got["new.txt"]["id"])
+
+    def test_behind_the_end_of_the_folder(self):
+        for v5 in (True, False):
+            fs, got = self.small(v5, logged=False)
+            self.assertEqual(set(got), {"final.txt", "new.txt", "tail.txt"})
+            e = got["tail.txt"]
+            self.assertEqual((e["deleted"], e["number"]),
+                             (True, build.INO["gone"]))
+            self.assertEqual(fs.read_file(e)[:1300], build.CONTENT["gone"])
+
+    def test_what_an_earlier_folder_left_is_not_this_ones(self):
+        for v5 in (True, False):
+            _, got = self.small(v5, before=True)
+            self.assertIn("report.txt", got)
+            self.assertNotIn("tail.txt", got)
+
+    def test_a_block_list_that_is_not_known(self):
+        fs, got = self.small()
+        ino = fs.inode(got["report.txt"]["inode"])
+        ino.known = False
+        self.assertNotIn("runs", fs.stat(got["report.txt"]))
+        self.assertIn("not known", fs.stat(got["report.txt"])["recovery"])
+        with self.assertRaises(ValueError):
+            fs.read_file(got["report.txt"])
+
+    def test_records_of_an_earlier_volume(self):
+        image = bytearray(build.with_history())
+        image[32] ^= 1                  # formatted again, the log not cleared
+        fs = mount(bytes(image))
+        self.assertEqual(fs.gone.names, {})
+
+
 class LogReplay(unittest.TestCase):
     def same(self, fs, want):
         """Every file reads as it does with the changes in place."""
