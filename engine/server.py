@@ -4820,6 +4820,16 @@ class Handler(BaseHTTPRequestHandler):
                 if s.memory_ident is None:
                     from . import memvirt as memvirt_mod
                     s.memory_ident = memvirt_mod.identify(s.image)
+                if s.memory_ident.get("os") == "Linux":
+                    from . import linuxproc as linuxproc_mod
+                    if s.memory_procs is None:
+                        try:
+                            s.memory_procs = linuxproc_mod.processes(
+                                s.image, progress)
+                        except linuxproc_mod.ERRORS as exc:
+                            return {"os": "Linux", "processes": [],
+                                    "unavailable": exc.message}
+                    return s.memory_procs
                 _find_memory_layout(s, s.case)
                 layout = s.memory_layout
                 if not isinstance(layout, dict):
@@ -4855,6 +4865,28 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Walking the kernel's active process list and "
                        "scanning memory for process objects, with this "
                        "build's own structure layout."))
+
+        if path == "/api/memory/linux/process":
+            listed = (s.memory_procs or {}).get("processes", []) \
+                if (s.memory_ident or {}).get("os") == "Linux" else []
+            match = [p for p in listed if p["task"] == body.get("task")
+                     and (p["on_list"] or p["in_table"])]
+            if not match:
+                return self._send(400, {
+                    "error": _t("server.memory.linux_not_listed")})
+
+            def run(progress):
+                from . import linuxproc as linuxproc_mod
+                try:
+                    return linuxproc_mod.details(s.image,
+                                                 int(match[0]["task"], 16))
+                except linuxproc_mod.ERRORS as exc:
+                    return {"unavailable": exc.message}
+
+            return self._send(200, s.start_task(
+                "memory-linux-process", run, label="Reading a process",
+                detail="Its command line and environment from its own "
+                       "memory, and the paths the kernel holds for it."))
 
         if path in ("/api/memory/modules", "/api/memory/dlls"):
             if not getattr(s.image, "memory", False):

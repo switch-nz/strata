@@ -31,8 +31,7 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
 
-**Memory images** — physical memory as captured, with no analysis above it
-yet: raw captures (recognised by the interrupt vector table at address 0, or
+**Memory images** — physical memory as captured: raw captures (recognised by the interrupt vector table at address 0, or
 a `.mem` / `.vmem` extension), Windows crash dumps (`PAGEDUMP` / `PAGEDU64`,
 complete and bitmap), LiME, and AFF4 memory images as the pmem imagers
 (WinPmem and its Linux and macOS siblings) write them, with any page file
@@ -43,8 +42,12 @@ header's. Kernel, small and triage dumps are refused. For Windows memory the
 page tables are walked (x64, PAE, 32-bit, and ARM64 with synthetic tests only) and the exact kernel build is
 identified from the memory itself; Windows 10/11 pages held in the compressed
 memory store are read for kernel builds in Strata's store table (offsets not
-from Microsoft's symbols, and labelled so). Linux is recognised by its version string.
-Processes, network and the rest of memory analysis are on the
+from Microsoft's symbols, and labelled so). For Linux memory (x86-64) the
+running kernel's page tables, symbols and structure layout are all read from
+the image, with nothing to supply, and its processes listed from the task
+list, the PID table and a scan side by side; kernels built without type
+information (BTF), as most were before 2020, are identified and not read
+further. What is and is not read yet is on the
 [roadmap](docs/ROADMAP.md#memory).
 
 **Logical evidence** — a folder, a zip, or a single file opened as an exhibit

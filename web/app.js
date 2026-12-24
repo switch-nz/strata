@@ -1785,23 +1785,10 @@ async function loadMemIdent() {
   }
 }
 
-// The kernel's active process list, read with the exact build's layout.
-async function showMemProcesses() {
-  previewNone(txt('messages.memory_no_filesystem'));
-  const token = Symbol();
-  pvToken = token;
-  dirSet(txt('ui.mem.processes'), '',
-         `<p class="empty">${esc(txt('ui.mem.processes_reading'))}</p>`);
-  const t = await api.post('memory/processes', {});
-  const r = await awaitTask(t, txt('ui.mem.processes_reading'));
-  if (pvToken !== token || !r) return;
-  if (r.unavailable) {
-    return dirSet(txt('ui.mem.processes'), '',
-                  `<p class="empty">${esc(r.unavailable)}</p>`);
-  }
-  const ps = r.processes || [];
-  // As a tree: each process under the parent the engine could name (the
-  // same parent PID, created before it); depth indents the name.
+// As a tree: each process under the parent the engine could name (on
+// Windows the same parent PID, created before it; on Linux the parent the
+// kernel points at); depth indents the name.
+function memTreeOrder(ps) {
   const depth = new Map();
   let order = ps;
   if (S.memTree) {
@@ -1821,6 +1808,105 @@ async function showMemProcesses() {
     (kids.get(-1) || []).forEach(i => walk(i, 0));
     ps.forEach((_, i) => walk(i, 0));
   }
+  return { order, depth };
+}
+
+// Linux processes: the task list, the PID table and the scan side by side.
+function showMemLinuxProcesses(r) {
+  const title = txt('ui.mem.processes');
+  const ps = r.processes || [];
+  const { order, depth } = memTreeOrder(ps);
+  const where = p => [p.on_list && 'ui.mem.linux_in_list', p.in_table && 'ui.mem.linux_in_table',
+                      p.in_scan && 'ui.mem.linux_in_scan'].filter(Boolean).map(k => txt(k)).join(', ');
+  const rows = order.map(p => `
+    <tr${p.on_list || p.in_table ? ` class="mem-proc" data-task="${esc(p.task)}"` : ''}>
+      <td class="num">${esc(String(p.pid ?? '—'))}</td>
+      <td class="num">${esc(String(p.ppid ?? '—'))}</td>
+      <td class="nm" style="padding-left:${8 + 16 * (depth.get(ps.indexOf(p)) || 0)}px">${esc(p.name ?? '—')}</td>
+      <td class="num">${esc(String(p.uid ?? '—'))}</td>
+      <td class="dt">${fmt.time(p.created)}</td>
+      <td class="ty2">${p.state ? esc(txt('ui.mem.linux_state_' + p.state)) : '—'}${p.kernel_thread ? `, ${esc(txt('ui.mem.linux_kernel_thread'))}` : ''}</td>
+      <td class="num">${esc(String(p.threads ?? '—'))}</td>
+      <td class="ty2">${esc(where(p))}</td>
+      <td class="ty2">${esc(p.task)}</td>
+    </tr>`).join('');
+  dirSet(title,
+         txt('ui.mem.linux_count', { listed: r.listed.toLocaleString(), table: r.in_table.toLocaleString(),
+                                     scanned: r.scanned.toLocaleString() }),
+         `<p><button class="ghost" id="mem-show-keys">${esc(txt('ui.mem.keys'))}</button>
+           <button class="ghost" id="mem-tree">${esc(txt(S.memTree ? 'ui.mem.as_list' : 'ui.mem.as_tree'))}</button>
+           <span class="hint">${esc(txt('ui.mem.linux_hint'))}</span></p>
+         ${(r.findings || []).length ? `<div class="notice bad">${r.findings.map(esc).join('<br>')}</div>` : ''}
+         <table class="dv-list">
+           <thead><tr><th>${txt('ui.mem.pid')}</th><th>${txt('ui.mem.ppid')}</th>
+             <th>${txt('ui.mem.name')}</th><th>${txt('ui.mem.linux_user')}</th>
+             <th>${txt('ui.mem.created')}</th><th>${txt('ui.mem.linux_state')}</th>
+             <th>${txt('ui.mem.threads')}</th><th>${txt('ui.mem.where')}</th>
+             <th>${txt('ui.mem.object')}</th></tr></thead>
+           <tbody>${rows}</tbody></table>`);
+  $('#mem-show-keys')?.addEventListener('click', () => showMemKeys());
+  $('#mem-tree')?.addEventListener('click', () => { S.memTree = !S.memTree; showMemProcesses(); });
+  document.querySelectorAll('tr.mem-proc').forEach(tr => {
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => showMemLinuxProcess(ps.find(p => p.task === tr.dataset.task)));
+  });
+}
+
+async function showMemLinuxProcess(p) {
+  const token = Symbol();
+  pvToken = token;
+  const title = txt('ui.mem.linux_process', { name: p.name ?? '—', pid: p.pid ?? '—' });
+  const back = `<p><button class="ghost" id="mem-back">${esc(txt('ui.mem.back_to_processes'))}</button></p>`;
+  const show = body => {
+    dirSet(title, '', back + body);
+    $('#mem-back')?.addEventListener('click', () => showMemProcesses());
+  };
+  show(`<p class="empty">${esc(txt('ui.mem.modules_reading'))}</p>`);
+  const t = await api.post('memory/linux/process', { task: p.task });
+  const r = await awaitTask(t, txt('ui.mem.modules_reading'));
+  if (pvToken !== token || !r) return;
+  if (r.unavailable) return show(`<div class="notice bad">${esc(r.unavailable)}</div>`);
+  const q = r.process;
+  const ids = (...k) => k.map(f => q[f] ?? '—').join(', ');
+  const none = txt('ui.mem.not_in_memory');
+  const own = !q.kernel_thread;
+  const rows = [
+    own && ['ui.mem.linux_arguments', r.arguments ? r.arguments.map(a =>
+      `<div class="nm">${esc(a) || '&nbsp;'}</div>`).join('') : esc(none)],
+    own && ['ui.mem.linux_program', esc(r.exe ?? none)],
+    ['ui.mem.current_directory', esc(r.cwd ?? none)],
+    ['ui.mem.linux_users', esc(ids('uid', 'euid', 'suid', 'fsuid'))],
+    ['ui.mem.linux_groups', esc(ids('gid', 'egid', 'sgid', 'fsgid'))],
+  ].filter(Boolean);
+  const env = r.environment || [];
+  show(`${(r.findings || []).length ? `<div class="notice">${r.findings.map(esc).join('<br>')}</div>` : ''}
+    ${r.renamed_itself ? `<div class="notice">${esc(txt('ui.mem.linux_renamed'))}</div>` : ''}
+    <table class="dv-list"><tbody>${rows.map(([k, v]) =>
+      `<tr><th>${esc(txt(k))}</th><td class="nm">${v}</td></tr>`).join('')}</tbody></table>
+    ${own ? `<details class="mem-env" open><summary>${esc(txt('ui.mem.environment',
+      { n: env.length.toLocaleString() }))}</summary>
+      <table class="dv-list"><tbody>${env.map(([k, v]) =>
+        `<tr><th class="nm">${esc(k)}</th><td class="nm">${esc(v)}</td></tr>`).join('')}
+      </tbody></table></details>` : ''}`);
+}
+
+// The kernel's active process list, read with the exact build's layout.
+async function showMemProcesses() {
+  previewNone(txt('messages.memory_no_filesystem'));
+  const token = Symbol();
+  pvToken = token;
+  dirSet(txt('ui.mem.processes'), '',
+         `<p class="empty">${esc(txt('ui.mem.processes_reading'))}</p>`);
+  const t = await api.post('memory/processes', {});
+  const r = await awaitTask(t, txt('ui.mem.processes_reading'));
+  if (pvToken !== token || !r) return;
+  if (r.unavailable) {
+    return dirSet(txt('ui.mem.processes'), '',
+                  `<p class="empty">${esc(r.unavailable)}</p>`);
+  }
+  if (r.os === 'Linux') return showMemLinuxProcesses(r);
+  const ps = r.processes || [];
+  const { order, depth } = memTreeOrder(ps);
   const parentNote = p => p.parent_note === 'pid_reused'
     ? txt('ui.mem.parent_reused', { ppid: p.ppid })
     : p.parent_note === 'absent' ? txt('ui.mem.parent_absent', { ppid: p.ppid }) : '';
@@ -2218,8 +2304,12 @@ function memIdentRows(r) {
     k && [txt('ui.mem.kernel'), esc(k.pdb)],
     k && [txt('ui.mem.symbols'), esc(`${k.guid}${Number(k.age).toString(16).toUpperCase()}`)],
     k && [txt('ui.mem.kernel_base'), esc(k.base)],
+    r.linux && [txt('ui.mem.linux_release'), esc(r.linux.release)],
+    r.linux?.build_id && [txt('ui.mem.linux_build'), esc(r.linux.build_id)],
     r.mode_text && [txt('ui.mem.paging'), esc(r.mode_text)],
     r.dtb && [txt('ui.mem.dtb'), esc(`${r.dtb} (${r.dtb_source})`)],
+    r.linux?.types && [txt('ui.mem.layout'), esc(txt('ui.mem.linux_layout',
+      { types: r.linux.types.toLocaleString(), symbols: r.linux.symbols.toLocaleString() }))],
     r.layout?.available && [txt('ui.mem.layout'), esc(r.layout.file
       ? txt('ui.mem.layout_examiner', { file: r.layout.file })
       : txt('ui.mem.layout_shipped'))],
