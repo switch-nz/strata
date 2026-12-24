@@ -19,14 +19,18 @@ Four-level page tables. Linux version 5.15.0-25-generic (buildd@ubuntu) (gcc (Ub
 |---|---|---|---|
 | Kernel | 12 | 0 | 0 |
 | Findings | 0 | 0 | 1 |
-| Processes | 496 | 0 | 1 |
-| Process details | 284 | 0 | 0 |
-| Volatility | 152 | 0 | 2 |
+| Processes | 518 | 0 | 0 |
+| Process details | 296 | 0 | 0 |
+| Open files | 207 | 0 | 0 |
+| Kernel modules | 15 | 0 | 0 |
+| Sockets | 33 | 0 | 0 |
+| Hidden on purpose | 3 | 0 | 0 |
+| Volatility | 246 | 0 | 3 |
 
-- noted: Findings Strata says: 21 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.
-- noted: Processes PID 12 (rcu_sched) state: R, then I
-- noted: Volatility task list: Volatility leaves out processes that have ended and wait for their parent (zombies); Linux lists them, and so does Strata: PID 143
-- noted: Volatility PID 141 command line: the process wrote over its arguments; Strata gives what Linux itself gives then, which goes on into the environment, and Volatility stops at the arguments
+- noted: Findings Strata says: 22 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.
+- noted: Volatility task list: Volatility leaves out processes that have ended and wait for their parent (zombies); Linux lists them, and so does Strata: PID 152
+- noted: Volatility PID 154 command line: the process wrote over its arguments; Strata gives what Linux itself gives then, which goes on into the environment, and Volatility stops at the arguments
+- noted: Volatility open files: 2 are the kernel's own objects: Linux names their kind (anon_inode:[eventfd]), and so does Strata; Volatility gives their number
 
 ## 6.8.0-31-generic
 
@@ -36,11 +40,14 @@ Five-level page tables. Linux version 6.8.0-31-generic (buildd@lcy02-amd64-080) 
 |---|---|---|---|
 | Kernel | 12 | 0 | 0 |
 | Findings | 0 | 0 | 1 |
-| Processes | 517 | 0 | 1 |
-| Process details | 296 | 0 | 0 |
+| Processes | 532 | 0 | 0 |
+| Process details | 304 | 0 | 0 |
+| Open files | 209 | 0 | 0 |
+| Kernel modules | 15 | 0 | 0 |
+| Sockets | 33 | 0 | 0 |
+| Hidden on purpose | 3 | 0 | 0 |
 
 - noted: Findings Strata says: 18 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.
-- noted: Processes PID 17 (rcu_preempt) state: R, then I
 
 ## 7.0.0-56-generic
 
@@ -50,9 +57,11 @@ Four-level page tables. Linux version 7.0.0-56-generic (buildd@lcy02-amd64-058) 
 |---|---|---|---|
 | Kernel | 11 | 0 | 0 |
 | Findings | 0 | 0 | 1 |
-| Processes | 559 | 0 | 2 |
-| Process details | 320 | 0 | 0 |
+| Processes | 574 | 0 | 0 |
+| Process details | 328 | 0 | 0 |
+| Open files | 215 | 0 | 0 |
+| Kernel modules | 15 | 0 | 0 |
+| Sockets | 33 | 0 | 0 |
+| Hidden on purpose | 3 | 0 | 0 |
 
-- noted: Findings Strata says: 15 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.
-- noted: Processes PID 15 (rcu_preempt) state: R, then I
-- noted: Processes PID 440 (kworker/0:2): started after Linux was asked
+- noted: Findings Strata says: 14 task structures were found in memory of processes that had ended, whose memory was not reused yet. Their users and number of threads are not known any more.

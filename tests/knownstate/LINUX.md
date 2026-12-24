@@ -105,8 +105,7 @@ Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel
 memory image holds everything on the machine, so disconnect its network and
 start it afresh first.
 
-Strata does not read Linux page tables, processes, modules or sockets yet.
-What it would need to be checked against is in the sample: the process list,
+What Strata reads is checked against what is in the sample: the process list,
 modules and sockets, the helper's memory map with the physical address of
 each known page, the symbol table (`kallsyms.txt`) and the kernel's type
 information (`vmlinux.btf`).

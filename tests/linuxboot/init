@@ -15,7 +15,11 @@ echo held > /data/inner/deep/held.txt
 ip link set lo up
 export STRATA_KNOWN="value with = and spaces"
 cp /known /data/gone
-for w in threads user folder zombie sockets noaccess memory; do /known $w "two words" "" last & done
+# The kernel's own modules, if some were given, each after what it needs.
+[ -f /modules/order ] && while read m; do
+  insmod /modules/$m || echo "NOT LOADED $m"
+done < /modules/order
+for w in threads user folder zombie sockets noaccess memory more-sockets files netns; do /known $w "two words" "" last & done
 /data/gone deleted &
 /known renamed aaaaaaaaaa &
 for i in 1 2 3 4 5 6; do /known brief $i & wait $!; done
@@ -35,11 +39,18 @@ for d in /proc/[0-9]*; do
   echo "environ $(xxd -p $d/environ | tr -d '\n')"
   echo "exe $(readlink $d/exe)"
   echo "cwd $(readlink $d/cwd)"
+  echo "net $(readlink $d/ns/net)"
   echo "tasks $(ls $d/task | tr '\n' ' ')"
-  for f in $d/fd/*; do [ -L $f ] && echo "fd ${f##*/} $(readlink $f)"; done
+  for f in $d/fd/*; do
+    [ -L $f ] || continue
+    echo "fd ${f##*/} $(readlink $f)"
+    echo "info ${f##*/} $(head -n 2 $d/fdinfo/${f##*/} | tr '\n' ' ')"
+  done
   sed 's/^/maps /' $d/maps
 done
-for f in tcp tcp6 udp udp6; do sed "s/^/NET $f /" /proc/net/$f; done
+for f in tcp tcp6 udp udp6 raw raw6 packet unix; do sed "s/^/NET $f /" /proc/net/$f; done
+p=$(for d in /proc/[0-9]*; do grep -q netns $d/cmdline && echo ${d#/proc/}; done)
+sed "s/^/NSNET $p tcp /" /proc/$p/net/tcp
 sed 's/^/MODULE /' /proc/modules
 grep -E ' (init_task|init_top_pgt|_text|init_pid_ns|page_offset_base|fair_sched_class|__start_BTF|tk_core)$' /proc/kallsyms | sed 's/^/SYM /'
 echo "SYMCOUNT $(grep -vc '\[' /proc/kallsyms)"

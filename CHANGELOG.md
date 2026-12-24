@@ -11,6 +11,23 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux memory images with a damaged symbol table** could make the process
+  list fail with an error. The processes that can still be read are now
+  listed.
+
+### Added
+
+- **Kernel modules, open files and sockets in Linux memory images.** Kernel
+  modules come from four places side by side: the module list, `/sys/module`,
+  the kernel's address lookup, and a scan of module memory. A module missing
+  from some of them is named, since that is how a rootkit hides. A process
+  shows its open files with their paths, how each was opened and where in the
+  file it had got to. Network connections and sockets come from the kernel's
+  own tables, for containers too, and from each process's open files. One
+  that a process holds but the kernel's tables leave out is named.
+
 ## [0.17.0] - 2026-12-24
 
 **Look again at three kinds of evidence read with 0.16.1 or earlier:**
