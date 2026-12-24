@@ -201,6 +201,13 @@ def _pagefile_machine():
     return m
 
 
+def _file_cache():
+    import test_memfiles
+    return test_memfiles.CachedFiles.cache_of(
+        {0: 0, 1: None}, file_size=(300 << 18) + 0x2000, index=300,
+        section=301 << 18)
+
+
 def _store_machine():
     import imagebuild_memory as build
     import test_memstore as t
@@ -239,6 +246,10 @@ _BUILDERS = {
         "test_memvad", "Regions", lambda m, k: m.vad_layout(k)),
     "files": lambda: _from_test(
         "test_memfiles", "CachedFiles", lambda m, k: m.files_layout(k)),
+    # The Windows file cache, with a view index of two levels.
+    "file-cache": lambda: _from_test(
+        "test_memfiles", "CachedFiles", lambda m, k: m.files_layout(k),
+        cache=_file_cache()),
     "network": lambda: _from_test("test_memnet", "Network", None),
     "hives": lambda: _from_test(
         "test_memreg", "Hives", lambda m, k: m.hive_layout(k)),
@@ -458,13 +469,13 @@ def run_regions(data):
            {"eprocess": "0x%X" % test_memvad.EP, "dtb": ident["dtb"]})
 
 
-def run_files(data):
+def run_files(data, which="files"):
     from engine import memfiles
-    m, phys, ident, layout = _parts("files", data)
+    m, phys, ident, layout = _parts(which, data)
     layout["types"]["_CONTROL_AREA"]["size"] = 0x100
     proc, fo = m.facts["got"][3:5]
     _clean(memfiles.cached_files, phys, ident, layout, [proc])
-    for kind in ("data", "image"):
+    for kind in memfiles.EXPORTABLE:
         got = _clean(memfiles.find_section, phys, ident, layout, fo, kind)
         if not got:
             continue
@@ -698,6 +709,9 @@ def targets():
         "mem-bitmap": (lambda: _written("write_bitmap_dump", _pattern,
                                         RANGES, 0x200),
                        lambda d: run_container(d, "mb.dmp")),
+        "mem-ranges": (lambda: _written("write_range_dump", _pattern,
+                                        RANGES, 9),
+                       lambda d: run_container(d, "mr.dmp")),
         "mem-hiber": (lambda: _written("write_hiberfil", _pattern, RANGES),
                       lambda d: run_container(d, "hiberfil.sys")),
         "mem-aff4": (_aff4_seed, lambda d: run_container(d, "m.aff4")),
@@ -706,6 +720,8 @@ def targets():
         "mem-modules": (lambda: machine("modules").seed, run_modules),
         "mem-regions": (lambda: machine("regions").seed, run_regions),
         "mem-files": (lambda: machine("files").seed, run_files),
+        "mem-file-cache": (lambda: machine("file-cache").seed,
+                           lambda data: run_files(data, "file-cache")),
         "mem-network": (lambda: machine("network").seed, run_network),
         "mem-live-hive": (_live_hive_seed, run_live_hive),
         "mem-store": (lambda: machine("store").seed, run_store),

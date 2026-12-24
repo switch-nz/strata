@@ -7,13 +7,17 @@ regions. Each file section (data or image) is matched by its control area
 (Volatility's file object is followed to its control area with Strata's
 reader, so one file reached through two file objects still matches) and
 kind, and the bytes each tool rebuilds from the pages in
-memory are compared by SHA-256 and length. Volatility is given the same
+memory are compared by SHA-256 and length. The cache manager's views of
+each file (SharedCacheMap) are matched by the shared cache map's address
+and compared page by page. Volatility is given the same
 build's symbols, converted from the same Microsoft PDB, and runs offline
 (see tests/crosscheck_processes.py). Known differences are explained, not
 counted:
 
-- Volatility also writes the file manager's cache (SharedCacheMap), which
-  Strata does not read;
+- Volatility writes the whole of each cache view, so also what is left in
+  memory past the end of the file, which Strata leaves out;
+- Volatility skips a cache map whose valid data length is zero, or longer
+  than the file;
 - Volatility takes a control area only if its segment's size is exactly
   its page count times 4 KiB;
 - Volatility lists some sections but writes nothing for them ("Error
@@ -93,6 +97,25 @@ def strata(path):
                 if ca:
                     misread.add(f.paging.canonical(ca) & LOW)
         out["misread"] = misread
+        caches = {}
+        for fo in memfiles.file_objects(img, ident, layout, procs):
+            if not f.is_file(fo) or not f.on_disk(fo):
+                continue
+            scm = f.cache_map(fo)
+            if scm is None or scm & LOW in caches:
+                continue
+            pages = {}
+            for off, pa in f.cache_pages(scm)[0]:
+                data = img.read_at(pa, memfiles.PAGE)
+                if data.strip(b"\0"):
+                    pages[off] = hashlib.sha256(data).hexdigest()
+            size = r.value(scm, "_SHARED_CACHE_MAP", "FileSize") or 0
+            valid = r.value(scm, "_SHARED_CACHE_MAP", "ValidDataLength") or 0
+            caches[scm & LOW] = {
+                "name": f.name(fo), "size": size, "pages": pages,
+                "vol_skips": not valid or
+                (valid > size and valid != 0x7FFFFFFFFFFFFFFF)}
+        out["caches"] = caches
         for item in listed["files"]:
             for sec in item["sections"]:
                 got = memfiles.read_section(img, ident, layout,
@@ -134,9 +157,11 @@ def resolve(path, rows):
         out = {}
         for r in rows:
             kind = KINDS.get(_text(r.get("Cache")))
-            if kind is None:
-                continue
             fo = f.paging.canonical(_num(r.get("FileObject")))
+            if kind is None:
+                scm = f.cache_map(fo)
+                out[id(r)] = (None if scm is None else scm & LOW, None)
+                continue
             try:
                 ca = f.control_area(fo, member[kind])
             except Exception as exc:    # reported with the row
@@ -175,6 +200,10 @@ def vol_dumpfiles(python, path, symdir, outdir):
         name = _text(r.get("Result"))
         full = os.path.join(outdir, name) if name else None
         if full and os.path.isfile(full):
+            if KINDS.get(_text(r.get("Cache"))) is None:
+                r["_pages"] = _page_hashes(full)
+                os.remove(full)
+                continue
             with open(full, "rb") as fh:
                 data = fh.read()
             r["_sha256"] = hashlib.sha256(data).hexdigest()
@@ -184,15 +213,91 @@ def vol_dumpfiles(python, path, symdir, outdir):
     return rows
 
 
+def _page_hashes(path):
+    """{offset: SHA-256} of the file's 4 KiB pages that are not all
+    zeros."""
+    out = {}
+    with open(path, "rb") as fh:
+        at = 0
+        while True:
+            data = fh.read(1 << 20)
+            if not data:
+                return out
+            if data.count(0) != len(data):
+                for i in range(0, len(data), memfiles.PAGE):
+                    page = data[i:i + memfiles.PAGE]
+                    if page.count(0) != len(page):
+                        out[at + i] = hashlib.sha256(page).hexdigest()
+            at += len(data)
+
+
+def compare_caches(ours, rows, cas, explained):
+    """The cache managers' views, page by page: (differences, maps that
+    agree, pages that agree)."""
+    diffs, theirs = [], {}
+    for r in rows:
+        scm = cas.get(id(r), (None, None))[0]
+        if scm is None:
+            diffs.append("file cache of file object 0x%X (%s): only "
+                         "Volatility reads it"
+                         % (_num(r.get("FileObject")) & LOW,
+                            _text(r.get("FileName"))))
+        else:
+            theirs.setdefault(scm, r)
+    same = pages = past = skipped = unwritten = 0
+    for scm in sorted(set(ours) | set(theirs)):
+        a, b = ours.get(scm), theirs.get(scm)
+        label = "file cache 0x%X (%s)" % (
+            scm, a["name"] if a else _text(b.get("FileName")))
+        if a is None:
+            if b.get("_pages"):
+                diffs.append("%s: only Volatility reads it" % label)
+            continue
+        if b is None and a["vol_skips"]:
+            skipped += 1
+            continue
+        if b is None or b.get("_pages") is None:
+            if not a["pages"]:
+                continue
+            if b is not None:
+                unwritten += 1
+            else:
+                diffs.append("%s: only Strata reads it (%d pages)"
+                             % (label, len(a["pages"])))
+            continue
+        inside = {o: h for o, h in b["_pages"].items() if o < a["size"]}
+        past += len(b["_pages"]) - len(inside)
+        if inside == a["pages"]:
+            same += 1
+            pages += len(inside)
+            continue
+        both = set(inside) & set(a["pages"])
+        diffs.append("%s: pages differ (%d only in Strata, %d only in "
+                     "Volatility, %d with other bytes)" % (
+                         label, len(set(a["pages"]) - both),
+                         len(set(inside) - both),
+                         sum(1 for o in both if inside[o] != a["pages"][o])))
+    if past:
+        explained.append("%d pages of cache views lie past the end of their "
+                         "file; Volatility writes them, Strata leaves them "
+                         "out" % past)
+    if skipped:
+        explained.append("%d file caches only Strata reads: their valid data "
+                         "length is zero or longer than the file, which "
+                         "Volatility skips" % skipped)
+    if unwritten:
+        explained.append("%d file caches Volatility lists but writes nothing "
+                         "for (Error dumping file)" % unwritten)
+    return diffs, same, pages
+
+
 def compare(ours, theirs, explained, x86, cas=None):
     diffs = []
     v = {}
-    scm = 0
     unmatched = []
     for r in theirs:
         kind = KINDS.get(_text(r.get("Cache")))
         if kind is None:
-            scm += 1
             continue
         ca, why = (cas or {}).get(id(r), (None, "not resolved"))
         if ca is None:
@@ -205,9 +310,6 @@ def compare(ours, theirs, explained, x86, cas=None):
                      "%s" % (_num(r.get("FileObject")) & LOW, kind,
                              _text(r.get("FileName")), why,
                              _text(r.get("Result"))))
-    if scm:
-        explained.append("%d file caches (SharedCacheMap) Volatility writes "
-                         "and Strata does not read" % scm)
     same = 0
     empty = ours.pop(None, set())
     misread = ours.pop("misread", set())
@@ -311,7 +413,7 @@ def main(argv=None):
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
             rows.append({"image": name, "key": "-", "counts": (0, 0),
-                         "same": 0, "findings": [],
+                         "same": 0, "caches": (0, 0), "findings": [],
                          "diffs": ["could not be compared: %s: %s" % (
                              type(exc).__name__, exc)]})
             continue
@@ -319,8 +421,15 @@ def main(argv=None):
             shutil.rmtree(outdir, ignore_errors=True)
         explained = []
         x86 = mode == memvirt.X86
+        caches = ours.pop("caches", {})
+        cache_same = cache_pages = 0
         try:
+            cdiffs, cache_same, cache_pages = compare_caches(
+                caches, [r for r in theirs
+                         if KINDS.get(_text(r.get("Cache"))) is None],
+                cas, explained)
             diffs, same = compare(ours, theirs, explained, x86, cas)
+            diffs += cdiffs
         except Exception as exc:    # recorded in the results, then failed
             diffs, same = ["could not be compared: %s: %s"
                            % (type(exc).__name__, exc)], 0
@@ -331,9 +440,12 @@ def main(argv=None):
             findings += ["  " + e for e in explained]
         nv = sum(1 for r in theirs if KINDS.get(_text(r.get("Cache"))))
         rows.append({"image": name, "key": key, "counts": (len(ours), nv),
-                     "same": same, "findings": findings, "diffs": diffs})
+                     "same": same, "caches": (cache_same, cache_pages),
+                     "findings": findings, "diffs": diffs})
         print("%s (%s): sections Strata %d / Volatility %d; identical %d; "
+              "file caches identical %d (%d pages); "
               "%d differences" % (name, key, len(ours), nv, same,
+                                  cache_same, cache_pages,
                                   len(diffs)))
         for d in _sample(diffs) + findings[:60]:
             print("  " + d)
@@ -343,7 +455,7 @@ def main(argv=None):
 
 
 def _category(d):
-    for words in ("only Volatility writes it; Strata does not take it",
+    for words in ("pages differ", "only Volatility writes it; Strata does not take it",
                   "only Volatility writes it", "Volatility wrote no file",
                   "only Strata reads it", "bytes differ"):
         if words in d:
@@ -375,17 +487,20 @@ def write_results(path, rows):
         "`windows.dumpfiles` writes, given the same build's symbols "
         "converted from the same Microsoft PDB. Sections are matched by "
         "file object and kind (data or image); the rebuilt bytes are "
-        "compared by SHA-256 and length. Both tools read the same "
+        "compared by SHA-256 and length. The Windows file cache's views of "
+        "each file (SharedCacheMap) are compared page by page. Both tools read the same "
         "structures: agreement is agreement, not verification against the "
         "files on the machine's disk.",
         "",
         "| image | kernel build | sections (Strata / Volatility) | "
-        "byte-identical | differences | findings |",
-        "|---|---|---|---|---|---|",
+        "byte-identical | file caches identical (pages that are not "
+        "zeros) | differences | findings |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        lines.append("| `%s` | `%s` | %d / %d | %d | %d | %d |" % (
+        lines.append("| `%s` | `%s` | %d / %d | %d | %d (%d) | %d | %d |" % (
             r["image"], r["key"], r["counts"][0], r["counts"][1], r["same"],
+            r["caches"][0], r["caches"][1],
             len(r["diffs"]), len(r["findings"])))
     lines.append("")
     for r in rows:

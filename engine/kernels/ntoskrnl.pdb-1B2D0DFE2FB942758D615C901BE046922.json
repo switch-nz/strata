@@ -1515,6 +1515,31 @@
    },
    "size": 4
   },
+  "_SHARED_CACHE_MAP": {
+   "fields": {
+    "FileSize": {
+     "offset": 8,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "SectionSize": {
+     "offset": 24,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    },
+    "Vacbs": {
+     "offset": 64,
+     "size": 4,
+     "type": "pointer"
+    },
+    "ValidDataLength": {
+     "offset": 32,
+     "size": 8,
+     "type": "_LARGE_INTEGER"
+    }
+   },
+   "size": 304
+  },
   "_SUBSECTION": {
    "fields": {
     "ControlArea": {
@@ -1574,6 +1599,26 @@
     }
    },
    "size": 8
+  },
+  "_VACB": {
+   "fields": {
+    "BaseAddress": {
+     "offset": 0,
+     "size": 4,
+     "type": "pointer"
+    },
+    "Overlay": {
+     "offset": 8,
+     "size": 8,
+     "type": "__unnamed"
+    },
+    "SharedCacheMap": {
+     "offset": 4,
+     "size": 4,
+     "type": "pointer"
+    }
+   },
+   "size": 24
   }
  }
 }

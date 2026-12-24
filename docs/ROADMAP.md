@@ -249,8 +249,10 @@ In the order each step depends on the last:
 
 - [ ] **Containers.** Done: raw (recognised by the interrupt vector table
       at address 0 or a `.mem` / `.vmem` extension), Microsoft crash dumps
-      (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel) and
-      LiME, each opened as its physical address space and cross-checked
+      (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel, and
+      the live kernel and page-range kinds, checked against kdmp-parser in
+      docs/CROSSCHECK-DUMPS-RESULTS.md; small and triage dumps and the
+      kernel dumps of Windows 7 and earlier are refused) and LiME, each opened as its physical address space and cross-checked
       against Volatility 3 (docs/CROSSCHECK-MEMORY-RESULTS.md); AFF4
       memory images in the pmem imagers' layout (a Map with category
       memory/physical, pages the imager could not read marked absent, page
@@ -308,11 +310,12 @@ In the order each step depends on the last:
       VAD tree, with writable-and-executable or written executable regions
       listed as possible injected code (docs/CROSSCHECK-REGIONS-RESULTS.md).
 - [x] **Network** — sockets and connections, live and residual. Done for
-      Windows 10 build 19041 (and Vista SP2 listeners and UDP sockets) from
+      Windows 10 build 19041, Windows 11 build 26300, one build each of
+      Windows XP SP2 and SP3 (and Vista SP2 listeners and UDP sockets) from
       a table keyed to the exact tcpip.sys build, labelled in the view
       because those structures are not in Microsoft's public symbols
-      (docs/CROSSCHECK-NETWORK-RESULTS.md). Left: Vista TCP connections,
-      other builds, Windows XP.
+      (docs/CROSSCHECK-NETWORK-RESULTS.md). Left: Vista TCP connections
+      (every one in three captures had already closed), other builds.
 - [x] **Registry in memory** — mapped hives, which can differ from disk.
       Done: the hive list and browsing a hive from memory, including the
       keys Windows keeps only in memory (docs/CROSSCHECK-HIVES-RESULTS.md).
@@ -325,7 +328,8 @@ In the order each step depends on the last:
 - [ ] **Files cached in memory**, and the page file examined together with the
       image it came from. Done: files held open or mapped, read through
       their prototype page tables and exportable with a note of the ranges
-      that came from memory (docs/CROSSCHECK-FILES-RESULTS.md). The page
+      that came from memory, the Windows file cache's views of them
+      included (docs/CROSSCHECK-FILES-RESULTS.md). The page
       file (Windows 7 and earlier, and Windows 10 and later) is read beside the image, and Windows XP
       and Windows 8 and later hibernation files open as memory images
       (standby pages a hibernation file leaves out are read from the page
@@ -333,8 +337,7 @@ In the order each step depends on the last:
       compressed store are read through a build-keyed table labelled as not
       from Microsoft's symbols (Windows 10 22H2 and Windows 11 build 26300;
       self-checks in docs/CROSSCHECK-STORE-RESULTS.md and the known-state
-      results). Left: the file manager's cache
-      (SharedCacheMap), more store builds, Windows 8/8.1 page files, a
+      results). Left: more store builds, Windows 8/8.1 page files, a
       check against a real Windows 11 page file, Vista and later
       hibernation files. Samples of both, from a machine whose state is
       recorded, are on the draft release (tests/knownstate/README.md).

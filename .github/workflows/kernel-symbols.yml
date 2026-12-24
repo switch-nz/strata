@@ -33,6 +33,7 @@ on:
       - "engine/memnet.py"
       - "engine/nettables.json"
       - "tests/crosscheck_network.py"
+      - "tests/vol2_setup.sh"
       - "engine/memstore.py"
       - "engine/storetables.json"
       - "tests/crosscheck_store.py"
@@ -183,8 +184,9 @@ jobs:
         id: network
         run: |
           set +e
+          tests/vol2_setup.sh ~/vol2
           python3 tests/crosscheck_network.py --images ~/memimages \
-            --vol python3 --pdb-dir ~/strata-pdbs \
+            --vol python3 --vol2 ~/vol2/vol2 --pdb-dir ~/strata-pdbs \
             --results docs/CROSSCHECK-NETWORK-RESULTS.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
       - name: Self-check the compressed store

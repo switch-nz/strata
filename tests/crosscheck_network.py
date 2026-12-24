@@ -15,17 +15,22 @@ explained, not counted:
 - Volatility keeps objects whose owner is not a process object it can
   read (PID shown as unreadable); Strata keeps only objects owned by a
   process object found in the image;
-- Strata does not read a tcpip.sys build that is not in its table
-  (Windows XP's tcpip.sys keeps connections in other structures, which
-  Volatility 3's netscan does not read either).
+- Strata does not read a tcpip.sys build that is not in its table.
+
+Volatility 3 does not read Windows XP's connections, so there the reference
+is Volatility 2.6.1 (tests/vol2_setup.sh): its connscan and sockscan rows
+must be the same objects, at the same physical addresses, with the same
+values. It keeps rows Strata does not (explained): those whose PID, time or
+protocol number no Windows can have written.
 
     python tests/crosscheck_network.py --images DIR --vol PYTHON \\
-        [--pdb-dir DIR] [--results docs/CROSSCHECK-NETWORK-RESULTS.md]
+        [--vol2 DIR/vol2] [--pdb-dir DIR] [--results docs/CROSSCHECK-NETWORK-RESULTS.md]
 """
 
 import argparse
 import collections
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -160,11 +165,75 @@ def compare(ours, theirs, explained):
     return diffs
 
 
+XP_PROFILES = {"win-xp-laptop-2005-06-25.img": "WinXPSP2x86",
+               "jo-2009-12-11.winddramimage": "WinXPSP3x86"}
+
+
+def vol2_rows(vol2, path, profile):
+    """{physical address: (protocol number or None, local address, local
+    port, remote address, remote port, PID, created)} from Volatility 2's
+    connscan and sockscan."""
+    out = {}
+    for plugin in ("connscan", "sockscan"):
+        run = subprocess.run([vol2, "-f", path, "--profile=" + profile,
+                              plugin], capture_output=True, text=True)
+        if run.returncode:
+            raise cp.ReferenceError_("Volatility 2 %s failed: %s" % (
+                plugin, run.stderr.strip()[-800:]))
+        for line in run.stdout.splitlines():
+            w = line.split()
+            if not w or not w[0].startswith("0x"):
+                continue
+            if plugin == "connscan":
+                (la, lp), (ra, rp) = (x.rsplit(":", 1) for x in w[1:3])
+                row = (None, la, int(lp), ra, int(rp), int(w[3]), None)
+            else:
+                # The protocol's name can hold spaces; the number is enough.
+                created = "T".join(w[-3:-1])
+                row = (int(w[3]), w[-4], int(w[2]), None, None, int(w[1]),
+                       created)
+            out[int(w[0], 16)] = row
+    return out
+
+
+def compare_xp(ours, theirs, explained):
+    numbers = {v: k for k, v in memnet.IP_PROTOCOLS.items()}
+    mine = {}
+    for x in ours["connections"]:
+        number = None
+        if x["remote_address"] is None:
+            name = x["protocol"]
+            name = name[:-2] if name.endswith("v4") else name
+            number = numbers.get(name) or int(name.rsplit(" ", 1)[1])
+        mine[int(x["physical"], 16)] = (
+            number, x["local_address"], x["local_port"],
+            x["remote_address"], x["remote_port"], x["pid"],
+            x["created"] and x["created"][:19])
+    diffs = []
+    for at in sorted(set(mine) | set(theirs)):
+        a, b = mine.get(at), theirs.get(at)
+        if a == b:
+            continue
+        if a is None:
+            number, pid, created = b[0], b[5], b[6]
+            if not pid or pid % 4 or pid >= memnet.MAX_PID or number == 0 or \
+                    (created and not "1990" <= created[:4] < "2100"):
+                explained.append("object at 0x%X: only Volatility 2 keeps "
+                                 "it, with PID %d, protocol %s, created %s"
+                                 % (at, pid, number, created))
+                continue
+        diffs.append("object at 0x%X: Strata %s, Volatility 2 %s"
+                     % (at, a, b))
+    return diffs
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--images", required=True)
     ap.add_argument("--vol", required=True,
                     help="Python with volatility3 installed")
+    ap.add_argument("--vol2", help="Volatility 2 (tests/vol2_setup.sh), "
+                    "for the Windows XP images")
     ap.add_argument("--pdb-dir", default=os.path.join(
         tempfile.gettempdir(), "strata-pdbs"))
     ap.add_argument("--results")
@@ -195,9 +264,16 @@ def main(argv=None):
                                  "not read by Strata: " + ours["unavailable"]]})
                 print("%s: %s" % (name, ours["unavailable"]))
                 continue
-            syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
-            theirs = cp.vol_run(args.vol, path, syms, "windows.netscan")
-            diffs = compare(ours, theirs, explained)
+            if name in XP_PROFILES:
+                if not args.vol2:
+                    print("%s: needs --vol2, skipped" % name)
+                    continue
+                theirs = vol2_rows(args.vol2, path, XP_PROFILES[name])
+                diffs = compare_xp(ours, theirs, explained)
+            else:
+                syms = cp.vol_symbols(args.vol, key, args.pdb_dir, symdir)
+                theirs = cp.vol_run(args.vol, path, syms, "windows.netscan")
+                diffs = compare(ours, theirs, explained)
         except Exception as exc:    # recorded in the results, then failed
             failed = True
             print("%s: %s: %s" % (name, type(exc).__name__, exc))
@@ -217,7 +293,7 @@ def main(argv=None):
                      "findings": findings, "diffs": diffs})
         print("%s (%s): Strata %d / Volatility %d; %d differences"
               % (name, ours["tcpip"]["key"], n, len(theirs), len(diffs)))
-        if theirs:
+        if theirs and name not in XP_PROFILES:
             print("  first Volatility row: %r" % (theirs[0],))
         for d in diffs[:200] + findings[:80]:
             print("  " + d)
@@ -234,7 +310,8 @@ def write_results(path, rows):
         "(.github/workflows/kernel-symbols.yml). Strata's connections and "
         "sockets (`engine/memnet.py`, with its table of offsets per exact "
         "tcpip.sys build, `engine/nettables.json`) against Volatility 3's "
-        "`windows.netscan`. Microsoft's public symbols for tcpip.sys carry "
+        "`windows.netscan`, and on Windows XP against Volatility 2.6.1's "
+        "`connscan` and `sockscan`. Microsoft's public symbols for tcpip.sys carry "
         "no structure layouts, so neither tool's offsets come from "
         "Microsoft's symbols. Rows are matched by protocol, addresses, "
         "ports and owning PID; state and creation time are compared. "

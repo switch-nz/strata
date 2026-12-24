@@ -5,7 +5,7 @@
    "checked_on": "terry-2009-12-07.winddramimage (Digital Corpora M57-Patents)",
    "label": "Windows Vista SP2 (build 6002) x86, tcpip.sys 6.0.6002",
    "mode": "x86",
-   "not_read": "TCP connections (TcpE): their local address could not be confirmed on the sample and no reference reads them on this build, so only listening TCP sockets and UDP sockets are read.",
+   "not_read": "TCP connections (TcpE) are not read, only listening TCP sockets and UDP sockets. In the three captures of this build examined, every connection had already closed and Windows had reused the memory of its addresses (one led to a broadcast address), so where a live connection keeps them could not be confirmed. No reference reads them on this build either.",
    "pointer_size": 4,
    "pool_tag_offset": 4,
    "pool_unit": 8,
@@ -78,6 +78,70 @@
       }
      },
      "size": 74
+    }
+   }
+  },
+  "tcpip.pdb/5DAF4A45ECAA4DE9B4CA8998CEB472442": {
+   "checked_on": "jo-2009-12-11.winddramimage (Digital Corpora M57-Patents)",
+   "label": "Windows XP SP3 x86, tcpip.sys of that build",
+   "mode": "x86",
+   "pointer_size": 4,
+   "pool_tag_offset": 4,
+   "pool_unit": 8,
+   "tags": {
+    "_XP_CONNECTION": "TCPT",
+    "_XP_SOCKET": "TCPA"
+   },
+   "types": {
+    "_XP_CONNECTION": {
+     "fields": {
+      "LocalAddr": {
+       "offset": 16,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 22,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 24,
+       "size": 4
+      },
+      "RemoteAddr": {
+       "offset": 12,
+       "size": 4
+      },
+      "RemotePort": {
+       "offset": 20,
+       "size": 2
+      }
+     },
+     "size": 28
+    },
+    "_XP_SOCKET": {
+     "fields": {
+      "CreateTime": {
+       "offset": 344,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 44,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 48,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 328,
+       "size": 4
+      },
+      "Protocol": {
+       "offset": 50,
+       "size": 2
+      }
+     },
+     "size": 352
     }
    }
   },
@@ -353,6 +417,70 @@
      },
      "local_address": "_LOCAL_ADDRESS_WIN10_UDP",
      "size": 176
+    }
+   }
+  },
+  "tcpip.pdb/91B27CE446904F588CBF4D4E772FEB662": {
+   "checked_on": "win-xp-laptop-2005-06-25.img (Volatility 3 test data)",
+   "label": "Windows XP SP2 x86, tcpip.sys of that build",
+   "mode": "x86",
+   "pointer_size": 4,
+   "pool_tag_offset": 4,
+   "pool_unit": 8,
+   "tags": {
+    "_XP_CONNECTION": "TCPT",
+    "_XP_SOCKET": "TCPA"
+   },
+   "types": {
+    "_XP_CONNECTION": {
+     "fields": {
+      "LocalAddr": {
+       "offset": 16,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 22,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 24,
+       "size": 4
+      },
+      "RemoteAddr": {
+       "offset": 12,
+       "size": 4
+      },
+      "RemotePort": {
+       "offset": 20,
+       "size": 2
+      }
+     },
+     "size": 28
+    },
+    "_XP_SOCKET": {
+     "fields": {
+      "CreateTime": {
+       "offset": 344,
+       "size": 8
+      },
+      "LocalAddr": {
+       "offset": 44,
+       "size": 4
+      },
+      "LocalPort": {
+       "offset": 48,
+       "size": 2
+      },
+      "Pid": {
+       "offset": 328,
+       "size": 4
+      },
+      "Protocol": {
+       "offset": 50,
+       "size": 2
+      }
+     },
+     "size": 352
     }
    }
   }

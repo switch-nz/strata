@@ -275,8 +275,8 @@ none of the results.
 Firefox says "link" both for a page that another program opened and for a
 form that was sent, so Strata cannot tell these apart.
 
-Not checked: addresses typed into Firefox, profiles with a password or sync,
-and Firefox's encrypted cache, which Strata does not read.
+Addresses typed into Firefox are read as typed. Not checked: profiles with a
+password or sync, and Firefox's encrypted cache, which Strata does not read.
 
 ## BitLocker
 
@@ -356,6 +356,10 @@ addresses through both, on the public images and on page tables built entry
 by entry for x64, PAE and 32-bit paging. It needs `STRATA_VOL_PYTHON` naming a
 Python with `volatility3`. Results:
 [`CROSSCHECK-MEMORY-RESULTS.md`](CROSSCHECK-MEMORY-RESULTS.md).
+
+`tests/crosscheck_dumps.py` compares seven public Windows kernel dumps, of
+kinds Volatility does not read among them, page by page with kdmp-parser.
+Results: [`CROSSCHECK-DUMPS-RESULTS.md`](CROSSCHECK-DUMPS-RESULTS.md).
 
 `tests/crosscheck_modules.py` also compares command lines and environments.
 One that only one tool could read is explained rather than counted, as the

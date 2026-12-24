@@ -175,9 +175,10 @@ what Strata reads with the script's record and the server's log.
    script's own notes say why and how.
 3. In the machine, elevated:
    `browsers.ps1 -Out C:\knownbr -Chrome chrome.msi -Firefox firefox.msi`.
-   Firefox shows a window about its terms of use. The script leaves it alone
-   and types no address into Firefox; if you have accepted the terms
-   yourself, add `-TypeInFirefox`.
+   Firefox shows a window about its terms of use, over which no address can
+   be typed. The script leaves it alone. If you accept the terms, add
+   `-TypeInFirefox`: it accepts them with Firefox's own policy, and types the
+   addresses as in Chrome.
 4. Copy `browsers.json` out to a folder DIR and shut the machine down.
 5. `python tests/knownstate/collect_browsers.py DISK.vdi DIR`
 6. `python tests/crosscheck_knownbrowsers.py --sample DIR`

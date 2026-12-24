@@ -24,6 +24,15 @@ records, not how the code changed.
   snapshots missing until the folder was opened again.
 - **ZFS log from FreeBSD**: a time of creation set just before a power loss is
   now replayed, and changed file flags are said.
+- **BitLocker system drives of machines with a TPM could fail to unlock.**
+  Strata recognised the drive but said "None of the three metadata copies
+  parsed", and refused the right recovery key: it read only the first 4 KB of
+  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
+  earlier said this of a drive, try it again.
+- **A false warning on 64-bit complete crash dumps.** Strata said the header's
+  page count (often 16,843,009) did not match the memory in the file: it read
+  the count from the wrong place in the header. The memory itself was always
+  read correctly.
 
 ### Added
 
@@ -51,6 +60,27 @@ records, not how the code changed.
   ([results](docs/CROSSCHECK-LINUXBOOT-RESULTS.md),
   [results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). Kernel modules, open
   files and sockets are not read yet.
+- **The Windows file cache in memory images.** *Files in memory* now also
+  reads the views through which Windows caches each file. They are nearly
+  always the same pages the list already had. Where the cache holds a page
+  the file's data section does not show, the file gets a *File cache* row of
+  its own, which can be exported by itself with a note of the ranges that came
+  from memory
+  ([results](docs/CROSSCHECK-FILES-RESULTS.md)).
+- **More Windows crash dumps open as memory images:** live kernel dumps
+  (such as Task Manager makes), and the kernel,
+  kernel and user, and complete dumps that newer debuggers write. Every page
+  of seven public sample dumps matches kdmp-parser
+  ([results](docs/CROSSCHECK-DUMPS-RESULTS.md)). A dump that holds only
+  kernel memory says so. Small and triage dumps, and kernel dumps from
+  Windows 7 and earlier, are still refused.
+- **Network connections in Windows XP memory images** (the SP2 and SP3
+  builds in the public samples): TCP connections with both ends, and open
+  sockets with when they were opened. Every row matches Volatility 2 on two
+  real images; two rows it shows with impossible values are left out
+  ([results](docs/CROSSCHECK-NETWORK-RESULTS.md)). As for other versions, the
+  offsets are Strata's own per exact build and labelled so, and other builds
+  are not read.
 - **ZFS dRAID pools are read**, with one to three parity devices, with as many
   devices missing as the pool has parity, and with a failed disk whose content
   is on the pool's distributed spare. Open the disks together as a ZFS pool in
@@ -71,15 +101,9 @@ records, not how the code changed.
   ([docs/CROSSCHECK.md](docs/CROSSCHECK.md#bitlocker)): startup key files,
   suspended protection, FAT32 and exFAT, and volumes only partly encrypted
   or decrypted. Strata read all of them as Windows does. The machine's own
-  system drive showed the fault below.
-
-### Fixed
-
-- **BitLocker system drives of machines with a TPM could fail to unlock.**
-  Strata recognised the drive but said "None of the three metadata copies
-  parsed", and refused the right recovery key: it read only the first 4 KB of
-  the key information, and the Windows 11 drive had 17 KB of it. If 0.16.1 or
-  earlier said this of a drive, try it again.
+  system drive showed the fault listed under Fixed.
+- **Addresses typed into Firefox** are now part of the check against a machine
+  whose browsing is known; Strata reads them correctly.
 
 ## [0.16.1] - 2026-12-24
 
