@@ -11,6 +11,37 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-24
+
+**Look again at three kinds of evidence read with 0.16.1 or earlier:**
+
+- **BitLocker system drives of machines with a TPM.** Strata could refuse
+  one even with the right recovery key. If it said "None of the three
+  metadata copies parsed", that was Strata's fault and not the drive's or the
+  key's: try it again.
+- **XFS volumes.** Files deleted from small folders were not listed, and
+  nothing said so.
+- **ZFS pools from FreeBSD**, for deleted files: a file that is still there
+  could be listed as deleted, and a deleted one under the wrong dataset.
+
+New are processes from Linux memory images, network connections from Windows XP
+ones, more kinds of Windows crash dump, and ZFS dRAID.
+
+**Known limits:**
+
+- **BitLocker** system drives with a TPM were checked by hand on one Windows
+  11 machine. They still need the recovery key or another key that Strata
+  can use: the TPM's own key cannot be had from an image. Volumes made by
+  earlier versions of Windows were not part of this check.
+- **Deleted files on XFS** are found for as long as their folder or the
+  volume's log still has the name. In the check, 82 to 92 in 100 were listed,
+  depending on the volume, and the content of about half to 60 in 100 of those
+  had been written over. An XFS folder with no deleted files listed is not
+  proof that nothing was deleted.
+- **Linux memory** is read for x86-64 kernels with type information (BTF).
+  Kernel modules, open files and sockets are not read yet.
+- **ZFS** pools from illumos or made by a NAS product have not been tried.
+
 ### Fixed
 
 - **ZFS: a file could be listed as deleted while it is still there**, on pools
