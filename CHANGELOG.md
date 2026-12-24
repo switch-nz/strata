@@ -19,6 +19,14 @@ records, not how the code changed.
 
 ### Added
 
+- **ZFS access lists.** The details of a file show who may read, change or
+  delete it, where ZFS keeps such a list: on the Windows shares of a NAS, and
+  on FreeBSD. Users and groups are shown as numbers. Until now nothing said
+  that a file had a list, and its plain permissions alone can mislead.
+- ZFS pools made by a NAS (TrueNAS 27.0.1) were compared with what the NAS
+  itself says of them: a RAID-Z of three disks, also with any one of them
+  missing, and an encrypted mirror. The partitions of its disks are now named
+  as ZFS and not as unknown.
 - **Kernel modules, open files and sockets in Linux memory images.** Kernel
   modules come from four places side by side: the module list, `/sys/module`,
   the kernel's address lookup, and a scan of module memory. A module missing
@@ -34,14 +42,6 @@ records, not how the code changed.
   drives are separate exhibits of the case. The case log says which drive and
   registry key it came from. A system drive opened with a key found in memory
   does not give these keys.
-- **ZFS access lists.** The details of a file show who may read, change or
-  delete it, where ZFS keeps such a list: on the Windows shares of a NAS, and
-  on FreeBSD. Users and groups are shown as numbers. Until now nothing said
-  that a file had a list, and its plain permissions alone can mislead.
-- ZFS pools made by a NAS (TrueNAS 27.0.1) were compared with what the NAS
-  itself says of them: a RAID-Z of three disks, also with any one of them
-  missing, and an encrypted mirror. The partitions of its disks are now named
-  as ZFS and not as unknown.
 
 ## [0.17.0] - 2026-12-24
 
