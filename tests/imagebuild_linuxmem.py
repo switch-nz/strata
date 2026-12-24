@@ -1,7 +1,8 @@
 """Builds a small physical memory image of a make-believe x86-64 Linux
 kernel: page tables, a vmcoreinfo page, a symbol table in each of the forms
 kernels have used, type information (BTF) with offsets of its own, and
-processes. Only what engine/linuxmem.py and engine/linuxproc.py read."""
+processes, with modules, open files and sockets when a test adds them. Only
+what the engine/linux*.py modules read."""
 
 import struct
 
@@ -9,6 +10,7 @@ PAGE = 0x1000
 KERNEL_MAP = 0xFFFFFFFF80000000
 TEXT = 0xFFFFFFFF81000000
 DIRECT = 0xFFFF888000000000
+MODULES = 0xFFFFFFFFC0000000
 PHYS_BASE = -0xF00000                   # the kernel starts at 1 MiB
 SIZE = 8 << 20
 REMOVED = 0xDEAD000000000122
@@ -32,7 +34,7 @@ STRUCTS = {
         ("real_cred", 72, "ptr"), ("mm", 80, "ptr"), ("fs", 88, "ptr"),
         ("start_boottime", 96, 8), ("sched_class", 104, "ptr"),
         ("comm", 112, ("array", 1, 16)), ("pid_links", 128, "hlist_node"),
-        ("worker_private", 144, "ptr")]),
+        ("worker_private", 144, "ptr"), ("files", 152, "ptr")]),
     "signal_struct": (16, [("nr_threads", 8, 4)]),
     "cred": (64, [(n, 8 + 4 * i, "kid") for i, n in enumerate((
         "uid", "gid", "suid", "sgid", "euid", "egid", "fsuid", "fsgid"))]),
@@ -41,7 +43,9 @@ STRUCTS = {
                         ("arg_end", 24, 8), ("env_start", 32, 8),
                         ("env_end", 40, 8), ("exe_file", 48, "ptr")]),
     "path": (16, [("mnt", 0, "ptr"), ("dentry", 8, "ptr")]),
-    "file": (64, [("f_path", 16, "path")]),
+    "file": (64, [("f_mode", 0, 4), ("f_flags", 4, 4), ("f_inode", 8, "ptr"),
+                  ("f_path", 16, "path"), ("f_op", 32, "ptr"),
+                  ("f_pos", 40, 8)]),
     "fs_struct": (64, [("pwd", 24, "path")]),
     "qstr": (16, [("hash", 0, 4), ("len", 4, 4), ("name", 8, "ptr")]),
     "dentry": (64, [("d_hash", 0, "hlist_node"), ("d_parent", 16, "ptr"),
@@ -54,6 +58,72 @@ STRUCTS = {
     "pid_namespace": (64, [("idr", 16, "idr")]),
     "xa_node": (576, [("shift", 0, 1), ("slots", 40, ("array", 8, 64))]),
     "pid": (64, [("tasks", 16, ("array", 8, 4))]),
+    # modules
+    "kobject": (64, [("name", 0, "ptr"), ("entry", 8, "list_head")]),
+    "kset": (64, [("list", 0, "list_head")]),
+    "module_kobject": (72, [("kobj", 0, "kobject"), ("mod", 64, "ptr")]),
+    "rb_node": (24, [("rb_right", 8, "ptr"), ("rb_left", 16, "ptr")]),
+    "rb_root": (8, [("rb_node", 0, "ptr")]),
+    "latch_tree_node": (48, [("node", 0, ("array", 8, 6))]),
+    "latch_tree_root": (24, [("tree", 8, ("array", 8, 2))]),
+    "mod_tree_node": (56, [("mod", 0, "ptr"), ("node", 8, "latch_tree_node")]),
+    "mod_tree_root": (40, [("root", 0, "latch_tree_root")]),
+    "module_memory": (72, [("base", 0, "ptr"), ("size", 8, 4),
+                           ("mtn", 16, "mod_tree_node")]),
+    "atomic": (4, [("counter", 0, 4)]),
+    "module": (320, [
+        ("state", 0, 4), ("list", 8, "list_head"),
+        ("name", 24, ("array", 1, 56)), ("mkobj", 80, "module_kobject"),
+        ("version", 160, "ptr"), ("srcversion", 168, "ptr"),
+        ("taints", 176, 8), ("refcnt", 184, "atomic"),
+        ("source_list", 192, "list_head"), ("mem", 208, "module_memory")]),
+    "module_use": (48, [("source_list", 0, "list_head"),
+                        ("source", 32, "ptr")]),
+    # open files
+    "files_struct": (64, [("fdt", 32, "ptr")]),
+    "fdtable": (56, [("max_fds", 0, 4), ("fd", 8, "ptr")]),
+    "inode": (128, [("i_mode", 0, 2), ("i_sb", 40, "ptr"), ("i_ino", 64, 8),
+                    ("i_private", 72, "ptr")]),
+    "super_block": (64, [("s_type", 40, "ptr")]),
+    "file_system_type": (16, [("name", 0, "ptr")]),
+    "ns_common": (24, [("ops", 8, "ptr"), ("inum", 16, 4)]),
+    "proc_ns_operations": (8, [("name", 0, "ptr")]),
+    # sockets
+    "hlist_head": (8, [("first", 0, "ptr")]),
+    "possible_net": (8, [("net", 0, "ptr")]),
+    "sock_common": (136, [
+        ("skc_daddr", 0, 4), ("skc_rcv_saddr", 4, 4), ("skc_dport", 12, 2),
+        ("skc_num", 14, 2), ("skc_family", 16, 2), ("skc_state", 18, 1),
+        ("skc_net", 48, "possible_net"), ("skc_v6_daddr", 56,
+                                          ("array", 1, 16)),
+        ("skc_v6_rcv_saddr", 72, ("array", 1, 16)),
+        ("skc_node", 104, "hlist_node"),
+        ("skc_nulls_node", 104, "hlist_node")]),
+    "sock": (160, [("__sk_common", 0, "sock_common"),
+                   ("sk_socket", 136, "ptr"), ("sk_type", 144, 2),
+                   ("sk_protocol", 146, 2), ("sk_uid", 148, "kid")]),
+    "socket": (32, [("sk", 24, "ptr")]),
+    "socket_alloc": (160, [("socket", 0, "socket"),
+                           ("vfs_inode", 32, "inode")]),
+    "inet_hashinfo": (80, [("ehash", 0, "ptr"), ("ehash_mask", 16, 4),
+                           ("lhash2_mask", 60, 4), ("lhash2", 64, "ptr")]),
+    "inet_ehash_bucket": (8, [("chain", 0, "hlist_head")]),
+    "inet_listen_hashbucket": (16, [("nulls_head", 8, "hlist_head")]),
+    "udp_table": (24, [("hash", 0, "ptr"), ("mask", 16, 4)]),
+    "udp_hslot": (16, [("head", 0, "hlist_head")]),
+    "raw_hashinfo": (40, [("ht", 8, ("array", 8, 4))]),
+    "netns_packet": (16, [("sklist", 0, "hlist_head")]),
+    "net": (128, [("list", 0, "list_head"), ("ns", 16, "ns_common"),
+                  ("dev_base_head", 48, "list_head"),
+                  ("packet", 64, "netns_packet")]),
+    "net_device": (64, [("name", 0, ("array", 1, 16)),
+                        ("dev_list", 16, "list_head"), ("ifindex", 32, 4)]),
+    "packet_type": (16, [("type", 0, 2)]),
+    "packet_sock": (192, [("ifindex", 164, 4),
+                          ("prot_hook", 168, "packet_type")]),
+    "unix_address": (8, [("len", 0, 4), ("name", 8, ("array", 1, 0))]),
+    "unix_sock": (176, [("addr", 160, "ptr")]),
+    "inet_timewait_sock": (144, [("tw_substate", 140, 1)]),
 }
 
 
@@ -103,6 +173,7 @@ class LinuxMemory:
     def __init__(self, form="percpu", listed=True, btf=True, five=False,
                  btf_data=None):
         self.mem = bytearray(SIZE)
+        self.module_pages = {}
         self.form, self.listed, self.five = form, listed, five
         self.symbols = {"_stext": TEXT}
         self._next = 0x100000           # kernel image, from 1 MiB
@@ -125,6 +196,21 @@ class LinuxMemory:
             "<qq", -1_700_000_101, 10**9 - 5))
         self.poke(core + 8 + 40, struct.pack("<qq", real, 100 * 10**9))
         self.tasks, self.table = [], {}
+        self.modules, self.kinds = [], {}
+        self.sockets, self.nets = {}, []
+        for name, size in (("modules", 16), ("mod_tree", 40),
+                           ("tcp_hashinfo", 80), ("udp_table", 24),
+                           ("raw_v4_hashinfo", 40), ("init_net", 128),
+                           ("net_namespace_list", 16),
+                           ("socket_file_ops", 16)):
+            self.alloc_image(size, name)
+        self.kset = self.alloc(64)
+        self.poke(self.alloc_image(8, "module_kset"),
+                  struct.pack("<Q", self.kset))
+        net = self.symbols["init_net"]
+        self.poke(net + 32, struct.pack("<I", 4026531840))
+        self.nets.append(net)
+        self.interface(net, 1, b"lo")
         if btf:
             data = btf_data or make_btf()
             at = self.alloc_image(len(data), "__start_BTF", PAGE)
@@ -139,6 +225,8 @@ class LinuxMemory:
         return 0xFF11000000000000 if self.five else DIRECT
 
     def phys(self, va):
+        if va & ~(PAGE - 1) in self.module_pages:
+            return self.module_pages[va & ~(PAGE - 1)] + va % PAGE
         return va - KERNEL_MAP + PHYS_BASE if va >= KERNEL_MAP else \
             va - self.direct
 
@@ -259,7 +347,152 @@ class LinuxMemory:
             self.table[pid] = t
         return t
 
+    # --- modules -----------------------------------------------------------------
+
+    def module(self, name, listed=True, sysfs=True, tree=True, state=0,
+               uses=0, taints=0, used_by=()):
+        """A loaded module, two pages of its own in the modules' part of the
+        address space: code, then its structure."""
+        va = MODULES + len(self.modules) * 4 * PAGE
+        for i in range(2):
+            self.module_pages[va + i * PAGE] = pa = \
+                self.phys(self.alloc(PAGE, PAGE))
+            self.map(self.phys(self.pgd), va + i * PAGE, pa)
+        m = va + PAGE + 64
+        self.poke(m, struct.pack("<I", state))
+        self.poke(m + 24, name)
+        self.poke(m + 80 + 64, struct.pack("<Q", m))
+        self.poke(m + 176, struct.pack("<QI", taints, uses + 1))
+        self.poke(m + 208, struct.pack("<QI", va, 2 * PAGE))
+        self.poke(m + 208 + 16, struct.pack("<Q", m))
+        uses_at = [self.alloc(48) for _ in used_by]
+        for at, user in zip(uses_at, used_by):
+            self.poke(at + 32, struct.pack("<Q", user))
+        self.ring([m + 192] + uses_at)
+        self.modules.append((m, listed, sysfs, tree))
+        return m
+
+    def ring(self, entries):
+        for i, e in enumerate(entries):
+            self.poke(e, struct.pack("<QQ", entries[(i + 1) % len(entries)],
+                                     entries[i - 1]))
+
+    def _link_modules(self):
+        """The list, /sys/module (with a part of the kernel itself, which
+        has no module), and the tree: here each node the right child of the
+        one before."""
+        self.ring([self.symbols["modules"]] + [
+            m + 8 for m, listed, _s, _t in self.modules if listed])
+        built_in = self.alloc(72)
+        self.ring([self.kset, built_in + 8] + [
+            m + 80 + 8 for m, _l, sysfs, _t in self.modules if sysfs])
+        at = self.symbols["mod_tree"] + 8
+        for m, _l, _s, tree in self.modules:
+            if tree:
+                node = m + 208 + 16 + 8
+                self.poke(at, struct.pack("<Q", node))
+                at = node + 8
+
+    # --- open files and sockets --------------------------------------------------
+
+    def text(self, raw):
+        at = self.alloc(len(raw) + 1)
+        self.poke(at, raw + b"\0")
+        return at
+
+    def filesystem(self, name):
+        if name not in self.kinds:
+            kind, sb = self.alloc(16), self.alloc(64)
+            self.poke(kind, struct.pack("<Q", self.text(name)))
+            self.poke(sb + 40, struct.pack("<Q", kind))
+            self.kinds[name] = sb
+        return self.kinds[name]
+
+    def file(self, path, kind=b"ext4", mode=0o100644, number=7, flags=0,
+             position=0, can=1, inode=None, op=0, private=0):
+        """An open file; `path` is a pair from path()."""
+        inode = inode or self.alloc(128)
+        self.poke(inode, struct.pack("<H", mode))
+        self.poke(inode + 40, struct.pack("<Q", self.filesystem(kind)))
+        self.poke(inode + 64, struct.pack("<QQ", number, private))
+        f = self.alloc(64)
+        self.poke(f, struct.pack("<IIQQQQQ", can, flags, inode, path[0],
+                                 path[1], op, position))
+        return f
+
+    def open(self, task, files, size=64):
+        """Give `task` a table of open files: {number: file}."""
+        at, fdt, fd = self.alloc(64), self.alloc(56), \
+            self.alloc(size * 8, PAGE)
+        self.poke(at + 32, struct.pack("<Q", fdt))
+        self.poke(fdt, struct.pack("<QQ", size, fd))
+        for n, f in files.items():
+            self.poke(fd + n * 8, struct.pack("<Q", f))
+        self.poke(task + 152, struct.pack("<Q", at))
+        return at
+
+    def socket(self, family, state, local=b"", port=0, remote=b"", dport=0,
+               kind=1, protocol=6, table=None, net=None, uid=0, extra=b"",
+               number=0):
+        """A socket and the open file for it: (socket, file)."""
+        sk = self.alloc(192)
+        if len(local) == 16 or len(remote) == 16:
+            self.poke(sk + 56, remote.ljust(16, b"\0") + local)
+        else:
+            self.poke(sk, remote.ljust(4, b"\0") + local.ljust(4, b"\0"))
+        self.poke(sk + 12, struct.pack(">H", dport) + struct.pack(
+            "<HHB", port, family, state))
+        self.poke(sk + 48, struct.pack("<Q", net or self.symbols["init_net"]))
+        self.poke(sk + 144, struct.pack("<HHI", kind, protocol, uid))
+        self.poke(sk + 160, extra)
+        if table is not None:
+            self.sockets.setdefault(table, []).append(sk)
+        alloc = self.alloc(160)
+        self.poke(alloc + 24, struct.pack("<Q", sk))
+        return sk, self.file(self.path([]), b"sockfs", 0o140777, number,
+                             inode=alloc + 32,
+                             op=self.symbols["socket_file_ops"], can=3)
+
+    def namespace(self, number):
+        net = self.alloc(128)
+        self.poke(net + 32, struct.pack("<I", number))
+        self.ring([net + 48])
+        self.nets.append(net)
+        return net
+
+    def interface(self, net, number, name):
+        d = self.alloc(64)
+        self.poke(d, name)
+        self.poke(d + 32, struct.pack("<I", number))
+        self.ring([net + 48, d + 16])
+
+    def _link_sockets(self):
+        """Two buckets in each table; all of a kind go in the second."""
+        def chain(first_at, socks, end):
+            for sk in socks:
+                self.poke(first_at, struct.pack("<Q", sk + 104))
+                first_at = sk + 104
+            self.poke(first_at, struct.pack("<Q", end))
+
+        self.ring([self.symbols["net_namespace_list"]] + self.nets)
+        tcp, udp = self.symbols["tcp_hashinfo"], self.symbols["udp_table"]
+        e, l, u = (self.alloc(32) for _ in range(3))
+        self.poke(tcp, struct.pack("<QQI", e, 0, 1))
+        self.poke(tcp + 60, struct.pack("<IQ", 1, l))
+        self.poke(udp, struct.pack("<QQI", u, 0, 1))
+        for at in (e, l + 8):
+            self.poke(at, struct.pack("<Q", 1))
+        chain(e + 8, self.sockets.get("tcp", ()), 3)
+        chain(l + 24, self.sockets.get("listen", ()), 3)
+        chain(u + 16, self.sockets.get("udp", ()), 0)
+        chain(self.symbols["raw_v4_hashinfo"] + 16,
+              self.sockets.get("raw", ()), 0)
+        chain(self.symbols["init_net"] + 64,
+              self.sockets.get("packet", ()), 0)
+
     def _link(self):
+        self._link_modules()
+        self._link_sockets()
         ring = [self.init_task] + self.tasks
         for i, t in enumerate(ring):
             self.poke(t + 24, struct.pack(

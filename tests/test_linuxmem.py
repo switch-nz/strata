@@ -85,6 +85,13 @@ class Kernels(unittest.TestCase):
                 for name, va in m.symbols.items():
                     self.assertEqual(k.symbols.get(name), va, name)
 
+    def test_damaged_symbol_addresses_stay_addresses(self):
+        raw = struct.pack("<2i", -(1 << 31), 0x7FFFFFFF)
+        for base in (0, (1 << 64) - 1):
+            for form in linuxmem._addresses(raw, 2, base, base):
+                for va in form:
+                    self.assertTrue(0 <= va < 1 << 64, hex(va))
+
     def test_five_level_page_tables(self):
         r = linuxproc.processes(Phys(machine(five=True).finish()))
         self.assertEqual(r["listed"], 4)
@@ -337,7 +344,8 @@ class Api(unittest.TestCase):
     def test_list_and_one_process(self):
         path = os.path.join(self.dir, "ram.mem")
         with open(path, "wb") as fh:
-            fh.write(machine().finish())
+            import test_linuxkernel
+            fh.write(test_linuxkernel.full_machine().finish())
         status, r = self.c.call("POST", "/api/case/new", {
             "path": os.path.join(self.dir, "case"), "name": "linux",
             "examiner": "Alice"})
@@ -354,8 +362,15 @@ class Api(unittest.TestCase):
         status, r = self.c.call("POST", "/api/memory/linux/process",
                                 {"task": p["task"]})
         self.assertEqual(status, 200, r)
-        self.assertEqual(self.task(r)["arguments"],
+        r = self.task(r)
+        self.assertEqual(r["arguments"],
                          ["/known", "two words", "", "last"])
+        self.assertIn("/dev/null", [f["name"]
+                                    for f in r["open_files"]["files"]])
+        _, r = self.c.call("POST", "/api/memory/modules", {})
+        self.assertEqual(len(self.task(r)["modules"]), 2)
+        _, r = self.c.call("POST", "/api/memory/network", {})
+        self.assertEqual(self.task(r)["connections"][0]["protocol"], "TCPv4")
 
 
 if __name__ == "__main__":

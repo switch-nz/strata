@@ -11,8 +11,22 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux memory images with a damaged symbol table** could make the process
+  list fail with an error. The processes that can still be read are now
+  listed.
+
 ### Added
 
+- **Kernel modules, open files and sockets in Linux memory images.** Kernel
+  modules come from four places side by side: the module list, `/sys/module`,
+  the kernel's address lookup, and a scan of module memory. A module missing
+  from some of them is named, since that is how a rootkit hides. A process
+  shows its open files with their paths, how each was opened and where in the
+  file it had got to. Network connections and sockets come from the kernel's
+  own tables, for containers too, and from each process's open files. One
+  that a process holds but the kernel's tables leave out is named.
 - **ZFS access lists.** The details of a file show who may read, change or
   delete it, where ZFS keeps such a list: on the Windows shares of a NAS, and
   on FreeBSD. Users and groups are shown as numbers. Until now nothing said

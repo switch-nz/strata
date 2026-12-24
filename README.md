@@ -46,7 +46,8 @@ memory store are read for kernel builds in Strata's store table (offsets not
 from Microsoft's symbols, and labelled so). For Linux memory (x86-64) the
 running kernel's page tables, symbols and structure layout are all read from
 the image, with nothing to supply, and its processes listed from the task
-list, the PID table and a scan side by side; kernels built without type
+list, the PID table and a scan side by side, with their open files, the
+kernel's modules, and network connections and sockets; kernels built without type
 information (BTF), as most were before 2020, are identified and not read
 further. What is and is not read yet is on the
 [roadmap](docs/ROADMAP.md#memory).
