@@ -7,7 +7,7 @@ is the sample for tests/crosscheck_knownlinux.py.
 Run as root, ONLY on a throwaway Linux virtual machine, with e2fsprogs,
 xfsprogs, btrfs-progs, cryptsetup, acl and attr installed:
 
-    python3 linux_filesystems.py OUT [--more]
+    python3 linux_filesystems.py OUT [--more | --crashed | --folders]
 
 It works on image files under OUT through loop devices and touches no disk
 of the machine. For each volume, in order:
@@ -40,6 +40,7 @@ import fcntl
 import hashlib
 import json
 import os
+import random
 import re
 import socket
 import stat
@@ -442,6 +443,116 @@ def make_volume(out, marker, name, mb, mkfs, small, B, opts, more=False):
     return vol
 
 
+# With --folders: volumes where small folders change a lot.
+
+FOLDERS = [
+    ("xfs-folders", 300, ["mkfs.xfs", "-q", "-K"], 60),
+    ("xfs-folders-v4", 300, ["mkfs.xfs", "-q", "-K", "-m",
+                             "crc=0,finobt=0,rmapbt=0,reflink=0,bigtime=0,"
+                             "inobtcount=0"], 60),
+    ("xfs-folders-small", 300, ["mkfs.xfs", "-q", "-K", "-b", "size=1024",
+                                "-n", "size=4096"], 60),
+    # A log so short that most of what was in it has been written over.
+    ("xfs-folders-short", 300, ["mkfs.xfs", "--unsupported", "-q", "-K", "-l",
+                                "size=13m"], 500),
+]
+
+
+def make_folders(out, marker, name, size, mkfs, rounds):
+    """Files in twelve folders are made, changed, renamed, moved, replaced
+    and deleted. Each one that goes is recorded just before."""
+    img, mnt = os.path.join(out, name + ".img"), "/mnt/known"
+    with open(img, "wb") as fh:
+        fh.truncate(size * MB)
+    label = "K" + marker[:6]
+    run(*(mkfs + ["-L", label, img]))
+    os.makedirs(mnt, exist_ok=True)
+    run("mount", "-o", "loop", img, mnt)
+    rng, m, gone, moved = random.Random(name + marker), Maker(marker, mnt), \
+        [], []
+    root, here, count, began = os.fsencode(mnt), {}, 0, time.time_ns()
+    for i in range(12):
+        os.mkdir(m.p("d%02d" % i))
+        here["d%02d" % i] = []
+
+    def go(path, act):
+        t = record(root, m.p(path))
+        start = time.time_ns()
+        act(m.p(path))
+        t["deleted_between"] = [start, time.time_ns()]
+        gone.append(t)
+
+    for r in range(rounds):
+        for _ in range(4):                      # new files, or new content
+            d = rng.choice(sorted(here))
+            if len(here[d]) > 9:
+                continue
+            count += 1
+            n = "%s/%s%d" % (d, rng.choice(["a", "file-", "Bericht \u00fc ",
+                                            "long-" + "n" * 30]), count)
+            kind = rng.randrange(10)
+            if kind == 0:
+                os.symlink(b"to/" + n.encode(), m.p(n))
+            elif kind == 1:
+                os.mkdir(m.p(n))
+                for i in range(rng.randrange(4)):
+                    m.write("%s/in%d" % (n, i), rng.randrange(9000))
+            elif kind == 2 and here[d]:
+                old = rng.choice(here[d])
+                if os.path.isdir(m.p(old)) or os.path.islink(m.p(old)):
+                    continue
+                os.link(m.p(old), m.p(n))
+            else:
+                m.write(n, rng.choice([0, 9, 700, 5000, 70000, 300000]))
+                os.chown(m.p(n), rng.randrange(70000), 100)
+                os.chmod(m.p(n), rng.choice([0o600, 0o644, 0o755]))
+            here[d].append(n)
+        os.sync()
+        for _ in range(4):
+            d = rng.choice(sorted(here))
+            if not here[d]:
+                continue
+            old = here[d].pop(rng.randrange(len(here[d])))
+            count, kind = count + 1, rng.randrange(8)
+            to = "%s/r%d" % (d if kind == 0 else rng.choice(sorted(here)),
+                             count)
+            if kind < 2 and not os.path.isdir(m.p(old)):
+                moved.append({"path": "/" + old,
+                              "inode": os.lstat(m.p(old)).st_ino})
+                os.rename(m.p(old), m.p(to))
+                here[to[:3]].append(to)
+            elif kind == 2 and here[d]:         # one takes another's name
+                over = here[d][-1]
+                if os.path.isdir(m.p(old)) or os.path.isdir(m.p(over)) or \
+                        os.lstat(m.p(old)).st_ino == \
+                        os.lstat(m.p(over)).st_ino:
+                    here[d].append(old)
+                    continue
+                moved.append({"path": "/" + old,
+                              "inode": os.lstat(m.p(old)).st_ino})
+                go(over, lambda p: os.rename(m.p(old), p))
+            elif os.path.isdir(m.p(old)):
+                for x in sorted(os.listdir(m.p(old))):
+                    go(old + "/" + x.decode(), os.unlink)
+                go(old, os.rmdir)
+            else:
+                go(old, os.unlink)
+        if r % 3:
+            os.sync()
+    run("umount", mnt)
+    run("mount", "-o", "loop,ro", img, mnt)
+    vol = {"name": name, "image": name + ".img", "label": label,
+           "block_size": os.statvfs(mnt).f_bsize, "mkfs": " ".join(mkfs),
+           "written_from": began, "root": statx(mnt),
+           "files": record_all(mnt), "deleted": [], "went": gone,
+           "moved": moved}
+    run("umount", mnt)
+    vol["sha256"] = sha(img)
+    vol["uuid"] = run("blkid", "-p", "-s", "UUID", "-o", "value", img).strip()
+    print(name, len(vol["files"]), "files,", len(gone), "deleted", flush=True)
+    return vol
+
+
 # With --crashed: volumes that lost power in the middle of a lot of work.
 CRASHED = [
     # name, MB, mkfs, options
@@ -724,7 +835,8 @@ def make_luks(out, marker, name, options, phrases):
 def main():
     more = sys.argv[2:] == ["--more"]
     crashed = sys.argv[2:] == ["--crashed"]
-    if os.geteuid() or len(sys.argv) != 2 + (more or crashed):
+    folders = sys.argv[2:] == ["--folders"]
+    if os.geteuid() or len(sys.argv) != 2 + (more or crashed or folders):
         raise SystemExit(__doc__)
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out)
@@ -742,14 +854,16 @@ def main():
             "xfsprogs": run("mkfs.xfs", "-V").strip(),
             "btrfs-progs": run("mkfs.btrfs", "--version").splitlines()[0],
             "cryptsetup": run("cryptsetup", "--version").strip()}}
-    if crashed:
+    if folders:
+        truth["volumes"] = [make_folders(out, marker, *v) for v in FOLDERS]
+    elif crashed:
         truth["volumes"] = [make_busy(out, marker, *v) for v in CRASHED]
     else:
         truth["volumes"] = [make_volume(out, marker, *v, more=more)
                             for v in (MORE if more else VOLUMES)]
         for fs in ("xfs", "btrfs") if more else ("ext4",):
             truth["volumes"].append(make_crashed(out, marker, fs))
-    truth["luks"] = [] if more or crashed else [make_luks(out, marker, *v) for v in LUKS]
+    truth["luks"] = [] if more or crashed or folders else [make_luks(out, marker, *v) for v in LUKS]
     truth["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(os.path.join(out, "ground-truth.json"), "w") as fh:
         json.dump(truth, fh, indent=1)

@@ -36,6 +36,15 @@ records, not how the code changed.
 
 ### Added
 
+- **XFS: files deleted from small folders are listed.** XFS keeps a small
+  folder, up to about ten names, in a place where a deleted name was not found
+  before, so **such folders looked as if nothing had been deleted. Look again
+  at XFS volumes.** The names come from the end of the folder's record and
+  from older entries in the volume's log. For a file that is still in the log,
+  Strata also shows its size, owner, permissions and times as they were, and
+  its content if the blocks were not used again. That includes files deleted
+  from larger folders
+  ([results](docs/CROSSCHECK-KNOWNXFS-FOLDERS-RESULTS.md)).
 - **Linux processes in memory images** (x86-64). The running kernel's page
   tables, symbols and structure layout are all read from the image itself, so
   there is nothing to supply and nothing is guessed from a version number.

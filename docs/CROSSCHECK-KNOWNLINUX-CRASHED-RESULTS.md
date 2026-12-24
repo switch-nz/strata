@@ -73,10 +73,10 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 ## Differences, and what is noted but not counted
 
 - noted: ext4-busy deleted files names: 51 listed, and not checked
-- noted: xfs-busy deleted files names: 166 listed, and not checked
-- noted: xfs-busy-v4 deleted files names: 169 listed, and not checked
-- noted: xfs-busy-small deleted files names: 154 listed, and not checked
-- noted: xfs-wrapped deleted files names: 222 listed, and not checked
+- noted: xfs-busy deleted files names: 170 listed, and not checked
+- noted: xfs-busy-v4 deleted files names: 172 listed, and not checked
+- noted: xfs-busy-small deleted files names: 158 listed, and not checked
+- noted: xfs-wrapped deleted files names: 230 listed, and not checked
 - noted: btrfs-busy times set by Linux: 11 times are those of the replay on Linux, not of the evidence, and were not compared
 - noted: btrfs-busy deleted files names: 115 listed, and not checked
 - noted: btrfs-busy-packed times set by Linux: 19 times are those of the replay on Linux, not of the evidence, and were not compared

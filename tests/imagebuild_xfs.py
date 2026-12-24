@@ -388,6 +388,61 @@ def needs_replay(v5=True, start=0, torn=False):
     return bytes(img.data), bytes(after.data)
 
 
+SMALL, REPORT, DRAFT, OLD = 172, 173, 174, 175
+
+
+def with_history(v5=True, before=False, logged=True):
+    """build() with /small/, a folder kept in its inode, as it is after
+    report.txt was deleted, draft.txt became final.txt, and old.txt was
+    deleted and its inode given to new.txt. `logged`: all of that is still in
+    the log. Behind the folder's end is tail.txt, whose inode is free; with
+    `before`, the log also has the folder that had the inode before."""
+    img = Image(v5)
+    img.data = bytearray(build(v5))
+    root = [(b"plain.bin", INO["plain"], 1), (b"folder", INO["folder"], 2),
+            (b"small", SMALL, 2)]
+    fork = img.shortform(INO["root"], root)
+    img.inode(INO["root"], 0o040755, 1, fork, len(fork), links=4)
+    tail = img.shortform(INO["root"], [(b"tail.txt", INO["gone"], 1)])[6:]
+
+    def folder(names, when):
+        fork = img.shortform(INO["root"], names)
+        img.inode(SMALL, 0o040700, 1, fork + b"xt\1" + tail, len(fork),
+                  links=2, gen=5, times=when)
+        return img.logged_inode(SMALL, 3, (0, len(fork)))
+
+    def file(num, block, size, gen, when, links=1):
+        img.file(num, [extent(0, fsb(0, block), 2)], size, gen=gen,
+                 times=when, links=links)
+        return img.logged_inode(num, 5, (0, 16))
+
+    img.put(fsb(0, 26), text("re", 1300))
+    img.put(fsb(0, 28), text("ol", 1200))
+    records = []
+    if before:
+        img.inode(SMALL, 0, 2, b"", gen=5, links=0, times=MTIME - 9)
+        records.append(transaction(2, [img.logged_inode(SMALL, 1)]))
+    records.append(transaction(3, [
+        file(REPORT, 26, 1300, 1, MTIME), file(DRAFT, 21, 50, 1, MTIME),
+        file(OLD, 28, 1200, 1, MTIME),
+        folder([(b"report.txt", REPORT, 1), (b"draft.txt", DRAFT, 1),
+                (b"old.txt", OLD, 1)], MTIME)]))
+    unlinked = file(REPORT, 26, 1300, 1, MTIME + 60, 0)
+    records.append(transaction(4, [
+        unlinked, folder([(b"final.txt", DRAFT, 1), (b"old.txt", OLD, 1)],
+                         MTIME + 60)]))
+    img.inode(REPORT, 0, 2, extent(0, fsb(0, 26), 2), gen=2, links=0,
+              times=MTIME + 60)
+    records.append(transaction(5, [img.logged_inode(REPORT, 1)]))
+    records.append(transaction(6, [
+        file(OLD, 24, 60, 2, MTIME + 90),
+        folder([(b"final.txt", DRAFT, 1), (b"new.txt", OLD, 1)],
+               MTIME + 90)]))
+    if logged:
+        img.records(records + [[(1, 0x20, b"nU\0\0\0\0\0\0")]])
+    return bytes(img.data)
+
+
 def with_attributes(v5=True):
     """build() with plain.bin's attributes in blocks: one kept in the leaf
     and one whose value has a block of its own."""

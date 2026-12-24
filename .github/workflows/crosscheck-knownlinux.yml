@@ -95,6 +95,8 @@ jobs:
             8627e2458f19c15fe673e026ffd6d16bfb38eb3f85deb9136cc37a7f5422f777
           fetch known-linux-crashed-debian13.zip ~/crashed \
             df0e8c973f356cd5f7f8edf7cab4308cbc972cdb23e12cb78eb534ac58716f1b
+          fetch known-xfs-folders-debian13.zip ~/folders \
+            3db8da854dbfba40144af70f1f7f4d8d32a214fd99c0d7ad664d6b180c3b2d7e
           fetch known-zfs-debian13.zip ~/zfs \
             418ef4ce68e05fbf6a3450a3ae81c1674e87f730ecf22f5a70aeee893a68bb1a
           fetch known-zfs-disks-debian13.zip ~/zfs-disks \
@@ -123,6 +125,9 @@ jobs:
           a=$((a + $?))
           python3 tests/crosscheck_knownlinux.py --sample ~/crashed \
             --results docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md
+          a=$((a + $?))
+          python3 tests/crosscheck_knownlinux.py --sample ~/folders \
+            --results docs/CROSSCHECK-KNOWNXFS-FOLDERS-RESULTS.md
           a=$((a + $?))
           python3 tests/crosscheck_knownzfs.py --sample ~/zfs \
             --results docs/CROSSCHECK-KNOWNZFS-RESULTS.md
@@ -154,6 +159,7 @@ jobs:
           git add docs/CROSSCHECK-KNOWNLINUX-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUX-MORE-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUX-CRASHED-RESULTS.md \
+            docs/CROSSCHECK-KNOWNXFS-FOLDERS-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md \
