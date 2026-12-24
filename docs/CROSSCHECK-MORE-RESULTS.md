@@ -286,9 +286,8 @@ What the references and tests showed was wrong in the first version:
   plaintext each. A cryptsetup-made LUKS2 volume holding a FAT filesystem
   (Argon2id, AES-XTS) was unlocked and read correctly by hand, but no such
   volume is in the run.
-- **BitLocker To Go** (FAT volumes) and LUKS with ciphers other than AES
-  (Serpent, Twofish): no public test images here; Strata refuses the
-  latter.
+- **LUKS with ciphers other than AES** (Serpent, Twofish): no public test
+  images here; Strata refuses them.
 - **Carving of fragmented files** other than PNG and ZIP (which Strata
   rejoins by CRC): no carver here does better than header to footer, and
   none removes ext2 indirect blocks.

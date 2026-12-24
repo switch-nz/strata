@@ -181,3 +181,19 @@ what Strata reads with the script's record and the server's log.
 4. Copy `browsers.json` out to a folder DIR and shut the machine down.
 5. `python tests/knownstate/collect_browsers.py DISK.vdi DIR`
 6. `python tests/crosscheck_knownbrowsers.py --sample DIR`
+
+## BitLocker
+
+`bitlocker.ps1` makes 11 small encrypted volumes in virtual disk files, each
+of another kind, and records their keys and what Windows reads from them.
+`tests/crosscheck_knownbitlocker.py` compares what Strata reads.
+
+1. In the machine, elevated: `bitlocker.ps1 -Out C:\knownbde`. It takes about
+   7 minutes and needs 1.5 GB, and Windows Pro: Home cannot turn BitLocker on.
+2. Copy `C:\knownbde` out to a folder DIR.
+3. Build the native sidecar (`native/build.sh`), or the next step takes over
+   an hour.
+4. `python tests/crosscheck_knownbitlocker.py --sample DIR`
+
+The keys and passwords in `bitlocker.json` are made up for these volumes and
+protect nothing else.

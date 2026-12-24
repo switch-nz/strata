@@ -159,12 +159,10 @@ recognised and refused by name today; these entries are about *reading* it.
 
 ### Encryption
 
-- [ ] **BitLocker startup keys (`.BEK`) and clear-key volumes** — implemented
-      and verified against synthetic FVE volumes built to the published
-      format spec (including cross-checking the protector-type values
-      against an independent tool); a real `.BEK` file and a real
-      clear-key volume from actual Windows-run BitLocker still need to be
-      confirmed before this can be called done.
+- [x] **BitLocker startup keys (`.BEK`) and clear-key volumes** — confirmed
+      on volumes Windows 11 made, as are volumes stopped half way through
+      being encrypted or decrypted and BitLocker To Go on FAT32 and exFAT
+      (`tests/crosscheck_knownbitlocker.py`).
 - [~] **BitLocker with the Elephant diffuser** — Vista and Windows 7 volumes
       (encryption methods 0x8000/0x8001) are decrypted, implemented against
       Niels Ferguson's "AES-CBC + Elephant diffuser" whitepaper and

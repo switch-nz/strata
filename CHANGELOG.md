@@ -18,6 +18,11 @@ records, not how the code changed.
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS
   pools of several disks, encrypted or stopped by a power loss, scheduled
   tasks, SRUM and the search index, and Chrome and Firefox.
+- **BitLocker checked against volumes Windows 11 made**
+  ([docs/CROSSCHECK.md](docs/CROSSCHECK.md#bitlocker)): startup key files,
+  suspended protection, FAT32 and exFAT, and volumes only partly encrypted
+  or decrypted. Strata read all of them as Windows does; nothing had to be
+  changed.
 
 ## [0.16.1] - 2026-12-24
 
