@@ -293,6 +293,11 @@ the volume, and of each file. The volumes are:
 - with its password changed (the old one no longer opens it), with its free
   space wiped, and with BitLocker turned off again.
 
+The system drive of the same machine, encrypted with a TPM protector and
+48 digits, was checked by hand: Strata 0.16.1 could not read its key
+information (mended since), and now opens it with the 48 digits and reads all
+563 files tried as Windows does. It is too large to keep as a sample.
+
 Not checked: the Elephant diffuser of Vista and Windows 7, which Windows 11
 cannot make, and volumes made by earlier versions of Windows.
 
