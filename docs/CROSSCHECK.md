@@ -334,6 +334,10 @@ by entry for x64, PAE and 32-bit paging. It needs `STRATA_VOL_PYTHON` naming a
 Python with `volatility3`. Results:
 [`CROSSCHECK-MEMORY-RESULTS.md`](CROSSCHECK-MEMORY-RESULTS.md).
 
+`tests/crosscheck_dumps.py` compares seven public Windows kernel dumps, of
+kinds Volatility does not read among them, page by page with kdmp-parser.
+Results: [`CROSSCHECK-DUMPS-RESULTS.md`](CROSSCHECK-DUMPS-RESULTS.md).
+
 `tests/crosscheck_modules.py` also compares command lines and environments.
 One that only one tool could read is explained rather than counted, as the
 two do not reach the same pages. The exception is one Strata had in memory

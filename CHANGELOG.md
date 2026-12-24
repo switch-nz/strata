@@ -35,11 +35,25 @@ records, not how the code changed.
   its own, which can be exported by itself with a note of the ranges that came
   from memory
   ([results](docs/CROSSCHECK-FILES-RESULTS.md)).
+- **More Windows crash dumps open as memory images:** live kernel dumps
+  (such as Task Manager makes), and the kernel,
+  kernel and user, and complete dumps that newer debuggers write. Every page
+  of seven public sample dumps matches kdmp-parser
+  ([results](docs/CROSSCHECK-DUMPS-RESULTS.md)). A dump that holds only
+  kernel memory says so. Small and triage dumps, and kernel dumps from
+  Windows 7 and earlier, are still refused.
 - **Examiner validation packs for 0.16.0 and 0.16.1**
   ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS
   pools of several disks, encrypted or stopped by a power loss, scheduled
   tasks, SRUM and the search index, and Chrome and Firefox.
+
+### Fixed
+
+- **A false warning on 64-bit complete crash dumps.** Strata said the header's
+  page count (often 16,843,009) did not match the memory in the file: it read
+  the count from the wrong place in the header. The memory itself was always
+  read correctly.
 
 ## [0.16.1] - 2026-12-24
 

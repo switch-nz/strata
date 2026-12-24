@@ -247,8 +247,10 @@ In the order each step depends on the last:
 
 - [ ] **Containers.** Done: raw (recognised by the interrupt vector table
       at address 0 or a `.mem` / `.vmem` extension), Microsoft crash dumps
-      (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel) and
-      LiME, each opened as its physical address space and cross-checked
+      (`PAGEDU64` / `PAGEDUMP`, complete and bitmap, full and kernel, and
+      the live kernel and page-range kinds, checked against kdmp-parser in
+      docs/CROSSCHECK-DUMPS-RESULTS.md; small and triage dumps and the
+      kernel dumps of Windows 7 and earlier are refused) and LiME, each opened as its physical address space and cross-checked
       against Volatility 3 (docs/CROSSCHECK-MEMORY-RESULTS.md); AFF4
       memory images in the pmem imagers' layout (a Map with category
       memory/physical, pages the imager could not read marked absent, page

@@ -67,8 +67,10 @@ def write_complete_dump(path, memory, ranges, wide=True, pages=None,
     h = _header(wide, 1, **kw)
     at = 0x88 if wide else 0x64
     total = sum(n for _, n in ranges) // PAGE
-    struct.pack_into("<II", h, at, len(ranges),
+    struct.pack_into("<I4xQ" if wide else "<II", h, at, len(ranges),
                      total if pages is None else pages)
+    if wide:        # what Windows leaves in the 4 unused bytes
+        h[at + 4:at + 8] = b"\x01" * 4
     for i, (base, n) in enumerate(ranges):
         if wide:
             struct.pack_into("<QQ", h, at + 16 + 16 * i, base // PAGE,
@@ -86,11 +88,13 @@ def write_complete_dump(path, memory, ranges, wide=True, pages=None,
 
 
 def write_bitmap_dump(path, memory, ranges, bits, wide=True, kernel=False,
-                      pages=None, truncate=None, trailing=b"", **kw):
-    """A bitmap dump (type 5): one bit per physical page up to `bits`,
-    pages stored in address order after the bitmap."""
+                      pages=None, truncate=None, trailing=b"", live=False,
+                      **kw):
+    """A bitmap dump (type 5, or 6 for a live kernel dump): one bit per
+    physical page up to `bits`, pages stored in address order after the
+    bitmap."""
     read = _reader(memory)
-    h = _header(wide, 5, **kw)
+    h = _header(wide, 6 if live else 5, **kw)
     bitmap = bytearray((bits + 7) // 8)
     count = 0
     for base, n in ranges:
@@ -111,6 +115,27 @@ def write_bitmap_dump(path, memory, ranges, bits, wide=True, kernel=False,
         for base, n in sorted(ranges):
             _copy(out, read, base, n)
         out.write(trailing)
+        if truncate is not None:
+            out.truncate(truncate)
+
+
+def write_range_dump(path, memory, ranges, dump_type=8, pages=None,
+                     truncate=None, **kw):
+    """A 64-bit dump with a list of page ranges after the header (types 8
+    to 10), the pages stored in the order of the list."""
+    read = _reader(memory)
+    h = _header(True, dump_type, **kw)
+    size = 0x10 + 16 * len(ranges)
+    total = sum(n for _, n in ranges) // PAGE
+    with open(path, "wb") as out:
+        out.write(h)
+        out.write(struct.pack("<I4s4sIQQIIQ", 0x40, b"RDMP", b"DUMP", 0,
+                              size, len(h) + 0x20 + size, len(ranges), 0,
+                              total if pages is None else pages))
+        for base, n in ranges:
+            out.write(struct.pack("<QQ", base // PAGE, n // PAGE))
+        for base, n in ranges:
+            _copy(out, read, base, n)
         if truncate is not None:
             out.truncate(truncate)
 

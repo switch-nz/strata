@@ -90,9 +90,71 @@ class MemoryImages(unittest.TestCase):
             self.assertEqual(img.size, 0x1000 * PAGE)
             self.assertEqual(img.details["bitmap_pages"],
                              sum(n for _, n in RANGES) // PAGE)
-            self.assertEqual(any("kernel bitmap dump" in f
+            self.assertEqual(any("kernel memory dump" in f
                                  for f in img.findings), kernel)
             img.close()
+
+    def test_page_count_of_a_64_bit_header_is_8_bytes(self):
+        p = self.path("n.dmp")
+        build.write_complete_dump(p, pattern, RANGES, pages=(1 << 32) + 7)
+        img = ewf.open_image(p)
+        self.assertEqual(len(img.findings), 1)
+        self.assertIn("says 4294967303 pages", img.findings[0])
+        img.close()
+
+    def test_live_kernel_dump(self):
+        p = self.path("live.dmp")
+        build.write_bitmap_dump(p, pattern, RANGES, 0x1000, kernel=True,
+                                live=True)
+        img = ewf.open_image(p)
+        self.check_placed(img)
+        self.assertEqual(img.details["dump_type"],
+                         "live kernel dump (bitmap)")
+        self.assertIn("kept running", img.findings[0])
+        self.assertIn("kernel memory dump", img.findings[1])
+        img.close()
+
+    def test_page_range_dumps(self):
+        # The list need not be in address order.
+        for dump_type, name in ((8, "kernel"), (9, "kernel and user"),
+                                (10, "complete")):
+            p = self.path("r%d.dmp" % dump_type)
+            build.write_range_dump(p, pattern, RANGES[::-1], dump_type)
+            img = ewf.open_image(p)
+            self.check_placed(img)
+            self.assertEqual(img.details["dump_type"],
+                             name + " memory dump (page ranges)")
+            self.assertEqual(["kernel memory dump" in f
+                              for f in img.findings],
+                             [True] if dump_type == 8 else [])
+            img.close()
+
+    def test_damaged_page_range_dumps(self):
+        p = self.path("bad.dmp")
+        build.write_range_dump(p, pattern, RANGES, 10, pages=3)
+        img = ewf.open_image(p)
+        self.assertIn("says 3 pages in all", img.findings[0])
+        img.close()
+        build.write_range_dump(p, pattern, RANGES, 10, truncate=0x2050)
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("ends inside the page range list", str(cm.exception))
+        build.write_range_dump(p, pattern, [(PAGE, 2 * PAGE),
+                                            (2 * PAGE, PAGE)], 10)
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(p)
+        self.assertIn("both hold physical address 0x2000", str(cm.exception))
+        for at, value, words in (
+                (0x2004, b"XXXX", "missing or damaged"),
+                (0x2020, struct.pack("<I", 1 << 30), "not plausible"),
+                (0x2030, struct.pack("<Q", 1 << 60), "past the end")):
+            build.write_range_dump(p, pattern, RANGES, 10)
+            with open(p, "r+b") as fh:
+                fh.seek(at)
+                fh.write(value)
+            with self.assertRaises(ewf.UnsupportedContainer) as cm:
+                ewf.open_image(p)
+            self.assertIn(words, str(cm.exception))
 
     def test_scattered_bitmap(self):
         ranges = [(a, PAGE) for a in range(PAGE, MiB, 3 * PAGE)]
