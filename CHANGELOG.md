@@ -27,6 +27,13 @@ records, not how the code changed.
   file it had got to. Network connections and sockets come from the kernel's
   own tables, for containers too, and from each process's open files. One
   that a process holds but the kernel's tables leave out is named.
+- **BitLocker data drives opened with the key on the system drive.** Windows
+  can open a second drive by itself, with a key it keeps in the system drive's
+  registry. Unlock the system drive with its recovery key, and the unlock
+  window of the data drive then offers to look for that key, also when the two
+  drives are separate exhibits of the case. The case log says which drive and
+  registry key it came from. A system drive opened with a key found in memory
+  does not give these keys.
 - **ZFS access lists.** The details of a file show who may read, change or
   delete it, where ZFS keeps such a list: on the Windows shares of a NAS, and
   on FreeBSD. Users and groups are shown as numbers. Until now nothing said

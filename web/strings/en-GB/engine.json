@@ -343,6 +343,7 @@
   "server.timezone.timestamps_stored_reported_utc": "Timestamps are stored and reported in UTC. An offset changes only how they are displayed, and never what is recorded.",
   "server.timezone_apply.need_offset_minutes": "Need an offset in minutes.",
   "server.unlock.enter_password_key": "Enter a password or key.",
+  "server.unlock.auto_unlock_none": "No system drive unlocked in this case keeps a key for this volume. Windows keeps one only for drives set to unlock automatically.",
   "server.unlock.memory_keys_kind": "Keys found in memory can be tried on BitLocker and LUKS volumes only.",
   "server.unlock.memory_keys_none": "No keys from a memory image are held in this session. Open the case's memory image and look for encryption keys first.",
   "server.unlock.memory_keys_failed": "None of the %d keys found in memory unlocked this volume.",
