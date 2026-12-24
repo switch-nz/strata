@@ -547,11 +547,7 @@ class Paging:
                                 (va & 0xFFF)), PAGE, "pagefile"
                     base = ("pagefile", where[0], where[1])
                     continue
-                raise Unavailable(self.canonical(va),
-                                  software_pte_reason(
-                                      entry, self.mode, getattr(
-                                          self.phys, "strata_unswizzle",
-                                          None)),
+                raise Unavailable(self.canonical(va), self._why(entry),
                                   entry)
             copy = self._standby_copy(base, index, nxt)
             if copy is not None:
@@ -572,6 +568,12 @@ class Paging:
                 return nxt[0] | (va & 0xFFF), PAGE, state
             base = nxt[0]
         raise AssertionError("unreachable")
+
+    def _why(self, entry):
+        """Why the page an entry that is not valid stands for is not
+        there."""
+        return software_pte_reason(
+            entry, self.mode, getattr(self.phys, "strata_unswizzle", None))
 
     def leaf_entry(self, va):
         """The last paging entry for `va` (a page table entry, or a large
@@ -1095,6 +1097,27 @@ def linux_banners(phys, limit=16):
 
 # --- putting it together ------------------------------------------------------------
 
+def _identify_linux(phys, out):
+    """Fill `out` in for the one Linux kernel the image holds, if there is
+    one (engine/linuxmem.py)."""
+    from . import linuxmem
+    kernel = linuxmem.attach(phys)
+    if kernel is None:
+        return False
+    kernel.load()
+    out.update(
+        os="Linux", linux_banners=[b for b, _ in linux_banners(phys)],
+        mode=X64, mode_text="x64 five-level paging" if kernel.paging.five
+        else MODES[X64], dtb="0x%X" % kernel.paging.dtb,
+        dtb_source="the kernel's crash dump record",
+        linux={"release": kernel.release, "build_id": kernel.build_id,
+               "symbols": kernel.symbols.count if kernel.symbols else None,
+               "types": len(kernel.types) if kernel.types else None})
+    if kernel.why_not:
+        out["findings"].append(kernel.why_not)
+    return True
+
+
 def _header_mode(details):
     if details.get("bits") == 64:
         return {"x64": X64, "ARM64": ARM64}.get(details.get("machine"))
@@ -1175,6 +1198,8 @@ def identify(phys):
                 "every process's tables; session space and user space are "
                 "that process's own.")
         return out
+    if _identify_linux(phys, out):
+        return out
     if records:
         out["findings"].append(
             "A Windows kernel's debug record (%s) is in this image, but no "
@@ -1184,11 +1209,17 @@ def identify(phys):
         return out
     banners = linux_banners(phys)
     if banners:
+        found = getattr(phys, "strata_linux_found", [])
         out.update(os="Linux", linux_banners=[b for b, _ in banners])
         out["findings"].append(
-            "Linux kernel version string(s) found in memory: %s. Linux page "
-            "tables and structures are not read yet."
-            % "; ".join(b for b, _ in banners[:3]))
+            "Linux kernel version string(s) found in memory: %s. %s"
+            % ("; ".join(b for b, _ in banners[:3]),
+               "More than one kernel's own record of itself checks out (%s), "
+               "and none is chosen for analysis." % "; ".join(
+                   k.key for k in found) if found else
+               "No kernel's own record of itself (vmcoreinfo) with page "
+               "tables that agree with it was found, so its processes can't "
+               "be read. Strata reads x86-64 kernels only."))
         return out
     out["findings"].append(
         "No operating system was identified in this image.")

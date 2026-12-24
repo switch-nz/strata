@@ -405,6 +405,30 @@ def run_processes(data):
     _clean(memproc.processes, phys, ident, layout)
 
 
+def _linux_seed(form):
+    import test_linuxmem
+    if form not in _LINUX:
+        _LINUX[form] = Machine(test_linuxmem.machine(
+            form=form, listed=form != "percpu", five=form == "place")
+            .finish())
+    return _LINUX[form]
+
+
+_LINUX = {}
+
+
+def run_linux(data, form):
+    from engine import linuxproc, memvirt
+    phys = _linux_seed(form).phys(data)
+    memvirt.identify(phys)
+    try:
+        r = linuxproc.processes(phys)
+        for p in r["processes"][:50]:
+            linuxproc.details(phys, int(p["task"], 16))
+    except linuxproc.ERRORS:
+        pass
+
+
 def run_modules(data):
     import test_memmod
     from engine import memmod, memnet
@@ -701,6 +725,10 @@ def targets():
     for name in ("hives", "hives-bin"):
         out["mem-" + name] = (lambda name=name: machine(name).seed,
                               lambda d, name=name: run_hives(d, name))
+    for form in ("percpu", "plain", "place"):
+        out["mem-linux-" + form] = (
+            lambda form=form: _linux_seed(form).seed,
+            lambda d, form=form: run_linux(d, form))
     from engine import native
     if native.available():
         for name, (seed, public, pure, limit) in _codecs().items():

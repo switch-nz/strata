@@ -13,6 +13,21 @@ records, not how the code changed.
 
 ### Added
 
+- **Linux processes in memory images** (x86-64). The running kernel's page
+  tables, symbols and structure layout are all read from the image itself, so
+  there is nothing to supply and nothing is guessed from a version number.
+  Processes come from three places side by side: the kernel's task list, its
+  PID table, and a scan of memory that also finds processes that have ended.
+  One that is missing from some of them is named, since that is how a process
+  is hidden. Each shows its parent, users, state and start, and for a running
+  one its command line, environment, program and folder, read from its own
+  memory. Kernels built without type information (BTF), as most were before
+  2020, are identified and refused with that reason. Compared with what Linux
+  itself reported on a Debian 13 machine and on Ubuntu kernels from 5.15 to
+  7.0, and with Volatility 3
+  ([results](docs/CROSSCHECK-LINUXBOOT-RESULTS.md),
+  [results](docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md)). Kernel modules, open
+  files and sockets are not read yet.
 - **Examiner validation packs for 0.16.0 and 0.16.1**
   ([docs/validation/0.16.0.md](docs/validation/0.16.0.md),
   [docs/validation/0.16.1.md](docs/validation/0.16.1.md)). New in them: ZFS

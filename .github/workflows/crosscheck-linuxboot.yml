@@ -1,0 +1,115 @@
+name: Linux memory
+
+# Boots kernels from Ubuntu's own packages in QEMU with known processes,
+# saves the machine's memory, and compares what Strata reads from it with
+# what Linux said about itself, and for one kernel with Volatility 3 (given
+# the symbols of that kernel's debug package). tests/crosscheck_linuxboot.py.
+#
+# On a branch other than main the results are written and committed back to
+# the branch. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/linux*.py"
+      - "engine/btf.py"
+      - "engine/memvirt.py"
+      - "engine/memimage.py"
+      - "tests/crosscheck_linuxboot.py"
+      - "tests/linuxboot/**"
+      - ".github/workflows/crosscheck-linuxboot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linuxboot-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  POOL: http://archive.ubuntu.com/ubuntu/pool/main/l
+  VOL_KERNEL: 5.15.0-25
+
+jobs:
+  linuxboot:
+    name: Linux kernels against themselves and Volatility
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write                   # commit the results to a branch
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU and Volatility
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio
+          python3 -m venv ~/vol
+          ~/vol/bin/pip install -q volatility3==2.28.2
+      - name: Download the kernels
+        # The first is refused (no type information), and the last is the
+        # newest Ubuntu offers. The others are release versions, which stay
+        # in the archive.
+        run: |
+          mkdir -p ~/kernels && cd ~/kernels
+          curl -sSfL --retry 3 -o 5.4.deb "$POOL/linux-signed/linux-image-5.4.0-26-generic_5.4.0-26.30_amd64.deb"
+          curl -sSfL --retry 3 -o 5.15.deb "$POOL/linux-signed/linux-image-5.15.0-25-generic_5.15.0-25.25_amd64.deb"
+          curl -sSfL --retry 3 -o 6.8.deb "$POOL/linux-signed/linux-image-6.8.0-31-generic_6.8.0-31.31_amd64.deb"
+          newest=$(curl -sSfL --retry 3 http://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64/Packages.gz \
+            | zcat | grep -oE '^Filename: .*/linux-signed-hwe-[^/]*/linux-image-[0-9][^/]*-generic_[^/]*_amd64.deb$' \
+            | cut -d' ' -f2 | sort -V | tail -1)
+          echo "$newest"
+          curl -sSfL --retry 3 -o newest.deb "http://archive.ubuntu.com/ubuntu/$newest"
+      - name: Start them and save their memory
+        run: |
+          for k in 5.4 5.15 newest; do
+            python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/$k.deb --out ~/samples/$k
+          done
+          python3 tests/crosscheck_linuxboot.py boot --kernel ~/kernels/6.8.deb --out ~/samples/6.8 --cpu max
+      - name: Symbols for Volatility, if kept
+        id: isf
+        uses: actions/cache@v6
+        with:
+          path: ~/samples/5.15/isf
+          key: isf-${{ env.VOL_KERNEL }}-dwarf2json-0.9.0
+      - name: Make the symbols for Volatility
+        if: steps.isf.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL --retry 3 -o /tmp/dbg.ddeb \
+            http://ddebs.ubuntu.com/pool/main/l/linux/linux-image-unsigned-5.15.0-25-generic-dbgsym_5.15.0-25.25_amd64.ddeb
+          mkdir -p /tmp/dbg ~/samples/5.15/isf/linux
+          dpkg-deb --fsys-tarfile /tmp/dbg.ddeb \
+            | tar x -C /tmp/dbg --wildcards '*/debug/boot/vmlinux-*'
+          rm /tmp/dbg.ddeb
+          GOBIN=/tmp/go go install github.com/volatilityfoundation/dwarf2json@v0.9.0
+          /tmp/go/dwarf2json linux --elf /tmp/dbg/usr/lib/debug/boot/vmlinux-* \
+            > ~/samples/5.15/isf/linux/kernel.json
+          rm -r /tmp/dbg
+      - name: Check
+        id: compare
+        run: |
+          set +e
+          STRATA_VOL_PYTHON=~/vol/bin/python python3 tests/crosscheck_linuxboot.py check \
+            ~/samples/5.4 ~/samples/5.15 ~/samples/6.8 ~/samples/newest \
+            --results docs/CROSSCHECK-LINUXBOOT-RESULTS.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: Commit the results to the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git add docs/CROSSCHECK-LINUXBOOT-RESULTS.md
+          if git diff --cached --quiet; then
+            echo "Results unchanged."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Linux memory results [skip ci]"
+            git pull --rebase origin "${GITHUB_REF#refs/heads/}"
+            git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          fi
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0
