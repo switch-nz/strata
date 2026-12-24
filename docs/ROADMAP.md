@@ -146,7 +146,8 @@ recognised and refused by name today; these entries are about *reading* it.
       Linux itself (docs/CROSSCHECK-KNOWNZFS-RESULTS.md,
       docs/CROSSCHECK-KNOWNZFS-DISKS-RESULTS.md,
       docs/CROSSCHECK-KNOWNZFS-DRAID-RESULTS.md) and against FreeBSD
-      (docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md), and deleted files are
+      (docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md) and a NAS, TrueNAS
+      (docs/CROSSCHECK-KNOWNZFS-NAS-RESULTS.md), and deleted files are
       found in the states the pool keeps a way into, and in its free space:
       the first 2 GB, or all of it when asked (docs/CROSSCHECK-KNOWNZFS-GONE-RESULTS.md). The log of a pool
       that lost power is replayed in memory
@@ -158,8 +159,9 @@ recognised and refused by name today; these entries are about *reading* it.
       stopped while a device was being added, deleted files of encrypted
       datasets in free space, the signatures (MACs) of encrypted blocks, pools a
       device was removed from, and checking BLAKE3, Skein and Edon-R
-      checksums. Pools made on illumos or by a NAS product have not been
-      tried.
+      checksums, the names of the users and groups in access lists, and
+      the access lists of ZFS before 2008. Pools made on
+      illumos have not been tried.
 
 ### Encryption
 

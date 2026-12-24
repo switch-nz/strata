@@ -29,6 +29,7 @@ import base64
 import json
 import os
 import stat
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +43,33 @@ from crosscheck_knownlinux import (check_content, digest,  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 
 START = 4 << 20
+
+
+def access(raw):
+    """[(type, flags, rights, who)] from an access list in the form NFS sends
+    it in."""
+    out = []
+    for i in range(struct.unpack_from(">I", raw or bytes(8), 4)[0]):
+        kind, flags, special, mask, who = struct.unpack_from(
+            ">5I", raw, 8 + i * 20)
+        out.append((("allow", "deny", "audit", "alarm")[kind],
+                    flags & ~0x40, mask, {
+            1: "owner", 2: "group", 3: "everyone"}[who] if special else
+            "%s %d" % ("group" if flags & 0x40 else "user", who)))
+    return out
+
+
+def written(text):
+    """The same from what FreeBSD's getfacl prints."""
+    out = []
+    for line in (text or "").split():
+        who, rights, flags, kind = line.rsplit(":", 3)
+        out.append((
+            kind,
+            sum(1 << "fdinSF?I".index(x) for x in flags if x != "-"),
+            sum(1 << "rwpRWxDaA???????dcCos".index(x) for x in rights
+                if x != "-"), who.rstrip("@").replace(":", " ")))
+    return out
 
 
 def check_file(c, name, pool, fs, t, e):
@@ -66,6 +94,14 @@ def check_file(c, name, pool, fs, t, e):
     info = fs.stat(e)
     if t["type"] in ("file", "dir"):
         want = {k: base64.b64decode(v) for k, v in (t.get("xattrs") or {}).items()}
+        # Not an attribute on the disk: TrueNAS gives the access list so.
+        acl = access(want.pop("system.nfs4_acl_xdr", None)) or \
+            written(t.get("acl"))
+        if acl or info.get("access"):
+            c(name + " access lists", path, acl == [
+                (a["type"], a["flags"] & ~0x40, a["mask"], a["who"])
+                for a in info.get("access") or []], "System %s, Strata %s" % (
+                    acl, info.get("access")))
         got = {a["name"]: base64.b64decode(a["value"])
                for a in info.get("xattrs") or []}
         for a in info.get("xattrs") or []:
@@ -109,7 +145,8 @@ def check_gone(c, name, pool, fs, gone):
     area = name + " deleted files"
     truth = {t["path"]: t for t in pool["deleted"]}
     if pool.get("disks"):               # deleted, and in the snapshot
-        gone.pop("/off/random.bin", None)
+        gone.pop("/share/text-5000.txt" if pool.get("in_use") else
+                 "/off/random.bin", None)
     if pool.get("keys"):                # the same
         gone.pop("/child/text-5000.txt", None)
     numbered = {(t["path"].rsplit("/", 1)[0], t["inode"]): t
@@ -273,7 +310,9 @@ def check_pool(c, pool, img, base, label):
             c(name + " log", p + " length", e["size"] == 3000 * int(
                 p[6:].split(".")[0]) + 1, "%d" % e["size"])
     else:
-        c(name + " pool", "exported", info["clean"] and
+        # A NAS that is switched off does not export its pools.
+        c(name + " pool", "in use" if pool.get("in_use") else "exported",
+          info["clean"] is not bool(pool.get("in_use")) and
           not info["log_waiting"] and
           bool(note) == bool(pool.get("spread") or fs.pool.disks and
                              fs.pool.disks.findings), note)
@@ -320,6 +359,12 @@ def check_pool(c, pool, img, base, label):
         if c(name + " listing", path, len(hits) == 1,
              "listed %d times" % len(hits)):
             check_file(c, name, pool, fs, t, hits[0])
+    # The NAS's own datasets, which it does not mount where the others are.
+    own = tuple("/" + n.split("/", 1)[1] for n in pool.get("not_mounted", ()))
+    if own:
+        c.note(name + " listing", "the system's own datasets", "%d files, "
+               "not compared" % len([p for p in listed if p.startswith(own)]))
+        listed = {p: es for p, es in listed.items() if not p.startswith(own)}
     for vol, want in (pool.get("volumes") or {}).items():
         path = "/" + vol.split("/", 1)[1]
         hits = listed.pop(path, [])
@@ -524,6 +569,8 @@ def write_results(path, truth, c):
         "ZFS pools against what %s itself reported about them just before "
         "they were hashed (`tests/knownstate/%s`)." % (
             ("FreeBSD", "freebsd_zfs.lua") if truth.get("system") == "FreeBSD"
+            else ("TrueNAS", "truenas_zfs.py")
+            if truth["os"].startswith("TrueNAS")
             else ("Linux", "linux_zfs.py")), "",
         "Sample: %s, kernel %s, %s, marker `%s`, made %s." % (
             truth["os"], truth["kernel"], truth["zfs"], truth["marker"],

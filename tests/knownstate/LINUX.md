@@ -93,6 +93,21 @@ The files have what only FreeBSD writes: its access lists, file flags,
 attributes of the system namespace, and a time of creation that moves back
 when a file is given an earlier time.
 
+### From a NAS
+
+    python3 truenas_zfs.py make /root/state.json sdb sdc sdd sde sdf
+
+on TrueNAS (ours is 27.0.1, with 5 GB of memory and five empty disks of 4 GB)
+makes a RAID-Z1 with a Windows share and an encrypted mirror, through the
+service that its web pages use. The evidence is the disks as they are when
+the machine has been shut down, with the pools still in use. Copy them, then
+start the machine without them, attach them, and
+
+    python3 truenas_zfs.py record /root/state.json /root/out
+
+opens the pools without writing to them and records what is there. Add the
+names of the images and their SHA-256 to `ground-truth.json`.
+
 ## Memory
 
 Build [LiME](https://github.com/504ensicsLabs/LiME) for the running kernel

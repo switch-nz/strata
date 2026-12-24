@@ -23,9 +23,14 @@ CONTENT = {
 ATTRS = [("ATIME", 16), ("MTIME", 16), ("CTIME", 16), ("CRTIME", 16),
          ("GEN", 8), ("MODE", 8), ("SIZE", 8), ("PARENT", 8), ("LINKS", 8),
          ("XATTR", 8), ("RDEV", 8), ("FLAGS", 8), ("UID", 8), ("GID", 8),
-         ("SYMLINK", 0), ("DXATTR", 0)]
+         ("SYMLINK", 0), ("DXATTR", 0), ("DACL_COUNT", 8),
+         ("DACL_ACES", 0)]
+# The owner everything, a user of another domain no writing, a group reading in
+# what is made inside, and an audit of everyone, which has a number all the same.
+ACL = struct.pack("<HHIHHIIIHHIIIHHIQ", 0, 0x1000, 0x1F01FF, 1, 0, 2, 1001, 1,
+                  0, 0x43, 0x1200A9, 545, 0, 2, 0x4020, 0x10000, 0)
 BASE = [5, 6, 4, 12, 13, 7, 11, 0, 1, 2, 3, 8]
-LAYOUTS = {2: BASE, 3: BASE + [14], 4: BASE + [9], 5: [15]}
+LAYOUTS = {2: BASE, 3: BASE + [14], 4: BASE + [9], 5: [16, 17, 15]}
 
 
 def fletcher4(data):
@@ -520,7 +525,11 @@ def files(img, old=False, drop=()):
                              for i in range(4)) + struct.pack(
                 "<10Q", 5, kind << 12 | mode, size, parent, 1, xattr, 0, 0,
                 1000, 100)
-            bonus = bonus.ljust(264, b"\0")[:264]
+            # One access list in the record, and one in an object.
+            bonus = (bonus.ljust(176, b"\0") + struct.pack(
+                "<QIHH", 53 if num == 41 else 0, len(ACL), 1, 4) + (
+                    ACL if num == 42 else b"") if num in (41, 42)
+                     else bonus).ljust(264, b"\0")[:264]
             what = 17
             if link:
                 if len(link) + 264 <= 320:
@@ -553,7 +562,8 @@ def files(img, old=False, drop=()):
     value = nvlist({"user.inline": b"small", "user.none": b""})
     add(41, 8, 0o600, len(c["large"]), c["large"], 16384,
         spill=None if old else img.pointer(pad(struct.pack(
-            "<IHH", 0x2F505A, 5 | 1 << 10, len(value)) + value, 512), 44))
+            "<IHHH6xQ", 0x2F505A, 5 | 2 << 10, len(ACL), len(value), 4) +
+            ACL + value, 512), 44))
     add(42, 8, 0o644, len(c["tiny"]),
         pointers=[img.kept(c["tiny"], 19, 512)])
     add(43, 8, 0o644, 30000, bytes(8192) + c["plain"][:4096] + bytes(4096),
@@ -565,7 +575,9 @@ def files(img, old=False, drop=()):
     add(48, 8, 0o644, 4096, c["plain"][:4096], 4096, copies=2)
     add(49, 4, 0o755, 2, micro({}))
     add(50, 8, 0o644, 4096, c["plain"][:4096], 4096, device=5)
-    if not old:
+    if old:
+        d[53] = img.dnode(17, ACL)
+    else:
         add(51, 4, 0o755, 3, micro({"user.dir": 8 << 60 | 52}))
         add(52, 8, 0o644, 700, b"v" * 700, 1024)
     if 44 in gone:

@@ -2711,6 +2711,14 @@ async function showEntry(e, part, from = null, stream = null) {
       return `${header}<div class="hint mono">${preview}</div>`;
     }).join('')}`;
 
+  const access = !(st.access || []).length ? '' : `<h3>${txt('ui.access_list')}</h3>
+    <p class="hint">${txt('ui.access.order')}</p>
+    ${st.access.map(a => `<div class="runbar">
+        <span>${esc(a.who)}</span>
+        <span class="len">${esc(a.type)}</span>
+      </div>
+      <div class="hint">${esc(a.rights)}${a.applies ? ' (' + esc(a.applies) + ')' : ''}</div>`).join('')}`;
+
   const ent = st.entropy && st.entropy.entropy !== null ? `<h3>${txt('ui.show_entry.entropy')}</h3>
     ${kv([
       [txt('ui.kv.bits_per_byte'), `${st.entropy.entropy.toFixed(3)} / 8`, true],
@@ -2807,6 +2815,7 @@ async function showEntry(e, part, from = null, stream = null) {
       e.mft_modified && [txt('ui.kv.mft_changed'), fmt.time(e.mft_modified)],
     ])}
     ${streams}
+    ${access}
     ${xattrs}
     ${exifBlock}
     ${ent}

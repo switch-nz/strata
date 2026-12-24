@@ -325,6 +325,8 @@
   "export_folder": "Export folder…",
   "export_folder_and_add": "Export folder and add as an exhibit…",
   "exporting_tagged_items": "Exporting tagged items",
+  "access_list": "Access list",
+  "access.order": "Who may do what, in the order the entries are applied. Users and groups are the numbers the machine gave them.",
   "extended_attributes": "Extended attributes",
   "file_content": "File has no content.",
   "filelist.dir_name": "No evidence open",

@@ -13,6 +13,7 @@ Sample: FreeBSD 15.1-RELEASE, kernel FreeBSD 15.1-RELEASE releng/15.1-n283562-96
 | bsd-plain times | 624 | 0 | 0 |
 | bsd-plain content | 133 | 0 | 0 |
 | bsd-plain positions | 133 | 0 | 0 |
+| bsd-plain access lists | 6 | 0 | 0 |
 | bsd-plain extended attributes | 18 | 0 | 0 |
 | bsd-plain links | 6 | 0 | 0 |
 | bsd-plain volumes | 1 | 0 | 0 |
@@ -24,6 +25,7 @@ Sample: FreeBSD 15.1-RELEASE, kernel FreeBSD 15.1-RELEASE releng/15.1-n283562-96
 | bsd-parted times | 104 | 0 | 0 |
 | bsd-parted content | 22 | 0 | 0 |
 | bsd-parted positions | 22 | 0 | 0 |
+| bsd-parted access lists | 1 | 0 | 0 |
 | bsd-parted extended attributes | 3 | 0 | 0 |
 | bsd-parted links | 1 | 0 | 0 |
 | bsd-z2 pool | 4 | 0 | 0 |
@@ -32,6 +34,7 @@ Sample: FreeBSD 15.1-RELEASE, kernel FreeBSD 15.1-RELEASE releng/15.1-n283562-96
 | bsd-z2 owners and permissions | 52 | 0 | 0 |
 | bsd-z2 times | 208 | 0 | 0 |
 | bsd-z2 content | 44 | 0 | 0 |
+| bsd-z2 access lists | 2 | 0 | 0 |
 | bsd-z2 extended attributes | 6 | 0 | 0 |
 | bsd-z2 links | 2 | 0 | 0 |
 | bsd-z2 without 1 | 46 | 0 | 0 |
@@ -42,6 +45,7 @@ Sample: FreeBSD 15.1-RELEASE, kernel FreeBSD 15.1-RELEASE releng/15.1-n283562-96
 | bsd-log owners and permissions | 64 | 0 | 0 |
 | bsd-log times | 256 | 0 | 0 |
 | bsd-log content | 104 | 0 | 0 |
+| bsd-log access lists | 2 | 0 | 0 |
 | bsd-log extended attributes | 6 | 0 | 0 |
 | bsd-log links | 4 | 0 | 0 |
 | bsd-log deleted files | 4 | 0 | 0 |
