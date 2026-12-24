@@ -5150,6 +5150,9 @@ async function maybeUnlock(part, asked = true) {
   const memKeys = enc.memory_keys || 0;
   $('#unlock-memkeys').hidden = !memKeys;
   $('#unlock-memkeys').textContent = txt('ui.unlock.memory_keys', { n: memKeys.toLocaleString() });
+  // A key for this volume on a BitLocker system drive unlocked in the case.
+  const autoFrom = enc.auto_unlock || [];
+  $('#unlock-auto').hidden = !autoFrom.length;
   $('#unlock-label').textContent = kinds.includes('recovery')
     ? (kinds.includes('password') ? txt('ui.unlock.unlock_label') : txt('ui.recovery_key'))
     : isZfs ? txt('ui.unlock.zfs_label') : 'Password';
@@ -5161,7 +5164,9 @@ async function maybeUnlock(part, asked = true) {
   // A clear-key protector's own advice (info()'s findings, via _advice())
   // already says no secret is needed whenever one is present, so there is
   // no separate client-side case to cover here.
-  $('#unlock-note').textContent = (enc.findings || []).join(' ')
+  $('#unlock-note').textContent = [
+    autoFrom.length ? txt('ui.unlock.auto_unlock_note', { from: autoFrom.join('; ') }) : '',
+    ...(enc.findings || [])].filter(Boolean).join(' ')
     || (canTry ? txt('help.key_held_session_only_never_written_case') : '');
   $('#unlock-error').hidden = true;
   $('#unlock-secret').value = '';
@@ -5180,7 +5185,7 @@ async function maybeUnlock(part, asked = true) {
   return await new Promise(resolve => {
     const done = async () => {
       dlg.removeEventListener('close', done);
-      if (dlg.returnValue !== 'ok' && dlg.returnValue !== 'memkeys') {
+      if (!['ok', 'memkeys', 'autounlock'].includes(dlg.returnValue)) {
         // What is not encrypted can still be read.
         if (enc.optional) leftLocked.add(leftKey);
         return resolve(!enc.optional || asked);
@@ -5189,13 +5194,15 @@ async function maybeUnlock(part, asked = true) {
       const keyfile = $('#unlock-keyfile').value.trim();
       const t = await api.post('unlock', dlg.returnValue === 'memkeys'
         ? { part: part.offset, memory_keys: true }
+        : dlg.returnValue === 'autounlock' ? { part: part.offset, auto_unlock: true }
         : { part: part.offset, secret, keyfile });
       const r = await awaitTask(t, 'Unlocking', {
         modal: { title: txt('ui.unlocking_volume'),
-                 detail: txt('help.deriving_key_entered_format_specifies_about_million') },
+                 detail: dlg.returnValue === 'autounlock' ? txt('ui.unlock.auto_unlock_wait') : txt('help.deriving_key_entered_format_specifies_about_million') },
       });
       if (r && r.unlocked) {
-        toast(r.from ? txt('ui.unlock.memory_keys_done', { from: r.from })
+        toast(r.from_system ? txt('ui.unlock.auto_unlock_done', { from: r.from_system })
+          : r.from ? txt('ui.unlock.memory_keys_done', { from: r.from })
           : `Unlocked with the ${r.protector || 'key slot ' + r.slot}`
             + `${r.verified && !isZfs ? ' — verified against the volume header' : ''}.`);
         if (r.still_locked?.length) {

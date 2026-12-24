@@ -7,7 +7,11 @@ to unlock it that Windows lists; every key Windows accepts opens it, a wrong
 one does not; the whole volume, read from start to end, is what Windows read,
 MiB by MiB; and every file is there with the content Windows read.
 
+With --auto the sample is that of bitlocker_auto.ps1: data volumes opened
+with the keys Windows keeps for them on the system drive.
+
     python tests/crosscheck_knownbitlocker.py --sample DIR [--only NAME]
+    python tests/crosscheck_knownbitlocker.py --auto DIR
 
 Without the native sidecar this takes long: about 4 minutes for each 72 MiB.
 """
@@ -22,7 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import bitlocker, ewf, filesearch, server, volume  # noqa: E402
+from engine import (bitlocker, ewf, filesearch, reglog,  # noqa: E402
+                    registry, server, volume)
 from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check  # noqa: E402
 
@@ -144,13 +149,96 @@ def check_sample(sample, only=None):
     return t, c
 
 
+class Parts:
+    """The system volume with only the parts the sample has."""
+
+    def __init__(self, sample, size):
+        self.size = size
+        with open(os.path.join(sample, "system.json"),
+                  encoding="utf-8") as f:
+            parts = json.load(f)
+        with open(os.path.join(sample, "system.bin"), "rb") as f:
+            self.parts = [(p["offset"], f.read(p["size"])) for p in parts]
+
+    def read_at(self, offset, length):
+        for at, data in self.parts:
+            if at <= offset < at + len(data):
+                return data[offset - at:offset - at + length]
+        return bytes(max(0, min(length, self.size - offset)))
+
+
+def check_auto(sample):
+    with open(os.path.join(sample, "auto.json"), encoding="utf-8-sig") as f:
+        t = json.load(f)
+    c = Check()
+
+    def read(name):
+        path = os.path.join(sample, name)
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as f:
+            return f.read()
+    system = bitlocker.BitLocker(Parts(sample, t["system"]["size"]),
+                                 t["system"]["size"])
+    a = "system drive"
+    c(a, "a wrong number does not open it", not system.unlock(
+        t["volumes"][0]["number"])["unlocked"])
+    got = system.unlock(t["system"]["number"])
+    c(a, "opens with its number", got["unlocked"] and got["verified"],
+      "%r %r" % (got, system.findings))
+    c(a, "key for data drives", bool(system.auto_unlock_key))
+    data = read("SYSTEM")
+    seqs = reglog.hive_sequences(data)
+    if seqs and seqs[0] != seqs[1]:
+        logs = [read(n) for n in ("SYSTEM.LOG1", "SYSTEM.LOG2")]
+        data = reglog.recover(data, [x for x in logs if x])[0] or data
+    entries = bitlocker.auto_unlock_entries(
+        registry.open_hive(data, "SYSTEM"))
+    want = {v["auto_id"].strip("{}").lower() for v in t["volumes"]
+            if v["enabled"]}
+    c(a, "drives it keeps keys for", {str(e["protector"])
+                                      for e in entries} == want,
+      "Strata %r, Windows %r" % ([str(e["protector"]) for e in entries],
+                                 want))
+    for v in t["volumes"]:
+        a = v["name"]
+        img = ewf.open_image(os.path.join(sample, v["name"] + ".vhd"))
+        p = [p for p in volume.scan(img)["partitions"]
+             if p["offset"] == v["partition"]][0]
+        b = fresh(ewf.OffsetReader(img, p["offset"], p["size"]), p["size"])
+        mine = b.auto_unlock_match(entries)
+        c(a, "has a key there", bool(mine) == v["enabled"],
+          "Strata %r, Windows %r" % (bool(mine), v["enabled"]))
+        c(a, "Windows opens it by itself", v["opened"] == v["enabled"])
+        if mine:
+            key = b.open_auto_unlock_entry(mine[0], system)
+            got = b.unlock("", bek_key=key)
+            c(a, "opens with that key", got["unlocked"] and got["verified"],
+              "%r" % got)
+            fvek = b.fvek
+        n = fresh(ewf.OffsetReader(img, p["offset"], p["size"]), p["size"])
+        c(a, "opens with its number", n.unlock(v["number"])["unlocked"])
+        if mine:
+            c(a, "the same key each way", fvek == n.fvek)
+        have = files_of(b if mine else n, p["size"])
+        for f in v["files"]:
+            c(a, f["path"], have.get(f["path"]) == f["sha256"],
+              "Strata %r" % have.get(f["path"]))
+    t.update(edition="", marker=t["made"])
+    return t, c
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--sample", required=True)
+    ap.add_argument("--sample")
+    ap.add_argument("--auto")
     ap.add_argument("--only")
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
-    t, c = check_sample(args.sample, args.only)
+    if not (args.sample or args.auto):
+        ap.error("give --sample or --auto")
+    t, c = (check_auto(args.auto) if args.auto
+            else check_sample(args.sample, args.only))
     print("Windows %s %s (marker %s): %d checks agree, %d differ" % (
         t["edition"], t["build"], t["marker"],
         sum(1 for r in c.rows if r[2]), len(c.failed)))

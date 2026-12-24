@@ -167,6 +167,10 @@ recognised and refused by name today; these entries are about *reading* it.
       on volumes Windows 11 made, as are volumes stopped half way through
       being encrypted or decrypted and BitLocker To Go on FAT32 and exFAT
       (`tests/crosscheck_knownbitlocker.py`).
+- [x] **BitLocker data drives with automatic unlocking** — opened with the
+      key Windows keeps in the unlocked system drive's `SYSTEM` hive. Checked
+      on drives Windows 11 made; not on earlier versions of Windows, nor for
+      removable drives, whose keys Windows keeps per user.
 - [~] **BitLocker with the Elephant diffuser** — Vista and Windows 7 volumes
       (encryption methods 0x8000/0x8001) are decrypted, implemented against
       Niels Ferguson's "AES-CBC + Elephant diffuser" whitepaper and

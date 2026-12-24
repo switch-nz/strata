@@ -2309,6 +2309,13 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
                 info["memory_keys"] = len(s.memory_keys)
+            if isinstance(v, bitlocker_mod.BitLocker) and not v.unlocked:
+                # System drives unlocked in this case that keep keys for
+                # data drives. Whether one is for this drive is only looked
+                # up on request: it can mean listing a whole system drive.
+                info["auto_unlock"] = [
+                    "%s, partition at %d" % (os.path.basename(ev.path), at)
+                    for ev, at, _v in _auto_unlock_systems(s, v)]
             return self._send(200, info)
 
         if path == "/api/index/status":
@@ -4707,6 +4714,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(400, {
                             "error": _t("server.unlock.not_a_valid_bek_file")})
 
+            method = None
+            auto = bool(body.get("auto_unlock"))
+            if auto:
+                if not is_bde or not _auto_unlock_systems(s, v):
+                    return self._send(400, {
+                        "error": _t("server.unlock.auto_unlock_none")})
+                secret = ""
+                method = "automatic unlock key on the system drive"
+
             if body.get("memory_keys"):
                 kind = ("bitlocker" if is_bde else
                         "luks" if isinstance(v, luks_mod.Luks) else None)
@@ -4756,11 +4772,21 @@ class Handler(BaseHTTPRequestHandler):
 
             has_free = is_bde and any(
                 p.usable and p.kind == "none" for p in v.protectors)
-            if not secret and not bek_key and not has_free:
+            if not secret and not bek_key and not has_free and not auto:
                 return self._send(400, {"error": _t("server.unlock.enter_password_key")})
 
             def run(progress):
-                kwargs = {"bek_key": bek_key} if is_bde or is_zfs else {}
+                how, key, origin = method, bek_key, None
+                if auto:
+                    found = _auto_unlock_keys(s, v)
+                    if not found:
+                        s.case.log("volume.unlock.failed", {
+                            "part": part, "method": how})
+                        return {"unlocked": False, "part": part,
+                                "reason": _t("server.unlock.auto_unlock_none")}
+                    key, origin = found[0]["key"], found[0]["from"]
+                    how = "automatic unlock key from " + origin
+                kwargs = {"bek_key": key} if is_bde or is_zfs else {}
                 r = v.unlock(secret, progress=progress, **kwargs)
                 if r.get("unlocked"):
                     s.unlocked[part] = v
@@ -4770,13 +4796,16 @@ class Handler(BaseHTTPRequestHandler):
                         REGISTRY.drop_shared("fs", s.current.path, part)
                     s._structures = None
                     s.case.log("volume.unlock", {
-                        "part": part, "method": r.get("protector")
+                        "part": part, "method": how or r.get("protector")
                         or ("key slot %s" % r.get("slot")),
                         "encryption": r.get("encryption"),
                         "verified": r.get("verified")})
                 else:
-                    s.case.log("volume.unlock.failed", {"part": part})
+                    s.case.log("volume.unlock.failed", dict(
+                        {"part": part}, **({"method": how} if how else {})))
                 r["part"] = part
+                if origin:
+                    r["from_system"] = origin
                 return r
 
             return self._send(200, s.start_task(
@@ -6395,6 +6424,41 @@ def _root_node(fs):
         root = {"NTFS": 5, "ext4": 2, "ext3": 2, "ext2": 2,
                 "APFS": 2}.get(fs.name, 0)
     return root
+
+def _auto_unlock_systems(s, vault):
+    """(exhibit, offset, volume) of the BitLocker system drives unlocked in
+    this case that keep keys for data drives, if this volume is one that can
+    be opened with such a key."""
+    if not any(p.kind == "keyfile" for p in vault.protectors):
+        return []
+    return [(ev, offset, v) for ev in list(s.items.values())
+            for offset, v in list(ev.unlocked.items())
+            if getattr(v, "auto_unlock_key", None) and v is not vault]
+
+
+def _auto_unlock_keys(s, vault):
+    """Keys for a BitLocker data drive that Windows keeps on its system
+    drive, looked for on every system drive unlocked in this case:
+    [{"key", "from"}]. Newest first."""
+    out = []
+    for ev, offset, system in _auto_unlock_systems(s, vault):
+        e = _resolve_path(s.fs(offset, ev=ev),
+                          "/Windows/System32/config/SYSTEM")
+        hive = s.hive(offset, e, ev=ev) if e else None
+        if hive is None:
+            continue
+        for entry in vault.auto_unlock_match(
+                bitlocker_mod.auto_unlock_entries(hive)):
+            key = vault.open_auto_unlock_entry(entry, system)
+            if key:
+                out.append({
+                    "key": key, "changed": entry["changed"] or "",
+                    "from": "%s, partition at %d, %s, %s" % (
+                        os.path.basename(ev.path), offset,
+                        e.get("path") or "SYSTEM", entry["path"])})
+    out.sort(key=lambda x: str(x["changed"]), reverse=True)
+    return out
+
 
 def _find_wipekey(s, ev, offset, cs):
     """A FileVault system volume keeps its encryption context on the Recovery
