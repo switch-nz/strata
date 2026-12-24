@@ -274,7 +274,9 @@ In the order each step depends on the last:
       public Windows ARM64 memory image was found, and no ARM64 kernel
       build is in the structure table yet. Linux x86-64 page tables, with
       four or five levels, are found from the kernel's own crash dump record.
-      Left: a real ARM64 sample, Linux on ARM64, and macOS page tables.
+      Left: a real ARM64 sample, and Linux on ARM64. macOS memory waits for
+      a sample from a recent Mac: the only public ones found are of OS X
+      10.8 and 10.9 and macOS 10.12, all on Intel.
 - [ ] **Identify the operating system from the image itself**, not from what
       the examiner was told. A near-miss profile yields process lists that look
       plausible and are wrong in detail; refuse an image whose kernel cannot be
