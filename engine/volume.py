@@ -26,6 +26,9 @@ GPT_GUIDS = {
     "516e7cb5-6ecf-11d6-8ff8-00022d09712b": "FreeBSD swap",
     "516e7cb6-6ecf-11d6-8ff8-00022d09712b": "FreeBSD UFS",
     "516e7cba-6ecf-11d6-8ff8-00022d09712b": "FreeBSD ZFS",
+    # Named after Solaris's /usr; ZFS on Linux, macOS and NASes uses it.
+    "6a898cc3-1dd2-11b2-99a6-080020736631": "ZFS (Solaris /usr)",
+    "6a945a3b-1dd2-11b2-99a6-080020736631": "Solaris reserved",
     "48465300-0000-11aa-aa11-00306543ecac": "Apple HFS+",
     "7c3457ef-0000-11aa-aa11-00306543ecac": "Apple APFS",
     "53746f72-6167-11aa-aa11-00306543ecac": "Apple Core Storage",

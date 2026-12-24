@@ -23,7 +23,7 @@ import struct
 import threading
 
 from ..text import t as _t
-from . import zfskeys, zfslog
+from . import zfsacl, zfskeys, zfslog
 from .streams import UnsupportedStream
 from .zfsfree import Finder
 from .zfslog import IN_LOG, Body
@@ -105,6 +105,8 @@ class Inode(object):
             for n in ("ATIME", "MTIME", "CTIME", "CRTIME"))
         self.link = attrs.get("SYMLINK")
         self.inline_xattrs = attrs.get("DXATTR", b"")
+        self.acl = attrs.get("DACL_ACES")
+        self.acl_count = number("DACL_COUNT")
         self.change = None              # what the log has about it
         self.kind = TYPES.get(self.mode >> 12 & 15, "")
         self.is_dir = self.kind == "dir"
@@ -369,6 +371,15 @@ class ZfsFS(object):
                 attrs = {}
             elif dn.bonus_kind == 17:
                 attrs = self._old(dn)
+                if "DACL_AT" in attrs:
+                    # Too long for the record, so it has an object.
+                    at, size = struct.unpack("<QQ", attrs["DACL_AT"])
+                    try:
+                        attrs["DACL_ACES"] = self._read(
+                            self.pool.object(d.objects, at),
+                            min(size, 65536), 0, 65536)
+                    except (Unreadable, ValueError, struct.error):
+                        self.pool.damaged += 1      # the file is still there
             else:
                 attrs = self._attributes(d, dn.bonus)
                 if dn.spill is not None and not dn.spill.hole:
@@ -421,6 +432,13 @@ class ZfsFS(object):
         if int.from_bytes(out["MODE"], "little") >> 12 == 10 and \
                 264 + size <= len(raw):
             out["SYMLINK"] = raw[264:264 + size]
+        elsewhere, size, version, count = struct.unpack_from("<QIHH", raw, 176)
+        if version == 1:                # 0 is from before 2008
+            out["DACL_COUNT"] = struct.pack("<Q", count)
+            if elsewhere:
+                out["DACL_AT"] = struct.pack("<QQ", elsewhere, size)
+            else:
+                out["DACL_ACES"] = raw[192:264][:size]
         return out
 
     # --- what has gone -----------------------------------------------------------------
@@ -1065,6 +1083,11 @@ class ZfsFS(object):
                     {"name": n, "size": size, "truncated": size > len(v),
                      "value": base64.b64encode(v).decode("ascii")}
                     for n, v, size in attrs]
+            if not ino.flags & zfsacl.TRIVIAL and ino.acl:
+                try:
+                    info["access"] = zfsacl.entries(ino.acl, ino.acl_count)
+                except ValueError as exc:
+                    notes.append(str(exc))
             dn, size = (ino.dnode, ino.size) if ino.kind == "file" \
                 else (None, 0)
             if ino.change is not None and (ino.change.new or

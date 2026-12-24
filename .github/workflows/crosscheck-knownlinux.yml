@@ -20,6 +20,7 @@ on:
       - "engine/fs/btrfs.py"
       - "engine/fs/btrfslog.py"
       - "engine/fs/zfs.py"
+      - "engine/fs/zfsacl.py"
       - "engine/fs/zfsdisks.py"
       - "engine/fs/zfsdraid.py"
       - "engine/fs/zfsfree.py"
@@ -111,6 +112,8 @@ jobs:
             43ba030a6a4fd0ba91b83645665854c3467fd964a551c6ee46b2049bfe52e1ee
           fetch known-zfs-freebsd151.zip ~/zfs-freebsd \
             152b72d71000775846747cf86888592a6161d41ea83157150535577010257c1e
+          fetch known-zfs-truenas27.zip ~/zfs-nas \
+            2de6bc711030b158201d7166ae6494d08e3e41bb582e792afbfddaa95d2f5442
           fetch known-linux-memory-debian13.zip ~/memory \
             9ad4ab74f6247a813756761aaf7910cfeb23deb07d57cb2a0deafcdd994d444c
       - name: Check against what the machine reported
@@ -150,6 +153,9 @@ jobs:
           python3 tests/crosscheck_knownzfs.py --sample ~/zfs-freebsd \
             --results docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md
           a=$((a + $?))
+          python3 tests/crosscheck_knownzfs.py --sample ~/zfs-nas \
+            --results docs/CROSSCHECK-KNOWNZFS-NAS-RESULTS.md
+          a=$((a + $?))
           python3 tests/crosscheck_knownlinuxmem.py --sample ~/memory \
             --results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           echo "rc=$((a + $?))" >> "$GITHUB_OUTPUT"
@@ -167,6 +173,7 @@ jobs:
             docs/CROSSCHECK-KNOWNZFS-LOG-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-DRAID-RESULTS.md \
             docs/CROSSCHECK-KNOWNZFS-FREEBSD-RESULTS.md \
+            docs/CROSSCHECK-KNOWNZFS-NAS-RESULTS.md \
             docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md
           if git diff --cached --quiet; then
             echo "Results unchanged."

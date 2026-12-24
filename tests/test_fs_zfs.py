@@ -13,7 +13,7 @@ from unittest import mock
 import imagebuild_zfs as build
 from imagebuild_zfs import CONTENT
 from engine import volume
-from engine.fs import ntfs, zfs, zfsfree, zpool
+from engine.fs import ntfs, zfs, zfsacl, zfsfree, zpool
 
 
 class Bytes(object):
@@ -124,6 +124,30 @@ class Reading(unittest.TestCase):
         self.assertEqual(attrs("plain.txt"), {"user.dir": b"v" * 700})
         self.assertEqual(attrs("large.bin"), {"user.inline": b"small",
                                               "user.none": b""})
+
+    def test_access_list(self):
+        got = self.fs.stat(self.root["large.bin"])["access"]
+        self.assertEqual([(a["type"], a["who"], a["rights"], a["applies"])
+                          for a in got], [
+            ("allow", "owner", "full control", ""),
+            ("deny", "user 1001 of domain 1", "write", ""),
+            ("allow", "group 545", "read, execute, read attributes, read "
+             "named attributes, read access list, synchronise",
+             "files inherit it, folders inherit it"),
+            ("audit", "user 0", "delete", "when it fails")])
+        self.assertNotIn("access", self.fs.stat(self.root["plain.txt"]))
+        with self.assertRaises(ValueError):
+            zfsacl.entries(build.ACL[:-1], 4)
+        # With the two GUIDs that directory services add.
+        more = struct.pack("<HHIQ32x", 5, 0, 1, 7) + build.ACL
+        self.assertEqual([a["who"] for a in zfsacl.entries(more, 2)],
+                         ["user 7", "owner"])
+
+    def test_access_list_before_version_5(self):
+        fs = mount(build.build(True))
+        root = named(fs)
+        for name in ("large.bin", "tiny.txt"):
+            self.assertEqual(len(fs.stat(root[name])["access"]), 4, name)
 
     def test_child_and_snapshot(self):
         # The folder it is mounted on is empty, and is not shown as well.

@@ -11,6 +11,17 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **ZFS access lists.** The details of a file show who may read, change or
+  delete it, where ZFS keeps such a list: on the Windows shares of a NAS, and
+  on FreeBSD. Users and groups are shown as numbers. Until now nothing said
+  that a file had a list, and its plain permissions alone can mislead.
+- ZFS pools made by a NAS (TrueNAS 27.0.1) were compared with what the NAS
+  itself says of them: a RAID-Z of three disks, also with any one of them
+  missing, and an encrypted mirror. The partitions of its disks are now named
+  as ZFS and not as unknown.
+
 ## [0.17.0] - 2026-12-24
 
 **Look again at three kinds of evidence read with 0.16.1 or earlier:**
