@@ -35,6 +35,12 @@ makes a third: seven ext4, XFS and Btrfs volumes that lost power in the middle
 of over a thousand changes. One has a small log that was written round several
 times.
 
+    python3 linux_filesystems.py /root/folders --folders
+
+makes a fourth: four XFS volumes with small folders, where files are made,
+renamed, moved, replaced and deleted in many rounds, each one recorded just
+before it goes. One has a log so short that it is written round.
+
 ## ZFS pools
 
     apt install zfs-dkms zfsutils-linux    # from Debian's contrib section

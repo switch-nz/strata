@@ -131,8 +131,10 @@ recognised and refused by name today; these entries are about *reading* it.
       synthetic images only.
 - [~] **XFS, what is left** — versions 4 and 5 are read and checked against
       Linux itself. A log left by lost power is
-      replayed in memory. Not done: deleted inodes with no
-      name left for them, and files on a real-time device.
+      replayed in memory, and deleted files are listed from the log's older
+      entries. Not done: deleted inodes with no
+      name left for them, names in the log from folders too large to be kept
+      in their inode, and files on a real-time device.
 - [~] **Btrfs, what is left** — volumes on one device are read and checked
       against Linux itself. A log left by lost power is
       replayed in memory. Not done: volumes striped over several devices,

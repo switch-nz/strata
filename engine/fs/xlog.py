@@ -77,7 +77,7 @@ class Log(object):
     def __init__(self, fs, start, sectors):
         self.fs, self.source = fs, fs.source
         self.start, self.sectors = start, sectors
-        self.damaged = False
+        self.damaged = self.more = False
 
     def _read(self, sector, count):
         """Sectors of the ring, on from its start when they pass its end."""
@@ -138,8 +138,9 @@ class Log(object):
                 return back % self.sectors
         return None
 
-    def _data(self, sector, head):
-        """A record's content, or None if any of it was not written."""
+    def _data(self, sector, head, checked=True):
+        """A record's content, or None if any of it was not written. Each of
+        its sectors has the number of the pass, also without its checksum."""
         cycle, size, _, _, _, heads = head
         count = -(-size // SECTOR)
         raw = self._read(sector, heads + count)
@@ -151,7 +152,7 @@ class Log(object):
                 ">64I", raw, i * SECTOR + (4 if i else 44))
         want, = struct.unpack_from("<I", raw, 32)
         body = bytearray(raw[heads * SECTOR:])
-        if self.fs.v5 and want:
+        if checked and self.fs.v5 and want:
             def crc(length):
                 c = crc32c(raw[:32] + bytes(4) + raw[36:length])
                 for i in range(1, -(-size // 32768)):
@@ -210,6 +211,42 @@ class Log(object):
             if at >= self.sectors:
                 at, cycle = at - self.sectors, cycle + 1
         self.damaged = True
+
+    def history(self, last, most):
+        """The same for all that is still in the ring from before, the oldest
+        first. It was written to its place long ago."""
+        head = self._head(last)
+        end = last + head[5] - (-head[1] // SECTOR)
+        at, pending, follows = end - self.sectors, {}, None
+        if self.sectors * SECTOR > most:
+            at, self.more = end - most // SECTOR, True
+        while at < end:
+            head = self._head(at % self.sectors)
+            data = self._data(at % self.sectors, head, False) \
+                if head and head[1] else None
+            if data is None or self._other(at % self.sectors):
+                at += 1
+                continue
+            if at != follows:
+                pending = {}            # something between them is gone
+            for tid, flags, region in self._operations(data, head[4]):
+                if flags & COMMIT:
+                    items = self._items(pending.pop(tid, []))
+                    if items:
+                        yield items
+                elif flags & START:
+                    pending[tid] = [region] if region else []
+                elif tid in pending:
+                    if flags & WAS_CONT and pending[tid]:
+                        pending[tid][-1] += region
+                    else:
+                        pending[tid].append(region)
+            at += head[5] - (-head[1] // SECTOR)
+            follows = at
+
+    def _other(self, sector):
+        """Whether a record is of another volume that was here before."""
+        return self._read(sector, 1)[304:320].hex() != self.fs.uuid
 
     def _operations(self, data, count):
         at = 0
@@ -337,28 +374,53 @@ class Log(object):
                 raw[160:176] = fs.meta_uuid
             over.write(at, raw)
 
+    @staticmethod
+    def inode_number(item):
+        """The inode that an item changes, or None."""
+        f = item[0]
+        if len(f) < 52 or len(item) < 2 or \
+                struct.unpack_from("<H", f)[0] != INODE:
+            return None
+        return struct.unpack_from("<Q", f, 16 if len(f) >= 56 else 12)[0]
+
+    @staticmethod
+    def has_content(item):
+        """Whether it has a file's block list or what is in the inode."""
+        return bool(struct.unpack_from("<I", item[0], 4)[0] & (
+            DDATA | DEXT | DBROOT))
+
     def _put_inode(self, over, item, cancelled):
         f = item[0]
         if len(f) < 52 or len(item) < 2:
             self.damaged = True
             return
-        fields, _, _ = struct.unpack_from("<IHH", f, 4)
         # 32-bit machines leave out the padding before the inode's number.
         long = len(f) >= 56
-        rdev, = struct.unpack_from("<I", f, 24 if long else 20)
         sector, count, inside = struct.unpack_from(
             "<qii", f, 40 if long else 36)
-        fs, core = self.fs, item[1]
-        base = 176 if fs.v5 else 100
+        fs = self.fs
         if cancelled[sector, count] > 0:
             return
         at = sector * SECTOR + inside
-        if sector < 0 or inside < 0 or len(core) < (176 if fs.v5 else 96):
+        if sector < 0 or inside < 0:
             self.damaged = True
             return
-        raw = bytearray(over.read_at(at, fs.inode_size))
+        raw = over.read_at(at, fs.inode_size)
         if len(raw) < fs.inode_size:
             return
+        raw = self.merge_inode(item, raw)
+        if raw is not None:
+            over.write(at, raw)
+
+    def merge_inode(self, item, raw):
+        """An inode with what an item changes in it, or None."""
+        f, core, fs = item[0], item[1], self.fs
+        if len(core) < (176 if fs.v5 else 96):
+            self.damaged = True
+            return None
+        fields, = struct.unpack_from("<I", f, 4)
+        rdev, = struct.unpack_from("<I", f, 24 if len(f) >= 56 else 20)
+        base, raw = 176 if fs.v5 else 100, bytearray(raw)
         self._core(core, raw)
         split = raw[82] * 8 or len(raw) - base
         parts = item[2:]
@@ -380,7 +442,7 @@ class Log(object):
                 part[:end - start] + raw[start + len(part):end]
         if fields & DEV:
             struct.pack_into(">I", raw, base, rdev)
-        over.write(at, raw)
+        return bytes(raw)
 
     def _core(self, core, raw):
         """An inode's own fields, from the machine's byte order to the
