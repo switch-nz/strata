@@ -57,7 +57,7 @@ def boot(deb, out, cpu, timeout=600):
             os.makedirs(os.path.join(root, d))
         shutil.copy(shutil.which("busybox"), root + "/bin/busybox")
         shutil.copy(HERE + "/linuxboot/init", root + "/init")
-        os.chmod(root + "/init", 0o755)
+        os.chmod(root + "/init", 0o700)
         subprocess.run(["gcc", "-static", "-O1", "-pthread", "-o",
                         root + "/known", HERE + "/linuxboot/known.c"],
                        check=True)
