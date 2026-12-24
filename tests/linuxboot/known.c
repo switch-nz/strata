@@ -39,6 +39,18 @@ int main(int argc, char **argv)
 	} else if (!strcmp(what, "folder")) {
 		if (chdir("/data/inner/deep"))
 			return 1;
+	} else if (!strcmp(what, "memory")) {
+		/* A program that is in no filesystem, run from memory. */
+		char b[65536];
+		ssize_t n;
+		int from = open("/known", O_RDONLY);
+		int to = memfd_create("known memfd", MFD_CLOEXEC);
+		while ((n = read(from, b, sizeof b)) > 0)
+			if (write(to, b, n) != n)
+				return 1;
+		argv[1] = "from-memory";
+		fexecve(to, argv, environ);
+		return 1;
 	} else if (!strcmp(what, "noaccess")) {
 		/* A page that stays in memory with all access to it gone. */
 		char *p = mmap(0, 8192, PROT_READ | PROT_WRITE,
