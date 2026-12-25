@@ -1,7 +1,7 @@
-"""RAID 0, 1 and 5 sets reassembled from member images, and ZFS pools of
+"""RAID 0, 1, 5, 6 and 10 sets reassembled from member images, and ZFS pools of
 several devices.
 
-A set is defined by an examiner (name, level, chunk size, RAID 5 layout, and
+A set is defined by an examiner (name, level, chunk size, layout, and
 the members in slot order, each with the offset where the array's data starts
 on it), checked here once, and stored whole in the case. Reading is a mapping
 from the array's bytes to member bytes; nothing is written and nothing is
@@ -14,6 +14,10 @@ Layout names and formulas follow Linux md:
   left-asymmetric  parity as above; data fills the other members in order
   right-symmetric  parity moves from the first member forwards; data wraps
   right-asymmetric parity as above; data fills the other members in order
+RAID 6 has the same four, with its second parity on the member after the
+first. RAID 10 keeps copies of each chunk "near" (on the members after it),
+"far" (one member on, in the next part of each disk) or "offset" (one member
+on, in the next row).
 Hardware controllers name these differently; the chunk placement is what
 matters, and the definition says it explicitly.
 
@@ -32,10 +36,17 @@ from . import verdict as verdict_mod
 from .text import t as _t
 
 ZFS = "zfs"
-LEVELS = (0, 1, 5, ZFS)
+LEVELS = (0, 1, 5, 6, 10, ZFS)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
 DEFAULT_LAYOUT = "left-symmetric"
+TEN_LAYOUTS = tuple("%s=%d" % (kind, n) for kind in ("near", "far", "offset")
+                    for n in (2, 3, 4))
+
+# How Linux lays out RAID 0 over members of different sizes: past the end of
+# the smallest, on the rest, counting rows from the start of the set (before
+# Linux 3.14) or of that part of it.
+ZONES = ("original", "alternate")
 
 MIN_CHUNK = 512
 MAX_CHUNK = 64 << 20
@@ -73,7 +84,8 @@ def clean_definition(d):
     """A set definition as the client sent it, checked and normalised:
     {"name", "level", "chunk", "layout", "members": [{"path", "offset"}],
     "primary"}. A member with no path is a slot whose disk is missing, which
-    RAID 5 (one) and RAID 1 (all but one) can be read without. Raises
+    RAID 5 (one), RAID 6 (two), RAID 1 (all but one) and RAID 10 (as long as
+    a copy of each chunk is left) can be read without. Raises
     ValueError with a message an examiner can act on."""
     if not isinstance(d, dict):
         _bad("raid.not_object")
@@ -92,15 +104,16 @@ def clean_definition(d):
         _bad("raid.level_unknown", level)
 
     chunk = None
-    if level in (0, 5):
+    if level in (0, 5, 6, 10):
         chunk = _whole(d.get("chunk"), "chunk size")
         if not MIN_CHUNK <= chunk <= MAX_CHUNK or chunk % SECTOR:
             _bad("raid.chunk_range", MIN_CHUNK, MAX_CHUNK)
 
     layout = None
-    if level == 5:
-        layout = d.get("layout") or DEFAULT_LAYOUT
-        if layout not in LAYOUTS:
+    if level in (5, 6, 10):
+        layout = d.get("layout") or (TEN_LAYOUTS[0] if level == 10
+                                     else DEFAULT_LAYOUT)
+        if layout not in (TEN_LAYOUTS if level == 10 else LAYOUTS):
             _bad("raid.layout_unknown", layout)
 
     raw = d.get("members")
@@ -110,7 +123,7 @@ def clean_definition(d):
         # Which device is missing is for the pool to say, not the examiner.
         raw = [m for m in raw if not isinstance(m, dict) or
                m.get("path") not in (None, "")]
-    least = {0: 2, 1: 2, 5: 3, ZFS: 1}[level]
+    least = {0: 2, 1: 2, 5: 3, 6: 4, 10: 2, ZFS: 1}[level]
     if not least <= len(raw) <= MAX_MEMBERS:
         if level == ZFS:
             _bad("raid.zfs_member_count", MAX_MEMBERS)
@@ -138,11 +151,26 @@ def clean_definition(d):
                 _bad("raid.member_twice", i, os.path.basename(path))
             seen.add(key)
         members.append({"path": path, "offset": off})
+        # Only where it is said, so that a definition that does not say it
+        # is the same definition it was.
+        length = m.get("length")
+        if length is not None and path is not None and level != ZFS:
+            length = _whole(length, "length (member %d)" % i)
+            if not 0 < length <= MAX_OFFSET:
+                _bad("raid.offset_range", i, MAX_OFFSET)
+            members[-1]["length"] = length
     missing = [i for i, m in enumerate(members) if m["path"] is None]
     if level == 0 and missing:
         _bad("raid.raid0_missing")
     if level == 5 and len(missing) > 1:
         _bad("raid.raid5_two_missing")
+    if level == 6 and len(missing) > 2:
+        _bad("raid.raid6_three_missing")
+    if level == 10:
+        if int(layout.partition("=")[2]) > len(members):
+            _bad("raid.layout_copies", layout, len(members))
+        if missing and not _ten_covered(layout, members):
+            _bad("raid.raid10_missing")
     if level == 1 and len(missing) >= len(members):
         _bad("raid.no_member_present")
 
@@ -154,8 +182,23 @@ def clean_definition(d):
         primary = _whole(primary, "primary member")
         if not 0 <= primary < len(members) or members[primary]["path"] is None:
             _bad("raid.primary_bad")
-    return {"name": name, "level": level, "chunk": chunk, "layout": layout,
-            "members": members, "primary": primary}
+    out = {"name": name, "level": level, "chunk": chunk, "layout": layout,
+           "members": members, "primary": primary}
+    if level == 0 and d.get("zones") is not None:
+        if d["zones"] not in ZONES:
+            _bad("raid.layout_unknown", d["zones"])
+        out["zones"] = d["zones"]
+    return out
+
+
+def _ten_covered(layout, members):
+    """Whether a copy of each chunk of a RAID 10 set is on a member there
+    is."""
+    near, far, _ = ten_layout(layout)
+    n = len(members)
+    return all(any(members[(c * near + i + f * near) % n]["path"]
+                   for i in range(near) for f in range(far))
+               for c in range(n))
 
 
 def set_id(defn):
@@ -193,6 +236,55 @@ def data_disk(layout, row, k, n):
     return k if k < pd else k + 1
 
 
+def six_parity(layout, row, n):
+    """The members that hold P and Q in a row of RAID 6."""
+    p = parity_disk(layout, row, n)
+    return p, (p + 1) % n
+
+
+def six_data(layout, row, k, n):
+    """The member that holds data chunk `k` of a row of RAID 6."""
+    p, q = six_parity(layout, row, n)
+    if layout in ("left-symmetric", "right-symmetric"):
+        return (p + 2 + k) % n
+    return [i for i in range(n) if i not in (p, q)][k]
+
+
+def _powers():
+    out, v = [], 1
+    for _ in range(255):
+        out.append(v)
+        v = v << 1 ^ (0x11D if v & 0x80 else 0)
+    return out
+
+
+# GF(2^8) as RAID 6 uses it, by the powers of 2.
+_EXP = _powers()
+_LOG = {v: i for i, v in enumerate(_EXP)}
+_TIMES = {}
+
+
+def _over(a, b):
+    return _EXP[(_LOG[a] - _LOG[b]) % 255]
+
+
+def _times(c):
+    """A table for bytes.translate that multiplies by `c`."""
+    if c not in _TIMES:
+        _TIMES[c] = bytes([0] + [_EXP[(_LOG[c] + _LOG[v]) % 255]
+                                 for v in range(1, 256)])
+    return _TIMES[c]
+
+
+def ten_layout(layout):
+    """(near copies, far copies, whether the far ones are in the next row) of
+    a RAID 10 layout: "near=2", "far=2" or "offset=2"."""
+    kind, _, copies = layout.partition("=")
+    copies = int(copies)
+    return (copies, 1, False) if kind == "near" else \
+        (1, copies, kind == "offset")
+
+
 def _human(n):
     for unit in ("bytes", "KiB", "MiB", "GiB", "TiB"):
         if n < 1024 or unit == "TiB":
@@ -216,6 +308,7 @@ class RaidImage:
         self._lock = threading.Lock()
         self._reconstructed = 0
         self._short = False
+        self._zones = []
         self.consistency = None
         self._members = []
         self.segment_paths = member_paths(d)
@@ -283,8 +376,19 @@ class RaidImage:
         d = self.definition
         n = len(self._members)
         self._n = n
-        usable = [m.size - d["members"][i]["offset"]
-                  for i, m in enumerate(self._members) if m is not None]
+        usable = []
+        for i, m in enumerate(self._members):
+            if m is None:
+                continue
+            have = m.size - d["members"][i]["offset"]
+            said = d["members"][i].get("length")
+            if said is not None and said > have:
+                self.findings.append(
+                    "Member %d ends %s before the set does. What is missing "
+                    "reads as zeros." % (i + 1, _human(said - have)))
+            usable.append(have if said is None else said)
+        if d.get("zones") and len(set(usable)) > 1:
+            return self._zoned(usable)
         smallest = min(usable)
         if len(set(usable)) > 1:
             self.findings.append(
@@ -310,8 +414,24 @@ class RaidImage:
                     "The last %s of the smallest member is less than a whole "
                     "chunk and is not part of the array." % _human(
                         smallest - self._per))
-            data = n if self.level == 0 else n - 1
+            data = n - {0: 0, 5: 1, 6: 2, 10: 0}[self.level]
             self.size = data * self._per
+            if self.level == 10:
+                self._ten()
+            if self.level == 6:
+                gone = [i + 1 for i, m in enumerate(self._members)
+                        if m is None]
+                if gone:
+                    self.findings.append(
+                        "Member%s missing. The chunks that would be on %s "
+                        "rebuilt from the other members%s Every rebuilt range "
+                        "is data the set no longer holds directly." % (
+                            " %d is" % gone[0] if len(gone) == 1 else
+                            "s %d and %d are" % tuple(gone),
+                            "it are" if len(gone) == 1 else "them are",
+                            "." if len(gone) == 1 else ", and with no "
+                            "redundancy left nothing can be checked against "
+                            "parity."))
             if self.level == 5:
                 gone = [i for i, m in enumerate(self._members) if m is None]
                 self._missing = gone[0] if gone else None
@@ -324,6 +444,56 @@ class RaidImage:
                         "set no longer holds directly." % (self._missing + 1))
         if not hasattr(self, "_missing"):
             self._missing = None
+
+    def _ten(self):
+        """RAID 10's size, and how far apart its far copies are, as Linux
+        works them out."""
+        self._near, self._far, offset = ten_layout(self.layout)
+        c, n = self.chunk, self._n
+        chunks = self._per // c // self._far * n // self._near
+        self.size = chunks * c
+        rows = -(-chunks * self._near * self._far // n)
+        self._stride = c if offset else rows // self._far * c
+        self._step = self._far if offset else 1
+        gone = sum(1 for m in self._members if m is None)
+        if gone:
+            self.findings.append(
+                "%d of the %d members are missing; each chunk is read from "
+                "a member that has a copy of it." % (gone, n))
+
+    def _copies(self, s):
+        """[(member, where in it)] of each copy of chunk `s` of RAID 10."""
+        n, c = self._n, self.chunk
+        row, first = divmod(s * self._near, n)
+        out = []
+        for i in range(self._near):
+            d = first + i
+            at = (row + d // n) * self._step * c
+            for f in range(self._far):
+                out.append(((d % n + f * self._near) % n,
+                            at + f * self._stride))
+        return out
+
+    def _zoned(self, usable):
+        """RAID 0 over members of different sizes, as Linux reads it."""
+        c = self.chunk
+        usable = [u // c * c for u in usable]
+        self._missing = None
+        self._per = min(usable)
+        if self._per <= 0:
+            raise RaidError(_t("raid.smaller_than_chunk"))
+        self._zones = []                # (start, end, start on each, members)
+        at = below = 0
+        for u in sorted(set(usable)):
+            on = [i for i, n in enumerate(usable) if n >= u]
+            self._zones.append((at, at + (u - below) * len(on), below, on))
+            at += (u - below) * len(on)
+            below = u
+        self.size = at
+        self.findings.append(
+            "The members are not the same size (%s). Past the end of the "
+            "smallest the set goes on over the larger ones, as Linux lays it "
+            "out." % ", ".join(_human(u) for u in usable))
 
     # -- reading ---------------------------------------------------------
 
@@ -340,15 +510,53 @@ class RaidImage:
             got = got + bytes(length - len(got))
         return got
 
-    def _rebuild(self, at, length, skip):
+    def _rebuild(self, at, length, skip, row=0):
+        """What missing member `skip` held at `at`, from the others."""
+        with self._lock:
+            self._reconstructed += length
+        if self.level == 6:
+            return self._rebuild_six(at, length, skip, row)
         acc = 0
         for i, m in enumerate(self._members):
             if i == skip or m is None:
                 continue
             acc ^= int.from_bytes(self._read_member(i, at, length), "big")
-        with self._lock:
-            self._reconstructed += length
         return acc.to_bytes(length, "big")
+
+    def _rebuild_six(self, at, length, x, row):
+        """A data chunk of RAID 6. P is the XOR of the row's data; Q is its
+        sum with each chunk multiplied by a power of 2 in GF(2^8), the powers
+        counted from the member after Q."""
+        n = self._n
+        p, q = six_parity(self.layout, row, n)
+        power = {i: _EXP[(i - q - 1) % n] for i in range(n)
+                 if i not in (p, q)}
+        other = next((i for i in power
+                      if i != x and self._members[i] is None), None)
+        by_p = self._members[p] is not None
+        by_q = not by_p or other is not None
+        sum_p = sum_q = 0
+        for i in power:
+            if self._members[i] is None:
+                continue
+            d = self._read_member(i, at, length)
+            sum_p ^= int.from_bytes(d, "big")
+            if by_q:
+                sum_q ^= int.from_bytes(d.translate(_times(power[i])), "big")
+        if by_p:
+            sum_p ^= int.from_bytes(self._read_member(p, at, length), "big")
+        if by_q:
+            sum_q ^= int.from_bytes(self._read_member(q, at, length), "big")
+        if not by_q:
+            return sum_p.to_bytes(length, "big")
+        if other is None:                       # P is the other one missing
+            return sum_q.to_bytes(length, "big").translate(
+                _times(_over(1, power[x])))
+        # Dx + Dy = sum_p and gx Dx + gy Dy = sum_q.
+        both = int.from_bytes(sum_p.to_bytes(length, "big").translate(
+            _times(power[other])), "big") ^ sum_q
+        return both.to_bytes(length, "big").translate(
+            _times(_over(1, power[x] ^ power[other])))
 
     def _segment(self, v, length):
         """(bytes, consumed) for the array's bytes at `v`, from one chunk of
@@ -362,9 +570,27 @@ class RaidImage:
         c = self.chunk
         s, within = divmod(v, c)
         n = min(length, c - within)
+        if self.level == 0 and self._zones:
+            start, _, below, on = next(z for z in self._zones if v < z[1])
+            row = (v - start) // (c * len(on))
+            turn = s if self.definition["zones"] == "original" else \
+                (v - start) // c
+            return self._read_member(on[turn % len(on)],
+                                     below + row * c + within, n), n
         if self.level == 0:
             row, disk = divmod(s, self._n)
             return self._read_member(disk, row * c + within, n), n
+        if self.level == 10:
+            disk, at = next((d, at) for d, at in self._copies(s)
+                            if self._members[d] is not None)
+            return self._read_member(disk, at + within, n), n
+        if self.level == 6:
+            row, k = divmod(s, self._n - 2)
+            disk = six_data(self.layout, row, k, self._n)
+            at = row * c + within
+            if self._members[disk] is None:
+                return self._rebuild(at, n, disk, row), n
+            return self._read_member(disk, at, n), n
         nd = self._n - 1
         row, k = divmod(s, nd)
         disk = data_disk(self.layout, row, k, self._n)
@@ -421,14 +647,17 @@ class RaidImage:
     def check_consistency(self, progress=None):
         """Compare what the members hold that should agree, and report what
         was found. A mirror's members should be identical; the chunks of a
-        RAID 5 row should XOR to zero. Neither says which member is right, or
+        RAID 5 row should XOR to zero, those of RAID 6 agree with both of
+        its parities, and the copies in RAID 10 be identical. Neither says which member is right, or
         that the set is wrong: a mismatch can come from a write in progress,
         a member that was out of date when it was taken, or a definition
         that does not match how the set was built. RAID 0 has nothing to
         compare, and a RAID 5 set missing a member has no redundancy left."""
         if self.level == 1 and sum(m is not None for m in self._members) > 1:
             r = self._check_mirror(progress)
-        elif self.level == 5 and self._missing is None:
+        elif self.level == 10 and self._pairs():
+            r = self._check_copies(progress)
+        elif self.level in (5, 6) and None not in self._members:
             r = self._check_parity(progress)
         else:
             r = {"kind": None, "summary": _t(
@@ -484,19 +713,68 @@ class RaidImage:
                     str(i) for i in sorted(differing)), listed[0]["start"])
         return r
 
+    def _pairs(self):
+        """Whether any chunk has more than one copy to compare."""
+        return any(sum(self._members[d] is not None
+                       for d, _ in self._copies(s)) > 1
+                   for s in range(self._n))
+
+    def _check_copies(self, progress):
+        c = self.chunk
+        hits, differing = [], set()
+        for s in range(self.size // c):
+            have = [(d, self._read_member(d, at, c))
+                    for d, at in self._copies(s)
+                    if self._members[d] is not None]
+            for d, data in have[1:]:
+                if data != have[0][1]:
+                    hits.append((s * c, (s + 1) * c))
+                    differing.add(d + 1)
+            if progress and s & 63 == 0:
+                progress(s * c / float(self.size))
+        merged, listed = self._ranges(hits, MAX_REPORTED_RANGES)
+        total = sum(b - a for a, b in merged)
+        r = {"kind": "mirror", "checked_bytes": self.size,
+             "members_compared": sum(m is not None for m in self._members),
+             "differing_ranges": len(merged), "differing_bytes": total,
+             "differing_members": sorted(differing), "ranges": listed,
+             "listed_all": len(listed) == len(merged)}
+        r["summary"] = _t("raid.copies_identical") % _human(self.size) \
+            if not merged else _t("raid.mirror_differs") % (
+                len(merged), _human(total), ", ".join(
+                    str(i) for i in sorted(differing)), listed[0]["start"])
+        return r
+
+    def _row_agrees(self, row):
+        """Whether the parity of a row matches its data."""
+        c, n = self.chunk, self._n
+        d = [self._read_member(i, row * c, c) for i in range(n)]
+        if self.level == 5:
+            p = q = None
+        else:
+            p, q = six_parity(self.layout, row, n)
+        acc = 0
+        for i in range(n):
+            if i != q:
+                acc ^= int.from_bytes(d[i], "big")
+        if acc or q is None:
+            return not acc
+        for i in range(n):
+            if i not in (p, q):
+                acc ^= int.from_bytes(d[i].translate(
+                    _times(_EXP[(i - q - 1) % n])), "big")
+        return acc == int.from_bytes(d[q], "big")
+
     def _check_parity(self, progress):
         c, n = self.chunk, self._n
         rows = self._per // c
         bad = []
         for row in range(rows):
-            acc = 0
-            for i in range(n):
-                acc ^= int.from_bytes(self._read_member(i, row * c, c), "big")
-            if acc:
+            if not self._row_agrees(row):
                 bad.append(row)
             if progress and (row & 63 == 0 or row == rows - 1):
                 progress((row + 1) / float(rows))
-        span = c * (n - 1)
+        span = c * (n - (2 if self.level == 6 else 1))
         merged, listed = self._ranges(
             [(r * span, (r + 1) * span) for r in bad], MAX_REPORTED_RANGES)
         r = {"kind": "parity", "rows_checked": rows,
@@ -542,8 +820,8 @@ class RaidImage:
             return "RAID 0 (%d members, %s chunk)" % (n, _human(self.chunk))
         if self.level == 1:
             return "RAID 1 (%d members)" % n
-        return "RAID 5 (%d members, %s chunk, %s)" % (
-            n, _human(self.chunk), self.layout)
+        return "RAID %d (%d members, %s chunk, %s)" % (
+            self.level, n, _human(self.chunk), self.layout)
 
     def info(self):
         d = self.definition
@@ -569,7 +847,7 @@ class RaidImage:
             acq["member %d" % i] = (
                 "missing" if m["path"] is None else
                 "%s (data starts at %d)" % (m["path"], m["offset"]))
-        if self.level == 5 and self._missing is not None:
+        if self.level in (5, 6) and None in self._members:
             acq["bytes rebuilt from parity so far"] = self._reconstructed
         findings = list(self.findings)
         if self.consistency:

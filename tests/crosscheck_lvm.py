@@ -66,11 +66,11 @@ def add_program(root, name):
             shutil.copy(word, root + word)
 
 
-def add_modules(debs, work, root):
+def add_modules(debs, work, root, wanted):
     for deb in debs:
         subprocess.run(["dpkg-deb", "-x", deb, work + "/mods"], check=True)
     names = []
-    for m in MODULES:
+    for m in wanted:
         path = (glob.glob(work + "/mods/**/" + m + ".ko*", recursive=True)
                 + glob.glob(work + "/mods/**/" + m.replace("-", "_") + ".ko*",
                             recursive=True))
@@ -86,7 +86,20 @@ def add_modules(debs, work, root):
         fh.write("\n".join(names) + "\n")
 
 
-def make(kernel, modules, out, timeout=600):
+def make(kernel, modules, out):
+    def prepare(d, fh):
+        fh.truncate(SIZES.get(d, 128) << 20)
+        if d == "a":
+            fh.write(two_partitions(SIZES["a"] << 11))
+
+    boot(kernel, modules, out, "lvmboot", DISKS, prepare, MODULES)
+    truth(out)
+
+
+def boot(kernel, modules, out, name, disks, prepare, wanted, programs=(),
+         timeout=600):
+    """Boot the kernel with the init of tests/`name` and one drive for each
+    of `disks`, which `prepare` writes first."""
     os.makedirs(out)
     work = tempfile.mkdtemp()
     try:
@@ -96,28 +109,27 @@ def make(kernel, modules, out, timeout=600):
                   "sys", "dev"):
             os.makedirs(os.path.join(root, d))
         shutil.copy(shutil.which("busybox"), root + "/bin/busybox")
-        shutil.copy(HERE + "/lvmboot/init", root + "/init")
+        shutil.copy(HERE + "/%s/init" % name, root + "/init")
         os.chmod(root + "/init", 0o700)
-        for name in ("lvm", "mke2fs", "cryptsetup", "thin_check"):
-            add_program(root, name)
-        for name in LVM_COMMANDS:
-            os.symlink("lvm", root + "/usr/sbin/" + name)
+        for program in ("lvm", "mke2fs", "cryptsetup",
+                        "thin_check") + tuple(programs):
+            add_program(root, program)
+        for command in LVM_COMMANDS:
+            os.symlink("lvm", root + "/usr/sbin/" + command)
         shutil.copy("/etc/mke2fs.conf", root + "/etc/mke2fs.conf")
         with open(root + "/etc/lvm/lvm.conf", "w") as fh:
             fh.write(LVM_CONF)
-        add_modules(modules, work, root)
+        add_modules(modules, work, root, wanted)
         names = "\n".join(os.path.relpath(os.path.join(d, f), root)
                           for d, ds, fs in os.walk(root) for f in ds + fs)
         with open(work + "/initrd", "wb") as fh:
             subprocess.run(["cpio", "-o", "-H", "newc", "--quiet"], cwd=root,
                            input=names.encode(), stdout=fh, check=True)
         drives = []
-        for d in DISKS:
+        for d in disks:
             path = os.path.join(os.path.abspath(out), d + ".raw")
             with open(path, "wb") as fh:
-                fh.truncate(SIZES.get(d, 128) << 20)
-                if d == "a":
-                    fh.write(two_partitions(SIZES["a"] << 11))
+                prepare(d, fh)
             drives += ["-drive", "file=%s,format=raw,if=virtio" % path]
         subprocess.run(
             ["qemu-system-x86_64", "-cpu", "max,la57=off", "-m", "1024",
@@ -130,7 +142,6 @@ def make(kernel, modules, out, timeout=600):
             timeout=timeout)
     finally:
         shutil.rmtree(work)
-    truth(out)
 
 
 def two_partitions(sectors):

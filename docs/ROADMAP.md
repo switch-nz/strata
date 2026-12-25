@@ -88,17 +88,19 @@ recognised and refused by name today; these entries are about *reading* it.
       with the writer's own per-chunk MD5s (`tests/crosscheck.py --public
       'aff4-*'`). Pre-standard AFF4 (`.af4`) is refused with a reason; the
       older AFF (not AFF4) format is not read.
-- [~] **RAID** reassembly (0 / 1 / 5) from member images. An "Assemble RAID
-      set" dialog takes the level, chunk size, RAID 5 layout (Linux md's four),
-      the members in slot order and each member's data offset; the definition
-      is stored in the case and the set is assembled again from it. RAID 5 is
-      read with one member missing (rebuilt by XOR, and said so); mirrors and
-      RAID 5 parity are compared on Verify and reported as observed, not as a
-      verdict. Verified only against synthetic sets built from the layout
-      diagrams; sets written by real controllers and by mdadm still need
-      checking. Not done: reading the parameters from mdadm or controller
-      metadata, suggesting parameters for an unknown set, RAID 6 / 10 /
-      concatenation, nested sets, and Windows dynamic disks.
+- [~] **RAID** reassembly (0 / 1 / 5 / 6 / 10) from member images. An "Assemble
+      RAID set" dialog takes the level, chunk size, layout (Linux md's), the
+      members in slot order and each member's data offset, or reads them all
+      from what Linux md wrote on the disks (`engine/mdraid.py`); the
+      definition is stored in the case and the set is assembled again from it.
+      Missing members are rebuilt from parity or read from the other copy, and
+      that is said; copies and parity are compared on Verify and reported as
+      observed, not as a verdict. One disk of a Linux mirror is read by itself.
+      Checked against sets Linux itself made (`tests/crosscheck_md.py`); sets
+      written by real controllers still need checking. Not done: reading the
+      parameters from controller metadata, suggesting parameters for an unknown
+      set, RAID 4, concatenation, nested sets, RAID 0 over disks of different
+      sizes that Linux md did not make, and Windows dynamic disks.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes

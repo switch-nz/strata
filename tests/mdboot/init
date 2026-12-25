@@ -1,0 +1,123 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_md.py makes: makes RAID sets
+# of each kind with Linux's own md and mdadm, puts files on them, and writes to
+# the console what Linux then reads from each. The disks hold one partition
+# for each set, as those of a NAS do.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+export DM_DISABLE_UDEV=1
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /run /mnt /etc/lvm
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
+
+settle() {   # until nothing is being built or synced
+  while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do sleep 1; done
+}
+
+fill() {   # device, name, count
+  q /usr/sbin/mke2fs -q -t ext4 -L "$2" $1
+  q mount -t ext4 $1 /mnt
+  mkdir /mnt/folder
+  i=0
+  while [ $i -lt $3 ]; do
+    dd if=/dev/urandom of=/mnt/folder/file$i bs=4k count=$((i * 37 % 200 + 1)) 2>/dev/null
+    echo "FILE $2 folder/file$i $(sha256sum < /mnt/folder/file$i | cut -d' ' -f1)"
+    i=$((i + 1))
+  done
+  umount /mnt
+}
+
+n=0
+array() {   # name, partition number, disks, mdadm's options
+  name=$1 part=$2 disks=$3
+  shift 3
+  members=
+  for d in $disks; do
+    [ $d = missing ] && members="$members missing" || members="$members /dev/vd$d$part"
+  done
+  q mdadm --create /dev/md$n --run --homehost=nas --name=$name "$@" $members
+  settle
+  echo "ARRAY $name $n"
+  echo "MEMBERS $name$members"
+  names="$names $name:$n"
+  n=$((n + 1))
+}
+
+echo TRUTH-START
+array stripe 1 "a b c" --level=0 --raid-devices=3 --chunk=64
+fill /dev/md0 stripe 20
+array mirror 2 "a b" --level=1 --raid-devices=2 --bitmap=internal
+fill /dev/md1 mirror 20
+array oldmirror 3 "a b" --level=1 --raid-devices=2 --metadata=0.90
+fill /dev/md2 oldmirror 10
+array endmirror 4 "b a" --level=1 --raid-devices=2 --metadata=1.0
+fill /dev/md3 endmirror 10
+array five 5 "a b c" --level=5 --raid-devices=3
+fill /dev/md4 five 20
+array fivela 6 "d c b a" --level=5 --raid-devices=4 --chunk=64 --layout=left-asymmetric
+fill /dev/md5 fivela 20
+array fivera 7 "a b c d" --level=5 --raid-devices=4 --chunk=16 --layout=right-asymmetric
+fill /dev/md6 fivera 20
+array fivers 8 "b d a c" --level=5 --raid-devices=4 --chunk=128 --layout=right-symmetric
+fill /dev/md7 fivers 20
+array degraded 9 "a missing c" --level=5 --raid-devices=3 --chunk=64
+fill /dev/md8 degraded 20
+array six 10 "a b c d" --level=6 --raid-devices=4 --chunk=64
+fill /dev/md9 six 20
+array ten 11 "a b c d" --level=10 --raid-devices=4 --chunk=64
+fill /dev/md10 ten 20
+array uneven 12 "a b" --level=0 --raid-devices=2 --chunk=64
+fill /dev/md11 uneven 20
+array nas 13 "c d" --level=1 --raid-devices=2
+q pvcreate -y /dev/md12
+q vgcreate -y vg1 /dev/md12
+q lvcreate -y -n volume_1 -l 6 vg1
+fill /dev/vg1/volume_1 nas/volume_1 10
+array oldfive 14 "a b c" --level=5 --raid-devices=3 --metadata=0.90 --chunk=64
+fill /dev/md13 oldfive 10
+
+# RAID 6 and 10 in their other layouts, and with disks missing.
+array sixla 16 "b a d c" --level=6 --raid-devices=4 --chunk=16 --layout=left-asymmetric
+fill /dev/md14 sixla 10
+array sixra 17 "a b c d" --level=6 --raid-devices=4 --chunk=16 --layout=right-asymmetric
+fill /dev/md15 sixra 10
+array sixrs 18 "d c b a" --level=6 --raid-devices=4 --chunk=16 --layout=right-symmetric
+fill /dev/md16 sixrs 10
+array sixless 19 "a missing c missing" --level=6 --raid-devices=4 --chunk=16
+fill /dev/md17 sixless 20
+array sixone 20 "missing b c d" --level=6 --raid-devices=4 --chunk=16
+fill /dev/md18 sixone 10
+array tenfar 21 "c a b d" --level=10 --raid-devices=4 --chunk=64 --layout=f2
+fill /dev/md19 tenfar 10
+array tenoffset 22 "a b c d" --level=10 --raid-devices=4 --chunk=64 --layout=o2
+fill /dev/md20 tenoffset 10
+array tenodd 23 "a b c" --level=10 --raid-devices=3 --chunk=64
+fill /dev/md21 tenodd 10
+array tenless 24 "a missing c missing" --level=10 --raid-devices=4 --chunk=64
+fill /dev/md22 tenless 10
+
+# A mirror one of whose disks was taken out before more was written.
+array stale 15 "a b" --level=1 --raid-devices=2 --bitmap=none
+fill /dev/md23 stale 5
+q mdadm /dev/md23 --fail /dev/vdb15 --remove /dev/vdb15
+q mount -t ext4 /dev/md23 /mnt; echo later > /mnt/later.txt; umount /mnt
+
+sync
+echo 3 > /proc/sys/vm/drop_caches
+for x in $names; do
+  d=/dev/md${x#*:}
+  echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
+done
+echo "VOLUME nas/volume_1 $(blockdev --getsize64 /dev/vg1/volume_1) $(sha256sum < /dev/vg1/volume_1 | cut -d' ' -f1)"
+q vgchange -an vg1
+for p in /dev/vd[a-d][0-9]*; do
+  mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
+  echo
+done
+for x in $names; do q mdadm --stop /dev/md${x#*:}; done
+sync
+echo TRUTH-END
+poweroff -f
