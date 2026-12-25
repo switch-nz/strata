@@ -338,6 +338,34 @@ def _qcow2_seed():
         version=3, pack=True)
 
 
+def run_mdraid(data):
+    """A RAID member's superblock, its checksum put right again, and the set
+    that follows from it with itself as every member that is there."""
+    import imagebuild_md as b
+    from engine import mdraid, raid, volume
+    out = bytearray(data)
+    if len(out) >= 4096 + 512:
+        out[4096 + 216:4096 + 220] = bytes(4)
+        struct.pack_into("<I", out, 4096 + 216,
+                         b.total(out[4096:4096 + 512]))
+    img = BytesImage(bytes(out))
+    volume.scan(img)
+    for s in mdraid.look(["a", "b"], lambda p: img)["sets"]:
+        if s["definition"]:
+            try:
+                r = raid.RaidImage(s["definition"], lambda p: img)
+            except raid.RaidError:
+                continue
+            for at in (0, max(0, r.size - 700)):
+                r.read_at(at, 4096)
+
+
+def _mdraid_seed():
+    import imagebuild_md as b
+    return b.member(bytes(range(256)) * 128, 0, 2, 10, layout=0x102,
+                    roles=[0])
+
+
 def run_raid_definition(data):
     """A RAID set definition is typed in by an examiner, sent over HTTP and
     stored in a case: whatever arrives must be accepted or refused with a
@@ -858,6 +886,7 @@ def targets():
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
+    out["mdraid"] = (_mdraid_seed, run_mdraid)
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
     out["vdi"] = (_vdi_seed, run_vdi)
     out["qcow2"] = (_qcow2_seed, run_qcow2)

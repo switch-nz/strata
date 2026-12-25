@@ -18,6 +18,16 @@ records, not how the code changed.
   pools made by a NAS, BitLocker keys kept on the system drive, BitLocker To Go,
   kernel modules, open files and sockets from Linux memory, and Volume Shadow
   Copies.
+- **RAID 6 and RAID 10 sets** can be assembled, with disks missing as far as
+  the set allows. What is rebuilt is said.
+- **Disks from a Linux RAID are recognised**, as in most NAS boxes. A partition
+  that is part of a set used to show as unrecognised; it now says which member
+  of which set it is. If the set is a mirror, what the disk holds is listed and
+  opens by itself, LVM on it included. "Read from the disks" in the RAID dialog
+  works out the level, order, chunk size, layout and offsets from the disks
+  themselves, in whatever order they are given, and says if one is missing, out
+  of date or was still being rebuilt. Checked against sets made by Linux itself
+  (docs/CROSSCHECK-MD-RESULTS.md).
 - **Linux LVM disks.** The logical volumes of an LVM2 disk are listed by name
   after the partition they are on, and open like any partition: before, the
   disk showed as unrecognised. This includes LVM inside a LUKS partition, as
@@ -41,6 +51,10 @@ records, not how the code changed.
 
 ### Fixed
 
+- **RAID 0 sets that Linux made over disks of different sizes were cut
+  short.** The set was taken to end with its smallest disk, with a note, and
+  what Linux keeps on the rest of the larger ones was left out. It is read when
+  the set is taken from the disks with "Read from the disks".
 - **Going to a place in a volume while one of its files was open could show the
   file instead.** Following a search hit, a carved item or a mark to its bytes
   then landed at that offset in the open file, or on nothing at all for an image

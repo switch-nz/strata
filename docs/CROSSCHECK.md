@@ -346,6 +346,17 @@ image is written to the baseline, which refuses entries for anything but
 synthetic cases; and results are saved to `crosscheck-out/`, which git
 ignores. Review what you share from a real image before sharing it.
 
+## Linux RAID
+
+`tests/crosscheck_md.py` does for RAID sets what the next section says of LVM:
+Linux's own md and mdadm make sets of each level and layout in a virtual
+machine, some with disks missing or out of date, one over disks of different
+sizes, one with LVM on it as a NAS has. Strata is given the disks in no
+particular order, and what it works out from them, the sets it puts together
+and the files on them are compared with what mdadm says and Linux read. Each
+disk of a mirror is also read by itself. The results are in
+[CROSSCHECK-MD-RESULTS.md](CROSSCHECK-MD-RESULTS.md).
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty

@@ -99,7 +99,7 @@ class Check(Base):
     def test_bad_definitions_are_a_400_with_the_reason(self):
         good = self.definition()
         cases = [
-            (dict(good, level=6), "level"),
+            (dict(good, level=4), "level"),
             (dict(good, chunk=100), "chunk"),
             (dict(good, name=""), "name"),
             (dict(good, members=good["members"][:2]), "at least 3"),
