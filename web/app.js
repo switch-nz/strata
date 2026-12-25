@@ -4904,6 +4904,8 @@ async function openEventLog(entry, part, offset = 0) {
       <td class="nm">${esc(x.provider || '')}</td>
       <td class="nm">${x.damaged ? `<span class="flag warn" title="${esc(
         txt('ui.events.damaged_title'))}">${txt('ui.events.damaged_flag')}</span> `
+        : ''}${x.leftover ? `<span class="flag warn" title="${esc(
+        x.leftover)}">${txt('ui.events.leftover_flag')}</span> `
         : ''}${esc(x.description || '')}</td>
     </tr>`).join('');
 
@@ -4956,6 +4958,7 @@ async function openEventLog(entry, part, offset = 0) {
             ? ' · ' + esc(x.computer) : ''}</div>
         ${x.description ? `<div class="reg-meta">${esc(x.description)}</div>` : ''}
         ${x.damaged ? `<div class="notice">${esc(x.damaged)}</div>` : ''}
+        ${x.leftover ? `<div class="notice">${esc(x.leftover)}</div>` : ''}
         ${x.unsupported ? `<div class="notice">${esc(x.unsupported)}</div>` : ''}
         <table class="reg-vals"><tbody>${Object.entries(f).map(([k, v]) => `
           <tr><td class="nm">${esc(k.replace(/^Event\//, ''))}</td>
@@ -8558,7 +8561,10 @@ function renderEvents(r, part) {
               txt('ui.events.deleted_flag')}</span>` : ''}${
             e.damaged ? ` <span class="flag warn" title="${esc(
               txt('ui.events.damaged_title'))}">${
-              txt('ui.events.damaged_flag')}</span>` : ''}
+              txt('ui.events.damaged_flag')}</span>` : ''}${
+            e.leftover ? ` <span class="flag warn" title="${esc(
+              txt('ui.events.leftover_title'))}">${
+              txt('ui.events.leftover_flag')}</span>` : ''}
             <span class="off">${esc(fmt.time(e.time))}</span></div>
           <div class="name">${e.description ? esc(e.description)
             : `<span class="dim">${txt('ui.events.no_description')}</span>`}</div>

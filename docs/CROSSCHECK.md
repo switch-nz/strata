@@ -615,8 +615,12 @@ machine reported:
   hibernation file, every page of it, with LeechCore
   (`tests/crosscheck_memprocfs.py`).
 
+- The Windows 11 event logs, prefetch files, shortcuts, jump lists, ShimCache,
+  Amcache and registry hives with the parsers and the tools that read the public
+  artefact files above (`tests/crosscheck_knowntools.py`).
+
 The Windows samples are not public, so only numbers appear in the logs of the
-Known-state Windows 11 memory workflow.
+Known-state Windows 11 memory and Known-state Windows records workflows.
 
 ## Image hash verification and evidence integrity
 
