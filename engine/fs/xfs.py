@@ -20,7 +20,7 @@ import threading
 
 from . import xlog
 from ..vhdx import crc32c
-from .damage import Damage
+from .damage import Damage, no_record
 from .ext4 import (BAD_FOLDER, BAD_FOLDER_MAP, BAD_INODE, BAD_MAP, BAD_XATTR,
                    OUTSIDE, WRONG_FOLDER, WRONG_INODE)
 from .ranges import read_runs
@@ -432,7 +432,7 @@ class XfsFS(object):
     def read_file(self, entry, max_bytes=None, stream=""):
         ino = self._for(entry, stream)
         if ino is None:
-            return b""
+            return no_record(entry)
         size = self._size(ino)
         return self.read_range(entry, 0, size if max_bytes is None
                                else min(size, max_bytes))
@@ -440,10 +440,13 @@ class XfsFS(object):
     def read_range(self, entry, off, length, stream=""):
         ino = self._for(entry, stream)
         if ino is None:
-            return b""
+            return no_record(entry)
         self._refuse(ino)
         if ino.kind == "symlink":
-            return self._target(ino)[off:off + length]
+            target = self._target(ino)
+            if not target and ino.size and self._live(ino):
+                raise ValueError(BAD_LINK)
+            return target[off:off + length]
         if ino.format == LOCAL:
             return b"" if ino.is_dir or ino.freed \
                 else bytes(ino.fork[:ino.size][off:off + length])

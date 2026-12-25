@@ -16,7 +16,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 
-from engine import filesearch, server, volume                     # noqa: E402
+from engine import filesearch, hashing, server, volume                # noqa: E402
 from engine.fs import ntfs                                     # noqa: E402
 from engine.fs.damage import FIRST, Damage                     # noqa: E402
 
@@ -90,8 +90,9 @@ def listing(source):
 class Pages(unittest.TestCase):
     """Every page a listing reads, lost one at a time."""
 
-    def check(self, data, most=60, known=()):
-        """`known` is what is wrong with the test image to begin with."""
+    def check(self, data, most=60, known=(), mine=()):
+        """`known` is what is wrong with the test image to begin with, and
+        `mine` the files whose own size is what the page has."""
         source = Harmed(data)
         whole, before = listing(source)
         self.assertTrue(whole)
@@ -114,6 +115,12 @@ class Pages(unittest.TestCase):
                 if found is None or found == whole:
                     continue
                 lost += 1
+                # A file that had content is refused, never empty.
+                empty = [k for k, v in whole.items() if v[-1] and
+                         not v[0] and found.get(k, v)[-1] == 0 and
+                         not found[k][0]]
+                self.assertEqual([k for k in empty if k not in mine], [],
+                                 "page %d" % page)
                 self.assertTrue(set(said) - set(before), "page %d %s: %s" % (
                     page, "zeros" if not any(raw) else "noise",
                     sorted(k for k in set(whole) | set(found)
@@ -233,6 +240,16 @@ class Exts(unittest.TestCase):
         self.assertFalse(got["deleted"])
         self.assertIsNone(got["modified"])
         self.assertTrue(fs.damage.of(got["id"]))
+        for read in (fs.read_file, lambda x: fs.read_range(x, 0, 10)):
+            with self.assertRaisesRegex(ValueError, "record of the file"):
+                read(got)
+        # Also when it is asked for by its number alone.
+        fs = ntfs.open_fs(volume.region(source, layout,
+                                        layout["partitions"][0]))
+        with self.assertRaisesRegex(ValueError, "record of the file"):
+            fs.read_file({"inode": e["inode"]})
+        with self.assertRaises(ValueError):
+            hashing.hash_entry(fs, got)
 
 
 class InACase(unittest.TestCase):
