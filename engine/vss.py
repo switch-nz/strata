@@ -1,22 +1,38 @@
+"""Volume Shadow Copies: listing the snapshots Windows keeps on an NTFS
+volume, and reading the volume as it was when one was made.
+
+Written from libvshadow's description of the format ("Volume Shadow Snapshot
+(VSS) format"), and compared byte for byte with libvshadow on a volume that
+Windows 10 made (docs/CROSSCHECK.md).
+
+A store holds only what changed between its snapshot and the next one. A block
+that changed later is kept in a newer store alone, so a snapshot can be read
+only through every store newer than it, and never past one that is damaged:
+what comes out would be later data shown as the old."""
+
 import datetime
 import struct
 import uuid
 
 VSS_GUID = "3808876b-c176-4e48-b7ae-04046e6cc752"
+_GUID_BYTES = uuid.UUID(VSS_GUID).bytes_le
 VOLUME_HEADER_OFFSET = 0x1E00
-CATALOG_BLOCK_SIZE = 0x4000
+BLOCK_SIZE = 0x4000              # catalog, store and data blocks alike
+BLOCK_HEADER_SIZE = 128
+CHUNK = 512                      # what one bit of an overlay's bitmap covers
+
+# Record types, in the header of every block.
+VOLUME_HEADER = 0x01
+CATALOG = 0x02
+BLOCK_LIST = 0x03
+STORE_HEADER = 0x04
+BLOCK_BITMAP = 0x06
+
 CATALOG_ENTRY_SIZE = 128
-ENTRY_END = 0x01
 ENTRY_STORE = 0x02
 ENTRY_STORE_LOCATION = 0x03
-STORE_HEADER_SIZE = 64            # store information, after the 128 B block header
-BLOCK_HEADER_SIZE = 128
-BLOCK_LIST = 0x03
-BLOCK_HEADER = 0x04
-BLOCK_RANGES = 0x05
-BLOCK_BITMAP = 0x06
-STORE_BLOCK_SIZE = 0x4000        # differential-area blocks are this large
-STORE_CHUNK = 512                # granularity inside a redirected block
+
+STORE_INFO_SIZE = 64             # fixed part, before the machine names
 
 # Snapshot context (why the copy was taken).
 CONTEXTS = {
@@ -28,17 +44,39 @@ CONTEXTS = {
     0x1D: "client accessible",
 }
 
-# Attribute flags. Only the two names the format document spells out are
-# certain; anything else is reported hex-only.
+# VSS_VOLUME_SNAPSHOT_ATTRIBUTES
 FLAG_NAMES = {
     0x1: "persistent",
-    0x2000000: "TXF recovery",
+    0x2: "no auto recovery",
+    0x4: "client accessible",
+    0x8: "no auto release",
+    0x10: "no writers",
+    0x20: "transportable",
+    0x40: "not surfaced",
+    0x80: "not transacted",
+    0x10000: "hardware assisted",
+    0x20000: "differential",
+    0x40000: "plex",
+    0x80000: "imported",
+    0x100000: "exposed locally",
+    0x200000: "exposed remotely",
+    0x400000: "auto recovered",
+    0x800000: "rollback recovery",
+    0x1000000: "delayed post snapshot",
+    0x2000000: "TxF recovery",
 }
 
 # Block-list descriptor flags.
 DESC_FORWARDER = 0x01
 DESC_OVERLAY = 0x02
 DESC_NOT_USED = 0x04
+
+_DESCRIPTOR = struct.Struct("<QQQII")
+
+
+class DamagedStore(ValueError):
+    """A snapshot's record cannot be read whole, so its content cannot be
+    told from later data."""
 
 
 def filetime(v):
@@ -50,408 +88,380 @@ def filetime(v):
     except (OverflowError, ValueError):
         return None
 
+
 def _guid(b):
     try:
-        return str(uuid.UUID(bytes_le=b))
+        return str(uuid.UUID(bytes_le=bytes(b)))
     except (ValueError, TypeError):
         return None
+
 
 def detect(source):
     try:
         hdr = source.read_at(VOLUME_HEADER_OFFSET, 128)
     except Exception:
         return None
-    if len(hdr) < 128:
-        return None
-    if _guid(hdr[0:16]) != VSS_GUID:
+    if len(hdr) < 128 or hdr[0:16] != _GUID_BYTES:
         return None
     version, rec_type = struct.unpack_from("<II", hdr, 16)
-    current, catalog, maximum = struct.unpack_from("<QQQ", hdr, 24)
+    if rec_type != VOLUME_HEADER:
+        return None
+    catalog, maximum = struct.unpack_from("<QQ", hdr, 48)
     return {
         "present": True, "version": version, "record_type": rec_type,
-        "current_offset": current, "catalog_offset": catalog,
-        "maximum_size": maximum,
+        "catalog_offset": catalog, "maximum_size": maximum,
+        "volume_id": _guid(hdr[64:80]),
+        "storage_volume_id": _guid(hdr[80:96]),
     }
 
-def read_catalog(source, catalog_offset, limit_blocks=64):
-    entries = []
-    offset = catalog_offset
+
+def _read_block(source, offset, record_type, what):
+    """One 16 KiB block of the given type, or DamagedStore saying why not."""
+    try:
+        block = source.read_at(offset, BLOCK_SIZE)
+    except Exception as exc:
+        raise DamagedStore("%s at 0x%X could not be read (%s)"
+                           % (what, offset, exc))
+    if len(block) < BLOCK_SIZE:
+        raise DamagedStore("%s at 0x%X is cut short" % (what, offset))
+    if block[0:16] != _GUID_BYTES:
+        raise DamagedStore("%s at 0x%X is not there: the block has no shadow "
+                           "copy identifier" % (what, offset))
+    found = struct.unpack_from("<I", block, 20)[0]
+    if found != record_type:
+        raise DamagedStore("%s at 0x%X is another kind of block (type 0x%X)"
+                           % (what, offset, found))
+    return block
+
+
+def _chain(source, offset, record_type, what):
+    """The blocks of a chain, each naming the next."""
     seen = set()
-    blocks = 0
-    while offset and offset not in seen and blocks < limit_blocks:
+    while offset:
+        if offset in seen:
+            raise DamagedStore("%s leads back to itself at 0x%X"
+                               % (what, offset))
         seen.add(offset)
-        blocks += 1
-        try:
-            block = source.read_at(offset, CATALOG_BLOCK_SIZE)
-        except Exception:
-            break
-        if len(block) < 128:
-            break
-        if _guid(block[0:16]) != VSS_GUID:
-            break
-        nxt = struct.unpack_from("<Q", block, 40)[0]
-        pos = 128
-        stop = False
-        while pos + CATALOG_ENTRY_SIZE <= len(block):
-            etype = struct.unpack_from("<Q", block, pos)[0]
-            if etype == ENTRY_END:
-                stop = True
-                break
-            if etype in (ENTRY_STORE, ENTRY_STORE_LOCATION):
-                entries.append((etype, block[pos:pos + CATALOG_ENTRY_SIZE]))
-            pos += CATALOG_ENTRY_SIZE
-        if stop:
-            break
-        offset = nxt
+        block = _read_block(source, offset, record_type, what)
+        yield block
+        offset = struct.unpack_from("<Q", block, 40)[0]
+
+
+def read_catalog(source, catalog_offset, findings):
+    entries = []
+    try:
+        for block in _chain(source, catalog_offset, CATALOG, "The catalog"):
+            # Unused entries (types 0 and 1) can stand between used ones.
+            for pos in range(BLOCK_HEADER_SIZE, BLOCK_SIZE,
+                             CATALOG_ENTRY_SIZE):
+                etype = struct.unpack_from("<Q", block, pos)[0]
+                if etype in (ENTRY_STORE, ENTRY_STORE_LOCATION):
+                    entries.append((etype,
+                                    block[pos:pos + CATALOG_ENTRY_SIZE]))
+    except DamagedStore as exc:
+        findings.append("The list of shadow copies is damaged, so some may "
+                        "be missing here: %s." % exc)
     return entries
 
+
 def _string16(block, pos):
-    """(value, next_pos) for a <H size-prefixed UTF-16LE string at pos.
-    value is None when the string is empty or can't be decoded; next_pos
-    is advanced past the prefix and string whenever the length prefix
-    itself was readable and its claimed length fit -- including for a
-    genuinely empty (zero-length) string, which is still 2 real bytes on
-    disk. Only left at `pos` when the prefix or the claimed length don't
-    fit at all, since there's nothing to advance past in that case.
-    Callers must use next_pos for whatever they read next, or an empty
-    string here desyncs it from the following field."""
+    """(value, next_pos) for a UTF-16LE string at pos that starts with its
+    size in bytes. value is None when it is empty or cannot be read."""
     if pos + 2 > len(block):
         return None, pos
     (n,) = struct.unpack_from("<H", block, pos)
-    end = pos + 2 + n * 2
-    raw = block[pos + 2:end]
-    if len(raw) < n * 2:
+    end = pos + 2 + n
+    if end > len(block):
         return None, pos
     try:
-        value = raw.decode("utf-16-le").rstrip("\x00") or None
+        value = bytes(block[pos + 2:end]).decode("utf-16-le")
     except UnicodeDecodeError:
-        value = None
-    return value, end
+        return None, end
+    return value.rstrip("\x00") or None, end
 
-def snapshots(source):
-    info = detect(source)
-    if not info:
-        return {"present": False, "snapshots": [], "findings": []}
 
-    raw = read_catalog(source, info["catalog_offset"])
-    stores, locations = {}, {}
-    order = []
-    for etype, e in raw:
-        if etype == ENTRY_STORE:
-            vol_size = struct.unpack_from("<Q", e, 8)[0]
-            gid = _guid(e[16:32])
-            created = struct.unpack_from("<Q", e, 32)[0]
-            if gid:
-                stores[gid] = {"id": gid, "volume_size": vol_size,
-                               "created_at": filetime(created)}
-                order.append(gid)
-        else:
-            gid = _guid(e[8:24])
-            hdr, blist, brange, bitmap = struct.unpack_from("<QQQQ", e, 24)
-            if gid:
-                locations[gid] = {"header_offset": hdr,
-                                  "block_list_offset": blist,
-                                  "block_range_offset": brange,
-                                  "bitmap_offset": bitmap}
-
-    findings = []
-    out = []
-    for gid in order:
-        snap = dict(stores[gid])
-        loc = locations.get(gid)
-        if not loc:
-            snap["unsupported"] = ("No location entry in the catalog, so this "
-                                   "snapshot's blocks cannot be found.")
-            findings.append("Shadow copy %s has no store location entry." % gid[:8])
-        else:
-            snap.update(loc)
-            if loc.get("header_offset"):
-                hdr = read_store_header(source, loc["header_offset"], findings)
-                if hdr:
-                    ctx = hdr.get("context")
-                    name = CONTEXTS.get(ctx)
-                    snap["context"] = "0x%X" % ctx if ctx is not None else None
-                    snap["context_name"] = name
-                    if name is None:
-                        findings.append(
-                            "Shadow copy %s has an unrecognised context 0x%X."
-                            % (gid[:8], ctx))
-                    flags = hdr.get("attribute_flags") or 0
-                    names = [label for bit, label in FLAG_NAMES.items()
-                             if flags & bit]
-                    if flags and not names:
-                        findings.append(
-                            "Shadow copy %s has unrecognised attribute flags "
-                            "0x%X." % (gid[:8], flags))
-                    snap["attribute_flags"] = "0x%X" % flags
-                    snap["attribute_flag_names"] = names
-                    snap["copy_set_id"] = hdr.get("copy_set_id")
-                    snap["originating_machine"] = hdr.get("originating_machine")
-                    snap["service_machine"] = hdr.get("service_machine")
-                records = []
-                for key, label in (("block_list_offset", "block list"),
-                                   ("block_range_offset", "block ranges"),
-                                   ("bitmap_offset", "bitmap")):
-                    if loc.get(key):
-                        records.append(label)
-                snap["store_records"] = records
-        out.append(snap)
-
-    out.sort(key=lambda s: s.get("created_at") or "", reverse=True)
-    return {"present": True, "snapshots": out, "findings": findings,
-            "catalog_offset": info["catalog_offset"],
-            "volume_maximum": info["maximum_size"]}
-
-def read_store_header(source, header_offset, findings=None):
-    """Store-header block (record type 0x04): the 128 B block header plus
-    the 48 B store information and the machine-name strings."""
-    try:
-        block = source.read_at(header_offset, CATALOG_BLOCK_SIZE)
-    except Exception as exc:
-        if findings is not None:
-            findings.append("Store header at 0x%X could not be read (%s)."
-                            % (header_offset, exc))
-        return None
-    if len(block) < BLOCK_HEADER_SIZE + STORE_HEADER_SIZE:
-        if findings is not None:
-            findings.append("Store header at 0x%X is truncated." % header_offset)
-        return None
-    if _guid(block[0:16]) != VSS_GUID:
-        if findings is not None:
-            findings.append("Store header at 0x%X lacks the store GUID."
-                            % header_offset)
-        return None
-    version, record_type = struct.unpack_from("<II", block, 16)
-    if record_type != BLOCK_HEADER:
-        if findings is not None:
-            findings.append("Block at 0x%X is not a store header (type 0x%X)."
-                            % (header_offset, record_type))
-        return None
-    info = {
-        "version": version,
-        "record_type": record_type,
-        "store_information_size": struct.unpack_from("<Q", block, 48)[0],
-    }
-    # Store information sits straight after the block header.
+def read_store_header(source, header_offset):
+    """What the store header says of its snapshot; DamagedStore if it is not
+    there."""
+    block = _read_block(source, header_offset, STORE_HEADER,
+                        "The store header")
     pos = BLOCK_HEADER_SIZE
-    copy_id = _guid(block[pos + 16:pos + 32])
-    set_id = _guid(block[pos + 32:pos + 48])
-    context, provider, flags = struct.unpack_from("<III", block, pos + 48)
-    info.update({
-        "copy_set_id": set_id,
+    context, _provider, flags = struct.unpack_from("<III", block, pos + 48)
+    info = {
+        "copy_id": _guid(block[pos + 16:pos + 32]),
+        "copy_set_id": _guid(block[pos + 32:pos + 48]),
         "context": context,
-        "provider": provider,
         "attribute_flags": flags,
-    })
-    pos += STORE_HEADER_SIZE
+    }
+    pos += STORE_INFO_SIZE
     info["originating_machine"], pos = _string16(block, pos)
     info["service_machine"], _ = _string16(block, pos)
     return info
 
-def read_block_list(source, block_list_offset, findings=None):
-    """Block-list chain (record type 0x03): 32 B descriptors telling the
-    reader where each original volume block now lives in the store."""
-    entries = []
-    offset = block_list_offset
-    seen = set()
-    blocks = 0
-    while offset and offset not in seen and blocks < 64:
-        seen.add(offset)
-        blocks += 1
-        try:
-            block = source.read_at(offset, CATALOG_BLOCK_SIZE)
-        except Exception as exc:
-            findings.append("Block list at 0x%X could not be read (%s)."
-                            % (offset, exc))
-            break
-        if len(block) < BLOCK_HEADER_SIZE:
-            findings.append("Block list at 0x%X is truncated." % offset)
-            break
-        if _guid(block[0:16]) != VSS_GUID:
-            findings.append("Block list at 0x%X lacks the store GUID." % offset)
-            break
-        record_type = struct.unpack_from("<I", block, 20)[0]
-        if record_type != BLOCK_LIST:
-            findings.append("Block at 0x%X is not a block list (type 0x%X)."
-                            % (offset, record_type))
-            break
-        nxt = struct.unpack_from("<Q", block, 40)[0]
-        pos = BLOCK_HEADER_SIZE
-        while pos + 32 <= len(block):
-            original, relative, data_off, flags, alloc = struct.unpack_from(
-                "<QQQII", block, pos)
-            if not original and not relative and not data_off:
-                break
-            entries.append({
-                "original_offset": original, "relative_offset": relative,
-                "store_data_offset": data_off, "flags": flags,
-                "allocation_bitmap": alloc,
-            })
-            pos += 32
-        offset = nxt
-    return entries
 
-def read_block_ranges(source, block_range_offset, findings=None):
-    """Block-range chain (record type 0x05): 24 B offset/relative/size
-    triples summarising what the store holds. Optional — absent on some
-    stores, so a missing chain is not a finding."""
-    entries = []
-    offset = block_range_offset
-    seen = set()
-    blocks = 0
-    while offset and offset not in seen and blocks < 64:
-        seen.add(offset)
-        blocks += 1
-        try:
-            block = source.read_at(offset, CATALOG_BLOCK_SIZE)
-        except Exception:
-            break
-        if len(block) < BLOCK_HEADER_SIZE:
-            break
-        if _guid(block[0:16]) != VSS_GUID:
-            break
-        record_type = struct.unpack_from("<I", block, 20)[0]
-        if record_type != BLOCK_RANGES:
-            break
-        nxt = struct.unpack_from("<Q", block, 40)[0]
-        pos = BLOCK_HEADER_SIZE
-        while pos + 24 <= len(block):
-            off, rel, size = struct.unpack_from("<QQQ", block, pos)
-            if not off and not rel and not size:
-                break
-            entries.append({"offset": off, "relative_offset": rel,
-                            "size": size})
-            pos += 24
-        offset = nxt
-    return entries
+def snapshots(source):
+    """The volume's snapshots, newest first. One that cannot be read has an
+    "unsupported" reason."""
+    info = detect(source)
+    if not info:
+        return {"present": False, "snapshots": [], "findings": []}
+    findings = []
+    report = {"present": True, "snapshots": [], "findings": findings,
+              "catalog_offset": info["catalog_offset"],
+              "volume_maximum": info["maximum_size"]}
+    if not info["catalog_offset"]:
+        report["note"] = ("Shadow copies are set up on this volume, but it "
+                          "holds none.")
+        return report
 
-def read_store_bitmap(source, bitmap_offset, findings=None):
-    """Store bitmap chain (record type 0x06): 32-bit LE words from byte 128,
-    LSB-first, one bit per 0x4000 block. Parsed for reporting only — the
-    bit polarity is disputed between sources, so no claim is made."""
-    words = []
-    offset = bitmap_offset
-    seen = set()
-    blocks = 0
-    while offset and offset not in seen and blocks < 64:
-        seen.add(offset)
-        blocks += 1
-        try:
-            block = source.read_at(offset, CATALOG_BLOCK_SIZE)
-        except Exception:
-            break
-        if len(block) < BLOCK_HEADER_SIZE:
-            break
-        if _guid(block[0:16]) != VSS_GUID:
-            break
-        record_type = struct.unpack_from("<I", block, 20)[0]
-        if record_type != BLOCK_BITMAP:
-            break
-        nxt = struct.unpack_from("<Q", block, 40)[0]
-        pos = BLOCK_HEADER_SIZE
-        while pos + 4 <= len(block):
-            (w,) = struct.unpack_from("<I", block, pos)
-            words.append(w)
-            pos += 4
-        offset = nxt
-    return words
+    stores, locations = {}, {}
+    for etype, e in read_catalog(source, info["catalog_offset"], findings):
+        gid = _guid(e[16:32])
+        if etype == ENTRY_STORE:
+            sequence, _flags, created = struct.unpack_from("<QQQ", e, 32)
+            stores[gid] = {"id": gid,
+                           "volume_size": struct.unpack_from("<Q", e, 8)[0],
+                           "created_at": filetime(created),
+                           "_order": (created, sequence)}
+        else:
+            header, _ranges, bitmap = struct.unpack_from("<QQQ", e, 32)
+            locations[gid] = {
+                "header_offset": header,
+                "block_list_offset": struct.unpack_from("<Q", e, 8)[0],
+                "bitmap_offset": bitmap,
+                "previous_bitmap_offset": struct.unpack_from("<Q", e, 72)[0]}
+
+    out = sorted(stores.values(), key=lambda s: s["_order"], reverse=True)
+    elsewhere = ""
+    if info["volume_id"] != info["storage_volume_id"]:
+        elsewhere = (" The volume says its shadow copies are kept on another "
+                     "volume.")
+    newer_unreadable = None
+    for snap in out:
+        del snap["_order"]
+        label = "Shadow copy %s" % (snap["created_at"] or snap["id"])
+        loc = locations.get(snap["id"])
+        if loc is None:
+            snap["unsupported"] = ("The catalog does not say where this shadow "
+                                   "copy is kept." + elsewhere)
+        else:
+            snap.update(loc)
+            try:
+                _describe(snap, read_store_header(source,
+                                                  loc["header_offset"]))
+            except DamagedStore as exc:
+                findings.append("%s: %s." % (label, exc))
+            try:
+                _read_block(source, loc["block_list_offset"], BLOCK_LIST,
+                            "The list of changed blocks")
+            except DamagedStore as exc:
+                snap["unsupported"] = "%s.%s" % (exc, elsewhere)
+        if snap.get("unsupported"):
+            newer_unreadable = newer_unreadable or snap
+        elif newer_unreadable is not None:
+            snap["unsupported"] = (
+                "A newer shadow copy (%s) cannot be read. Blocks of this one "
+                "that changed after it are kept there, so later data could be "
+                "shown as this shadow copy's own."
+                % (newer_unreadable["created_at"] or newer_unreadable["id"]))
+    for gid in locations:
+        if gid not in stores:
+            findings.append("The catalog says where shadow copy %s is kept, "
+                            "but not when it was made. It is not listed."
+                            % gid)
+    if not out and not findings:
+        report["note"] = ("Shadow copies are set up on this volume, but it "
+                          "holds none.")
+    report["snapshots"] = out
+    return report
 
 
+def _describe(snap, hdr):
+    snap["copy_id"] = hdr["copy_id"]
+    snap["copy_set_id"] = hdr["copy_set_id"]
+    snap["originating_machine"] = hdr["originating_machine"]
+    snap["service_machine"] = hdr["service_machine"]
+    snap["context"] = "0x%X" % hdr["context"]
+    snap["context_name"] = CONTEXTS.get(hdr["context"])
+    flags = hdr["attribute_flags"]
+    snap["attribute_flags"] = "0x%X" % flags
+    snap["attribute_flag_names"] = [name for bit, name
+                                    in sorted(FLAG_NAMES.items())
+                                    if flags & bit]
 
-class VssOverlay:
-    """Reads a differential-area store over a volume region: redirected
-    blocks come from the store, everything else falls through to the base.
-    Offsets are volume-relative, matching the underlying region."""
 
-    def __init__(self, base, snapshot, findings=None):
+class _Moved(object):
+    """A descriptor that says more than "this block is kept there"."""
+
+    __slots__ = ("block", "relative", "offset", "flags", "bitmap", "overlay")
+
+    def __init__(self, block, relative, offset, flags, bitmap):
+        self.block = block
+        self.relative = relative
+        self.offset = offset
+        self.flags = flags
+        self.bitmap = bitmap
+        self.overlay = None
+
+
+class Store(object):
+    """One store's block list, put together the way Windows applies it."""
+
+    def __init__(self, source, block_list_offset):
+        # original block number -> where it is kept (an int: the usual case,
+        # and there can be millions), or a _Moved
+        self.blocks = {}
+        # where a forwarder points (block number) -> that forwarder
+        self.reverse = {}
+        for block in _chain(source, block_list_offset, BLOCK_LIST,
+                            "The list of changed blocks"):
+            for d in _DESCRIPTOR.iter_unpack(
+                    memoryview(block)[BLOCK_HEADER_SIZE:]):
+                if any(d):
+                    self._add(*d)
+
+    def _add(self, original, relative, offset, flags, bitmap):
+        if flags & DESC_NOT_USED:
+            return
+        number = original // BLOCK_SIZE
+        overlay = flags & DESC_OVERLAY
+        if not overlay:
+            # A block that was moved here: what is saved belongs to where it
+            # came from.
+            came_from = self.reverse.pop(number, None)
+            if came_from is not None:
+                number = came_from.block
+            if flags & DESC_FORWARDER and number == relative // BLOCK_SIZE:
+                return
+        existing = self.blocks.get(number)
+        if existing is None and not overlay and not flags & DESC_FORWARDER:
+            self.blocks[number] = offset
+            return
+        new = _Moved(number, relative, offset, flags, bitmap)
+        if existing is None:
+            self.blocks[number] = new
+        else:
+            if isinstance(existing, int):
+                existing = _Moved(number, 0, existing, 0, 0)
+            if overlay:
+                old = (existing if existing.flags & DESC_OVERLAY
+                       else existing.overlay)
+                if old is not None:
+                    old.bitmap |= bitmap
+                else:
+                    existing.overlay = new
+                    self.blocks[number] = existing
+                return
+            if existing.flags & DESC_OVERLAY:
+                if existing.flags & DESC_FORWARDER:
+                    self.reverse.pop(existing.relative // BLOCK_SIZE, None)
+                new.overlay = existing
+            else:
+                new.overlay = existing.overlay
+            self.blocks[number] = new
+        if flags & DESC_FORWARDER:
+            self.reverse[relative // BLOCK_SIZE] = new
+
+
+def _read_bitmap(source, offset):
+    return b"".join(block[BLOCK_HEADER_SIZE:] for block in
+                    _chain(source, offset, BLOCK_BITMAP, "The block bitmap"))
+
+
+def _bit(bitmap, number):
+    at = number >> 3
+    return at < len(bitmap) and bitmap[at] >> (number & 7) & 1
+
+
+class SnapshotReader(object):
+    """The volume as it was when a snapshot was made. Offsets are relative to
+    the volume, as in the region underneath."""
+
+    def __init__(self, base, stores, size, unused=None, findings=None):
+        """stores: this snapshot's own first, then each newer one in turn."""
         self.base = base
-        self.snapshot = snapshot
-        self.findings = findings if findings is not None else []
-        self.size = getattr(base, "size", 0) or 0
+        self.stores = stores
+        self.size = size
         self.bytes_per_sector = getattr(base, "bytes_per_sector", 512)
-        self.offsets = {}
-        self._forwarded = set()
-        entries = read_block_list(base, snapshot["block_list_offset"],
-                                  self.findings)
-        for e in entries:
-            flags = e["flags"]
-            if flags & DESC_FORWARDER:
-                # v1 never resolves forwarder chains into newer stores:
-                # falling through yields the old (pre-redirect) bytes, which
-                # is safe; the alternative would be guessing.
-                key = e["original_offset"] // STORE_BLOCK_SIZE
-                if key not in self._forwarded:
-                    self._forwarded.add(key)
-                    self.findings.append(
-                        "Block at 0x%X is a forwarder into a newer store; "
-                        "showing the previous copy." % e["original_offset"])
-                continue
-            self.offsets[e["original_offset"]] = e
+        self.findings = findings if findings is not None else []
+        self._unused = unused
+        self._short = set()
         self._pos = 0
 
-    def _blocks(self, offset, length):
-        """Yield (chunk_offset, length, store_offset_or_None) covering the
-        request, where None means "serve from the base"."""
-        end = offset + length
-        pos = offset
-        while pos < end:
-            block = pos - (pos % STORE_BLOCK_SIZE)
-            e = self.offsets.get(block)
-            if not e or e["flags"] & DESC_NOT_USED:
-                take = min(end - pos, STORE_BLOCK_SIZE - (pos - block))
-                yield pos, take, None
-                pos += take
+    def _where(self, offset, length):
+        """(volume offset or None for zeros, how much of length it covers)"""
+        stores = self.stores
+        moved = False
+        for i, store in enumerate(stores):
+            within = offset % BLOCK_SIZE
+            length = min(length, BLOCK_SIZE - within)
+            entry = store.blocks.get(offset // BLOCK_SIZE)
+            if entry is None:
                 continue
-            if e["flags"] & DESC_OVERLAY:
-                # 32 bitmap chunks of 512 B each; runs of set bits map to
-                # consecutive 512 B chunks starting at the store data offset.
-                alloc = e["allocation_bitmap"]
-                chunk = (pos - block) // STORE_CHUNK
-                while pos < end and chunk < 32:
-                    chunk_start = block + chunk * STORE_CHUNK
-                    # Cap `take` to what's left in *this* 512 B chunk, not
-                    # the whole chunk size -- pos can already be partway
-                    # into it, and yielding a full STORE_CHUNK from there
-                    # would run past the chunk boundary into bytes that
-                    # belong to the next chunk (which may have a different
-                    # allocation-bitmap bit).
-                    take = min(end - pos, STORE_CHUNK - (pos - chunk_start))
-                    if alloc & (1 << chunk):
-                        # The chunk's copy lives at store_data_offset +
-                        # chunk*512; advance by the intra-chunk delta so
-                        # the read lands on ``pos`` exactly.
-                        store = (e["store_data_offset"]
-                                 + chunk * STORE_CHUNK
-                                 + (pos - chunk_start))
-                        yield pos, take, store
-                    else:
-                        yield pos, take, None
-                    pos += take
-                    chunk += 1
+            if isinstance(entry, int):
+                return entry + within, length
+            only_overlay = entry.flags & DESC_OVERLAY
+            if i == 0:
+                # What was written into the snapshot itself after it was made
+                # (its recovery by Windows). It shows in this one alone.
+                overlay = entry if only_overlay else entry.overlay
+                if overlay is not None:
+                    chunk = within // CHUNK
+                    used = overlay.bitmap >> chunk & 1
+                    end = chunk + 1
+                    while end < 32 and overlay.bitmap >> end & 1 == used:
+                        end += 1
+                    length = min(length, end * CHUNK - within)
+                    if used:
+                        return overlay.offset + within, length
+            if only_overlay:
                 continue
-            # Plain entry: the whole block lives at the store offset plus the
-            # intra-block delta.
-            delta = pos - block
-            take = min(end - pos, STORE_BLOCK_SIZE - delta)
-            yield pos, take, e["store_data_offset"] + delta
-            pos += take
+            if entry.flags & DESC_FORWARDER:
+                offset = entry.relative + within
+                moved = True
+                continue
+            return entry.offset + within, length
+        # Only the newest snapshot says what was unused when it was made.
+        # Whatever is there now was written later.
+        if len(stores) == 1 and self._unused is not None and not moved \
+                and offset // BLOCK_SIZE not in stores[0].reverse:
+            now, before = self._unused
+            number = offset // BLOCK_SIZE
+            if _bit(now, number) and (before is None or _bit(before, number)):
+                return None, length
+        return offset, length
+
+    def _fetch(self, offset, length):
+        if offset is None:
+            return b"\x00" * length
+        data = self.base.read_at(offset, length)
+        if len(data) < length:
+            if offset not in self._short:
+                self._short.add(offset)
+                self.findings.append(
+                    "%d bytes at 0x%X of the volume, which this shadow copy "
+                    "needs, could not be read and are shown as zeros."
+                    % (length - len(data), offset + len(data)))
+            data += b"\x00" * (length - len(data))
+        return data
 
     def read_at(self, offset, length):
         if offset < 0 or length <= 0 or offset >= self.size:
             return b""
-        length = min(length, self.size - offset)
+        end = min(offset + length, self.size)
         parts = []
-        for pos, take, store in self._blocks(offset, length):
-            if store is None:
-                parts.append(self.base.read_at(pos, take))
-            else:
-                got = self.base.read_at(store, take)
-                if len(got) < take:
-                    self.findings.append(
-                        "Store data at 0x%X is short by %d bytes; falling "
-                        "back to the base volume." % (store, take - len(got)))
-                    got += self.base.read_at(pos, take)[len(got):]
-                parts.append(got)
+        start, run = None, 0
+        while offset < end:
+            where, n = self._where(offset, end - offset)
+            offset += n
+            if run and (where is None if start is None
+                        else where == start + run):
+                run += n
+                continue
+            if run:
+                parts.append(self._fetch(start, run))
+            start, run = where, n
+        parts.append(self._fetch(start, run))
         return b"".join(parts)
 
     def read(self, n=-1):
@@ -471,16 +481,47 @@ class VssOverlay:
     def tell(self):
         return self._pos
 
-    def info(self):
-        out = {"type": "VSS snapshot",
-               "snapshot_id": self.snapshot.get("id"),
-               "created_at": self.snapshot.get("created_at")}
-        base_info = getattr(self.base, "info", None)
-        if callable(base_info):
-            try:
-                out.update(base_info() or {})
-            except Exception:
-                pass
-        out["type"] = "VSS snapshot"
-        return out
 
+def open_snapshot(source, index, cache=None):
+    """A reader for snapshots(source)["snapshots"][index]. cache: a dict that
+    keeps the volume's stores, which its snapshots share. ValueError says why
+    there is none."""
+    report = snapshots(source)
+    if not report["present"]:
+        raise ValueError("No shadow copies on this volume.")
+    snaps = report["snapshots"]
+    if index < 0 or index >= len(snaps):
+        raise ValueError("No such shadow copy (index %d)." % index)
+    snap = snaps[index]
+    if snap.get("unsupported"):
+        raise ValueError(snap["unsupported"])
+    cache = {} if cache is None else cache
+    stores = []
+    for s in reversed(snaps[:index + 1]):
+        at = s["block_list_offset"]
+        if at not in cache:
+            try:
+                cache[at] = Store(source, at)
+            except DamagedStore as exc:
+                raise DamagedStore(
+                    "%s, which belongs to shadow copy %s. Without it, later "
+                    "data could be shown as this shadow copy's own."
+                    % (exc, s["created_at"] or s["id"]))
+        stores.append(cache[at])
+    findings = list(report["findings"])
+    unused = None
+    if index == 0 and snap["bitmap_offset"]:
+        try:
+            before = snap["previous_bitmap_offset"]
+            unused = (_read_bitmap(source, snap["bitmap_offset"]),
+                      _read_bitmap(source, before) if before else None)
+        except DamagedStore as exc:
+            findings.append("%s. Space that was free when the shadow copy was "
+                            "made may show later data." % exc)
+    size = snap["volume_size"]
+    if not 0 < size <= source.size:
+        findings.append("The catalog gives a volume size of %d bytes for this "
+                        "shadow copy, but the volume has %d. The volume's own "
+                        "size is used." % (size, source.size))
+        size = source.size
+    return SnapshotReader(source, stores, size, unused, findings)
