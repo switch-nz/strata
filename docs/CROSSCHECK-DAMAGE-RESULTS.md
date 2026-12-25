@@ -75,7 +75,8 @@ that disk names too. Not found: an encrypted volume that starts 3.6 GB into the
 disk, where only every GiB is looked at, and an ext4 volume on a disc image, where
 the ISO 9660 file system at the start is taken for the whole of it.
 
-The same was done with eight disks and TestDisk 7.1 ("search"). Strata found all nine
+The same was done with eight disks and TestDisk 7.1 ("search";
+`tests/crosscheck_lost.py`). Strata found all nine
 volumes that TestDisk found on three of them, with the same places and sizes.
 TestDisk also lists one that is only the copy of a boot sector. On five others it
 found none, and Strata found all seven that are there.
