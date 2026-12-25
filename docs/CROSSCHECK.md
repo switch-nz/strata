@@ -19,6 +19,7 @@ Layer by layer, each side given the same input:
 | Encrypted volume (BitLocker, LUKS, FileVault Core Storage), unlocked | `bitlocker`, `luks`, `filevault`, as the server reads them | Dissect (`dissect.fve`), libbde, libluksde, dislocker, libfvde; then every filesystem layer above on the plaintext |
 | Partition table (GPT, MBR, Apple Partition Map) | `volume.scan` | libvsgpt, libvsmbr, libvsapm, The Sleuth Kit |
 | Filesystem tree (NTFS, FAT, exFAT, ext, HFS+, HFS, APFS, encrypted APFS unlocked) | the walker search and hashing share | libfsntfs, libfsfat, libfsext, libfshfs, libfsapfs (which also unlocks encrypted APFS), The Sleuth Kit (all but HFS and APFS), hfsutils and machfs (HFS) |
+| Volume Shadow Copies: which there are, each one's whole content, and the files in it | `vss.snapshots`, `vss.open_snapshot` | libvshadow; then libfsntfs and The Sleuth Kit on the snapshot |
 | Registry hive | `registry.open_hive`, as the registry viewer walks it | libregf, python-registry, regipy (keys and value names), Dissect (`dissect.regf`) |
 | Windows event log (EVTX) | `evtx.parse` | libevtx (System fields), python-evtx, Dissect (`dissect.eventlog`, System fields) |
 | Prefetch | `prefetch.parse` | libscca |
@@ -71,6 +72,14 @@ the run of the one before it. The weekly run leaves the sidecar out, so the
 pure-Python fallback is checked against the same references. The run's log
 says which one Strata used (`Strata crypto: native sidecar` or `pure
 Python`).
+
+Shadow copies are compared on one public volume made by Windows and, in the
+synthetic corpus, on 24 volumes whose stores hold random descriptors: blocks
+saved, moved and written over inside the snapshot, bitmaps of unused space,
+and a catalog out of order. Every sector there holds its own offset, so
+reading one from the wrong place shows. libvshadow is the only reference, and
+Strata follows its description of the format, so where that is wrong both can
+be.
 
 ## The baseline
 

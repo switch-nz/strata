@@ -3,7 +3,7 @@ volume, and reading the volume as it was when one was made.
 
 Written from libvshadow's description of the format ("Volume Shadow Snapshot
 (VSS) format"), and compared byte for byte with libvshadow on a volume that
-Windows 10 made (docs/CROSSCHECK.md).
+Windows made (docs/CROSSCHECK.md).
 
 A store holds only what changed between its snapshot and the next one. A block
 that changed later is kept in a newer store alone, so a snapshot can be read

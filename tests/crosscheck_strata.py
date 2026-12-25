@@ -135,6 +135,36 @@ def tree(fs, hash_bytes, budget=500000):
     return out
 
 
+class Snapshot(object):
+    """One shadow copy: what the record says of it, and its content."""
+    bytes_per_sector = 512
+
+    def __init__(self, record, reader):
+        self.record = record
+        self._reader = reader
+        self.size = reader.size
+
+    def read_at(self, offset, length):
+        return self._reader.read_at(offset, length)
+
+
+def snapshots(img, offset, size):
+    """The volume's shadow copies, as the application opens them."""
+    from engine import vss
+    region = ewf.OffsetReader(img, offset, size)
+    report = vss.snapshots(region)
+    if report["findings"]:
+        raise ValueError("; ".join(report["findings"]))
+    out, cache = [], {}
+    for i, s in enumerate(report["snapshots"]):
+        out.append(Snapshot(
+            {"id": s["id"], "created": s["created_at"],
+             "size": s["volume_size"], "copy_id": s.get("copy_id"),
+             "copy_set_id": s.get("copy_set_id")},
+            vss.open_snapshot(region, i, cache)))
+    return out
+
+
 ENCRYPTED = {"BITLOCKER": "bitlocker", "LUKS": "luks",
              "CORE STORAGE": "filevault"}
 

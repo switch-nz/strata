@@ -172,6 +172,8 @@ def check_filesystems(run, case, img, prefix=""):
         for how in keys or [None]:
             check_fs(run, case, img, p["offset"], p["size"], p["detected"],
                      prefix, unlock=how)
+        if ours.detected_kind(p["detected"]) == "ntfs":
+            check_snapshots(run, case, img, p["offset"], p["size"], prefix)
 
 
 def check_fs(run, case, img, offset, size, detected, prefix="",
@@ -230,6 +232,56 @@ def check_fs(run, case, img, offset, size, detected, prefix="",
         run.cover(case, label, ref.name,
                   DIFFER if found else AGREE,
                   "%d entries / %d" % (len(mine), len(theirs)))
+
+
+def check_snapshots(run, case, img, offset, size, prefix=""):
+    """The shadow copies of an NTFS volume: which there are and what the
+    record says of each, then every snapshot as a volume chunk by chunk, then
+    the files in it like any other filesystem."""
+    label = "%sshadow copies@%d" % (prefix, offset)
+    mine = guarded(run, case, "snapshots", "strata",
+                   lambda: ours.snapshots(img, offset, size))
+    for ref in refs.references_for("snapshots", "ntfs"):
+        ok, why = ref.available()
+        if not ok:
+            run.cover(case, label, ref.name, MISSING, why)
+            continue
+        found_before = len(run.diffs)
+        theirs = guarded(run, case, "snapshots", ref.name,
+                         lambda: ref.run(lib.SliceIO(img, offset, size)))
+        if mine is None or theirs is None:
+            run.cover(case, label, ref.name, DIFFER, "one side failed")
+            continue
+        run.add(lib.compare_lists(case, "snapshots",
+                                  [s.record for s in mine],
+                                  [s.record for s in theirs],
+                                  lambda s: "snapshot " + s["id"]), ref.name)
+        by_id = {s.record["id"]: s for s in theirs}
+        for s in mine:
+            other = by_id.get(s.record["id"])
+            if other is None:
+                continue
+            tag = "snapshot " + s.record["id"]
+            plan = lib.chunk_plan(s.size, run.opts.chunks, run.opts.seed)
+            a, b = (guarded(run, case, "snapshots", "%s:%s" % (who, tag),
+                            lambda v=v: lib.disk_observation(
+                                v.read_at, v.size, plan))
+                    for who, v in (("strata", s), (ref.name, other)))
+            if a is None or b is None:
+                continue
+            found = lib.compare_disks(case, a, b, facet="snapshots")
+            for d in found:
+                d["key"] = tag + ":" + d["key"]
+            run.add(found, ref.name)
+        differ = len(run.diffs) > found_before
+        if mine or theirs or differ:
+            run.cover(case, label, ref.name, DIFFER if differ else AGREE,
+                      "%d snapshots / %d" % (len(mine), len(theirs)))
+        else:
+            run.cover(case, label, ref.name, AGREE, "none on either side")
+    for s in mine or ():
+        check_fs(run, case, s, 0, s.size, "NTFS",
+                 "%s%s:" % (prefix, "snapshot " + s.record["id"]))
 
 
 def check_encrypted(run, case, img, p, kind):

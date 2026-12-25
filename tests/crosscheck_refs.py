@@ -437,6 +437,46 @@ MAX_ENTRIES = 500000
 S_IFMT, S_IFDIR, S_IFLNK = 0o170000, 0o040000, 0o120000
 
 
+class _Store(object):
+
+    def __init__(self, record, store):
+        self.record, self._store, self.size = record, store, store.get_size()
+
+    def read_at(self, offset, length):
+        self._store.seek_offset(offset, 0)
+        out = b""
+        while len(out) < length:
+            data = self._store.read_buffer(length - len(out))
+            if not data:
+                break
+            out += data
+        return out
+
+
+@reference("snapshots", ("ntfs",), "libvshadow", modules=("pyvshadow",),
+           hint="pip install libvshadow-python")
+def _libvshadow(fileobj):
+    import pyvshadow
+    if not pyvshadow.check_volume_signature_file_object(fileobj):
+        return []
+    volume = pyvshadow.volume()
+    try:
+        volume.open_file_object(fileobj)
+    except OSError as exc:
+        raise Rejected(str(exc)[:240])
+    out = []
+    for s in volume.stores:
+        out.append(_Store(
+            {"id": s.identifier,
+             "created": s.get_creation_time().isoformat() + "Z",
+             "size": s.volume_size, "copy_id": s.copy_identifier,
+             "copy_set_id": s.copy_set_identifier}, s))
+    # the stores read through the volume, which must outlive them
+    for s in out:
+        s.volume = volume
+    return out
+
+
 def _digest(read, size, hash_bytes):
     if not size:
         return lib.sha(b"")

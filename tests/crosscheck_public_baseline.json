@@ -9,9 +9,23 @@
   {
     "case": "public:*",
     "facet": "fs",
+    "kind": "differs",
+    "key": "snapshot *:/$BadClus",
+    "reason": "$BadClus:$Bad of a volume seen through its shadow copies: the same difference as on the volume itself (sparse ranges read as zeros by Strata, not at all by the references)."
+  },
+  {
+    "case": "public:*",
+    "facet": "fs",
     "kind": "only_strata",
     "key": "/<1[2-5]>",
     "reason": "MFT records 12-15 are reserved, in use and nameless. Strata lists them under the root, flagged as system files, with placeholder names <12>..<15>, as it lists $MFT and the other metadata files; neither libfsntfs nor The Sleuth Kit lists them. A choice of presentation, not a content difference. (Awaiting confirmation that the placeholders are wanted.)"
+  },
+  {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "snapshot *:/<1[2-5]>",
+    "reason": "MFT records 12-15 of a volume seen through its shadow copies: the same choice of presentation as on the volume itself."
   },
   {
     "case": "public:nps-2009-hfsjtest1",

@@ -601,6 +601,13 @@
       "exercises": "HFS+ made by macOS (dfVFS's test data): compressed DMG, files compressed with decmpfs (zlib), a symbolic link, a hard link"
     },
     {
+      "id": "dfvfs-vss",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/vss.raw",
+      "sha256": "e633f0be5fb9ee9a07d44ba5223b786012ce89e9f0024f93d743568e6d052f16",
+      "bytes": 82771968,
+      "exercises": "NTFS made by Windows (dfVFS's test data) with two Volume Shadow Copies: each compared whole, and the files in each"
+    },
+    {
       "id": "dfvfs-apm",
       "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/apm.dmg",
       "sha256": "897f487f4971e72c762e00460935e3b25176cda35620b508b490f65a7e0118ff",
