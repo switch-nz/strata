@@ -68,7 +68,9 @@ in its own right.
 partitions, GPT, including damaged tables, protective-MBR
 cases, and discrepancies between the partition table and the boot record,
 and the Apple Partition Map of older Macs, iPods and Mac CDs.
-Unpartitioned gaps are shown rather than hidden.
+Unpartitioned gaps are shown rather than hidden, and volumes that no table
+entry covers are looked for in the usual places. A volume whose first sectors
+are lost is opened by the copy it keeps of them, if it has one.
 
 **Acquisition integrity** — stored acquisition hashes are recovered and can be
 re-verified; EWF chunk checksums are checked as data is read, and a chunk that
@@ -81,7 +83,7 @@ reachable throughout, and deleted entries where the table says so.
 
 | Filesystem | What is read |
 |---|---|
-| **NTFS** | MFT records and attributes, resident and non-resident; data runs; LZNT1-compressed, sparse and encrypted attributes; valid data length (bytes past it read as zeros, as Windows returns them); alternate data streams; `$STANDARD_INFORMATION` and `$FILE_NAME` timestamps separately; the directory index; deleted records |
+| **NTFS** | MFT records and attributes, resident and non-resident; data runs; LZNT1-compressed, sparse and encrypted attributes; valid data length (bytes past it read as zeros, as Windows returns them); alternate data streams; `$STANDARD_INFORMATION` and `$FILE_NAME` timestamps separately; the directory index; deleted records, those whose folder is gone in `$OrphanFiles`; names of deleted files left in folder indexes |
 | **FAT12/16/32** | boot parameter block, cluster chains, long filenames (checked against their short name's checksum), Windows NT's lower-case flags on short names, deleted entries with the first character recovered from a surviving long name, file slack, allocated-extent map |
 | **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, slack |
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such. Deleted files are listed by name for as long as the journal keeps them, and a volume that lost power is shown with its journal replayed in memory |
