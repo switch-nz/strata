@@ -85,6 +85,18 @@ def image(path):
 
     vmm = memprocfs.Vmm(["-device", path, "-norefresh", "-disable-python",
                          "-disable-yara"])
+    try:
+        at = None
+        kernel = vmm.process(4).module("ntoskrnl.exe").pdb
+        for name in ("SmGlobals", "?SmGlobals@@3U_SM_GLOBALS@@A"):
+            try:
+                at = at or kernel.symbol_address(name)
+            except RuntimeError:
+                continue
+    except RuntimeError:
+        raise SystemExit("MemProcFS has no symbols for this kernel")
+    print("kernel build %d, the compressed store's symbol: %s" % (
+        vmm.kernel.build, "found" if at else "not found"))
     img = ewf.open_image(path)
     ident = memvirt.identify(img)
     layout = kernelsyms.lookup(ident["kernel"])

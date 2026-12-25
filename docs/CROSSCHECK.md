@@ -522,6 +522,17 @@ Not listed: single entries in a cluster that does not start as a folder does
 (one on a published FAT16 image), and on ext the files that The Sleuth Kit puts
 in `$OrphanFiles` (23 on the ext3 volume).
 
+## Whole operating system disks
+
+`tests/crosscheck_osimages.py` compares every file on disks that
+distributions publish for virtual machines (Rocky Linux with XFS, Fedora and
+openSUSE with Btrfs, FreeBSD with ZFS) and on a Windows Server installation
+disc (UDF) with what Linux's own drivers give: names, types, sizes,
+permissions, owners, times, links, extended attributes and the SHA-256 of all
+content. For ZFS that is OpenZFS, the same code that wrote the volume on
+FreeBSD. XFS and Btrfs are compared with Dissect too. The Operating system
+disks workflow runs it.
+
 ## Damaged volumes
 
 A volume that is damaged has to say so, on the volume and on the files it can
@@ -575,6 +586,23 @@ symbols workflow runs it (Microsoft's symbol storage is not reachable from
 every network), writes the table on branches and checks on main that it
 regenerates byte for byte. Results:
 [`KERNEL-TABLE-RESULTS.md`](KERNEL-TABLE-RESULTS.md).
+
+Samples of known content are compared with other tools as well as with what the
+machine reported:
+
+- The Debian 13 image (`tests/crosscheck_knownlinuxmem.py`) with Volatility 3:
+  processes found in its three ways, their owners, start times, command lines
+  and environments, modules, open files and sockets. Its symbols are made from
+  the type information the kernel carries (`tests/btf2isf.py`), as Volatility
+  has none for it.
+- The Windows 11 image (`tests/crosscheck_knownmemory.py`) with Volatility 3,
+  by the same comparisons as the public images.
+- The Windows 11 image's processes and compressed memory with MemProcFS, and
+  the Windows 11 hibernation file, every page of it, with LeechCore
+  (`tests/crosscheck_memprocfs.py`).
+
+The Windows samples are not public, so only numbers appear in the logs of the
+Known-state Windows 11 memory workflow.
 
 ## Image hash verification and evidence integrity
 

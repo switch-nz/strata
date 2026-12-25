@@ -14,6 +14,7 @@ of some of them:
 """
 
 import datetime
+import re
 import struct
 
 from . import btf as btf_mod
@@ -24,6 +25,7 @@ ERRORS = (linuxmem.LinuxError, btf_mod.BtfError)
 
 MAX_PROCESSES = 1 << 17
 MAX_TASKS = 1 << 19
+VARIABLE = re.compile(br"[A-Za-z_][A-Za-z0-9_]*=")
 MAX_ARGS = 2 << 20                      # what is read of a command line
 PF_KTHREAD = 0x00200000
 PID_LIMIT = 1 << 22                     # PID_MAX_LIMIT on 64-bit
@@ -524,14 +526,18 @@ def details(phys, task):
             "%d bytes of the environment are not in the captured memory "
             "(swapped out, or never read in); it is not shown." % lost)
     elif env:
-        if over:
-            # What follows the title is the rest of a variable it cut short,
-            # and a program that wiped more can leave an "=" with no name.
-            env = env[over + 1:].partition(b"\0")[2]
+        # The first string is the end of that title, unless it reads like a
+        # variable: then the title stopped where the environment starts.
+        if over and not VARIABLE.match(env):
+            env = env[over + 1:]
+            if not VARIABLE.match(env):         # one that lost its name
+                env = env.partition(b"\0")[2]
             out["findings"].append(
                 "The title this process gave itself was written over the "
-                "start of its environment; only the variables after it are "
-                "shown.")
+                "start of its environment. What it covered is gone, and the "
+                "first variable shown may have lost its start.")
+        else:
+            over = 0
         out["environment"] = [
             [_text(v) for v in e.partition(b"=")[::2]]
             for e in env.split(b"\0") if e and not (over and e[:1] == b"=")]

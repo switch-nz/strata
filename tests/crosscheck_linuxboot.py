@@ -643,7 +643,8 @@ def check_volatility_more(c, phys, listing, vol):
     seen, others = set(), set()
     for v in vol["sockstat.Sockstat"]:
         key = v["PID"], v["FD"]
-        if v["Family"] not in ("AF_INET", "AF_INET6", "AF_UNIX"):
+        if key not in mine and v["Family"] not in (
+                "AF_INET", "AF_INET6", "AF_UNIX"):
             others.add(v["Sock Offset"])
             continue
         r = mine.get(key)

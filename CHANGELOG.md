@@ -75,6 +75,12 @@ characters; it now says which it was.
   ZFS. Such files are named among those that could not be hashed. **Look again at
   hashes of files on damaged volumes** where many files share the hash of an empty
   file (MD5 `d41d8cd98f00b204e9800998ecf8427e`). Sound volumes are not affected.
+- **Linux memory: part of a program's title is no longer shown as an environment
+  variable.** A program can write a title over its own command line, as the SSH
+  server does, and a long one goes on into its environment. The end of the title
+  was listed there as if it were a variable. The process now says that this has
+  happened, and lists only the variables the title left. Command lines, and the
+  environments of other programs, were right.
 
 ## [0.21.0] - 2026-12-26
 

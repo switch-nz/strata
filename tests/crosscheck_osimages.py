@@ -166,13 +166,16 @@ def share(path, kind, nth, of):
             content = h.hexdigest()
         elif e["type"] == "symlink":
             content = fs.read_file(e, None).hex()
-        when = known.parse(e["modified"]) - epoch
+        when = known.parse(e["modified"])
+        if when is not None:
+            when -= epoch
+            when = (when.days * 86400 + when.seconds) * 10 ** 6 \
+                + when.microseconds
         out[name] = {
             "type": e["type"] if e["type"] in KINDS.values() else "other",
             "size": e["size"] if e["type"] == "file" else None,
             "mode": e["mode"], "uid": e["uid"], "gid": e["gid"],
-            "modified": (when.days * 86400 + when.seconds) * 10 ** 6
-            + when.microseconds, "content": content,
+            "modified": when, "content": content,
             "xattrs": {k: base64.b64encode(v).decode()
                        for k, v in attrs.items()}
             if e["type"] in ("file", "dir") else {}}
