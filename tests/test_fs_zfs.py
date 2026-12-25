@@ -170,7 +170,8 @@ class Reading(unittest.TestCase):
         self.assertIn("encrypted", self.fs.stat(e)["note"])
         e = self.root["lost.txt"]
         self.assertLess(e["inode"], 0)
-        self.assertEqual(self.fs.read_file(e), b"")
+        self.assertRaisesRegex(ValueError, "record of the file itself",
+                               self.fs.read_file, e)
         self.assertIn("cannot be read", self.fs.stat(e)["recovery"])
         e = self.root["far.bin"]
         self.assertRaisesRegex(ValueError, "another device",

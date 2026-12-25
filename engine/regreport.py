@@ -53,6 +53,27 @@ def classify(hive, name=""):
             continue
     return None
 
+class Values(dict):
+    """The values of a key by name. A name's case does not count when one is
+    asked for, as it does not to Windows: some builds of Windows 10 write
+    HostName where others write Hostname."""
+
+    def _held(self, name):
+        if dict.__contains__(self, name):
+            return name
+        low = name.lower()
+        return next((n for n in self if n.lower() == low), None)
+
+    def __contains__(self, name):
+        return self._held(name) is not None
+
+    def __getitem__(self, name):
+        return dict.__getitem__(self, self._held(name))
+
+    def get(self, name, default=None):
+        held = self._held(name)
+        return default if held is None else dict.__getitem__(self, held)
+
 class Reader:
 
     def __init__(self, hive):
@@ -66,16 +87,16 @@ class Reader:
 
     def values(self, path_or_key):
         k = self.key(path_or_key) if isinstance(path_or_key, str) else path_or_key
+        out = Values()
         if not k:
-            return {}
-        out = {}
+            return out
         try:
             for v in self.hive.values(k):
                 name = v.get("name") or "(default)"
                 # The hive reader calls a key's unnamed value "(Default)".
                 out["(default)" if name == "(Default)" else name] = v
         except Exception:
-            return {}
+            return Values()
         return out
 
     def val(self, path, name, default=None):
@@ -222,6 +243,10 @@ def _mounted(r):
             elif len(blob) == 24 and blob[:8] == b"DMIO:ID:":
                 target = "GPT partition {%s}" % uuid.UUID(
                     bytes_le=bytes(blob[8:]))
+            elif blob[:15] in (b"TrueCryptVolume", b"VeraCryptVolume"):
+                # Plain text here, where Windows' own are UTF-16. The last
+                # letter is the drive letter it was opened as.
+                target = blob.decode("latin-1")
             else:
                 try:
                     target = blob.decode("utf-16-le", "replace").rstrip("\x00")
@@ -366,9 +391,17 @@ def _user_assist(raw):
     if raw and len(raw) == 16:              # Windows XP and Vista
         runs, = struct.unpack_from("<I", raw, 4)
         last, = struct.unpack_from("<Q", raw, 8)
-        # the count starts at 5 there
-        return (runs - 5 if runs >= 5 else runs), _filetime(last), None
+        # The count starts at 5 there; less, and without a time, is an entry
+        # that was made but never run.
+        return max(runs - 5, 0), _filetime(last), None
     return None, None, None
+
+USER_ASSIST = {
+    "": "Program run (UserAssist)",
+    "UEME_RUNPATH": "Program run (UserAssist)",
+    "UEME_RUNPIDL": "Shortcut used (UserAssist)",
+    "UEME_RUNCPL": "Control Panel opened (UserAssist)",
+}
 
 def _user_activity(r):
     base = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
@@ -401,19 +434,24 @@ def _user_activity(r):
             if (sub.get("name") or "").lower() != "count":
                 continue
             for name, v in r.values(sub).items():
-                # UEME_ names are Explorer's own totals, not programs.
-                if name == "(default)" or _rot13(name).startswith("UEME_"):
+                entry, kind = _rot13(name), USER_ASSIST[""]
+                if entry.startswith("UEME_"):
+                    # Windows XP and Vista put what was run after a mark. The
+                    # marks without it are Explorer's own totals.
+                    mark, _, entry = entry.partition(":")
+                    kind = USER_ASSIST.get(mark)
+                if name == "(default)" or not kind or not entry:
                     continue
                 runs, last, in_use = _user_assist(
                     r.hive.value_bytes(v["offset"]))
-                row("Program run (UserAssist)", _rot13(name), last, runs,
-                    in_use)
+                row(kind, entry, last, runs, in_use)
     return rows, ("What was typed and what was launched. The Run dialog's "
                   "entries are most recent first; only the first has a time, "
                   "that of the last change to the list. UserAssist counts "
                   "programs started from the desktop, Start menu and "
                   "Explorer: 0 runs means it was seen in use but not started "
-                  "that way."
+                  "that way. On Windows XP one start can be there twice, as "
+                  "the shortcut and as the program."
                   if rows else None)
 
 def _recent_docs(r):

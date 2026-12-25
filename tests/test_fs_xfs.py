@@ -301,7 +301,11 @@ class Damaged(unittest.TestCase):
                 continue
             for e in fs.listdir():
                 fs.stat(e)
-                fs.read_file(e)
+                if e["inode"] > 0 or e["deleted"] or e["is_dir"]:
+                    fs.read_file(e)
+                else:                   # only its name is there
+                    self.assertRaises(ValueError, fs.read_file, e)
+                    self.assertRaises(ValueError, fs.read_range, e, 0, 9)
 
 
 if __name__ == "__main__":

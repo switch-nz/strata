@@ -25,7 +25,7 @@ from ..lzo import lzo1x_decompress
 from ..vhdx import crc32c
 from ..zstd import zstd_decompress
 from .btrfslog import Replay
-from .damage import Damage
+from .damage import Damage, no_record
 from .streams import UnsupportedStream
 
 SUPER = 0x10000
@@ -161,8 +161,6 @@ def _names(data):
 
 UNREAD = ("Where this file's content from offset %d is cannot be told: a block of "
           "the volume's records that says so cannot be read.")
-NO_RECORD = ("The folder has this name, and the record of the file itself cannot be "
-             "found.")
 BAD_BLOCK = ("A block of the volume's records is damaged in every copy there "
              "is: files, folders or parts of them are missing here.")
 
@@ -893,9 +891,8 @@ class BtrfsFS(object):
         if stream:
             raise UnsupportedStream("Btrfs", stream)
         ino = self.inode(entry["inode"])
-        if ino is None and not entry.get("deleted") \
-                and not entry.get("is_dir"):
-            raise ValueError(NO_RECORD)
+        if ino is None:
+            no_record(entry)
         return ino
 
     def read_file(self, entry, max_bytes=None, stream=""):

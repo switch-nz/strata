@@ -83,3 +83,15 @@ def short_read(damage, entry, got, want):
 
 SHORT = ("The content of a file ends before the size it is listed with: what "
          "says where the rest is is damaged, or lies outside the evidence.")
+
+NO_RECORD = ("The folder has this name, but the record of the file itself, which says "
+             "where its content is, is damaged or missing. What it holds cannot "
+             "be told.")
+
+
+def no_record(entry):
+    """Refuse the content of a file that is listed by its name alone. Nothing
+    of it can be read, and that is not the same as an empty file."""
+    if not entry.get("deleted") and not entry.get("is_dir"):
+        raise ValueError(NO_RECORD)
+    return b""

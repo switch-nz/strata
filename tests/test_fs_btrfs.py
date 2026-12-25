@@ -285,7 +285,7 @@ class Damaged(unittest.TestCase):
 
     def test_a_name_without_a_record_is_refused(self):
         fs = mount(build.build())
-        with self.assertRaisesRegex(ValueError, "record of the file"):
+        with self.assertRaisesRegex(ValueError, "record of the file itself"):
             fs.read_file({"inode": -300, "is_dir": False, "deleted": False})
         self.assertEqual(fs.read_file(
             {"inode": -300, "is_dir": False, "deleted": True}), b"")

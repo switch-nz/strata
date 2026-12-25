@@ -1,6 +1,6 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
-from .damage import Damage
+from .damage import Damage, no_record
 from . import extgone
 from ..vhdx import crc32c
 import base64
@@ -867,12 +867,24 @@ class Ext4FS:
             "id": "ext:%d" % node,
         }
 
+    def _content_of(self, entry):
+        """The inode to read an entry's content by, or None if it is damaged:
+        listing the folder has told, or its mode does."""
+        num = entry["inode"]
+        ino = self.inode(num)
+        if ino is None or entry.get("deleted") or num >> 32:
+            return ino
+        good = self._sound.get(num)
+        if good is None:
+            good = ino.mode & S_IFMT in KINDS
+        return ino if good else None
+
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
             raise UnsupportedStream("ext4", stream)
-        ino = self.inode(entry["inode"])
+        ino = self._content_of(entry)
         if not ino:
-            return b""
+            return no_record(entry)
         data = self.read_inode_data(ino, max_bytes)
         if not data and entry.get("deleted") and not ino.origin:
             return self.journal.read_recovered(ino.num, max_bytes)
@@ -881,9 +893,9 @@ class Ext4FS:
     def read_range(self, entry, off, length, stream=""):
         if stream:
             raise UnsupportedStream("ext4", stream)
-        ino = self.inode(entry["inode"])
+        ino = self._content_of(entry)
         if not ino:
-            return b""
+            return no_record(entry)
         if ino.inline or ino.is_short_link:
             data = self.read_inode_data(ino)
             return data[off:off + length]

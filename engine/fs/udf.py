@@ -18,7 +18,7 @@ import struct
 
 from ..text import t as _t
 from . import iso9660
-from .damage import Damage
+from .damage import Damage, no_record
 from .ranges import read_runs
 from .streams import NoSuchStream
 
@@ -820,7 +820,9 @@ class Udf:
             if stream not in named:
                 raise NoSuchStream(entry.get("name"), stream, named)
             return self._content(named[stream], off, length)
-        if icb is None or icb["kind"] == 4:
+        if icb is None:
+            return no_record(entry)
+        if icb["kind"] == 4:
             return b""
         return self._content(icb, off, length)
 
