@@ -93,7 +93,8 @@ def together(images):
     paths = ["/%d.img" % i for i in range(len(images))]
 
     def opener(path):
-        return Img(images[paths.index(path)])
+        # Windows puts a drive before it.
+        return Img(images[int(os.path.basename(path)[:-4])])
     got = mdraid.look(paths, opener)
     return got, [raid.RaidImage(s["definition"], opener)
                  for s in got["sets"] if s["definition"]]
