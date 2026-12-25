@@ -32,8 +32,8 @@ pages are a random choice.
   made ("Verify") are the check for that.
 - A damaged boot sector, superblock or container header is not covered: the
   volume is not found then, and Strata does not look for the copies yet.
-- A file whose folder's own record is gone is not listed. That there is damage
-  is said.
+- When these were measured, a file whose folder's own record is damaged was not
+  listed, only that there is damage. On NTFS it is now listed in `$OrphanFiles`.
 
 The other way round, sound volumes must not be called damaged. None of these
 gave a note: the Windows and Linux known-state volumes (checked on every run of

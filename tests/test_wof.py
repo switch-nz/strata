@@ -136,7 +136,10 @@ class HardLinks(unittest.TestCase):
                 n, p, namespace=ns)) for n, p, ns in names] + [
             build.resident_attr(0x80, b"the same content")]
         self.data = build.mft_record(0, attrs)
-        fs.source = BytesImage(self.data + bytes(build.RECORD * 3))
+        folder = build.mft_record(1, [build.resident_attr(
+            0x30, build.file_name_body("Folder", 5, is_dir=True))],
+            is_dir=True)
+        fs.source = BytesImage(self.data + folder + bytes(build.RECORD * 2))
         fs._mft_runs = [(0, 4)]
         fs.record_count = 4
         return fs
@@ -148,9 +151,10 @@ class HardLinks(unittest.TestCase):
     def test_listed_under_each_name_and_not_the_short_one(self):
         fs = self.volume()
         self.assertEqual(self.paths(fs),
-                         [["/5/first.txt", "/5/third.txt"], ["/1/second.txt"]])
+                         [["/5/Folder", "/5/first.txt", "/5/third.txt"],
+                          ["/1/second.txt"]])
         for e in fs.listdir(5) + fs.listdir(1):
-            self.assertEqual(e["mft"], 0)
+            self.assertEqual(e["mft"], int(e["is_dir"]))
         self.assertEqual(fs.record(0).links()[0], (5, "first.txt"))
         self.assertEqual(fs.stat(fs.listdir(1)[0])["hard_links"],
                          ["first.txt", "second.txt", "third.txt"])

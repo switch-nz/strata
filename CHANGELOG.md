@@ -73,6 +73,16 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Deleted files on NTFS whose folder is gone too are listed.** When a folder
+  is deleted, Windows sooner or later uses its record in the file table for
+  something else. In every release so far, deleted files that had been in such a
+  folder were not listed, searched or hashed, or were shown in a folder that they
+  were never in. They are now in a folder named `$OrphanFiles`, which is what The
+  Sleuth Kit calls it. On a disk of a Windows Vista computer that was in use for
+  weeks this is 5,865 of 16,265 deleted files. Files whose folder's record is
+  damaged are listed there as well. **Look again at NTFS volumes where deleted
+  files matter.** Files that are not deleted are not affected, unless the volume
+  is damaged.
 - **A damaged volume now says that it is damaged.** In every release so far,
   Strata read around damaged or unreadable parts of a volume's own records and
   mostly said nothing, so a listing or a search could be missing files, or a file

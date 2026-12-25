@@ -1,5 +1,6 @@
 from .streams import NoSuchStream
 from .damage import Damage
+import array
 import struct
 import datetime
 import threading
@@ -22,6 +23,16 @@ ATTR_NAMES = {
     0xA0: "$INDEX_ALLOCATION", 0xB0: "$BITMAP", 0xC0: "$REPARSE_POINT",
     0x100: "$LOGGED_UTILITY_STREAM",
 }
+
+REF_MASK = 0xFFFFFFFFFFFF   # a reference: record number, sequence above it
+ROOT = 5
+# The folder for files whose own is gone; no record has this number.
+ORPHANS = REF_MASK + 1
+ORPHANS_NAME = "$OrphanFiles"
+ORPHANS_NOTE = ("This folder is not on the volume. It lists the files and "
+                "folders whose own folder is gone: its record in the file "
+                "table is damaged, or was used again for something else "
+                "after the folder was deleted.")
 
 SYSTEM_FILES = {
     0: "$MFT", 1: "$MFTMirr", 2: "$LogFile", 3: "$Volume", 4: "$AttrDef",
@@ -223,6 +234,7 @@ class MftRecord:
         self.fs = fs
         self.fixup_ok = True
         self.base_reference = 0
+        self.sequence = 0
         self._follow_list = follow_list
         self._parse(buf)
 
@@ -418,14 +430,15 @@ class MftRecord:
                 "flags": struct.unpack("<I", a.body[32:36])[0],
             }
         elif a.type_id == FILE_NAME and a.resident and len(a.body) >= 66:
-            parent = struct.unpack("<Q", a.body[0:8])[0] & 0xFFFFFFFFFFFF
+            ref = struct.unpack("<Q", a.body[0:8])[0]
             c, m, mft, acc = struct.unpack("<QQQQ", a.body[8:40])
             alloc, real = struct.unpack("<QQ", a.body[40:56])
             nlen = a.body[64]
             namespace = a.body[65]
             nm = a.body[66:66 + nlen * 2].decode("utf-16-le", "replace")
             self.names.append({"name": nm, "namespace": namespace,
-                               "parent": parent, "size": real,
+                               "parent": ref & REF_MASK,
+                               "parent_sequence": ref >> 48, "size": real,
                                "fn_created": filetime(c), "fn_modified": filetime(m),
                                "fn_mft_modified": filetime(mft),
                                "fn_accessed": filetime(acc)})
@@ -461,9 +474,103 @@ class MftRecord:
                 return a.real_size if not a.resident else len(a.body)
         return 0
 
+class Folders(object):
+    """Finds the files whose folder is gone, while the file table is read.
+
+    A name says which record its folder has and that record's sequence
+    number, which goes up by one when the record is given up. So a deleted
+    file whose folder's record has moved on was not in the folder that has
+    the record now. Such files, and those whose folder's record is damaged,
+    are listed in a folder of their own, as other tools do it."""
+
+    def __init__(self, total):
+        self.sequence = array.array("H", bytes(2 * total))
+        self.wanted = {}        # deleted file: {folder: sequence number}
+
+    def add(self, n, sequence, deleted, folders):
+        self.sequence[n] = sequence
+        if deleted:
+            for folder, wants in folders:
+                if folder != ROOT:
+                    self.wanted.setdefault(n, {})[folder] = wants
+
+    def _is_in(self, n, folder, nodes):
+        node = nodes.get(folder)
+        if node is None or not node["is_dir"]:
+            return False
+        wants = self.wanted.get(n, {}).get(folder, 0)
+        has = self.sequence[folder]
+        if not wants or not has or wants == has:
+            return True
+        return node["deleted"] and has == (wants + 1 & 0xFFFF or 1)
+
+    def settle(self, nodes, children):
+        lost = {}
+        for folder in list(children):
+            if folder == ROOT:
+                continue
+            here = children[folder]
+            keep = [n for n in here if self._is_in(n, folder, nodes)]
+            if len(keep) < len(here):
+                kept = set(keep)
+                for n in here:
+                    if n not in kept:
+                        lost.setdefault(n, set()).add(folder)
+                if keep:
+                    children[folder] = keep
+                else:
+                    del children[folder]
+        for n, folders in lost.items():
+            self._move(n, folders, nodes)
+        orphans = children.setdefault(ORPHANS, [])
+        orphans += lost
+        # What is still not reached is in folders that are inside each other.
+        seen = {ROOT, ORPHANS}
+        self._reach([ROOT, ORPHANS], seen, children)
+        for n in nodes:
+            if n not in seen:
+                up, chain = n, set()
+                while up not in chain:
+                    chain.add(up)
+                    up = nodes[up]["parent"]
+                folder = nodes[up]["parent"]
+                children[folder].remove(up)
+                self._move(up, {folder}, nodes)
+                orphans.append(up)
+                seen.add(up)
+                self._reach([up], seen, children)
+        if not orphans:
+            del children[ORPHANS]
+            return
+        nodes[ORPHANS] = {
+            "mft": ORPHANS, "name": ORPHANS_NAME, "is_dir": True,
+            "deleted": False, "size": 0, "parent": ROOT, "created": None,
+            "modified": None, "accessed": None, "mft_modified": None,
+            "resident": None, "streams": [], "system": False,
+            "fixup_ok": True, "id": "mft:%d" % ORPHANS}
+        children.setdefault(ROOT, []).append(ORPHANS)
+
+    @staticmethod
+    def _move(n, folders, nodes):
+        node = nodes[n]
+        if node["parent"] in folders:
+            node["parent"] = ORPHANS
+        if node.get("links"):
+            node["links"] = [[ORPHANS if p in folders else p, name]
+                             for p, name in node["links"]]
+
+    @staticmethod
+    def _reach(todo, seen, children):
+        while todo:
+            for n in children.get(todo.pop(), ()):
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
+
+
 class NtfsFS:
     name = "NTFS"
-    root_node = 5
+    root_node = ROOT
 
     def __init__(self, source):
         self.source = source
@@ -911,14 +1018,15 @@ class NtfsFS:
     def _tree_py(self, total, progress=None):
         """The file tree of the first `total` records, one at a time in
         Python. The reference for _tree_native."""
-        nodes, children = {}, {}
+        nodes, children, found = {}, {}, Folders(total)
         step = max(1, total // 200)
         for n in range(total):
             if n % step == 0:
                 self._tree_progress = n / total
                 if progress is not None:
                     progress(n / total)
-            self._add_node_py(n, nodes, children)
+            self._add_node_py(n, nodes, children, found)
+        found.settle(nodes, children)
         return nodes, children
 
     def _tree_native(self, total, progress=None):
@@ -926,7 +1034,7 @@ class NtfsFS:
         by the native sidecar. Whatever it hands back, and any batch that
         does not read whole, goes through the Python code in its turn, so
         the tree and the findings are the same."""
-        nodes, children = {}, {}
+        nodes, children, found = {}, {}, Folders(total)
         for first, count, offset in self._record_spans(total):
             self._tree_progress = first / total
             if progress is not None:
@@ -936,12 +1044,15 @@ class NtfsFS:
                 if row == 0 and n not in self._cache:
                     continue
                 if not row:     # None, or read from the table's copy
-                    self._add_node_py(n, nodes, children)
+                    self._add_node_py(n, nodes, children, found)
                     continue
                 (name, flags, size, parent, created, modified, accessed,
                  mft_modified, fn_created, fn_modified, streams) = row
                 if name is None:
                     name = _unnamed(n)
+                found.add(n, flags >> 16, bool(flags & _ROW_DELETED),
+                          ((parent & REF_MASK, parent >> 48),))
+                parent &= REF_MASK
                 node = {
                     "mft": n, "name": name, "is_dir": bool(flags & _ROW_DIR),
                     "deleted": bool(flags & _ROW_DELETED), "size": size,
@@ -962,6 +1073,7 @@ class NtfsFS:
                     node["fn_modified"] = times[fn_modified]
                 nodes[n] = node
                 children.setdefault(parent, []).append(n)
+        found.settle(nodes, children)
         return nodes, children
 
     def _record_spans(self, total):
@@ -996,7 +1108,7 @@ class NtfsFS:
             pass
         return [None] * count, []
 
-    def _add_node_py(self, n, nodes, children):
+    def _add_node_py(self, n, nodes, children, found):
         rec = self.record(n, cache=False)
         if not rec or rec.base_reference:
             # An extension record: overflow attributes for a different
@@ -1032,6 +1144,8 @@ class NtfsFS:
         if links:
             node["links"] = [list(x) for x in links]
         nodes[n] = node
+        found.add(n, rec.sequence, not rec.in_use,
+                  [(x["parent"], x["parent_sequence"]) for x in rec.names])
         for parent in dict.fromkeys(p for p, _ in links) or [node["parent"]]:
             children.setdefault(parent, []).append(n)
 
@@ -1053,6 +1167,8 @@ class NtfsFS:
         return out
 
     def stat(self, entry, stream=""):
+        if entry["mft"] == ORPHANS:
+            return {"filesystem": "NTFS", "note": ORPHANS_NOTE}
         rec = self.record(entry["mft"])
         if not rec:
             return {}

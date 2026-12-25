@@ -469,6 +469,18 @@ byte of the disk is listed once, and that a volume it cannot read is named with
 the reason. The results are in
 [CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
 
+## Deleted files on NTFS
+
+`tests/crosscheck.py` compares the files that are there.
+`tests/crosscheck_deleted.py` compares the deleted ones with The Sleuth Kit's
+`fls`: the same names, in the same folder or in `$OrphanFiles` when their folder
+is gone, with the same size. The *Cross-check (public images)* workflow runs it.
+By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image of
+2009-12-11 from Digital Corpora): 16,265 deleted files agree, 5,865 of them in
+`$OrphanFiles`, and none differ. The Sleuth Kit lists 4,572 more names on that
+disk, which it found in the unused ends of folders' indexes and whose records
+hold other files now. Strata does not list those names yet.
+
 ## Damaged volumes
 
 A volume that is damaged has to say so, on the volume and on the files it can
