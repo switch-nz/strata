@@ -26,13 +26,15 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
+import imagebuild_vhdx  # noqa: E402
 import imagebuild_vmdk  # noqa: E402
-from engine import ewf  # noqa: E402
+from engine import ewf, vhdx  # noqa: E402
 
 MIB = 1 << 20
 STEP = 4 * MIB
@@ -248,6 +250,66 @@ def qemu_cases(c, work):
         qemu_raw(top, "vmdk", os.path.join(d, "raw"))
         compare(c, "ESX snapshots made by the test, read by QEMU", kind, top,
                 os.path.join(d, "raw"), ["disk.vmdk", "disk-flat.vmdk"])
+
+
+def log_cases(c, work, samples):
+    """VHDX disks copied while in use: QEMU applies their log to a copy."""
+    area = "VHDX with changes left in its log, by QEMU"
+
+    def repaired(path, item):
+        d = os.path.dirname(path)
+        fixed = os.path.join(d, "fixed.vhdx")
+        shutil.copy(path, fixed)
+        run("qemu-img", "check", "-q", "-r", "all", fixed)
+        qemu_raw(fixed, "vhdx", os.path.join(d, "raw"))
+        img = ewf.open_image(path)
+        note = " ".join(img.findings)
+        img.close()
+        c.add(area, item + ": says that a log was applied",
+              "applied in memory" in note, note)
+        compare(c, area, item, path, os.path.join(d, "raw"), [])
+    for seed in (70, 71, 72):
+        d = os.path.join(work, "log %d" % seed)
+        os.makedirs(d)
+        path = os.path.join(d, "disk.vhdx")
+        r = random.Random(seed)
+        run("qemu-img", "create", "-q", "-f", "vhdx", "-o", "block_size=1M",
+            path, "64M")
+        qemu_write(path, "vhdx", r, 20 * MIB, 10)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        qemu_write(path, "vhdx", random.Random(seed + 100), 64 * MIB, 1)
+        run("qemu-io", "-f", "vhdx", "-c",
+            "write -P 77 %dM 300k" % r.randrange(30, 60), path)
+        # QEMU has written the change to the table to its log, then to the
+        # table, and then marked the log as empty. Take the last two steps
+        # back, as if the power had failed before them.
+        with open(path, "rb") as fh:
+            after = bytearray(fh.read())
+            live = vhdx._headers(fh)[0]
+        ring = bytes(after[live["log_offset"]:live["log_offset"]
+                           + live["log_length"]])
+        live["log_guid"] = uuid.UUID(bytes_le=ring[32:48])
+        for at in vhdx.HEADER_OFFSETS:
+            head = bytearray(after[at:at + 4096])
+            head[48:64] = ring[32:48]
+            after[at:at + 4096] = imagebuild_vhdx._with_crc(head)
+        run_ = vhdx.active_log(ring, live["log_guid"].bytes_le)
+        c.add(area, "%d: the log has entries" % seed, bool(run_))
+        for entry in run_:
+            for where, what in vhdx._log_changes(entry):
+                n = what if isinstance(what, int) else len(what)
+                after[where:where + n] = before[where:where + n].ljust(
+                    n, b"\0")
+        with open(path, "wb") as fh:
+            fh.write(after)
+        repaired(path, "write %d" % seed)
+    sample = samples and os.path.join(samples, "iotest-dirtylog-10G-4M.vhdx")
+    if sample and os.path.exists(sample):
+        d = os.path.join(work, "log sample")
+        os.makedirs(d)
+        shutil.copy(sample, d)
+        repaired(os.path.join(d, os.path.basename(sample)), "QEMU's sample")
 
 
 # --- VirtualBox -----------------------------------------------------------------
@@ -489,6 +551,7 @@ def main(argv=None):
     work = os.path.realpath(tempfile.mkdtemp(prefix="strata-chains-"))
     box = None
     try:
+        log_cases(c, work, args.samples)
         qemu_cases(c, work)
         if args.virtualbox:
             box = VirtualBox(work)

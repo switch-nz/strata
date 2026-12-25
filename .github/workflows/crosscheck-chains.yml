@@ -16,6 +16,7 @@ on:
       - "engine/vhdx.py"
       - "engine/vmdk.py"
       - "tests/crosscheck_chains.py"
+      - "tests/imagebuild_vhdx.py"
       - "tests/imagebuild_vmdk.py"
       - ".github/workflows/crosscheck-chains.yml"
   workflow_dispatch:
@@ -29,6 +30,7 @@ concurrency:
 
 env:
   DFVFS: https://raw.githubusercontent.com/log2timeline/dfvfs/20240505/test_data
+  QEMU: https://raw.githubusercontent.com/qemu/qemu/v8.2.2/tests/qemu-iotests/sample_images
 
 jobs:
   chains:
@@ -54,6 +56,8 @@ jobs:
             curl -sSfL --retry 3 -O "$DFVFS/$name-parent.$end"
             curl -sSfL --retry 3 -O "$DFVFS/$name-differential.$end"
           done; done
+          curl -sSfL --retry 3 -o log.bz2 "$QEMU/iotest-dirtylog-10G-4M.vhdx.bz2"
+          bunzip2 -c log.bz2 > iotest-dirtylog-10G-4M.vhdx
           sha256sum -c "$GITHUB_WORKSPACE/tests/chains-samples.sha256"
       - name: Check
         id: compare

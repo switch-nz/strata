@@ -77,6 +77,135 @@ def _checked(block, csum_at):
     struct.pack_into("<I", body, csum_at, 0)
     return crc32c(bytes(body)) == stored, stored
 
+# The log is a ring of entries, each with the 4 KiB pages it changes in the
+# tables of the file. Hyper-V writes an entry before it changes the tables
+# themselves, so a file copied while it was in use may have changes that are
+# only in the log.
+PAGE = 4096
+MAX_LOG = 64 << 20
+
+def _log_entry(ring, at, guid):
+    """The entry at `at` of the ring, as (sequence, tail, length, bytes,
+    checksum, flushed size, last offset, descriptor count), or None. The
+    checksum is not looked at."""
+    size = len(ring)
+    head = ring[at:at + 64]
+    if head[:4] != b"loge" or len(head) < 64:
+        return None
+    checksum, length, tail, seq, count, _ = struct.unpack_from(
+        "<IIIQII", head, 4)
+    flushed, last = struct.unpack_from("<QQ", head, 48)
+    if not length or length % PAGE or length > size or tail % PAGE \
+            or tail >= size or not seq or head[32:48] != guid \
+            or 64 + 32 * count > length:
+        return None
+    raw = ring[at:at + length]
+    if len(raw) < length:
+        raw += ring[:length - len(raw)]
+    return seq, tail, length, raw, checksum, flushed, last, count
+
+def _log_changes(entry):
+    """[(offset, bytes, or how many zeros)] an entry makes to the file, or
+    None when its parts do not belong together."""
+    seq, _tail, length, raw, _sum, _flushed, _last, count = entry
+    at = -(-(64 + 32 * count) // PAGE) * PAGE
+    out = []
+    for i in range(count):
+        kind, short, long_, where, mine = struct.unpack_from(
+            "<4sIQQQ", raw, 64 + 32 * i)
+        if mine != seq or where % PAGE:
+            return None
+        if kind == b"zero":
+            if long_ % PAGE:
+                return None
+            out.append((where, long_))
+        elif kind == b"desc":
+            page = raw[at:at + PAGE]
+            at += PAGE
+            if len(page) < PAGE or page[:4] != b"data" or \
+                    page[4:8] + page[4092:] != struct.pack(
+                        "<II", seq >> 32, seq & 0xFFFFFFFF):
+                return None
+            out.append((where, struct.pack("<Q", long_) + page[8:4092]
+                        + struct.pack("<I", short)))
+        else:
+            return None
+    return out
+
+def active_log(ring, guid):
+    """The entries that must be applied, oldest first; empty when the ring
+    holds no whole sequence. The newest entry names the oldest one that may
+    not have reached the tables yet, and every one between must be good."""
+    entries = {}
+    for at in range(0, len(ring), PAGE):
+        entry = _log_entry(ring, at, guid)
+        if entry is not None:
+            entries[at] = entry
+    good = {}
+    # Entries of a crafted file can overlap; checking each would take a time
+    # that grows with the square of the log.
+    budget = [8 * len(ring)]
+
+    def check(at):
+        if at not in good:
+            entry = entries.get(at)
+            ok = entry is not None and budget[0] > 0
+            if ok:
+                budget[0] -= entry[2]
+                raw = bytearray(entry[3])
+                raw[4:8] = bytes(4)
+                ok = crc32c(bytes(raw)) == entry[4] \
+                    and _log_changes(entry) is not None
+            good[at] = ok
+        return good[at]
+    for head in sorted(entries, key=lambda a: -entries[a][0]):
+        if not check(head):
+            continue
+        at, run = entries[head][1], []
+        while len(run) < len(ring) // PAGE and check(at):
+            if run and entries[at][0] != run[-1][0] + 1:
+                break
+            run.append(entries[at])
+            if at == head:
+                return run
+            at = (at + entries[at][2]) % len(ring)
+    return []
+
+class _Replayed:
+    """The file as it is once its log has been applied. Nothing is written:
+    the changes are laid over what is read."""
+
+    def __init__(self, fh, changes, size):
+        self._fh, self.size = fh, size
+        self._pos = 0
+        latest = {}
+        for where, what in changes:
+            key = (where, what if isinstance(what, int) else len(what))
+            latest.pop(key, None)
+            latest[key] = what
+        self._changes = [(w, n, what) for (w, n), what in latest.items()]
+
+    def seek(self, pos):
+        self._pos = pos
+
+    def read(self, n):
+        at = self._pos
+        n = max(0, min(n, self.size - at))
+        self._fh.seek(at)
+        out = bytearray(self._fh.read(n))
+        out += bytes(n - len(out))
+        for where, length, what in self._changes:
+            lo, hi = max(at, where), min(at + n, where + length)
+            if lo < hi:
+                out[lo - at:hi - at] = bytes(hi - lo) \
+                    if isinstance(what, int) else \
+                    what[lo - where:hi - where]
+        self._pos = at + n
+        return bytes(out)
+
+    def close(self):
+        self._fh.close()
+
 def _headers(fh):
     out = []
     for off in HEADER_OFFSETS:
@@ -242,13 +371,8 @@ class VhdxImage(chain_mod.Child):
         self._header = live
 
         if live["log_guid"].int != 0:
-            raise VhdxError(
-                _t("vhdx.vhdx_active_log_so"),
-                "It was not shut down cleanly. Replaying the log is not "
-                "implemented, and reading without it would return stale "
-                "blocks that parse perfectly and are wrong. Attach it "
-                "read-only on a Windows host to let it settle, then image "
-                "the result.")
+            self._replay(live)
+            fh = self._fh
 
         regions, findings = _regions(fh)
         self.findings.extend(findings)
@@ -309,6 +433,43 @@ class VhdxImage(chain_mod.Child):
         self.data_guid = live["data_guid"]
         if self.has_parent:
             self._open_parent(meta)
+
+    def _replay(self, live):
+        """The file was in use when it was copied, or the machine went down:
+        apply what is in its log, in memory."""
+        length, at = live["log_length"], live["log_offset"]
+        if live["log_version"] or not length or length % (1 << 20) \
+                or length > MAX_LOG or at % (1 << 20):
+            raise VhdxError(
+                _t("vhdx.log_unknown"),
+                "The disk was not closed cleanly, and reading it without the "
+                "log could return blocks that are out of date.")
+        ring = _read(self._fh, at, length, self._file_size)
+        if len(ring) < length:
+            raise VhdxError(_t("vhdx.log_cut"),
+                            "The copy is not complete. Obtain a whole one.")
+        run = active_log(ring, live["log_guid"].bytes_le)
+        if not run:
+            self.findings.append(
+                "The disk was not closed cleanly, and its log holds no "
+                "complete set of changes to apply. The tables were read as "
+                "they are in the file. If an entry of the log was damaged, "
+                "they may not be the latest.")
+            return
+        if max(e[5] for e in run) > self._file_size:
+            raise VhdxError(_t("vhdx.log_cut"),
+                            "The copy is not complete. Obtain a whole one.")
+        changes = [c for e in run for c in _log_changes(e)]
+        size = min(max([self._file_size] + [e[6] for e in run]),
+                   MAX_DISK_SIZE)
+        self._fh = _Replayed(self._fh, changes, size)
+        self._file_size = size
+        self.findings.append(
+            "The disk was not closed cleanly: the machine was running when "
+            "this file was copied, or went down. Its log holds %d change(s) "
+            "to the tables, which were applied in memory, as Windows does "
+            "when it opens the disk. The file itself was not changed."
+            % len(changes))
 
     def _open_parent(self, meta):
         if META_PARENT_LOCATOR not in meta:

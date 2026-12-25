@@ -44,6 +44,52 @@ def _header(seq, data_guid=DATA_GUID):
     return _with_crc(h)
 
 
+LOG_GUID = uuid.UUID(int=0x106)
+
+
+def log_entry(seq, tail, changes, guid=LOG_GUID, flushed=0, last=0):
+    """One entry of the log. `changes`: (offset, 4096 bytes) or (offset, a
+    number of zeros)."""
+    first = -(-(64 + 32 * len(changes)) // 4096) * 4096
+    pages = [d for _, d in changes if not isinstance(d, int)]
+    raw = bytearray(first + 4096 * len(pages))
+    raw[:4] = b"loge"
+    struct.pack_into("<IIQII", raw, 8, len(raw), tail, seq, len(changes), 0)
+    raw[32:48] = guid.bytes_le
+    struct.pack_into("<QQ", raw, 48, flushed, last)
+    at = first
+    for i, (where, what) in enumerate(changes):
+        d = 64 + 32 * i
+        if isinstance(what, int):
+            struct.pack_into("<4sIQQQ", raw, d, b"zero", 0, what, where, seq)
+            continue
+        struct.pack_into("<4s4s8sQQ", raw, d, b"desc", what[4092:], what[:8],
+                         where, seq)
+        struct.pack_into("<4sI", raw, at, b"data", seq >> 32)
+        raw[at + 8:at + 4092] = what[8:4092]
+        struct.pack_into("<I", raw, at + 4092, seq & 0xFFFFFFFF)
+        at += 4096
+    return _with_crc(raw)
+
+
+def with_log(image, entries, guid=LOG_GUID):
+    """`image` with a log, kept at its end, that holds `entries`: (offset in
+    the log, bytes) pairs, wrapped around at 1 MiB."""
+    image += bytes(-len(image) % MIB)
+    ring = bytearray(MIB)
+    for at, raw in entries:
+        for i in range(0, len(raw), 4096):
+            p = (at + i) % MIB
+            ring[p:p + 4096] = raw[i:i + 4096]
+    out = bytearray(image + ring)
+    for seq, off in enumerate(vhdx.HEADER_OFFSETS, 1):
+        h = bytearray(out[off:off + 4096])
+        h[48:64] = guid.bytes_le
+        struct.pack_into("<IQ", h, 68, MIB, len(image))
+        out[off:off + 4096] = _with_crc(h)
+    return bytes(out)
+
+
 def _region_table(regions):
     t = bytearray(65536)
     t[:4] = b"regi"

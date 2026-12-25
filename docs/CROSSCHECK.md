@@ -388,7 +388,11 @@ Snapshots as ESX writes them are built by the test and read by QEMU. The
 differencing VHDX and VHD disks among the test data of dfVFS, which Windows
 made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi
 gives zeros for one sector of one of these that the disk leaves to its parent;
-VirtualBox and Strata give the parent's bytes. The results are in
+VirtualBox and Strata give the parent's bytes.
+
+VHDX disks whose newest changes are only in their log, one of them from QEMU's
+own tests, are read as they are and compared with a copy that `qemu-img check`
+repaired. The results are in
 [CROSSCHECK-CHAINS-RESULTS.md](CROSSCHECK-CHAINS-RESULTS.md).
 
 ## Disc images

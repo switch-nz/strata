@@ -60,8 +60,10 @@ recognised and refused by name today; these entries are about *reading* it.
       VirtualBox and disks that Windows made
       ([results](CROSSCHECK-CHAINS-RESULTS.md)). ESX snapshots
       (VMFSSPARSE, SESPARSE) were built by the test and read by QEMU, not
-      taken from an ESXi host. Not read: a VHDX or SESPARSE that was not
-      closed cleanly, snapshots kept inside a QCOW2, encrypted QCOW2,
+      taken from an ESXi host. The log of a VHDX that was in use when it
+      was copied is applied in memory, as QEMU does it; one that Hyper-V left
+      so still needs checking. Not read: a SESPARSE that was not closed
+      cleanly, snapshots kept inside a QCOW2, encrypted QCOW2,
       external data files, subcluster (extended L2) tables and zstd.
 - [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA
       and LZFSE chunks. Verified only against synthetic images built from the

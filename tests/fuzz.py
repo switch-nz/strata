@@ -659,6 +659,31 @@ def _hfsplus_seed():
         private_dirs=[hb.Dir("dir_101", [hb.File("in", b"x")], cnid=101)])
 
 
+def _vhdx_log_seed():
+    import imagebuild_vhdx as b
+    whole = b.build(3 << 20, {0: b"a" * 4096, 1: b"b" * 4096})
+    page = whole[b.BAT_AT:b.BAT_AT + 4096]
+    return b"".join((b.log_entry(7, 0, [(b.BAT_AT, page)]),
+                     b.log_entry(8, 0, [(b.BAT_AT, 4096)]),
+                     b.log_entry(9, 8192, [(b.BAT_AT, page),
+                                           (b.METADATA_AT, 4096)])))
+
+
+def run_vhdx_log(data, _dir=[]):
+    """Any log at all, its entries' checksums made right."""
+    import imagebuild_vhdx as b
+    ring = bytearray(data[:1 << 20])
+    at = 0
+    while at + 64 <= len(ring):
+        n = struct.unpack_from("<I", ring, at + 8)[0]
+        if ring[at:at + 4] == b"loge" and 0 < n <= len(ring) - at:
+            ring[at:at + n] = b._with_crc(ring[at:at + n])
+        at += 4096
+    whole = b.build(3 << 20, {0: b"a" * 4096, 1: b"b" * 4096})
+    run_ewf(b.with_log(whole, [(0, bytes(ring))]), _dir=_dir,
+            name="log.vhdx")
+
+
 def run_aff4(data):
     run_ewf(data, name="image.aff4")
 
@@ -1083,6 +1108,7 @@ def targets():
     out["aff4"] = (_aff4_seed, run_aff4)
     out["ex01"] = (_ex01_seed, run_ex01)
     out["vhdx"] = (_vhdx_seed, run_vhdx)
+    out["vhdx-log"] = (_vhdx_log_seed, run_vhdx_log)
     out["luks1"] = (lambda: _luks_seed(1), lambda d: run_luks(d, 1))
     out["luks2"] = (lambda: _luks_seed(2), lambda d: run_luks(d, 2))
     out["bitlocker"] = (_bitlocker_seed, run_bitlocker)

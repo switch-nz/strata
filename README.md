@@ -22,7 +22,7 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | EWF | `.E01` and `.L01` (v1), and `.Ex01` (v2, EnCase 7+), including split segment sets; `.Lx01` (v2 logical evidence) is not read |
 | Raw / dd | single-file images and split sets (`.001`, `.002`, …) |
 | VMDK | flat, sparse and stream-optimized, in one file or split into several; snapshots, including those of ESXi (VMFSSPARSE and SESPARSE) |
-| VHDX | fixed, dynamic and differencing (`.avhdx`) |
+| VHDX | fixed, dynamic and differencing (`.avhdx`); the log of one that was copied while in use is applied in memory |
 | VHD | fixed, dynamic and differencing |
 | VDI | VirtualBox dynamic, fixed and differencing disks |
 | DMG | Apple UDIF images with raw, zero-fill, zlib, bzip2, LZMA and LZFSE chunks; an encrypted or segmented image, or one with ADC chunks, is refused |

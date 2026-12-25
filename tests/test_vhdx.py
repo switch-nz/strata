@@ -65,6 +65,91 @@ class Basics(TempDir):
             self.open(build.build(MIB, {}, has_parent=True))
 
 
+class Log(TempDir):
+    """A disk that was in use when it was copied: its newest changes to the
+    tables are in the log only."""
+
+    def setUp(self):
+        super(Log, self).setUp()
+        self.old = build.build(3 * MIB, {0: b"a" * MIB, 1: b"b" * MIB})
+        self.new = build.build(3 * MIB, {0: b"a" * MIB, 1: b"b" * MIB,
+                                         2: b"c" * MIB})
+        # The block is in the file; the table does not say so yet.
+        self.stale = self.old[:build.DATA_AT] + self.new[build.DATA_AT:]
+        self.page = self.new[build.BAT_AT:build.BAT_AT + 4096]
+        self.want = b"a" * MIB + b"b" * MIB + b"c" * MIB
+
+    def entry(self, seq, tail, changes=None, **kw):
+        return build.log_entry(
+            seq, tail, [(build.BAT_AT, self.page)] if changes is None
+            else changes, **kw)
+
+    def reads(self, entries, want, note, **kw):
+        raw = build.with_log(self.stale, entries, **kw)
+        img = self.open(raw)
+        self.addCleanup(img.close)
+        self.assertEqual(img.read_at(0, 3 * MIB), want)
+        self.assertEqual(len(img.findings), 1)
+        self.assertIn(note, img.findings[0])
+        return img
+
+    def refused(self, raw, text):
+        with self.assertRaises(vhdx.VhdxError) as cm:
+            self.open(raw)
+        self.assertIn(text, str(cm.exception))
+
+    def test_changes_in_the_log_are_applied(self):
+        self.reads([(0, self.entry(7, 0))], self.want, "holds 1 change(s)")
+
+    def test_later_entries_come_after_earlier_ones(self):
+        wrong = self.old[build.BAT_AT:build.BAT_AT + 4096]
+        self.reads([(0, self.entry(7, 0, [(build.BAT_AT, wrong)])),
+                    (8192, self.entry(8, 0, [(build.BAT_AT, 4096)])),
+                    (12288, self.entry(9, 0))], self.want, "3 change(s)")
+
+    def test_zeros_after_a_page_win(self):
+        self.reads([(0, self.entry(7, 0, [(build.BAT_AT, self.page),
+                                          (build.BAT_AT, 4096)]))],
+                   bytes(3 * MIB), "2 change(s)")
+
+    def test_a_log_that_wraps_around(self):
+        at = MIB - 4096
+        self.reads([(at, self.entry(7, at)), (4096, self.entry(8, at))],
+                   self.want, "2 change(s)")
+
+    def test_a_torn_last_entry_leaves_the_one_before(self):
+        torn = bytearray(self.entry(8, 0, [(build.BAT_AT, 4096)]))
+        torn[100] ^= 1
+        self.reads([(0, self.entry(7, 0)), (8192, torn)], self.want,
+                   "1 change(s)")
+
+    def test_a_gap_in_the_sequence_is_not_applied(self):
+        # The newest entry whose whole run is there is the one that counts.
+        self.reads([(0, self.entry(7, 0)),
+                    (8192, self.entry(9, 0, [(build.BAT_AT, 4096)]))],
+                   self.want, "1 change(s)")
+
+    def test_entries_of_an_earlier_log_are_not_applied(self):
+        import uuid
+        self.reads([(0, self.entry(7, 0, guid=uuid.uuid4()))],
+                   b"a" * MIB + b"b" * MIB + bytes(MIB),
+                   "holds no complete set")
+
+    def test_a_file_shorter_than_its_log_says_is_refused(self):
+        self.refused(build.with_log(self.stale, [
+            (0, self.entry(7, 0, flushed=100 * MIB))]), "shorter")
+        whole = build.with_log(self.stale, [(0, self.entry(7, 0))])
+        self.refused(whole[:-4096], "shorter")
+
+    def test_blocks_past_the_end_that_the_log_accounts_for_read_as_zeros(self):
+        page = bytearray(self.page)
+        import struct
+        struct.pack_into("<Q", page, 16, 50 * MIB | vhdx.FULLY_PRESENT)
+        self.reads([(0, self.entry(7, 0, [(build.BAT_AT, bytes(page))],
+                                   last=60 * MIB))],
+                   b"a" * MIB + b"b" * MIB + bytes(MIB), "1 change(s)")
+
+
 class FuzzRegressions(TempDir):
     """Found by the VHDX fuzz target (tests/fuzz.py)."""
 
