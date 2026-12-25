@@ -36,6 +36,15 @@ real computers' registries:
 - Folders whose own registry key is gone, but which are still on the list of the
   folder above them, were left out.
 
+- **"Users" in This PC on Windows XP** is the folder Shared Documents, and a user's
+  name there is that user's Documents. They are now called that, and Network
+  Connections in XP's Control Panel is named too.
+
+**Look again at browser history where Internet Explorer, or Edge before 2020, was
+used.** Strata does not read their history (`index.dat` and `WebCacheV01.dat`) and
+did not say so. The browser page now says when a volume has it, and where, so that
+it can be read with another tool.
+
 **Look again at the registry report of Windows XP and Vista computers.** It listed
 no programs under UserAssist, the record of what was started from the desktop and
 Start menu, with how often and when last. They are now listed.

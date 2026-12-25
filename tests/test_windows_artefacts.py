@@ -314,6 +314,25 @@ class Route(unittest.TestCase):
         self.assertEqual([i["target_path"] for i in got["items"]],
                          ["\\\\SERVER\\files\\b.txt"])
 
+    def test_history_that_is_not_read_is_pointed_out(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        for name in ("Local Settings/History/History.IE5/index.dat",
+                     "Local Settings/History/History.IE5/MSHist01/index.dat",
+                     "Temp/index.dat"):
+            path = os.path.join(d, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"Client UrlCache MMF Ver 5.2")
+        s = Strata(d)
+        try:
+            got = s.task("browser")
+        finally:
+            s.close()
+        self.assertEqual(len(got["findings"]), 1)
+        self.assertIn("has 2 files of it", got["findings"][0])
+        self.assertIn("History.IE5", got["findings"][0])
+
     def test_logs_are_found_by_path_where_entries_name_no_parent(self):
         stale, log, _bins = build.build_dirty_pair()
         files = {"NTUSER.DAT": stale, "ntuser.dat.LOG1": log}

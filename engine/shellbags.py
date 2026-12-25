@@ -26,6 +26,9 @@ EXT_BEEF0004 = 0xBEEF0004
 # identifier and that of the folder.
 DELEGATE = bytes.fromhex("741a595e96dfd3488d671733bcee28ba")
 
+USERS_FILES = "59031a47-3f72-44a7-89c5-5595fe6b30ee"
+COMPUTER = "20d04fe0-3aea-1069-a2d8-08002b30309d"
+
 # What the four bytes at 6 say the item is.
 SIG_DRIVE = 0xF5A6B710           # a removable drive
 SIG_USER_FILE = 0x46534643       # "CFSF", a folder in the user's own
@@ -271,7 +274,7 @@ def _drive(item):
     name = _readable(_asciiz(item[:10 + size], 13)[0]) if size > 3 else None
     return {"kind": "volume", "name": name} if name else None
 
-def _delegate(item):
+def _delegate(item, parent=None):
     """An item another folder's code made, or None."""
     # The last one: a search can hold the item it was made in, wrapped too.
     at = item.rfind(DELEGATE)
@@ -279,6 +282,12 @@ def _delegate(item):
         return None
     gid, label = _folder(item[at + 16:at + 32])
     sig = struct.unpack_from("<I", item, 6)[0]
+    # Windows XP shows these two in My Computer. Later versions use the same
+    # identifier for the user's own folder, on the desktop.
+    if gid == USERS_FILES and (parent or {}).get("guid") == COMPUTER:
+        name = _readable(_utf16z(item, 10)[0]) if sig == 2 else None
+        return {"kind": "special folder", "guid": gid,
+                "name": name + "'s Documents" if name else "Shared Documents"}
     if sig == SIG_USER_FILE:
         size = struct.unpack_from("<H", item, 10)[0]
         inner = item[10:10 + size] if 10 + size <= at else b""
@@ -326,7 +335,7 @@ def parse_shell_item(item, parent=None):
     sig4, sig6 = (struct.unpack_from("<I", item, at)[0]
                   if len(item) >= at + 4 else None for at in (4, 6))
     if sig6 is not None and high in (0, 0x10, 0x20, 0x70):
-        got = _drive(item) if sig6 == SIG_DRIVE else _delegate(item)
+        got = _drive(item) if sig6 == SIG_DRIVE else _delegate(item, parent)
         if got:
             return got
 
@@ -389,6 +398,10 @@ def parse_shell_item(item, parent=None):
 
     if itype & 0x7F == 0x61 and len(item) >= 8:
         return _site(item)
+
+    if itype == 0x70 and len(item) >= 20:           # Windows XP
+        gid, label = _folder(item[4:20])
+        return {"kind": "control panel", "guid": gid, "name": label}
 
     if itype & 0x7F == 0x71:
         if len(item) >= 30:

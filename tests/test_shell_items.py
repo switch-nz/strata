@@ -103,6 +103,25 @@ class Names(unittest.TestCase):
     def test_an_ordinary_folder_under_a_file_stays_one(self):
         self.assertEqual(READ(entry("plain"), ARCHIVE)["kind"], "directory")
 
+    def test_shared_documents_on_windows_xp(self):
+        # The items My Computer has on the domexusers and jean public disks.
+        users = "59031a47-3f72-44a7-89c5-5595fe6b30ee"
+        computer = {"kind": "special folder", "guid":
+                    "20d04fe0-3aea-1069-a2d8-08002b30309d"}
+        def made(kind, name=b"\0" * 4):
+            return item(0x2E, b"\0" + struct.pack("<HI", 12, kind)[:6]
+                        + name + shellbags.DELEGATE + guid(users))
+        self.assertEqual(READ(made(0), computer)["name"], "Shared Documents")
+        self.assertEqual(READ(made(2, z("sam")), computer)["name"],
+                         "sam's Documents")
+        self.assertEqual(READ(made(2, z("sam")))["name"], "sam")
+
+    def test_a_control_panel_page_on_windows_xp(self):
+        got = READ(item(0x70, b"\0" + guid(
+            "7007acc7-3202-11d1-aad2-00805fc1270e")))
+        self.assertEqual((got["kind"], got["name"]),
+                         ("control panel", "Network Connections"))
+
     def test_an_ftp_site_and_a_folder_on_it(self):
         def part(text):
             raw = text.encode() + b"\0"
