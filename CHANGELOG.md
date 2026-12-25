@@ -71,6 +71,12 @@ and Volatility:
 
 These are no longer listed, and a note on the process says that some were left out.
 
+**Look again at programs and DLLs exported from a Windows memory capture** whose
+data goes on in memory past what is in their file. Strata could put zeros or that
+data where the next part of the file belongs, and say that it had been in memory.
+On that capture this was 2 of 1,136 programs, by a few sectors each. Copies no
+longer end with such data either, so some are shorter than before.
+
 **Committed pages of memory regions are now shown for Windows 11 24H2 and later.**
 They were left blank.
 

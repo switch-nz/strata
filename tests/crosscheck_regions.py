@@ -118,7 +118,7 @@ def compare_regions(ours, theirs, explained):
         if b is None:
             diffs.append("%s: only Strata lists it" % label)
             continue
-        if a["private"] and _file(b.get("File")):
+        if a and a["private"] and _file(b.get("File")):
             # Volatility reads the mapped-file fields of every region; a
             # private region's VAD is the short form, so what it reads is
             # whatever memory follows it.

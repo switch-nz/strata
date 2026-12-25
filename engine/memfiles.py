@@ -29,6 +29,7 @@ the two are never joined into one copy. Pages not in memory are left as
 zeros in an exported copy and listed, never filled in from anywhere else.
 """
 
+import bisect
 import struct
 
 from . import memhandle, memproc, memvad, memvirt
@@ -69,6 +70,8 @@ class _Files:
         self.ref_mask = ~((1 << ref["bits"][1]) - 1) if ref and \
             "bits" in ref else ~0
         self.cut = set()        # sections and maps not read to their end
+        self.ends = {}          # (file offset, page): where the file's part
+                                # of the page ends, if before the page does
         self.bad_views = 0      # cache views that did not check out
         self.has_cache_map = all(
             self.r.field(*x) for x in (
@@ -130,10 +133,16 @@ class _Files:
 
     def pages(self, ca):
         """[(file offset, physical address)] of the section's pages in
-        memory, and the number of its pages that were not."""
+        memory, and the number of its pages that were not.
+
+        A program's sections can be bigger in memory than in the file, for
+        what the program fills in itself. That part is not the file's: its
+        place in the file is where the next section is. Pages of it are left
+        out, and what a page has of it is noted in self.ends."""
         r, p = self.r, self.paging
-        unit = 0x200 if self.is_image(ca) else PAGE
-        out, missing = [], 0
+        image = self.is_image(ca)
+        unit = 0x200 if image else PAGE
+        subs = []
         sub = ca + self.ca_size
         seen = set()
         entries = 0
@@ -144,24 +153,42 @@ class _Files:
                 break
             base = r.value(sub, "_SUBSECTION", "SubsectionBase")
             count = r.value(sub, "_SUBSECTION", "PtesInSubsection") or 0
-            here = 0
             start = (r.value(sub, "_SUBSECTION", "StartingSector") or 0) \
                 * unit
-            if entries + count > MAX_ENTRIES:
-                self.cut.add(ca)
-                return out, missing
             entries += count
-            if base:
-                base = p.canonical(base)
-                for i, pa in self._prototypes(base, count):
-                    out.append((start + i * PAGE, pa))
-                    if len(out) >= MAX_PAGES:
-                        self.cut.add(ca)
-                        return out, missing
-                    here += 1
-            missing += count - here
+            if entries > MAX_ENTRIES:
+                self.cut.add(ca)
+                break
+            if image and r.field("_SUBSECTION", "NumberOfFullSectors"):
+                full = r.value(sub, "_SUBSECTION", "NumberOfFullSectors")
+                if full is not None:
+                    # One more, as the last sector can be a part of one.
+                    held = full + 1 if full or not subs else 0
+                    count = min(count, -(-held * unit // PAGE))
+            subs.append((start, base, count))
             nxt = r.value(sub, "_SUBSECTION", "NextSubsection")
             sub = p.canonical(nxt) if nxt else 0
+        starts = sorted({start for start, _base, count in subs if count})
+        out, missing = [], 0
+        for start, base, count in subs:
+            end = None
+            if image:
+                at = bisect.bisect_right(starts, start)
+                end = starts[at] if at < len(starts) else None
+                if end is not None:
+                    count = min(count, -(-(end - start) // PAGE))
+            here = 0
+            for i, pa in self._prototypes(p.canonical(base), count) \
+                    if base else ():
+                off = start + i * PAGE
+                if end is not None and off + PAGE > end:
+                    self.ends[off, pa] = end
+                out.append((off, pa))
+                if len(out) >= MAX_PAGES:
+                    self.cut.add(ca)
+                    return out, missing
+                here += 1
+            missing += count - here
         return out, missing
 
     def cache_map(self, fo):
@@ -404,7 +431,7 @@ def find_section(phys, ident, layout, file_object, kind):
     pages, have = [], []
     left_out = [off for off, _ in found if off + PAGE > MAX_EXPORT]
     found = found[:len(found) - len(left_out)]
-    size = found[-1][0] + PAGE if found else 0
+    size = f.ends.get(found[-1], found[-1][0] + PAGE) if found else 0
     # A page can have been in memory at a physical address the image does
     # not hold: it counts towards the size, and reads as zeros.
     found = [(off, pa) for off, pa in found
@@ -412,8 +439,10 @@ def find_section(phys, ident, layout, file_object, kind):
     for i, (off, pa) in enumerate(found):
         # A program's sections are packed closer in the file than in
         # memory, so a section's last page can run past the start of the
-        # next one, whose own page holds the file's bytes from there on.
+        # next one, whose own page holds the file's bytes from there on. If
+        # that one was not in memory, they are not known (f.ends).
         n = PAGE if i + 1 == len(found) else min(PAGE, found[i + 1][0] - off)
+        n = min(n, f.ends.get((off, pa), off + PAGE) - off)
         if not n:
             continue
         pages.append((off, pa, n))
