@@ -6,7 +6,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 | Area | Agree | Differ | Noted, not counted |
 |---|---|---|---|
-| ext4-more volume | 2 | 0 | 0 |
+| ext4-more volume | 3 | 0 | 0 |
 | ext4-more listing | 4638 | 0 | 0 |
 | ext4-more owners and permissions | 2319 | 0 | 0 |
 | ext4-more times | 9276 | 0 | 0 |
@@ -15,7 +15,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4-more positions | 2297 | 0 | 0 |
 | ext4-more links | 7 | 0 | 0 |
 | ext4-more deleted files | 2671 | 0 | 66 |
-| xfs-more volume | 2 | 0 | 0 |
+| xfs-more volume | 3 | 0 | 0 |
 | xfs-more listing | 4638 | 0 | 0 |
 | xfs-more owners and permissions | 2319 | 0 | 0 |
 | xfs-more times | 9276 | 0 | 0 |
@@ -24,7 +24,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-more positions | 2299 | 0 | 0 |
 | xfs-more links | 7 | 0 | 0 |
 | xfs-more deleted files | 1630 | 0 | 2 |
-| xfs-v4 volume | 2 | 0 | 0 |
+| xfs-v4 volume | 3 | 0 | 0 |
 | xfs-v4 listing | 4636 | 0 | 0 |
 | xfs-v4 owners and permissions | 2318 | 0 | 0 |
 | xfs-v4 times | 9272 | 0 | 0 |
@@ -33,7 +33,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-v4 positions | 2298 | 0 | 0 |
 | xfs-v4 links | 7 | 0 | 0 |
 | xfs-v4 deleted files | 1620 | 0 | 2 |
-| xfs-small volume | 2 | 0 | 0 |
+| xfs-small volume | 3 | 0 | 0 |
 | xfs-small listing | 4636 | 0 | 0 |
 | xfs-small owners and permissions | 2318 | 0 | 0 |
 | xfs-small times | 9272 | 0 | 0 |
@@ -42,7 +42,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-small positions | 2298 | 0 | 0 |
 | xfs-small links | 7 | 0 | 0 |
 | xfs-small deleted files | 1630 | 0 | 2 |
-| btrfs-dup volume | 2 | 0 | 0 |
+| btrfs-dup volume | 3 | 0 | 0 |
 | btrfs-dup listing | 4652 | 0 | 0 |
 | btrfs-dup owners and permissions | 2326 | 0 | 0 |
 | btrfs-dup times | 9304 | 0 | 0 |
@@ -51,7 +51,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | btrfs-dup positions | 2302 | 0 | 0 |
 | btrfs-dup links | 7 | 0 | 0 |
 | btrfs-dup deleted files | 1972 | 0 | 0 |
-| btrfs-packed volume | 2 | 0 | 0 |
+| btrfs-packed volume | 3 | 0 | 0 |
 | btrfs-packed listing | 4652 | 0 | 0 |
 | btrfs-packed owners and permissions | 2326 | 0 | 0 |
 | btrfs-packed times | 9304 | 0 | 0 |
@@ -60,14 +60,14 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | btrfs-packed positions | 2302 | 0 | 0 |
 | btrfs-packed links | 7 | 0 | 0 |
 | btrfs-packed deleted files | 1970 | 0 | 1 |
-| xfs-crashed volume | 3 | 0 | 0 |
+| xfs-crashed volume | 4 | 0 | 0 |
 | xfs-crashed listing | 82 | 0 | 0 |
 | xfs-crashed owners and permissions | 41 | 0 | 0 |
 | xfs-crashed times | 164 | 0 | 0 |
 | xfs-crashed content | 39 | 0 | 0 |
 | xfs-crashed positions | 39 | 0 | 0 |
 | xfs-crashed deleted files | 0 | 0 | 1 |
-| btrfs-crashed volume | 3 | 0 | 0 |
+| btrfs-crashed volume | 4 | 0 | 0 |
 | btrfs-crashed listing | 84 | 0 | 0 |
 | btrfs-crashed owners and permissions | 42 | 0 | 0 |
 | btrfs-crashed times | 168 | 0 | 0 |
