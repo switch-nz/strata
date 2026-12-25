@@ -722,6 +722,9 @@
   "settings.times_local": "Local time only",
   "settings.times_utc": "UTC only",
   "settings.title": "Settings",
+  "shellbags.key_written": "last opened: not recorded (key written {when})",
+  "shellbags.last_opened": "last opened {when}",
+  "shellbags.no_time": "no timestamp",
   "shellbags.summary": {
     "one": "{n} folder from {hives} hives",
     "other": "{n} folders from {hives} hives"

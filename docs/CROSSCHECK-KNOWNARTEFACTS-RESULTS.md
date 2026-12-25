@@ -23,7 +23,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300.9457, Edge 152.0.4191.66, m
 | registry values | 248 | 0 | 0 |
 | shortcuts | 193 | 0 | 3 |
 | jump lists | 25 | 0 | 0 |
-| opened folders | 22 | 0 | 0 |
+| opened folders | 24 | 0 | 0 |
 | ShimCache | 16 | 0 | 0 |
 | Amcache | 10 | 0 | 0 |
 | Edge history | 23 | 0 | 0 |
@@ -31,7 +31,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300.9457, Edge 152.0.4191.66, m
 | Edge cookie | 4 | 0 | 0 |
 | Edge cache | 15 | 0 | 0 |
 | machine still running: registry values | 64 | 0 | 0 |
-| machine still running: opened folders | 22 | 0 | 0 |
+| machine still running: opened folders | 24 | 0 | 0 |
 
 In the event logs that is one check an event, 494479 fields in all.
 

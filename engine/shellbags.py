@@ -210,6 +210,13 @@ def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None):
     seen.add(key["offset"])
 
     values = {str(v["name"]): v for v in hive.values(key, inline=False)}
+    # Opening a folder puts it first in the list of the key above it, which
+    # writes that key. So that key's time is the first one's, and Windows keeps
+    # none for the others. A folder's own key is written when it is first
+    # opened, and again when a folder inside it is.
+    order = values.get("MRUListEx")
+    order = hive.value_bytes(order["offset"]) or b"" if order else b""
+    first = str(struct.unpack_from("<I", order)[0]) if len(order) >= 4 else None
     for sub in hive.subkeys(key):
         name = sub["name"]
         if not name.isdigit():
@@ -229,7 +236,8 @@ def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None):
             "shell_modified": parsed.get("modified") if parsed else None,
             "shell_created": parsed.get("created") if parsed else None,
             "shell_accessed": parsed.get("accessed") if parsed else None,
-            "last_opened": sub.get("modified"),
+            "last_opened": key.get("modified") if name == first else None,
+            "key_written": sub.get("modified"),
             "depth": depth,
             "slot": next((x.get("value") for x in hive.values(sub)
                           if x["name"] == "NodeSlot"), None),

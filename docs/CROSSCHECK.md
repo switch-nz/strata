@@ -240,7 +240,7 @@ they write values their own way, the comparison follows them:
 - A dirty hive (Amcache, SYSTEM) is read with its transaction logs, which
   are fetched beside it, on both sides.
 - ShellBags Explorer (SBECmd) is not open source, so shellbags have no
-  reference among the tools. They are checked, with the other Windows
+  reference among these tools. They are checked, with the other Windows
   records, against a machine that wrote down what was done on it:
   [`CROSSCHECK-KNOWNARTEFACTS-RESULTS.md`](CROSSCHECK-KNOWNARTEFACTS-RESULTS.md).
 

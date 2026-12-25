@@ -4465,10 +4465,13 @@ class Handler(BaseHTTPRequestHandler):
                         "UsrClass.dat under AppData\\Local\\Microsoft\\Windows.")
                 else:
                     out["findings"].append(
-                        "The time of a folder is when its registry key was "
-                        "last written: when it was first opened, or later "
-                        "when a folder inside it was. Opening the same "
-                        "folder again need not change it.")
+                        "Windows keeps the time a folder was last opened only "
+                        "for the latest one in each folder. It can also be "
+                        "when a folder inside that one was opened, and opening "
+                        "the same folder again need not change it. For the "
+                        "others there is only the time their registry key was "
+                        "last written: when the folder was first opened, or "
+                        "later when a folder inside it was.")
                 progress(1.0)
                 return out
 

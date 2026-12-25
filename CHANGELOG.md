@@ -11,6 +11,15 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+**Look again at shellbags (the list of opened folders) read with 0.21.0 or
+earlier.** The time shown as "last opened" was the time the folder's own registry
+key was written, which is also written when a folder inside it is opened. A folder
+could so be shown as opened at a time when only one inside it was. A note above
+the list said so in recent releases, but each line did not. Now "last opened" is
+given only where Windows keeps it, for the latest folder in each folder. For the
+others the list says that it is not recorded, and gives the time the key was
+written as that. Folder names and their created and modified dates were right.
+
 ### Added
 
 - **Folders on FAT and exFAT that nothing names any more are listed**, with what
