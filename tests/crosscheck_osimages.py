@@ -174,7 +174,7 @@ def share(path, kind, nth, of):
         out[name] = {
             "type": e["type"] if e["type"] in KINDS.values() else "other",
             "size": e["size"] if e["type"] == "file" else None,
-            "mode": e["mode"], "uid": e["uid"], "gid": e["gid"],
+            "mode": e.get("mode"), "uid": e.get("uid"), "gid": e.get("gid"),
             "modified": when, "content": content,
             "xattrs": {k: base64.b64encode(v).decode()
                        for k, v in attrs.items()}

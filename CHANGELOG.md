@@ -54,6 +54,12 @@ Windows spells the value `HostName`, as Windows 10 version 1709 does. A drive
 letter of an opened TrueCrypt or VeraCrypt volume showed its target as odd
 characters; it now says which it was.
 
+**Open again disks of FreeBSD with ZFS that Strata said had no recognised file
+system.** FreeBSD makes the disks it publishes for virtual machines and clouds
+with a tool that writes a ZFS pool's label in another order than ZFS does. Strata
+did not see the pool, and said that the table declares FreeBSD ZFS but no
+recognised file system starts there. It is now opened.
+
 ### Added
 
 - **Folders on FAT and exFAT that nothing names any more are listed**, with what

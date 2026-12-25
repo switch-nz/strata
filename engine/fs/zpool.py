@@ -24,7 +24,10 @@ from .zfskeys import is_encrypted
 LABEL = 256 << 10               # there are two at the start, two at the end
 START = 4 << 20                 # where addresses in the pool count from
 UBERBLOCK = 0x00BAB10C
-CONFIG_MARK = struct.pack(">I", 7) + b"version\0"
+# The first value of a label: ZFS itself writes its version, FreeBSD's makefs,
+# which makes the disks FreeBSD publishes, the number of the last change.
+CONFIG_MARKS = (struct.pack(">I", 7) + b"version\0",
+                struct.pack(">I", 3) + b"txg\0")
 SECTOR = 512
 MAX_INDIRECT = 1 << 20
 CACHE_BYTES = 64 << 20
@@ -926,6 +929,11 @@ class Spans(object):
         return list(zip(self.starts, self.ends))
 
 
+def has_config(raw):
+    """Whether a label's list of values starts here."""
+    return raw[:1] == b"\x01" and raw[20:32].startswith(CONFIG_MARKS)
+
+
 def labels_of(source):
     """[(place, content)] of the labels of a device that can be read."""
     end = getattr(source, "size", 0) // LABEL * LABEL
@@ -934,7 +942,7 @@ def labels_of(source):
         if at < 0 or any(at == a for a, _ in out):
             continue
         raw = source.read_at(at + (16 << 10), 112 << 10)
-        if raw[:1] != b"\x01" or raw[20:32] != CONFIG_MARK:
+        if not has_config(raw):
             continue
         try:
             out.append((at, nvlist(raw)[0]))
@@ -968,7 +976,7 @@ def on_top(source, offset=0):
     they were. A later format of most kinds writes over the first label, so
     that is whole only when the pool is the newer one."""
     first = offset + (16 << 10)
-    if source.read_at(first + 20, 12) != CONFIG_MARK or not self_checked(
+    if not has_config(source.read_at(first, 32)) or not self_checked(
             source.read_at(first, 112 << 10), (16 << 10, 0, 0, 0)):
         return False
     boot = source.read_at(offset, 512)
@@ -1017,6 +1025,6 @@ def detect(source, offset=0):
     """Whether a ZFS label starts here, or its second copy is in place."""
     for at in (0, LABEL):
         raw = source.read_at(offset + at + (16 << 10), 32)
-        if raw[:1] == b"\x01" and raw[20:32] == CONFIG_MARK:
+        if has_config(raw):
             return True
     return False
