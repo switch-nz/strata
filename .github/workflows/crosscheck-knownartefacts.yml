@@ -6,6 +6,8 @@ name: Known-state Windows records
 # made, once, on a throwaway Windows 11 VM. It is an asset of a draft
 # release, not public. See tests/knownstate/README.md.
 #
+# The same files are compared with what other tools read from them.
+#
 # On a branch other than main the results are written and committed back to
 # the branch. Any difference fails the job.
 
@@ -30,7 +32,10 @@ on:
       - "engine/sqlitedb.py"
       - "engine/srum.py"
       - "engine/winsearch.py"
+      - "tests/crosscheck_artefacts.py"
+      - "tests/crosscheck_ez.py"
       - "tests/crosscheck_knownartefacts.py"
+      - "tests/crosscheck_knowntools.py"
       - "tests/crosscheck_knownbrowsers.py"
       - "tests/crosscheck_knownrecords.py"
       - ".github/workflows/crosscheck-knownartefacts.yml"
@@ -93,6 +98,48 @@ jobs:
           fi
       - name: Result
         run: test "${{ steps.compare.outputs.rc }}" = 0
+
+  knowntools:
+    name: Known-state Windows records against other tools
+    runs-on: ubuntu-latest
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference parsers
+        run: |
+          python3 -m pip install libregf-python python-registry regipy \
+            dissect.regf libevtx-python python-evtx dissect.eventlog \
+            libscca-python liblnk-python
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore Eric Zimmerman's tools
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache/eztools
+          key: eztools-${{ hashFiles('tests/eztools_build.sh') }}
+      - name: Build Eric Zimmerman's tools (pinned commits)
+        run: sh tests/eztools_build.sh
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/knownartefacts && cd ~/knownartefacts
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].assets[] | select(.name == "known-artefacts-win11-26300.zip")][0].id')
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "0865d074889ac782c3691add37eb14745bba3b96e6ce55b2c54a4783abea69fd  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Compare
+        run: python3 tests/crosscheck_knowntools.py --sample ~/knownartefacts
 
   knownrecords:
     # Scheduled tasks, SRUM and Windows Search (tests/knownstate/records.ps1).

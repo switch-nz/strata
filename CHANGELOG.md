@@ -77,6 +77,12 @@ data where the next part of the file belongs, and say that it had been in memory
 On that capture this was 2 of 1,136 programs, by a few sectors each. Copies no
 longer end with such data either, so some are shorter than before.
 
+**Look again at event logs that were cleared.** Clearing a log leaves records in its
+file that Windows no longer shows. Strata listed them as if they were current, and
+did not say that the log marks itself as empty. They are still listed, as they can
+matter, but each is now marked "left over", in the log and on the event timeline,
+and a note on the log says so.
+
 **Committed pages of memory regions are now shown for Windows 11 24H2 and later.**
 They were left blank.
 

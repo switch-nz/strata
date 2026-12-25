@@ -271,6 +271,50 @@ class DamagedRecords(unittest.TestCase):
         self.assertEqual(marked, ["4624"])
 
 
+class ClearedLog(unittest.TestCase):
+    """Clearing a log writes its first chunk's header anew and leaves the
+    records behind it (seen in a log cleared on Windows 11). They are kept,
+    as evidence, and marked: Windows shows the log as empty."""
+
+    def log(self, dirty=False, **header):
+        data = bytearray(security_log())
+        chunk = build.HEADER_SIZE
+        ids = header.get("ids", ((1 << 64) - 1,) * 2)
+        struct.pack_into("<QQ", data, chunk + 0x18, *ids)
+        struct.pack_into("<I", data, chunk + 0x30, header.get("free", 0x200))
+        struct.pack_into("<I", data, 120, int(dirty))
+        return bytes(data)
+
+    def test_its_records_are_kept_and_marked_as_left_over(self):
+        r = evtx.parse(self.log())
+        self.assertEqual([x["event_id"] for x in r["records"]],
+                         ["4624", "4688", "1102"])
+        self.assertTrue(all(x["leftover"].startswith("Left over")
+                            for x in r["records"]))
+        self.assertEqual(len(r["findings"]), 1)
+        self.assertIn("still holds 3 records", r["findings"][0])
+
+    def test_the_timeline_marks_them_too(self):
+        data = self.log()
+        r = evtx.sweep([("Security.evtx", "/Security.evtx", lambda: data)])
+        self.assertEqual([e["leftover"] for e in r["events"]], [True] * 3)
+        self.assertIn("still holds 3 records", r["logs"][0]["findings"][0])
+
+    def test_a_log_not_closed_cleanly_may_have_written_them_since(self):
+        r = evtx.parse(self.log(dirty=True))
+        self.assertIn("may have been written just before",
+                      r["records"][0]["leftover"])
+
+    def test_other_logs_are_not_marked(self):
+        for data in (security_log(), self.log(ids=(1, 3)),
+                     self.log(free=0x300)):
+            r = evtx.parse(data)
+            self.assertFalse(any("leftover" in x for x in r["records"]))
+            self.assertFalse(any("left over" in f for f in r["findings"]))
+        r = evtx.sweep([("Security.evtx", "/Security.evtx", security_log)])
+        self.assertFalse(any(e["leftover"] for e in r["events"]))
+
+
 class Sweep(unittest.TestCase):
 
     def logs(self, extra=()):

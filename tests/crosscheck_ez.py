@@ -345,7 +345,8 @@ def _jlecmd(path):
         # writes 0
         if g("DestListVersion") != "1":
             fields["uses"] = _int(g("InteractionCount"))
-        out.add("entry %d" % _int(g("EntryNumber")), **fields)
+        # its entry numbers are in hex, without saying so
+        out.add("entry %d" % int(g("EntryNumber"), 16), **fields)
     return out.items
 
 

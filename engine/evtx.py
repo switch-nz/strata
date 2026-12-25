@@ -12,6 +12,7 @@ RECORD_MAGIC = b"\x2a\x2a\x00\x00"
 HEADER_SIZE = 4096
 CHUNK_SIZE = 65536
 CHUNK_DATA_START = 0x200
+NO_RECORD = (1 << 64) - 1    # a chunk's first and last record, when it has none
 
 TOK_EOF = 0x00
 TOK_OPEN_START = 0x01
@@ -534,6 +535,34 @@ def _gap_finding(gap):
     return ("%s no chunk signature (zeroed or damaged); the chunks after "
             "%s were still read." % (where, it))
 
+def _emptied(cdata, dirty):
+    """What to say of the records found in a chunk whose own header says
+    it holds none, or None for any other chunk. Windows empties a chunk by
+    writing its header anew and leaves the records after it: a log that was
+    cleared still holds the start of what it held, and Windows shows none
+    of it."""
+    ids = struct.unpack_from("<QQ", cdata, 0x18)
+    free_offset, = struct.unpack_from("<I", cdata, 0x30)
+    if ids != (NO_RECORD, NO_RECORD) or free_offset != CHUNK_DATA_START:
+        return None
+    if dirty:
+        return ("The log's own header says this part of it is empty, so "
+                "Windows would not show this record. The log was not closed "
+                "cleanly, so the record may have been written just before "
+                "that, or be left from before the log was cleared.")
+    return ("Left over: the log's own header says this part of it is empty, "
+            "so Windows does not show this record. It is from before the "
+            "log was cleared or this part of it was made ready to be used "
+            "again.")
+
+def _emptied_finding(pos, count):
+    return ("The chunk at offset 0x%X is marked empty (the log was cleared, "
+            "or this part of it was made ready to be used again) but still "
+            "holds %d record%s, listed here and marked as left over. "
+            "Windows does not show %s."
+            % (pos, count, "" if count == 1 else "s",
+               "it" if count == 1 else "them"))
+
 def _next_record(cdata, start, limit):
     """The offset of the next plausible record from `start`: its signature,
     a size that fits the chunk, and the copy of that size at its end
@@ -683,13 +712,21 @@ def parse(data, max_records=None, progress=None, offset=0):
             gap = []
         out["chunks"] += 1
         chunk = _Chunk(cdata, pos)
-        for rp, size, pre in _spans(cdata, out["findings"]):
+        spans = _spans(cdata, out["findings"])
+        leftover = _emptied(cdata, out["header"]["dirty"])
+        if leftover:
+            spans = list(spans)
+            if spans:
+                out["findings"].append(_emptied_finding(pos, len(spans)))
+        for rp, size, pre in spans:
             if skipped < offset:
                 skipped += 1
                 continue
-            out["records"].append(
-                _decode_record(chunk, cdata, rp, size, out["findings"],
-                               pre=pre))
+            rec = _decode_record(chunk, cdata, rp, size, out["findings"],
+                                 pre=pre)
+            if leftover:
+                rec["leftover"] = leftover
+            out["records"].append(rec)
             seen_records += 1
             if max_records and seen_records >= max_records:
                 out["more"] = True
@@ -742,9 +779,19 @@ class LogScan:
                 gap = []
             self.chunks += 1
             chunk = _Chunk(cdata, self.position)
-            for rp, size, pre in _spans(cdata, self.findings):
-                yield _decode_record(chunk, cdata, rp, size, self.findings,
+            spans = _spans(cdata, self.findings)
+            leftover = _emptied(cdata, self.header["dirty"])
+            if leftover:
+                spans = list(spans)
+                if spans:
+                    self.findings.append(
+                        _emptied_finding(self.position, len(spans)))
+            for rp, size, pre in spans:
+                rec = _decode_record(chunk, cdata, rp, size, self.findings,
                                      keep_fields=False, pre=pre)
+                if leftover:
+                    rec["leftover"] = leftover
+                yield rec
             self.position += CHUNK_SIZE
 
 class _Bytes:
@@ -843,6 +890,7 @@ def sweep(logs, progress=None, max_events=SWEEP_MAX_EVENTS):
                 "description": x.get("description"),
                 "undecoded": bool(x.get("unsupported")),
                 "damaged": bool(x.get("damaged")),
+                "leftover": bool(x.get("leftover")),
                 "deleted": deleted,
             }
             found += 1
