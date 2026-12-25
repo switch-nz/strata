@@ -26,6 +26,14 @@ records, not how the code changed.
   carved. Checked against Linux itself: every volume and file it wrote matches
   (docs/CROSSCHECK-LVM-RESULTS.md).
 
+### Validation
+
+- **Shadow copies are now compared with libvshadow** whenever the code that
+  reads them changes: which there are, each one's whole content, and the files
+  in it, on a volume Windows made and on 24 built to be hard to read. More real
+  images are in the comparison too: a BitLocker To Go drive, and VHD, VHDX,
+  VMDK and QCOW2 disks. No unexplained difference (docs/CROSSCHECK.md).
+
 ### Fixed
 
 - **Going to a place in a volume while one of its files was open could show the
