@@ -327,7 +327,26 @@ def _apfs(fs):
 
     return spans
 
+def _iso(fs):
+    spans = [_span("System area", 0, 16 * 2048, BOOT,
+                   "left to whatever the disc starts a computer with")]
+    for n, session in enumerate(fs.sessions, 1):
+        name = " (session %d)" % n if len(fs.sessions) > 1 else ""
+        for t in session:
+            kind = "Joliet" if t.joliet else "ISO 9660"
+            if t.tables:                # descriptors, not only folders
+                spans.append(_span("Volume descriptor, %s%s" % (kind, name),
+                                   t.sector * 2048, 2048, METADATA,
+                                   "one way into the disc: its root folder "
+                                   "and label"))
+            for at, size in t.tables:
+                spans.append(_span("Path table, %s%s" % (kind, name), at,
+                                   size, TABLE, "every folder, for finding "
+                                   "one quickly"))
+    return spans[:MAX_SPANS]
+
 MAPPERS = {
+    "ISO 9660": _iso,
     "NTFS": _ntfs,
     "ext2": _ext, "ext3": _ext, "ext4": _ext,
     "HFS+": _hfs, "HFSX": _hfs, "HFS": _classic_hfs,

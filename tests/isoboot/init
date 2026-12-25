@@ -1,0 +1,28 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_iso.py makes: mounts disc
+# images with Linux's own isofs, one tree of each at a time, and writes to the
+# console what Linux reads from each. The last drive says what to mount.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mkdir -p /tmp /mnt
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+echo TRUTH-START
+tr -d '\0' < /dev/vda > /tmp/plan
+while read name device options; do
+  if ! mount -t iso9660 -o ro,$options /dev/$device /mnt; then
+    echo "FAILED $name"; continue
+  fi
+  cd /mnt
+  find . | while read -r f; do
+    [ "$f" = . ] && continue
+    h=-
+    if [ -L "$f" ]; then h=$(readlink "$f"); elif [ -f "$f" ]; then h=$(sha256sum < "$f" | cut -d' ' -f1); fi
+    echo "ENTRY $name|$(stat -c '%f|%s|%Y|%u|%g' "$f")|$h|${f#./}"
+  done
+  cd /; umount /mnt
+  echo "DONE $name"
+done < /tmp/plan
+echo TRUTH-END
+poweroff -f

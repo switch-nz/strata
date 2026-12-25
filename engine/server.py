@@ -6673,7 +6673,7 @@ def _sniff_mime(data):
 
 IMAGE_EXTS = (
     ".e01", ".ex01", ".l01",
-    ".dd", ".raw", ".img", ".001", ".bin",
+    ".dd", ".raw", ".img", ".001", ".bin", ".iso",
     ".vhdx", ".avhdx",
     ".vmdk",
     ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",

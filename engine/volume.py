@@ -192,6 +192,12 @@ def volume_label(source, offset, detected):
             return _fat_label(source, offset)
         if fs.startswith("HFS"):
             return _hfsplus_label(source, offset)
+        if fs == "ISO 9660":
+            from .ewf import OffsetReader
+            from .fs import iso9660
+            return _clean_label(iso9660.Iso9660(OffsetReader(
+                source, offset, max(0, getattr(source, "size", 0) - offset)
+            )).label())
     except Exception:
         return None
     return None
@@ -205,6 +211,11 @@ def _volume_note(source, offset, size, detected):
         return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
+    if detected == "ISO 9660":
+        from .ewf import OffsetReader
+        from .fs import iso9660
+        return " ".join(iso9660.Iso9660(
+            OffsetReader(source, offset, size)).findings) or None
     if not (detected or "").startswith("ext"):
         return None
     sb = source.read_at(offset + 1024, 100)
@@ -361,7 +372,7 @@ def probe_vbr(source, offset):
     if len(d) < 512:
         return None
     from . import bitlocker, lvm
-    from .fs import zfs
+    from .fs import iso9660, zfs
     if zfs.on_top(source, offset):
         return "ZFS"
     # A BitLocker To Go drive starts as a plain FAT volume, which holds only
@@ -405,9 +416,55 @@ def probe_vbr(source, offset):
         return "Btrfs"
     if zfs.detect(source, offset):
         return "ZFS"
+    if iso9660.detect(source, offset):
+        return "ISO 9660"
     if d[510:512] == b"\x55\xAA":
         return BOOTABLE_UNKNOWN
     return None
+
+def _iso_and_table(source, ss, parts, findings):
+    """The entry for the ISO 9660 volume of a whole image that has a partition
+    table as well, or None.
+
+    Discs made to start from a USB stick have both. A stick that held such an
+    image and was partitioned again has the disc's first sectors left, in
+    front of its first partition, and no more of it than chance."""
+    from .fs import iso9660
+    if not iso9660.detect(source) or any(p["offset"] == 0 for p in parts):
+        return None
+    fs = iso9660.Iso9660(source)
+    first = min(p["offset"] for p in parts)
+    here = [p for p in parts if p.get("detected")
+            and p["offset"] < fs.primary.blocks * fs.primary.block]
+    if first >= 1 << 20 and here and not all(
+            p["detected"].startswith("FAT") for p in here):
+        findings.append(
+            "The start of an ISO 9660 disc image%s is left in front of the "
+            "first partition, from an earlier use of this disk. Its files are "
+            "not listed, since the partitions have been written over them."
+            % (' ("%s")' % fs.label() if fs.label() else ""))
+        return None
+    size = min(source.size, fs.primary.blocks * fs.primary.block)
+    findings.append(
+        "A disc image's filesystem (ISO 9660) lies in front of the first "
+        "partition, most likely from an earlier use of this disk. No "
+        "partition lies over it, so it is listed too."
+        if size <= first else
+        "This is a disc image that has a partition table as well, so that it "
+        "can be started from a USB stick. The disc's own filesystem (ISO "
+        "9660) is listed first; the partitions lie inside it or after it.")
+    for p in parts:
+        if p.get("detected") == "ISO 9660" and p["label"] == fs.label() \
+                and p["offset"] < 1 << 20:
+            p["detected"] = None
+            p["note"] = ("A second way into the disc's own filesystem, for "
+                         "when it is started from a USB stick. Its files are "
+                         "those of the disc, listed there.")
+    return {"scheme": "-", "slot": "Disc", "type": "ISO 9660",
+            "detected": "ISO 9660", "type_id": "-", "start_sector": 0,
+            "sector_count": size // ss, "offset": 0, "size": size,
+            "allocated": True, "label": fs.label(),
+            "note": " ".join(fs.findings) or None}
 
 def _short_fat_note(source, offset, available, detected):
     """A FAT volume whose boot sector declares more sectors than the space
@@ -1398,6 +1455,9 @@ def _scan(source):
 
     if not parts:
         at_zero = identify_fs(source, 0)
+        if at_zero == "ISO 9660" and (parse_mbr(source, ss, [])[1] or
+                                      parse_apm(source, [], ss)[1]):
+            at_zero = None
         if at_zero:
             whole = {
                 "scheme": "-", "slot": "Whole image", "type": at_zero,
@@ -1474,6 +1534,9 @@ def _scan(source):
         p["label"] = volume_label(source, p["offset"], detected)
         if detected and detected not in p["type"] \
                 and p["type"] not in GENERIC_TYPES \
+                and not (detected == "ISO 9660" and not p["offset"]) \
+                and not (detected.startswith("FAT") and
+                         p["type"] == "EFI System") \
                 and (detected, p["type"]) != ("LVM2", "Linux LVM"):
             p["note"] = ("Boot record says %s; the partition table says %s. "
                          "The table is the easier of the two to falsify."
@@ -1487,6 +1550,9 @@ def _scan(source):
                 p["note"] = (p["note"] + " " + extra) if p.get("note") \
                     else extra
 
+    disc = _iso_and_table(source, ss, parts, gpt_findings)
+    if disc:
+        parts = [disc] + parts
     regions = sorted(parts, key=lambda p: p["offset"])
     containers = [(p["offset"], p["offset"] + p["size"]) for p in parts
                   if p.get("container")]
@@ -1516,7 +1582,7 @@ def _scan(source):
     cursor, end = ss, source.size
     if scheme == "APM":
         # Block 0, the driver descriptor, is a whole map block.
-        cursor = max(ss, parts[0].get("map_block_size", ss))
+        cursor = max(ss, parts[-1].get("map_block_size", ss))
     if scheme == "GPT":
         usable = gpt_usable(source, ss)
         if usable:

@@ -101,6 +101,10 @@ recognised and refused by name today; these entries are about *reading* it.
       parameters from controller metadata, suggesting parameters for an unknown
       set, RAID 4, concatenation, nested sets, RAID 0 over disks of different
       sizes that Linux md did not make, and Windows dynamic disks.
+- [~] **Disc images** — ISO 9660 with Joliet and Rock Ridge is read, earlier
+      sessions included (`engine/fs/iso9660.py`), checked against Linux
+      (`tests/crosscheck_iso.py`). Not done: UDF, raw 2352-byte sectors
+      (`.bin`), and audio tracks.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
