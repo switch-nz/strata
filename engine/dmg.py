@@ -9,6 +9,7 @@ import struct
 import threading
 import zlib
 
+from . import appleenc
 from . import lzfse
 from . import verdict as verdict_mod
 from .text import t as _t
@@ -172,16 +173,18 @@ class DmgImage:
             self.findings.append(text)
 
     def _open(self):
-        self._file_size = size = os.fstat(self._fh.fileno()).st_size
+        self._file_size = size = appleenc.size_of(self._fh)
         if size < TRAILER:
             raise DmgError(_t("dmg.not_a_dmg"))
         info = parse_trailer(self._file_read(size - TRAILER, TRAILER))
         self.trailer = info
         if self._file_read(0, 8) in ENCRYPTED_HEADERS:
+            # One that was split into files: the parts cannot be told apart
+            # until they are put together.
             raise DmgError(
                 _t("dmg.encrypted"),
-                "The image is encrypted. Decrypt it with hdiutil (or "
-                "convert it to an unencrypted image) first.")
+                "Decrypt it with hdiutil, or convert it to an image that is "
+                "not encrypted, first.")
         if info["segments"] > 1:
             info, xml = self._gather(info)
         else:

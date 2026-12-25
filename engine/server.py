@@ -806,7 +806,7 @@ class Session:
         return out
 
     def open(self, path, case_path=None, examiner=None, add=False,
-             logical=False, raid=None):
+             logical=False, raid=None, password=None):
         if path:
             # "/evidence/folder/" and "/evidence/folder" are one exhibit; a
             # trailing separator would also put the default case folder and
@@ -828,9 +828,10 @@ class Session:
                 img.close()
                 raise
         if REGISTRY is not None:
-            img = REGISTRY.image(path, logical=logical)
+            img = REGISTRY.image(path, logical=logical, password=password)
         else:
-            img = logical_mod.open_logical(path) if logical else open_image(path)
+            img = logical_mod.open_logical(path) if logical \
+                else open_image(path, password)
         try:
             return self._open(path, img, case_path, examiner, add)
         finally:
@@ -875,6 +876,8 @@ class Session:
         self.case.log("evidence.open", {"path": path, "evidence_id": ev_id,
                                         "alongside": len(self.items) - 1,
                                         "parents": parents or None,
+                                        "decrypted": img.info().get(
+                                            "encryption"),
                                         "tool": version_mod.label()})
         if self.case is not None:
             try:
@@ -2925,9 +2928,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, s.open(p, body.get("case"),
                                               self._claim(s, body),
                                               add=bool(body.get("add")),
-                                              logical=want_logical))
+                                              logical=want_logical,
+                                              password=body.get("password")
+                                              or None))
             except casedb_mod.NotACase as exc:
                 return self._send(400, {"error": str(exc)})
+            except ewf_mod.PasswordNeeded as exc:
+                if exc.wrong and s.case is not None:
+                    s.case.log("evidence.unlock.failed", {"path": p})
+                return self._send(400, {"error": exc.advice,
+                                        "needs_password": True,
+                                        "wrong": exc.wrong})
             except ewf_mod.UnsupportedContainer as exc:
                 return self._send(400, {
                     "error": _t("server.open.read_by_strata") % exc.format,
@@ -3352,8 +3363,14 @@ class Handler(BaseHTTPRequestHandler):
                                    logical=(kinds.get(path) or "image")
                                    not in ("image", "raid"),
                                    raid=defs.get(path))
+                except ewf_mod.PasswordNeeded as exc:
+                    failed.append({"path": path, "error": exc.advice,
+                                   "needs_password": True})
                 except Exception as exc:
                     failed.append({"path": path, "error": str(exc)})
+            if state is None and any(f.get("needs_password") for f in failed):
+                # The case opens without it, and it is opened from there.
+                state = s.open_case(cp, who)
             if state is None:
                 return self._send(400, {
                     "error": _t("server.case_open.none_case_evidence_could"),

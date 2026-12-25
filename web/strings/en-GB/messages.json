@@ -17,6 +17,7 @@
   "browser_could_decode_container_codec": "The browser could not decode this container or codec.",
   "carve.nothing_selected": "Choose at least one file type or custom signature to look for.",
   "carve.signature_removed": "Removed the custom signature “{name}”.",
+  "case_exhibit_unread": "{path} was not opened: {why}",
   "carve.signature_unchecked": "The signature could not be checked.",
   "case_evidence_yet": "This case has no evidence in it yet.",
   "cases.closed": "Closed {name}.",

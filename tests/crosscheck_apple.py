@@ -43,8 +43,8 @@ class Check:
                                   "" if good else detail), flush=True)
 
 
-def run(*argv):
-    done = subprocess.run(argv, capture_output=True)
+def run(*argv, said=None):
+    done = subprocess.run(argv, capture_output=True, input=said)
     if done.returncode:
         raise RuntimeError("%s: %s" % (" ".join(argv[:3]), done.stderr.decode(
             "utf-8", "replace").strip()))
@@ -58,9 +58,10 @@ def digest(read, size):
     return got.hexdigest()
 
 
-def compare(c, area, item, path, size, want, findings=(), checksums=False):
+def compare(c, area, item, path, size, want, findings=(), checksums=False,
+            password=None):
     try:
-        img = ewf.open_image(path)
+        img = ewf.open_image(path, password)
     except Exception as exc:
         c.add(area, item, False, "not opened: %s" % exc)
         return
@@ -145,9 +146,10 @@ def samples(c, folder):
 class Attached:
     """An image attached by macOS, without mounting what is on it."""
 
-    def __init__(self, path, *how):
+    def __init__(self, path, *how, said=None):
         got = plistlib.loads(run("hdiutil", "attach", "-nomount", "-plist",
-                                 *how, path))
+                                 *how, *(("-stdinpass",) if said else ()),
+                                 path, said=said))
         names = sorted((e["dev-entry"] for e in got["system-entities"]),
                        key=len)
         self.whole = names[0]
@@ -170,9 +172,9 @@ class Attached:
         return got.get("TotalSize") or got["Size"]
 
 
-def as_macos_reads(path):
+def as_macos_reads(path, said=None):
     """(size, SHA-256) of the disk in an image, read by macOS."""
-    with Attached(path, "-readonly", "-noverify") as disk:
+    with Attached(path, "-readonly", "-noverify", said=said) as disk:
         size = disk.size()
         fd = os.open(disk.raw, os.O_RDONLY)
         try:
@@ -189,9 +191,9 @@ def discard(fd, at, length):
                                             1, 0))
 
 
-def scatter(path, places, seed, sizes=(4096,), discards=()):
+def scatter(path, places, seed, sizes=(4096,), discards=(), said=None):
     rng = random.Random(seed)
-    with Attached(path) as disk:
+    with Attached(path, said=said) as disk:
         fd = os.open(disk.raw, os.O_RDWR)
         try:
             for at in places:
@@ -303,6 +305,83 @@ def fixed(c, tmp, keep):
         shutil.copytree(parts, os.path.join(keep, "parts"))
 
 
+def encrypted(c, tmp, keep):
+    """Each kind of image, encrypted, with a password that is not ASCII."""
+    area = "Apple, encrypted by macOS"
+    password = "Known st\u00e4te"
+    said = password.encode("utf-8")
+    rng = random.Random(5)
+    for bits in (128, 256):
+        how = ("-encryption", "AES-%d" % bits, "-stdinpass")
+        made = []
+        for kind, end in (("UDIF", ".dmg"), ("SPARSE", ".sparseimage"),
+                          ("SPARSEBUNDLE", ".sparsebundle")):
+            path = os.path.join(tmp, "secret%d%s" % (bits, end))
+            run("hdiutil", "create", "-type", kind, "-size", "40m", "-layout",
+                "NONE", *how, path, said=said)
+            places = [n * MIB + 4096 * rng.randrange(256)
+                      for n in rng.sample(range(40), 12)]
+            scatter(path, places, bits, (4096, 65536), said=said)
+            made.append((kind, path))
+        for fmt in ("UDZO", "ULFO"):
+            path = os.path.join(tmp, "secret%d-%s.dmg" % (bits, fmt))
+            run("hdiutil", "convert", os.path.join(tmp, "first.dmg"),
+                "-format", fmt, *how, "-o", path, said=said)
+            made.append((fmt, path))
+        for kind, path in made:
+            name = "%s, AES-%d" % (kind, bits)
+            size, want = as_macos_reads(path, said)
+            for wrong in (None, "known st\u00e4te"):
+                try:
+                    ewf.open_image(path, wrong).close()
+                    good = False
+                except ewf.PasswordNeeded:
+                    good = True
+                except ewf.UnsupportedContainer as exc:
+                    print("%s: %s" % (name, exc))
+                    good = False
+                c.add(area, "%s, %s" % (name, "a wrong password" if wrong
+                                        else "no password"), good)
+            compare(c, area, name, path, size, want, ["unused space"],
+                    password=password)
+            probe(path, password)
+
+
+def probe(path, password):
+    from engine import appleenc
+    from engine.crypto import aes
+    import hmac
+    p = os.path.join(path, "token") if os.path.isdir(path) else path
+    with open(p, "rb") as fh:
+        head = fh.read(4096)
+        print("PROBE", p, os.path.getsize(p), head.rstrip(b"\0").hex())
+        if not os.path.isdir(path):
+            return
+        try:
+            h = appleenc.open_header(fh)
+            keys = h.unlock(password)
+        except Exception as exc:
+            print("PROBE", repr(exc))
+            return
+    folder = os.path.join(path, "bands")
+    band = plistlib.load(open(os.path.join(path, "Info.plist"), "rb"))
+    print("PROBE", band, h.block, h.data_size, h.data_offset)
+    for name in sorted(os.listdir(folder), key=lambda n: int(n, 16))[:4]:
+        n = int(name, 16)
+        with open(os.path.join(folder, name), "rb") as fh:
+            data = fh.read()
+        print("PROBE band", name, len(data), data[:32].hex())
+        for label, first in (("own", 0),
+                             ("disk", n * band["band-size"] // h.block)):
+            zeros = 0
+            for i in range(0, min(len(data), 1 << 18), h.block):
+                iv = hmac.new(keys[1], struct.pack(">I", first + i // h.block),
+                              hashlib.sha1).digest()[:16]
+                zeros += aes.cbc_decrypt(keys[0], iv, data[
+                    i:i + h.block]) == bytes(h.block)
+            print("PROBE numbering", label, "blocks of zeros:", zeros)
+
+
 def report(c, versions):
     out = ["# Apple and Android disk images: comparison results", "",
            "`tests/crosscheck_apple.py`; %s." % ", ".join(versions), "",
@@ -338,6 +417,7 @@ def main():
             growing(c, tmp, args.keep)
             newest(c, tmp, args.keep)
             fixed(c, tmp, args.keep)
+            encrypted(c, tmp, args.keep)
         else:
             versions = []
             if args.samples:

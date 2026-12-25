@@ -10,6 +10,7 @@ on:
     paths:
       - "engine/dmg.py"
       - "engine/sparse.py"
+      - "engine/appleenc.py"
       - "tests/crosscheck_apple.py"
       - "tests/imagebuild_sparse.py"
       - ".github/workflows/crosscheck-apple.yml"

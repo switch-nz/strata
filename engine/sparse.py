@@ -24,6 +24,7 @@ import struct
 import threading
 import zlib
 
+from . import appleenc
 from . import verdict as verdict_mod
 
 SECTOR = 512
@@ -140,7 +141,7 @@ class _OneFile(_Image):
         self._start(path)
         self._fh = fh
         try:
-            self._file_size = os.fstat(fh.fileno()).st_size
+            self._file_size = appleenc.size_of(fh)
             self._open()
         except BaseException:
             self.close()
@@ -158,6 +159,21 @@ class _OneFile(_Image):
 
     def close(self):
         self._fh.close()
+
+
+class PlainImage(_OneFile):
+    """A disk as it is, in a file that is not one: what an encrypted image
+    holds when it holds no other format."""
+
+    def _open(self):
+        self.size = self._file_size
+
+    def _piece(self, offset, length):
+        return self._file_read(offset, length), length
+
+    def info(self):
+        return self._info("Apple disk image, uncompressed", {
+            "file size": self._file_size})
 
 
 # -- Apple's growing image, one file ----------------------------------------
@@ -312,9 +328,11 @@ def _bundle_plist(path):
 
 class SparseBundle(_Image):
 
-    def __init__(self, path):
+    def __init__(self, path, unlock=None):
+        """`unlock(header)` gives the keys of an encrypted one, or raises."""
         self._start(path)
         self._handles = collections.OrderedDict()
+        self._unlock, self._keys, self._header = unlock, None, None
         try:
             self._open()
         except BaseException:
@@ -348,11 +366,11 @@ class SparseBundle(_Image):
         token = os.path.join(self.path, "token")
         if _regular(token):
             with open(token, "rb") as fh:
-                if fh.read(8) in (b"encrcdsa", b"cdsaencr"):
-                    raise SparseError(
-                        "The image is encrypted",
-                        "Attach it with hdiutil on a Mac, read-only, and "
-                        "image the disk that appears.")
+                if appleenc.looks_encrypted(fh.read(8)):
+                    self._header = appleenc.open_header(fh)
+                    if self._unlock is None:
+                        raise SparseError("The image is encrypted")
+                    self._keys = self._unlock(self._header)
         self._folder = os.path.join(self.path, "bands")
         count = (self.size + self.band - 1) // self.band
         self._bands, odd = {}, []
@@ -389,6 +407,8 @@ class SparseBundle(_Image):
         got = self._handles.pop(number, None)
         if got is None:
             got = open(os.path.join(self._folder, name), "rb")
+            if self._keys:
+                got = appleenc.Decrypted(got, self._keys, self._header.block)
             while len(self._handles) >= MAX_HANDLES:
                 self._handles.popitem(last=False)[1].close()
         self._handles[number] = got

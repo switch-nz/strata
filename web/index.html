@@ -827,6 +827,26 @@
   </form>
 </dialog>
 
+<dialog id="dlg-password">
+  <form method="dialog" class="dlg">
+    <h2 data-i18n="ui.password.title"></h2>
+    <p class="hint" id="password-path"></p>
+    <label class="field">
+      <span data-i18n="ui.password.label"></span>
+      <input type="password" id="password-secret" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <label class="check"><input type="checkbox" id="password-show">
+      <span data-i18n="ui.unlock.show_what_i_typed"></span></label>
+    <p class="hint" data-i18n="help.password_not_kept"></p>
+    <p class="hint err" id="password-error" hidden></p>
+    <menu>
+      <button type="button" class="ghost" id="password-cancel" data-i18n="ui.unlock.unlock_cancel"></button>
+      <button value="ok" data-i18n="ui.password.go"></button>
+    </menu>
+  </form>
+</dialog>
+
 <dialog id="dlg-carve-sig">
   <form method="dialog" class="dlg wide">
     <h2 id="sig-title" data-i18n="ui.carve.sig.title_add"></h2>

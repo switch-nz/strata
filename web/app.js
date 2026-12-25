@@ -10888,13 +10888,50 @@ function adoptOpened(state) {
   applyOpened(state);
 }
 
+$('#password-cancel')?.addEventListener('click', () => $('#dlg-password').close(''));
+$('#password-show')?.addEventListener('change', e => {
+  $('#password-secret').type = e.target.checked ? 'text' : 'password';
+});
+
+/** Ask for the password of an encrypted disk image; null if none is given. */
+function askPassword(path, wrong) {
+  const dlg = $('#dlg-password');
+  $('#password-path').textContent = path;
+  $('#password-secret').value = '';
+  $('#password-secret').type = 'password';
+  $('#password-show').checked = false;
+  $('#password-error').textContent = wrong || '';
+  $('#password-error').hidden = !wrong;
+  dlg.returnValue = '';
+  dlg.showModal();
+  setTimeout(() => $('#password-secret').focus(), 30);
+  return new Promise(resolve => dlg.addEventListener('close', () => {
+    const secret = $('#password-secret').value;
+    $('#password-secret').value = '';
+    resolve(dlg.returnValue === 'ok' ? secret : null);
+  }, { once: true }));
+}
+
+/** Open an exhibit, asking for a password for as long as it needs one.
+    null when the examiner gives none. */
+async function postOpen(body) {
+  let r = await api.post('open', body);
+  while (r.needs_password) {
+    const password = await askPassword(body.path, r.wrong ? r.error : '');
+    if (password === null) return null;
+    r = await api.post('open', { ...body, password });
+  }
+  return r;
+}
+
 async function openImage(path, examiner, casePath,
                          { add = false, kind = 'image' } = {}) {
   busy.open(add ? txt('ui.adding_evidence') : txt('ui.opening_evidence'), path);
   busy.waiting(txt('ui.reading_container'));
   let r;
   try {
-    r = await api.post('open', { path, examiner, case: casePath, add, kind });
+    r = await postOpen({ path, examiner, case: casePath, add, kind });
+    if (!r) return;
     if (r.error) return toast(r.error);
     busy.waiting(txt('ui.reading_volume_layout'));
     adoptOpened(r);
@@ -11445,6 +11482,19 @@ async function openCase(path, examiner) {
     toast(txt('messages.toast.content_index_reset_schema_update_needs_rebuilding'));
   }
   loadTimezone(true);
+  for (const f of r.unreadable_evidence || []) {
+    if (!f.needs_password) {
+      toast(txt('messages.case_exhibit_unread', { path: f.path, why: f.error }));
+      continue;
+    }
+    const got = await postOpen({ path: f.path, add: true, case: S.casePath,
+                                 examiner: examinerName() || undefined });
+    if (got?.error) toast(got.error);
+    else if (got) {
+      applyOpened(got);
+      renderCases();
+    }
+  }
 }
 
 let recentCases = [];
@@ -11581,9 +11631,10 @@ async function pickExhibit(el) {
     setModule('sources');
     return;
   }
-  const r = await api.post('open', { path: el.dataset.path, add: true,
-                                     case: S.casePath,
-                                     examiner: examinerName() || undefined });
+  const r = await postOpen({ path: el.dataset.path, add: true,
+                             case: S.casePath,
+                             examiner: examinerName() || undefined });
+  if (!r) return;
   if (r.error) return toast(r.error);
   applyOpened(r);
   renderCases();

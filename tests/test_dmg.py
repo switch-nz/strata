@@ -233,7 +233,7 @@ class Refusals(Tmp):
 
     def test_encrypted(self):
         data = b.build([("d", 0, disk(8))], prefix=b"encrcdsa" + bytes(100))
-        self.refused(data, "encrypted")
+        self.refused(data, "Encrypted")
 
     def test_segmented(self):
         self.refused(b.build([("d", 0, disk(8))], segments=3), "3 segments")

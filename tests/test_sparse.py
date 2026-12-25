@@ -142,7 +142,7 @@ class Bundle(Case):
 
     def test_refusals(self):
         self.bundle(BAND, {}, BAND, token=b"encrcdsa" + bytes(100))
-        self.refused("t.sparsebundle", "encrypted")
+        self.refused("t.sparsebundle", "encryption")
         for i, info in enumerate(({"size": 0}, {"band-size": "x"},
                                   {"size": 1 << 60})):
             b.bundle(os.path.join(self.dir, "%d.sparsebundle" % i), BAND, {},

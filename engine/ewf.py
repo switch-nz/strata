@@ -5,6 +5,7 @@ import re
 import struct
 import threading
 
+from . import appleenc as appleenc_mod
 from . import chain as chain_mod
 from . import vhdx as vhdx_mod
 from . import vhd as vhd_mod
@@ -1261,9 +1262,10 @@ class RawImage:
                 "findings": list(self.findings)}
 
 UNSUPPORTED = (
-    (b"encrcdsa", "Encrypted Apple disk image",
-     "Its content cannot be read without the password. Attach it with "
-     "hdiutil on a Mac, read-only, and image the disk that appears."),
+    (b"cdsaencr", "Encrypted Apple disk image of the kind made before Mac OS "
+     "X 10.5",
+     "This older encryption is not read. Attach it with hdiutil on a Mac, "
+     "read-only, and image the disk that appears."),
     (b"AFF\x00", "Advanced Forensic Format (AFF)",
      "Not implemented. Convert to E01 or raw first."),
     (b"EVF2\x0d\x0a\x81\x00", "EWF2 / Ex01",
@@ -1303,6 +1305,18 @@ class UnsupportedContainer(Exception):
         self.format = fmt
         self.advice = advice
 
+class PasswordNeeded(UnsupportedContainer):
+    """An encrypted image, opened without its password or with a wrong one."""
+
+    def __init__(self, wrong=False):
+        super().__init__(ENCRYPTED_IMAGE, _t("ewf.password_wrong") if wrong
+                         else _t("ewf.password_needed"))
+        self.wrong = wrong
+
+
+ENCRYPTED_IMAGE = "Encrypted Apple disk image"
+
+
 def identify_unsupported(head):
     for magic, fmt, advice in UNSUPPORTED:
         if head.startswith(magic):
@@ -1330,8 +1344,8 @@ def _open_owning(path, fh, head, tail=b"", chain=None):
         raise UnsupportedContainer(_t("ewf.qemu_qcow2") % exc.message,
                                    exc.advice)
 
-def open_image(path):
-    img = _open_image(path)
+def open_image(path, password=None):
+    img = _open_image(path, password)
     if isinstance(img, aff4_mod.Aff4Image) and img.memory:
         # An AFF4 volume a memory imager wrote holds physical memory, not a
         # disk.
@@ -1395,14 +1409,79 @@ def open_disk(path, chain):
     return RawImage(path, split=False)
 
 
-def _open_image(path):
+def _unlock_apple(header, password):
+    """The keys of an encrypted Apple image."""
+    if password is None:
+        raise PasswordNeeded()
+    try:
+        return header.unlock(password)
+    except appleenc_mod.WrongPassword:
+        raise PasswordNeeded(wrong=True)
+
+
+def _encrypted(img, header, keys):
+    """Have an image that was decrypted say so, and ask again for the password
+    when it is shared (sessions.Registry)."""
+    plain = img.info
+
+    def info():
+        got = plain()
+        got["format"] += ", encrypted (%s)" % header.describe()
+        got["encryption"] = header.describe()
+        return got
+
+    def require_password(password):
+        if _unlock_apple(header, password) != keys:
+            raise PasswordNeeded(wrong=True)
+
+    img.info = info
+    img.require_password = require_password
+    return img
+
+
+def _open_encrypted(path, password):
+    """What an encrypted Apple image holds is another image."""
+    fh = open(path, "rb")
+    try:
+        header = appleenc_mod.open_header(fh)
+        keys = _unlock_apple(header, password)
+        inner = appleenc_mod.Decrypted(fh, keys, header.block,
+                                       header.data_offset,
+                                       header.data_size or None)
+        inner.seek(0)
+        head = inner.read(128)
+        inner.seek(max(0, inner.size - dmg_mod.TRAILER))
+        tail = inner.read(dmg_mod.TRAILER)
+        if dmg_mod.looks_like_dmg(tail):
+            img = _open_owning(path, inner, head, tail)
+        elif sparse_mod.looks_like_sparseimage(head):
+            img = sparse_mod.SparseImage(path, inner)
+        elif sparse_mod.looks_like_asif(head):
+            img = sparse_mod.AsifImage(path, inner)
+        else:
+            img = sparse_mod.PlainImage(path, inner)
+        if inner.missing:
+            img.findings.append(_t("ewf.encrypted_short") % inner.missing)
+        return _encrypted(img, header, keys)
+    except (appleenc_mod.EncryptionError, sparse_mod.SparseError) as exc:
+        fh.close()
+        raise UnsupportedContainer("%s: %s" % (ENCRYPTED_IMAGE, exc.message),
+                                   exc.advice)
+    except BaseException:
+        fh.close()
+        raise
+
+
+def _open_image(path, password=None):
     bundle = sparse_mod.bundle_of(path)
     if bundle:
         try:
-            return sparse_mod.SparseBundle(bundle)
-        except sparse_mod.SparseError as exc:
+            img = sparse_mod.SparseBundle(
+                bundle, lambda header: _unlock_apple(header, password))
+        except (appleenc_mod.EncryptionError, sparse_mod.SparseError) as exc:
             raise UnsupportedContainer(
                 "Apple sparse bundle: " + exc.message, exc.advice)
+        return _encrypted(img, img._header, img._keys) if img._keys else img
     if aff4_mod.looks_like_aff4(path):
         # AFF4 is a Zip64 container with no magic bytes of its own, so it is
         # matched by extension only; Aff4Image's own parsing then requires
@@ -1414,6 +1493,8 @@ def _open_image(path):
                                        exc.advice)
     with open(path, "rb") as fh:
         head = fh.read(128)
+        if appleenc_mod.looks_encrypted(head):
+            return _open_encrypted(path, password)
         # A DMG has no signature at the start; its koly trailer is the last
         # 512 bytes of the file.
         tail = b""
@@ -1443,7 +1524,7 @@ def _open_image(path):
                         "%s: %s" % (name, exc.message), exc.advice)
         if tail[-8:] == b"cdsaencr":
             # The older form of encryption names itself at the end.
-            raise UnsupportedContainer(*identify_unsupported(b"encrcdsa"))
+            raise UnsupportedContainer(*identify_unsupported(tail[-8:]))
         if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head) \
                 or mem_mod.is_hiberfil(path, head):
             try:
