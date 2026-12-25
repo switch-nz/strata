@@ -1,9 +1,12 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
+from .damage import Damage, short_read
+from .fat import AFTER_END, BAD_ENTRY, BROKEN, LOST
 import datetime
 import struct
 
 ENTRY_BITMAP = 0x81
+ENTRY_UPCASE = 0x82
 ENTRY_LABEL = 0x83
 ENTRY_FILE = 0x85
 ENTRY_STREAM = 0xC0
@@ -36,6 +39,9 @@ def _ts(packed, tenths=0, tz=0):
         return dt.isoformat() + "Z"
     except ValueError:
         return None
+
+NO_BITMAP = ("The volume's list of clusters in use is damaged or missing, so "
+             "whether every file is listed could not be checked.")
 
 class ExfatFS:
     name = "exFAT"
@@ -73,6 +79,9 @@ class ExfatFS:
         self._bitmap_start = None
         self._bitmap_size = 0
         self.findings = []
+        self.damage = Damage()
+        self._use_checked = False
+        self._upcase = None
         self._deleted_dirs = set()
         self._dir_streams = {}     # first cluster -> (contiguous, length)
         src_size = getattr(source, "size", 0) or 0
@@ -125,7 +134,10 @@ class ExfatFS:
             seen.add(c)
             out.append(c)
             nxt = self._fat_entry(c)
-            if nxt >= 0xFFFFFFF7 or nxt < 2:
+            if nxt >= 0xFFFFFFF8:
+                break
+            if not 2 <= nxt < self.cluster_count + 2:
+                self.damage.add(BROKEN, "cluster %d" % c)
                 break
             c = nxt
         return out
@@ -143,6 +155,8 @@ class ExfatFS:
             elif t == ENTRY_BITMAP:
                 self._bitmap_start = struct.unpack("<I", e[20:24])[0]
                 self._bitmap_size = struct.unpack("<Q", e[24:32])[0]
+            elif t == ENTRY_UPCASE:
+                self._upcase = struct.unpack("<IQ", e[20:32])
 
     def _load_bitmap(self):
         if self._bitmap is None and self._bitmap_start:
@@ -156,7 +170,8 @@ class ExfatFS:
             self._bitmap = bytes(buf[:self._bitmap_size])
         return self._bitmap or b""
 
-    def _read_dir_bytes(self, cluster, contiguous=False, limit=None):
+    def _read_dir_bytes(self, cluster, contiguous=False, limit=None,
+                        path=None):
         if limit:
             limit = min(limit, MAX_DIR_BYTES)
         clusters = self.chain(cluster, contiguous, limit)
@@ -167,8 +182,15 @@ class ExfatFS:
             buf += block
             if limit and len(buf) >= limit:
                 break
-            if any(block[k] == 0 for k in range(0, len(block), 32)):
-                break          # end-of-directory marker: nothing follows
+            end = next((k for k in range(0, len(block), 32)
+                        if block[k] == 0), None)
+            if end is not None:
+                # The end-of-directory marker: nothing follows.
+                if path is not None and any(
+                        block[k] for k in range(end, len(block), 32)):
+                    self.damage.add(AFTER_END, "folder %s, cluster %d"
+                                    % (path, c))
+                break
         return bytes(buf)
 
     def _dir_stream(self, cluster):
@@ -199,12 +221,14 @@ class ExfatFS:
         return self._list(cluster, path, self._dir_stream(cluster))
 
     def _list(self, cluster, path, dir_stream):
-        if dir_stream and dir_stream[0]:
-            data = self._read_dir_bytes(cluster, True, dir_stream[1])
-        else:
-            data = self._read_dir_bytes(cluster)
-        base = self.cluster_offset(cluster)
         gone = cluster in self._deleted_dirs
+        if dir_stream and dir_stream[0]:
+            data = self._read_dir_bytes(cluster, True, dir_stream[1],
+                                        None if gone else path)
+        else:
+            data = self._read_dir_bytes(cluster, path=None if gone else path)
+        base = self.cluster_offset(cluster)
+        where = "folder %s, cluster %d" % (path, cluster)
         entries = []
         i = 0
         while i <= len(data) - 32:
@@ -213,6 +237,12 @@ class ExfatFS:
             if t == 0:
                 break
             if (t & 0x7F) != (ENTRY_FILE & 0x7F):
+                # A live entry outside a file's set is one of the volume's
+                # own, which are in the top folder.
+                if t & IN_USE and not gone and not (
+                        cluster == self.root_cluster and
+                        (t < ENTRY_FILE or t == 0xA0)):
+                    self.damage.add(BAD_ENTRY, where)
                 i += 32
                 continue
             deleted = not (t & IN_USE)
@@ -243,6 +273,8 @@ class ExfatFS:
                 j += 32
             whole = data[i:j]
             i = j if secondary else i + 32
+            if not deleted and not gone and not self._checksum_ok(whole):
+                self.damage.add(BAD_ENTRY, where)
             if stream is None:
                 continue
             if gone:
@@ -354,6 +386,7 @@ class ExfatFS:
                 break
             out += self.source.read_at(r["offset"],
                                        min(r["length"], limit - len(out)))
+        self._told_short(entry, len(out), limit)
         return self._past_valid_data(entry, 0, bytes(out[:limit]))
 
     def read_range(self, entry, off, length, stream=""):
@@ -362,9 +395,14 @@ class ExfatFS:
         size = entry["size"]
         if not entry.get("start_cluster") or not size:
             return b""
-        return self._past_valid_data(
-            entry, off, read_runs(self.source, self.runs(entry), off,
-                                  min(length, max(0, size - off))))
+        length = min(length, max(0, size - off))
+        got = read_runs(self.source, self.runs(entry), off, length)
+        self._told_short(entry, len(got), length)
+        return self._past_valid_data(entry, off, got)
+
+    def _told_short(self, entry, got, want):
+        if not entry.get("deleted"):
+            short_read(self.damage, entry, got, want)
 
     def slack(self, entry):
         if entry["is_dir"] or not entry["size"]:
@@ -388,6 +426,8 @@ class ExfatFS:
         if not entry["is_dir"] and entry.get("start_cluster"):
             info["runs"] = self.runs(entry)
             info["slack"] = self.slack(entry)
+            self._told_short(entry, sum(r["length"] for r in info["runs"]),
+                             entry["size"])
             if entry.get("valid_size") is not None and \
                     entry["valid_size"] < entry["size"]:
                 info["note"] = (
@@ -408,6 +448,9 @@ class ExfatFS:
                     "before relying on it.")
         return info
 
+    def damage_texts(self):
+        return list(self.findings) + self.damage.texts()
+
     def info(self):
         return {
             "type": "exFAT", "label": self.label,
@@ -423,7 +466,51 @@ class ExfatFS:
             "percent_in_use": self.percent_in_use,
             "volume_dirty": self.dirty,
             "findings": self.findings,
+            "damage": self.damage_texts(),
         }
+
+    def check_use(self):
+        """Note clusters the volume has in use that nothing listed reaches.
+        Asked after the whole volume was walked, as it walks it again."""
+        if self._use_checked:
+            return
+        self._use_checked = True
+        used = self._load_bitmap()
+        if len(used) * 8 < self.cluster_count or not any(used):
+            self.damage.add(NO_BITMAP)
+            return
+        reached = bytearray(self.cluster_count + 2)
+
+        def reach(clusters):
+            for c in clusters:
+                reached[c] = 1
+
+        reach(self.chain(self.root_cluster))
+        reach(self.chain(self._bitmap_start))
+        if self._upcase:
+            reach(self.chain(self._upcase[0]))
+        stack, seen = [(self.root_cluster, "/")], set()
+        while stack:
+            cluster, path = stack.pop()
+            if cluster in seen:
+                continue
+            seen.add(cluster)
+            for e in self.listdir(cluster, path):
+                first = e["start_cluster"]
+                if e["deleted"] or not 2 <= first < self.cluster_count + 2:
+                    continue
+                if e["is_dir"]:
+                    stack.append((first, e["path"]))
+                    whole, size = self._dir_streams.get(first, (False, 0))
+                    reach(self.chain(first, whole, size))
+                else:
+                    reach(self.chain(first, e["contiguous"], e["size"]))
+                    self._told_short(e, sum(r["length"]
+                                            for r in self.runs(e)), e["size"])
+        lost = sum(1 for n in range(self.cluster_count)
+                   if used[n >> 3] >> (n & 7) & 1 and not reached[n + 2])
+        if lost:
+            self.damage.add(LOST % lost)
 
     def allocated_extents(self):
         out = []

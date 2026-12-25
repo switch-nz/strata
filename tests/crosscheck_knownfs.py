@@ -376,6 +376,8 @@ def check_sample(folder, only=None):
         listed = list(walk(fs, fs.root_node))
         check_live(c, vol, fs, listed)
         check_deleted(c, vol, part, fs, listed)
+        said = fs.info()["damage"]
+        c(name + " volume", "not called damaged", not said, "%s" % said)
         if name == "NTFS":
             check_journal(c, vol, fs)
             check_recycled(c, vol, fs)

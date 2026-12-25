@@ -1,5 +1,6 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
+from .damage import Damage, short_read
 from . import apfskeys
 from .. import decmpfs
 from ..ewf import OffsetReader
@@ -192,10 +193,35 @@ class VolumeReader(OffsetReader):
         return self.offset + offset, self.size - offset
 
 
+BAD_CHECKPOINT = ("The container's newest description of itself is damaged, so "
+                  "an older one was used: the last changes to the volume may "
+                  "be missing here.")
+BAD_CONTAINER_MAP = ("The map of where the container's volumes are is "
+                     "damaged: a whole volume may be missing here.")
+BAD_MAP = ("The map of where the volume's parts are is damaged: files and "
+           "folders are missing from the listing, or shown wrong.")
+BAD_CATALOG = ("The catalog, which lists every file and folder, is damaged: "
+               "files and folders are missing from the listing, or shown "
+               "wrong.")
+BAD_INODE = ("A file or folder is named, but the record that describes it is "
+             "missing: its size, times and content are not known.")
+
+
+def _object_ok(buf):
+    """Whether a block holds an object as it was written. A few programs
+    write no checksum, which is not damage in a block that holds something."""
+    if len(buf) < 32:
+        return False
+    stored = struct.unpack("<Q", buf[0:8])[0]
+    return stored == fletcher64(buf) and any(buf[8:32]) if stored \
+        else any(buf[8:32])
+
+
 class ApfsContainer:
     def __init__(self, source):
         self.source = source
         self.findings = []
+        self.damage = Damage()
         buf = source.read_at(0, 4096)
         if len(buf) < 36 or buf[32:36] != NX_MAGIC:
             raise ValueError("No APFS container superblock (NXSB) at block 0.")
@@ -255,10 +281,12 @@ class ApfsContainer:
     def _latest_checkpoint(self):
         base = self.nx["xp_desc_base"]
         count = min(self.nx["xp_desc_blocks"], 2048)
-        best = None
+        best, newest = None, 0
         for i in range(count):
             blk = base + i
             buf = self.source.read_at(blk * self.block_size, self.block_size)
+            if _object_ok(buf):
+                newest = max(newest, ObjHeader(buf).xid)
             if len(buf) < 40 or buf[32:36] != NX_MAGIC:
                 continue
             if not self._checksum_ok(buf):
@@ -267,10 +295,18 @@ class ApfsContainer:
             d["block"] = blk
             if best is None or d["xid"] > best["xid"]:
                 best = d
+        # Each description is written after maps that carry its number, and
+        # those are still there when it alone is lost.
+        if best is not None and newest > max(best["xid"], self.nx["xid"]):
+            self.damage.add(BAD_CHECKPOINT)
         return best
 
-    def read_block(self, blk, verify=True, label=""):
+    def read_block(self, blk, verify=True, label="", damage=None, text=None):
+        """`text` says what it costs if the block is damaged, and `damage`
+        where to note it when it is not the container's own."""
         buf = self.source.read_at(blk * self.block_size, self.block_size)
+        if text and not _object_ok(buf):
+            (damage or self.damage).add(text, "block %d" % blk)
         if verify and len(buf) >= 32:
             stored = struct.unpack("<Q", buf[0:8])[0]
             if stored and stored != fletcher64(buf):
@@ -282,7 +318,7 @@ class ApfsContainer:
     def _load_omap(self, omap_oid):
         if not omap_oid:
             return {}
-        buf = self.read_block(omap_oid, label="omap")
+        buf = self.read_block(omap_oid, label="omap", text=BAD_CONTAINER_MAP)
         if len(buf) < 56:
             return {}
         tree_oid = struct.unpack("<Q", buf[48:56])[0]
@@ -290,13 +326,15 @@ class ApfsContainer:
         self._walk_omap(tree_oid, mapping, seen=set())
         return mapping
 
-    def _walk_omap(self, node_block, mapping, depth=0, seen=None):
+    def _walk_omap(self, node_block, mapping, depth=0, seen=None,
+                   damage=None, text=BAD_CONTAINER_MAP):
         if seen is None:
             seen = set()
         if depth > 16 or not node_block or node_block in seen:
             return
         seen.add(node_block)
-        buf = self.read_block(node_block, label="omap node")
+        buf = self.read_block(node_block, label="omap node", damage=damage,
+                              text=text)
         if len(buf) < 56:
             self.findings.append("Object map node at block %d is truncated; "
                                  "skipped." % node_block)
@@ -317,7 +355,8 @@ class ApfsContainer:
             else:
                 if len(val) >= 8:
                     child = struct.unpack("<Q", val[0:8])[0]
-                    self._walk_omap(child, mapping, depth + 1, seen)
+                    self._walk_omap(child, mapping, depth + 1, seen, damage,
+                                    text)
 
     def resolve(self, oid):
         hit = self.omap.get(oid)
@@ -366,6 +405,7 @@ class ApfsContainer:
             "volumes": len(self.nx["fs_oids"]),
             "objects_mapped": len(self.omap),
             "findings": list(self.findings),
+            "damage": self.damage.texts(),
         }
 
 class ApfsVolume:
@@ -381,6 +421,7 @@ class ApfsVolume:
         self.block = block
         self.oid = oid
         self.findings = []
+        self.damage = Damage()
         if len(buf) < APSB_MIN:
             raise ValueError("APFS volume superblock at block %d is truncated "
                              "(%d bytes)." % (block, len(buf)))
@@ -413,10 +454,12 @@ class ApfsVolume:
         self.omap = {}
         if self.omap_oid:
             omap_block = container.resolve(self.omap_oid) or self.omap_oid
-            buf2 = container.read_block(omap_block, label="volume omap")
+            buf2 = container.read_block(omap_block, label="volume omap",
+                                        damage=self.damage, text=BAD_MAP)
             if len(buf2) >= 56:
                 tree = struct.unpack("<Q", buf2[48:56])[0]
-                container._walk_omap(tree, self.omap)
+                container._walk_omap(tree, self.omap, damage=self.damage,
+                                     text=BAD_MAP)
         # Encrypted when apfs_fs_flags lacks APFS_FS_UNENCRYPTED and the
         # object map marks objects encrypted: both, so a volume whose flag
         # word is merely zero (some tools write none) is not taken as one.
@@ -447,7 +490,8 @@ class ApfsVolume:
         """A block of this volume's own trees: decrypted with the volume key
         when the object map marks it encrypted, then checksummed."""
         if not self.encrypted or block not in self._encrypted_blocks():
-            return self.c.read_block(block, label=label)
+            return self.c.read_block(block, label=label, damage=self.damage,
+                                     text=BAD_CATALOG)
         if self.keys is None:
             # Ciphertext parses as nonsense; give the tree walk nothing.
             return b""
@@ -455,6 +499,8 @@ class ApfsVolume:
         buf = apfskeys.decrypt_sectors(
             self.keys[0], self.keys[1],
             block * self.block_size // apfskeys.SECTOR, raw)
+        if not _object_ok(buf):
+            self.damage.add(BAD_CATALOG, "block %d" % block)
         if len(buf) >= 32:
             stored = struct.unpack("<Q", buf[0:8])[0]
             if stored and stored != fletcher64(buf):
@@ -543,6 +589,7 @@ class ApfsVolume:
         if root_block is None:
             self.findings.append("Catalog root %d is not in the volume object "
                                  "map." % self.root_tree_oid)
+            self.damage.add(BAD_CATALOG, "its first block")
             self._records = recs
             return recs
         self._walk_catalog(root_block, recs, seen=set())
@@ -570,6 +617,8 @@ class ApfsVolume:
                     child_oid = struct.unpack("<Q", val[0:8])[0]
                     child = self.resolve(child_oid)
                     if child is None:
+                        self.damage.add(BAD_CATALOG,
+                                        "object %d" % child_oid)
                         child = child_oid
                     self._walk_catalog(child, recs, depth + 1, seen)
                 continue
@@ -759,6 +808,9 @@ class ApfsVolume:
         lost = unsupported = 0
         for d in recs["drec"].get(oid or ROOT_DIR_OID, []):
             ino = recs["inode"].get(d["file_id"], {})
+            if not ino and not self.locked:
+                self.damage.add(BAD_INODE, "object %d" % d["file_id"],
+                                "apfs:%d" % d["file_id"])
             is_dir = ino.get("is_dir", d["kind"] == 4)
             size = 0 if is_dir else self._size_of(d["file_id"], recs)
             out.append({
@@ -836,6 +888,8 @@ class ApfsVolume:
                 out += b"\x00" * take
             else:
                 out += self.data.read_run(r, 0, take)
+        if not self.locked:
+            short_read(self.damage, entry, len(out), limit)
         return bytes(out[:limit])
 
     def read_range(self, entry, off, length, stream=""):
@@ -910,6 +964,9 @@ class ApfsVolume:
             text += " " + " ".join(comp.findings)
         return text
 
+    def damage_texts(self):
+        return self.c.damage.texts() + self.damage.texts()
+
     def info(self):
         return {
             "type": "APFS", "label": self.label, "uuid": self.uuid,
@@ -925,6 +982,7 @@ class ApfsVolume:
             "catalog_root": self.root_tree_oid,
             "objects_mapped": len(self.omap),
             "findings": list(self.c.findings) + list(self.findings),
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):

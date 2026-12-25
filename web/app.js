@@ -1091,6 +1091,40 @@ function spanAt(off) {
 }
 
 const dirCache = new Map();
+
+// What each volume's reader found damaged, as the server last said it. A
+// damaged volume lists less than it held, so this goes wherever its files are
+// listed or searched.
+const damage = new Map();
+const damageKey = (ev, part, snap) => `${ev ?? ''}:${part}:${snap ?? ''}`;
+
+function noteDamage(rows, tell = false) {
+  for (const row of rows || []) {
+    const key = damageKey(row.evidence, row.part, row.snap);
+    const before = damage.get(key)?.texts.length || 0;
+    damage.set(key, row);
+    if (tell && row.texts.length > before) {
+      toast(txt('ui.damage.found', { volume: damageName(row) }));
+    }
+  }
+}
+
+const damageName = row => [S.exhibits?.length > 1 ? row.exhibit : null,
+  row.volume || txt('ui.damage.this_volume')].filter(Boolean).join(' \u00b7 ');
+
+const damageOf = part => damage.get(damageKey(
+  part.ev_id ?? S.activeId, partOffset(part), snapParam(part)));
+
+function damageHTML(rows, named = false) {
+  return rows.filter(Boolean).map(row => `<div class="notice bad">${
+    esc(named ? txt('ui.damage.search', { volume: damageName(row) })
+              : txt('ui.damage.listing'))}<ul>${
+    row.texts.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`).join('');
+}
+
+// The damaged volumes among those a search covered: one, or all of them.
+const damageSearched = part => [...damage.values()].filter(row =>
+  part == null || (row.part === part && row.evidence === S.activeId));
 const dirKey = (part, node, ev, snap) =>
   `${ev ?? S.activeId ?? '?'}:${part}:${node ?? 'root'}${snap != null ? `:s${snap}` : ''}`;
 
@@ -1124,6 +1158,11 @@ async function fetchDir(part, nodeId, path, ev, snap = null) {
                                snap: snap ?? undefined });
   }
   if (!r.error) dirCache.set(key, r);
+  if (r.fs?.damage?.length) {
+    noteDamage([{ evidence: ev ?? S.activeId, part: r.part, snap,
+                  volume: (S.volumes?.partitions || []).find(
+                    p => p.offset === r.part)?.slot, texts: r.fs.damage }]);
+  }
   return r;
 }
 
@@ -1579,6 +1618,14 @@ async function listInto(holder, part, nodeId, depth, path, dirName) {
       holder.innerHTML = '';
       listInto(holder, part, nodeId, depth, path, dirName);
     });
+  }
+  if (r.fs?.damage?.length && (nodeId == null || nodeId === r.root_node)) {
+    const el = document.createElement('div');
+    el.className = 'empty is-damaged';
+    el.style.paddingLeft = (8 + depth * 14) + 'px';
+    el.textContent = txt('ui.damage.tree');
+    el.title = r.fs.damage.join('\n');
+    frag.appendChild(el);
   }
   for (const e of r.entries) {
     const childId = nodeValue(e);
@@ -2839,6 +2886,8 @@ async function showEntry(e, part, from = null, stream = null) {
     ${exifBlock}
     ${ent}
     ${hashBlock}
+    ${(st.damage || []).map(t =>
+      `<div class="notice bad">${esc(t)}</div>`).join('')}
     ${st.note ? `<div class="notice">${esc(st.note)}</div>` : ''}
     ${runs ? `<h3>Data runs</h3>${runs}`
       : (st.filesystem === 'AD1' || !e.size) ? ''
@@ -3746,7 +3795,7 @@ function renderDirView() {
     }
   }
 
-  let note = '';
+  let note = part ? damageHTML([damageOf(part)]) : '';
   if (dirView.truncated) {
     note += `<p class="dv-note is-warn">${txt('messages.recurse_truncated',
       { budget: fmt.count(dirView.budget) })}</p>`;
@@ -5982,6 +6031,7 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
           busy.set(t.progress || 0);
         }
       }
+      if (t.state !== 'running') noteDamage(t.damage, true);
       if (t.state === 'done') return t.result;
       if (t.state === 'cancelled') { toast(txt('messages.toast.cancelled'), 'task'); return null; }
       if (t.state === 'error') { toast(t.error); return null; }
@@ -6667,6 +6717,7 @@ async function doFileFind(part, terms, encodings, mode) {
       volumes: r.partitions_skipped.map(
         p => esc(p.label || ('offset ' + p.part))).join(', ') })}</div>`);
   }
+  notices.unshift(damageHTML(damageSearched(part), true));
   const coverage = notices.join('');
 
   const where = r.partitions_searched?.length > 1
@@ -6754,12 +6805,13 @@ async function doIndexedFind(part, terms) {
   S.fileHits = r.hits.map(stampExhibit);
   S.findHits = [];
 
+  noteDamage(r.damage);
   const cov = r.coverage || {};
-  const note = !cov.summary ? '' :
+  const note = damageHTML(damageSearched(part), true) + (!cov.summary ? '' :
     `<div class="notice${cov.complete ? ' ok' : ''}">${esc(cov.summary)}${
       cov.complete ? '' :
       ` <button class="ghost" id="btn-sweep-now">Build index of whole disk</button>`
-    }</div>`;
+    }</div>`);
 
   if (!r.hits.length) {
     $('#find-results').innerHTML = note + `<p class="empty">${txt('help.matches_terms_indexed_documents_indexed_documents', { terms: esc(terms.join(', ')), indexed_documents: (r.indexed_documents || 0).toLocaleString() })}</p>`;

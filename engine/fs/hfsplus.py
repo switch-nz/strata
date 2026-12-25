@@ -1,5 +1,6 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
+from .damage import Damage, short_read
 from .. import decmpfs
 from .. import xattr as xattr_mod
 from ..text import t as _t
@@ -22,7 +23,7 @@ ATTR_INLINE_DATA = 0x10
 ATTR_FORK_DATA = 0x20
 ATTR_EXTENTS = 0x30
 
-KIND_LEAF = 0xFF
+KIND_LEAF, KIND_INDEX, KIND_HEADER = 0xFF, 0, 1
 
 # Hard links: a file whose type/creator are hlnk/hfs+ (or a folder's fdrp/MACS)
 # stands for an "indirect node" kept in a private folder at the volume root,
@@ -42,6 +43,19 @@ def mactime(v):
         return (MAC_EPOCH + datetime.timedelta(seconds=int(v))).isoformat() + "Z"
     except (OverflowError, ValueError):
         return None
+
+BAD_TREE = {
+    "catalog": ("The catalog, which lists every file and folder, is damaged: "
+                "files and folders are missing from the listing."),
+    "extents overflow": ("The list of where the further pieces of files are "
+                         "is damaged: files in many pieces may be cut "
+                         "short."),
+    "attributes": ("The list of extended attributes is damaged: attributes "
+                   "are missing here, and files macOS compressed may not be "
+                   "readable."),
+}
+FEWER = ("%d records are missing from the volume's %s, by its own count of "
+         "them.")
 
 class Fork:
 
@@ -71,8 +85,12 @@ class BTree:
             ">HIIIIHHII", head, 14)
         self.key_compare = head[14 + 30]
         self.attributes = struct.unpack_from(">I", head, 14 + 32)[0]
-        if not self.node_size:
-            raise ValueError("%s b-tree declares a zero node size" % name)
+        if self.node_size < 512 or self.node_size & self.node_size - 1:
+            raise ValueError("%s b-tree declares a node size of %d"
+                             % (name, self.node_size))
+        if head[8] != KIND_HEADER:
+            raise ValueError("%s b-tree does not begin with its header"
+                             % name)
 
     def read(self, offset, length):
         out = bytearray()
@@ -107,21 +125,72 @@ class BTree:
             out.append(struct.unpack_from(">H", node, at)[0])
         return out
 
+    def _bad(self, index):
+        self.fs.damage.add(BAD_TREE[self.name], "%s node %d"
+                           % (self.name, index))
+
+    def _sound(self, node, kind):
+        """Whether a node is of this kind and its records lead from its head
+        to the list of them at its end, each with a key that fits."""
+        if len(node) < self.node_size or node[8] != kind:
+            return False
+        num = struct.unpack_from(">H", node, 10)[0]
+        end = len(node) - 2 * (num + 1)
+        if not num or end < 14:
+            return False
+        at = struct.unpack_from(">%dH" % (num + 1), node, end)[::-1]
+        if at[0] != 14 or at[-1] > end:
+            return False
+        for off, after in zip(at, at[1:]):
+            if after < off + 8 or \
+                    off + 2 + struct.unpack_from(">H", node, off)[0] > after:
+                return False
+        return True
+
+    def _indexed(self):
+        """Every leaf in order, as the nodes above them have it. A leaf that
+        is damaged no longer says which comes next."""
+        out, seen, todo = [], set(), [(self.root, self.depth)]
+        while todo:
+            index, height = todo.pop()
+            if index in seen or not 0 < height <= 16:
+                continue
+            seen.add(index)
+            if height == 1:
+                out.append(index)
+                continue
+            node = self.node(index)
+            if not self._sound(node, KIND_INDEX):
+                self._bad(index)
+                continue
+            below = []
+            for off in self.records(node):
+                after = off + 2 + struct.unpack_from(">H", node, off)[0]
+                after += after & 1
+                if after + 4 <= len(node):
+                    below.append(struct.unpack_from(">I", node, after)[0])
+            todo += [(n, height - 1) for n in reversed(below)]
+        return out
+
     def walk_leaves(self, limit=2_000_000):
         index = self.first_leaf
-        seen = set()
-        n = 0
-        while index and index not in seen and n < limit:
+        seen, order = set(), None
+        found = 0
+        while index and index not in seen and len(seen) < limit:
             seen.add(index)
             node = self.node(index)
-            if len(node) < 14:
-                break
-            kind = node[8]
-            if kind != KIND_LEAF:
-                break
-            yield node
-            n += 1
-            index = struct.unpack_from(">I", node, 0)[0]
+            if self._sound(node, KIND_LEAF):
+                found += struct.unpack_from(">H", node, 10)[0]
+                yield node
+                index = struct.unpack_from(">I", node, 0)[0]
+                continue
+            self._bad(index)
+            if order is None:
+                order = self._indexed()
+            index = next((n for n in order[order.index(index) + 1:]
+                          if n not in seen), 0) if index in order else 0
+        if found < self.leaf_records and len(seen) < limit:
+            self.fs.damage.add(FEWER % (self.leaf_records - found, self.name))
 
 def _uni_name(data, off):
     if off + 2 > len(data):
@@ -159,6 +228,7 @@ class HfsPlus:
         self.attributes_fork = Fork(d, 352)
 
         self.findings = []
+        self.damage = Damage()
         if not self.attributes & (1 << 8):
             self.findings.append(
                 "Volume was not unmounted cleanly; the journal may hold "
@@ -171,6 +241,8 @@ class HfsPlus:
             self.extents = BTree(self, self.extents_fork, "extents overflow")
         except ValueError:
             self.extents = None
+            if self.extents_fork.total_blocks:
+                self.damage.add(BAD_TREE["extents overflow"])
         # The volume header holds only a system file's first eight extents; a
         # catalog or attributes file in more pieces than that continues in the
         # extents overflow tree. Without the rest, nodes beyond the first
@@ -182,6 +254,8 @@ class HfsPlus:
             self.attrs = BTree(self, self.attributes_fork, "attributes")
         except ValueError:
             self.attrs = None
+            if self.attributes_fork.total_blocks:
+                self.damage.add(BAD_TREE["attributes"])
         self._by_parent = None
         self._threads = None
         self._xattrs = None
@@ -553,6 +627,7 @@ class HfsPlus:
                 break
             take = min(want - len(out), count * bs)
             out += self.source.read_at(start * bs, take)
+        short_read(self.damage, entry, len(out), want)
         return bytes(out[:want])
 
     def read_range(self, entry, off, length, stream=""):
@@ -568,8 +643,10 @@ class HfsPlus:
             extents = self._all_extents(entry, "data")
         bs = self.block_size
         runs = [{"offset": s * bs, "length": c * bs} for s, c in extents]
-        return read_runs(self.source, runs, off,
-                         min(length, max(0, want - off)))
+        length = min(length, max(0, want - off))
+        got = read_runs(self.source, runs, off, length)
+        short_read(self.damage, entry, len(got), length)
+        return got
 
     def stat(self, entry):
         info = {"filesystem": self.name, "cluster_size": self.block_size,
@@ -714,6 +791,9 @@ class HfsPlus:
         got = threads.get(CNID_ROOT_FOLDER)
         return got[1] if got else None
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         return {
             "type": self.name, "label": self.label(),
@@ -728,6 +808,7 @@ class HfsPlus:
             "journaled": bool(self.attributes & (1 << 13)),
             "next_cnid": self.next_cnid,
             "findings": self.findings,
+            "damage": self.damage_texts(),
         }
 
 def detect(source):

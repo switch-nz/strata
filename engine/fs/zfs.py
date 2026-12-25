@@ -66,6 +66,10 @@ def _iso(raw):
         return None
 
 
+BAD_BLOCKS = ("Blocks that cannot be read in any copy there is: %d so far. "
+              "Files, folders or parts of them are missing here.")
+
+
 class Dataset(object):
     def __init__(self, number, name, raw):
         """`raw` is what the pool has on it (dsl_dataset_phys)."""
@@ -1187,6 +1191,9 @@ class ZfsFS(object):
         The pool itself is always whole."""
         return self.pool.state == 1
 
+    def damage_texts(self):
+        return [BAD_BLOCKS % self.pool.damaged] if self.pool.damaged else []
+
     def info(self):
         p = self.pool
         rows = []
@@ -1221,6 +1228,7 @@ class ZfsFS(object):
             "datasets": rows, "features": used, "features_unknown": unknown,
             "checksums_not_checked": sorted(p.unchecked),
             "damaged_blocks": p.damaged, "clean": self.clean(),
+            "damage": self.damage_texts(),
             "log_waiting": self.waiting(), "log_replayed": self.replayed(),
             "log_skipped": self.skipped(), "log_elsewhere": self.away(),
             "free_search": self.free_search(),

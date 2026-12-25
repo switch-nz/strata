@@ -29,6 +29,8 @@ shows it, so that paths stay unambiguous."""
 import datetime
 import struct
 
+from .damage import Damage, short_read
+from .hfsplus import BAD_TREE, FEWER
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from ..text import t as _t
@@ -120,14 +122,20 @@ class _BTree(object):
     def leaves(self):
         """Every leaf node, following the leaf chain from the first; a
         chain that loops or leaves the leaves stops there."""
-        index, seen = self.first_leaf, set()
+        index, seen, found = self.first_leaf, set(), 0
+        damage = self.fork.fs.damage
         while index and index not in seen and len(seen) < MAX_NODES:
             seen.add(index)
             node = self.node(index)
             if len(node) < self.node_size or node[8] != KIND_LEAF:
+                damage.add(BAD_TREE[self.name],
+                           "%s node %d" % (self.name, index))
                 break
+            found += struct.unpack_from(">H", node, 10)[0]
             yield node
             index = struct.unpack_from(">I", node, 0)[0]
+        if found < self.leaf_records and len(seen) < MAX_NODES:
+            damage.add(FEWER % (self.leaf_records - found, self.name))
 
 
 class Hfs(object):
@@ -162,7 +170,7 @@ class Hfs(object):
         self.created = localtime(self.created_raw)
         self.modified = localtime(self.modified_raw)
 
-        self.findings = [_t("hfs.local_time")]
+        self.findings, self.damage = [_t("hfs.local_time")], Damage()
         if not self.attributes & 0x0100:
             self.findings.append(_t("hfs.not_unmounted"))
         if self.attributes & 0x0200:
@@ -342,8 +350,10 @@ class Hfs(object):
         size, extents = self._runs(entry, stream)
         runs = [{"offset": self.block_offset(s), "length": c * self.block_size}
                 for s, c in extents]
-        return read_runs(self.source, runs, off,
-                         max(0, min(length, size - off)))
+        length = max(0, min(length, size - off))
+        got = read_runs(self.source, runs, off, length)
+        short_read(self.damage, entry, len(got), length)
+        return got
 
     def read_file(self, entry, max_bytes=None, stream=""):
         size, _extents = self._runs(entry, stream)
@@ -390,6 +400,9 @@ class Hfs(object):
     def label(self):
         return self.volume_name or None
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         return {
             "type": self.name, "label": self.label(),
@@ -405,6 +418,7 @@ class Hfs(object):
             "next_cnid": self.next_cnid,
             "first_block_offset": self.alloc_start * 512,
             "findings": list(self.findings),
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):

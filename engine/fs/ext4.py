@@ -1,16 +1,24 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
+from .damage import Damage
+from ..vhdx import crc32c
 import base64
 import datetime
 import stat
 import struct
 
 INCOMPAT_FILETYPE = 0x0002
+INCOMPAT_META_BG = 0x0010
+INCOMPAT_CSUM_SEED = 0x2000
+RO_SPARSE_SUPER = 0x0001
+RO_METADATA_CSUM = 0x0400
+COMPAT_SPARSE_SUPER2 = 0x0200
 INCOMPAT_RECOVER = 0x0004
 INCOMPAT_EXTENTS = 0x0040
 INCOMPAT_64BIT = 0x0080
 INCOMPAT_INLINE_DATA = 0x8000
 
+FL_INDEX = 0x00001000
 FL_EXTENTS = 0x00080000
 FL_INLINE_DATA = 0x10000000
 XATTR_MAGIC = 0xEA020000
@@ -35,7 +43,34 @@ S_IFLNK = 0xA000
 FILE_TYPES = {1: "file", 2: "dir", 3: "chardev", 4: "blockdev",
               5: "fifo", 6: "socket", 7: "symlink"}
 
+KINDS = {0x1000: 5, 0x2000: 3, S_IFDIR: 2, 0x6000: 4, S_IFREG: 1,
+         S_IFLNK: 7, 0xC000: 6}         # the type in a mode -> in a name
+
+BAD_INODE = ("A file or folder is named, but its inode is damaged or empty: "
+             "its size, times and content are not known, and neither is what "
+             "a folder held.")
+WRONG_INODE = ("An inode's checksum is wrong: what is shown of the file it "
+               "describes may be wrong.")
+BAD_MAP = ("A block that says where a file's content is is damaged: the part "
+           "of the file it describes reads as zeros here.")
+BAD_FOLDER_MAP = ("A block that says where a folder's names are is damaged: "
+                  "files and folders are missing from it here.")
+OUTSIDE = ("A file's content is said to be outside the volume: that part "
+           "reads as zeros here.")
+BAD_FOLDER = ("A block of a folder's names is damaged: files and folders "
+              "are missing from it here.")
+WRONG_FOLDER = ("A block of a folder's names has a wrong checksum: names in "
+                "it may be missing or wrong.")
+BAD_GROUP = ("The record of where a group's inodes are is damaged: files "
+             "whose inodes are in that group cannot be read.")
+BAD_XATTR = ("A block of a file's extended attributes is damaged: some of "
+             "its attributes are missing here.")
+
 EPOCH = datetime.datetime(1970, 1, 1)
+
+def _crc(seed, data):
+    """CRC-32C the way the kernel chains it, with no inversion."""
+    return crc32c(bytes(data), seed ^ 0xFFFFFFFF) ^ 0xFFFFFFFF
 
 def _time(sec):
     """A time kept as unsigned seconds, where 0 is "never" (the superblock's
@@ -173,6 +208,9 @@ class Inode:
             if len(blk) >= 32 and \
                     struct.unpack("<I", blk[0:4])[0] == XATTR_MAGIC:
                 _xattr_entries(blk, 32, 0, len(blk), max_value, out)
+            elif self.origin is None and self.read_block is None:
+                self.fs.damage.add(BAD_XATTR, "inode %d" % self.num,
+                                   "ext:%d" % self.num)
         return out
 
     def inline_xattr(self):
@@ -206,6 +244,7 @@ class Ext4FS:
         # and has the journal's changes where they were still waiting.
         self.source = self.disk = source
         self.overlay = None
+        self.damage = Damage()
         self._read_superblock()
         # The journal holds changes that were never written to their places.
         self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
@@ -217,6 +256,8 @@ class Ext4FS:
                 from . import jbd2
                 self.overlay = self.source = jbd2.Overlay(
                     source, self.journal, blocks)
+                # What was damaged before the journal was applied may not be.
+                self.damage = Damage()
                 self._read_superblock(self._journal)
 
     def _read_superblock(self, journal=None):
@@ -260,6 +301,14 @@ class Ext4FS:
         else:
             self.name = "ext2"
 
+        self._csum_seed = None
+        if self.feature_ro & RO_METADATA_CSUM:
+            self._csum_seed = struct.unpack("<I", sb[624:628])[0] \
+                if self.feature_incompat & INCOMPAT_CSUM_SEED \
+                else _crc(0xFFFFFFFF, sb[104:120])
+        self._backup_groups = struct.unpack("<II", sb[588:596])
+        self._first_meta_bg = struct.unpack("<I", sb[260:264])[0]
+        self._sound = {}
         self.journal_inum = struct.unpack("<I", sb[224:228])[0] or 8
         self.data_offset = 0
         self._gd = None
@@ -307,9 +356,7 @@ class Ext4FS:
 
     def _group_descriptors(self):
         if self._gd is None:
-            gd_block = self.first_data_block + 1
-            raw = self.source.read_at(gd_block * self.block_size,
-                                      self.group_count * self.desc_size)
+            raw = self._descriptor_bytes()
             out = []
             for i in range(self.group_count):
                 d = raw[i * self.desc_size:(i + 1) * self.desc_size]
@@ -320,6 +367,9 @@ class Ext4FS:
                     bb |= struct.unpack("<I", d[32:36])[0] << 32
                     ib |= struct.unpack("<I", d[36:40])[0] << 32
                     it |= struct.unpack("<I", d[40:44])[0] << 32
+                if not 0 < it < self.blocks_count \
+                        or not self._group_checksum_ok(i, d):
+                    self.damage.add(BAD_GROUP, "group %d" % i)
                 out.append({"block_bitmap": bb, "inode_bitmap": ib,
                             "inode_table": it,
                             # Never set up: the bitmap is not to be read.
@@ -328,6 +378,94 @@ class Ext4FS:
                             and bool(struct.unpack("<H", d[18:20])[0] & 2)})
             self._gd = out
         return self._gd
+
+    def _has_super(self, group):
+        """Whether a group begins with a copy of the superblock."""
+        if self.feature_compat & COMPAT_SPARSE_SUPER2:
+            return group == 0 or group in self._backup_groups
+        if group < 2 or not self.feature_ro & RO_SPARSE_SUPER:
+            return True
+        for base in (3, 5, 7):
+            n = base
+            while n < group:
+                n *= base
+            if n == group:
+                return True
+        return False
+
+    def _descriptor_bytes(self):
+        """The group descriptors: one table after the superblock or, from
+        some point on with META_BG, a block of them in the first group of
+        those it describes."""
+        gd_block = self.first_data_block + 1
+        want = self.group_count * self.desc_size
+        if not self.feature_incompat & INCOMPAT_META_BG:
+            return self.source.read_at(gd_block * self.block_size, want)
+        out = bytearray(self.source.read_at(
+            gd_block * self.block_size,
+            min(want, self._first_meta_bg * self.block_size)))
+        per = self.block_size // self.desc_size
+        while len(out) < want:
+            n = len(out) // self.block_size
+            group = n * per
+            at = self.first_data_block + group * self.blocks_per_group \
+                + (1 if self._has_super(group) else 0)
+            got = self._read_block(at)
+            if len(got) < self.block_size:
+                break
+            out += got
+        return bytes(out[:want])
+
+    def _group_checksum_ok(self, group, d):
+        if self._csum_seed is None or len(d) < 32:
+            return True
+        crc = _crc(self._csum_seed, struct.pack("<I", group))
+        crc = _crc(crc, d[:30] + b"\0\0" + d[32:])
+        return crc & 0xFFFF == struct.unpack("<H", d[30:32])[0]
+
+    def _inode_seed(self, ino):
+        """What the checksums of everything belonging to an inode start
+        from, or None when the volume keeps none."""
+        if self._csum_seed is None:
+            return None
+        return _crc(self._csum_seed, struct.pack("<II", ino.num,
+                                                 ino.generation))
+
+    def _inode_checksum_ok(self, ino):
+        seed = self._inode_seed(ino)
+        if seed is None:
+            return True
+        raw = bytearray(ino.raw)
+        want = struct.unpack("<H", raw[124:126])[0]
+        raw[124:126] = b"\0\0"
+        mask = 0xFFFF
+        if len(raw) >= 132 and ino.extra_isize >= 4:
+            want |= struct.unpack("<H", raw[130:132])[0] << 16
+            raw[130:132] = b"\0\0"
+            mask = 0xFFFFFFFF
+        return _crc(seed, raw) & mask == want
+
+    def _named_inode(self, num, ftype):
+        """The inode a name in a folder gives, and whether it is one: a
+        name whose inode is damaged is still listed."""
+        ino = self.inode(num)
+        if ino is not None and num in self._sound:
+            return ino, self._sound[num]
+        kind = KINDS.get(ino.mode & S_IFMT) if ino is not None else None
+        good = kind is not None and (not ftype or ftype == kind) and (
+            not ino.inline or self.feature_incompat & INCOMPAT_INLINE_DATA)
+        good = bool(good)
+        if not good:
+            self.damage.add(BAD_INODE, "inode %d" % num, "ext:%d" % num)
+            if ino is None or kind is None or \
+                    not self._inode_checksum_ok(ino):
+                ino = Inode(num, bytes(max(128, self.inode_size)), self)
+                ino.table_offset = self.inode_offset(num)
+                self._inode_cache[num] = ino
+        elif not self._inode_checksum_ok(ino):
+            self.damage.add(WRONG_INODE, "inode %d" % num, "ext:%d" % num)
+        self._sound[num] = good
+        return ino, good
 
     def inode(self, num):
         if num in self._inode_cache:
@@ -364,8 +502,28 @@ class Ext4FS:
     def _read_block(self, block):
         return self.source.read_at(block * self.block_size, self.block_size)
 
+    def _map_block_ok(self, ino, node, depth):
+        """Whether a block of an extent tree is one, and as it was
+        written."""
+        if len(node) < 12 or node[0:2] != b"\x0A\xF3":
+            return False
+        entries, most, at = struct.unpack("<HHH", node[2:8])
+        tail = 12 + most * 12
+        if entries > most or at != depth or tail > len(node):
+            return False
+        seed = self._inode_seed(ino)
+        return seed is None or tail + 4 > len(node) or \
+            _crc(seed, node[:tail]) == \
+            struct.unpack("<I", node[tail:tail + 4])[0]
+
+    def _bad_map(self, ino, text=None):
+        self.damage.add(text or (BAD_FOLDER_MAP if ino.is_dir else BAD_MAP),
+                        "inode %d" % ino.num, "ext:%d" % ino.num)
+
     def _extent_runs(self, block_area, depth_guard=0, want_depth=None,
-                     seen=None, read_block=None):
+                     seen=None, read_block=None, ino=None):
+        """The extents under a node of an extent tree. `ino` is given for a
+        file as it is now, whose damage is worth telling."""
         if len(block_area) < 12 or block_area[0:2] != b"\x0A\xF3":
             return []
         entries = struct.unpack("<H", block_area[2:4])[0]
@@ -402,11 +560,15 @@ class Ext4FS:
                     continue
                 seen.add(leaf)
                 node = (read_block or self._read_block)(leaf)
+                if ino is not None and \
+                        not self._map_block_ok(ino, node, depth - 1):
+                    self._bad_map(ino)
                 out.extend(self._extent_runs(node, depth_guard + 1,
-                                             depth - 1, seen, read_block))
+                                             depth - 1, seen, read_block,
+                                             ino))
         return out
 
-    def _indirect_runs(self, block_area, needed, read_block=None):
+    def _indirect_runs(self, block_area, needed, read_block=None, ino=None):
         """[logical block, block, count] for ext2/ext3's block map, holes
         left out. A zero pointer to a block of pointers is a hole as long
         as everything that block would have mapped, so each pointer's place
@@ -428,10 +590,15 @@ class Ext4FS:
                         seen.add(b)
                         d = (read_block or self._read_block)(b)
                         n = len(d) // 4
+                        # The kernel frees a map block once it maps nothing.
+                        if ino is not None and not any(d):
+                            self._bad_map(ino)
                         add(logical, struct.unpack("<%dI" % n, d[:n * 4]),
                             depth - 1)
                 elif b:
-                    if out and out[-1][0] + out[-1][2] == logical and \
+                    if ino is not None and b >= self.blocks_count:
+                        self._bad_map(ino)
+                    elif out and out[-1][0] + out[-1][2] == logical and \
                             out[-1][1] + out[-1][2] == b:
                         out[-1][2] += 1
                     else:
@@ -457,17 +624,26 @@ class Ext4FS:
         if ino.inline or ino.is_short_link:
             return []
         read_block = read_block or ino.read_block
+        told = ino if read_block is None and ino.origin is None \
+            and not ino.deleted else None
         out = []
         size_blocks = (ino.size + self.block_size - 1) // self.block_size
         if ino.uses_extents:
             if ino.block_area[0:2] != b"\x0A\xF3":
+                if told and ino.size:
+                    self._bad_map(ino)
                 return []
-            ext = self._extent_runs(ino.block_area, read_block=read_block)
+            ext = self._extent_runs(ino.block_area, read_block=read_block,
+                                    ino=told)
+            if told and any(phys + n > self.blocks_count
+                            for _at, phys, n, _i in ext):
+                self._bad_map(ino, OUTSIDE)
+                ext = [e for e in ext if e[1] + e[2] <= self.blocks_count]
             ext.sort()
         else:
             ext = [(logical, phys, count, True) for logical, phys, count
                    in self._indirect_runs(ino.block_area, size_blocks,
-                                          read_block)]
+                                          read_block, told)]
             if not ext and ino.deleted:
                 return []           # a cleared map, not a file of zeros
         # The map only covers what was written, and every reader walks
@@ -520,7 +696,63 @@ class Ext4FS:
             # and the xattr value continues the dirents on its own.
             return (self._parse_dirents(ino.block_area[4:])
                     + self._parse_dirents(ino.inline_xattr()))
-        return self._parse_dirents(self.read_inode_data(ino))
+        data = self.read_inode_data(ino)
+        if ino.origin or ino.deleted:
+            return self._parse_dirents(data)
+        # Every block of a folder is read for itself, so that a damaged one
+        # costs only its own names.
+        out = []
+        size, seed = self.block_size, self._inode_seed(ino)
+        if not data or len(data) < ino.size:
+            self._bad_map(ino)
+        for at in range(0, len(data), size):
+            block = data[at:at + size]
+            out.extend(self._parse_dirents(block))
+            where = "folder inode %d, block %d" % (ino.num, at // size)
+            if not self._names_whole(block, ino.num if not at else None):
+                self.damage.add(BAD_FOLDER, where, "ext:%d" % ino.num)
+            elif seed is not None and not self._names_checksum_ok(
+                    ino, block, not at, seed):
+                self.damage.add(WRONG_FOLDER, where, "ext:%d" % ino.num)
+        return out
+
+    @staticmethod
+    def _names_checksum_ok(ino, block, first, seed):
+        """Whether a block of a folder is as it was written: one of names,
+        or one of the index a large folder has, which looks like a block
+        with nothing in it."""
+        want = struct.unpack("<I", block[-4:])[0]
+        if ino.flags & FL_INDEX and (
+                first or block[:8] == b"\0\0\0\0" +
+                struct.pack("<H", len(block) & 0xFFFF) + b"\0\0"):
+            at = 32 if first else 8
+            limit, count = struct.unpack("<HH", block[at:at + 4])
+            if count > limit or at + limit * 8 + 8 > len(block):
+                return False
+            tail = at + limit * 8
+            want = struct.unpack("<I", block[tail + 4:tail + 8])[0]
+            got = _crc(seed, block[:at + count * 8])
+            return _crc(got, block[tail:tail + 4] + b"\0\0\0\0") == want
+        return block[-12:-4] != b"\0\0\0\0\x0c\0\0\xde" or \
+            _crc(seed, block[:-12]) == want
+
+    def _names_whole(self, block, own=None):
+        """Whether the entries in a folder's block lead from its start to its
+        end, as they always do. `own` is the folder's number, which its first
+        block begins with."""
+        i = 0
+        if own is not None and struct.unpack("<I", block[:4])[0] != own:
+            return False
+        while i + 8 <= len(block):
+            inum, rec_len, name_len = struct.unpack("<IHB", block[i:i + 7])
+            if rec_len in (0, 0xFFFF) and len(block) == 65536 and not i:
+                rec_len = 65536
+            if rec_len < 8 or rec_len % 4 or i + rec_len > len(block) or \
+                    inum > self.inodes_count or \
+                    inum and name_len + 8 > rec_len:
+                return False
+            i += rec_len
+        return i == len(block)
 
     def _parse_dirents(self, data):
         out = []
@@ -543,16 +775,24 @@ class Ext4FS:
         return out
 
     def listdir(self, inode_num=2, path="/"):
-        ino = self.inode(inode_num or 2)
+        inode_num = inode_num or 2
+        ino = self.inode(inode_num)
+        if inode_num == 2:              # named by nothing, so checked here
+            ino, _good = self._named_inode(2, 2)
         if not ino or not ino.is_dir:
             return []
         out, live = [], set()
         for inum, name, ftype in () if ino.origin else self._dir_entries(ino):
             live.add((inum, name))
-            child = self.inode(inum)
-            if not child:
-                continue
+            child, good = self._named_inode(inum, ftype)
             e = self._entry(child, inum, name, ftype, path)
+            if not good:
+                # Nothing is known but the name and what kind of thing it is.
+                e.update(is_dir=ftype == 2, deleted=False, damaged=True,
+                         created=None, modified=None, accessed=None,
+                         changed=None, mode="")
+                out.append(e)
+                continue
             if child.deleted:
                 e["deleted_at"] = child.dtime_iso
             out.append(e)
@@ -715,6 +955,9 @@ class Ext4FS:
         info["recovery"] = text
         info["blocks_reused"] = used
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         feats = []
         for bit, nm in ((INCOMPAT_EXTENTS, "extents"),
@@ -741,6 +984,7 @@ class Ext4FS:
             "needs_recovery": self.needs_recovery,
             "journal_replayed": self.replayed,
             "journal_inode": self.journal_inum,
+            "damage": self.damage_texts(),
         }
 
     def journal_info(self):

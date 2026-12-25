@@ -19,6 +19,10 @@ import struct
 import threading
 
 from . import xlog
+from ..vhdx import crc32c
+from .damage import Damage
+from .ext4 import (BAD_FOLDER, BAD_FOLDER_MAP, BAD_INODE, BAD_MAP, BAD_XATTR,
+                   OUTSIDE, WRONG_FOLDER, WRONG_INODE)
 from .ranges import read_runs
 from .streams import UnsupportedStream
 from .xfsgone import LOGGED, History
@@ -42,6 +46,10 @@ OF_MODE = {0x8000: "file", 0x4000: "dir", 0x2000: "chardev",
            0x6000: "blockdev", 0x1000: "fifo", 0xC000: "socket",
            0xA000: "symlink"}
 EPOCH = datetime.datetime(1970, 1, 1)
+
+
+BAD_LINK = ("The block that holds where a symbolic link points is damaged: "
+            "the target is missing or wrong here.")
 
 
 def _iso(sec, nsec):
@@ -142,6 +150,7 @@ class XfsFS(object):
             raise ValueError("The XFS superblock's sizes do not agree.")
         self.dir_block = self.block_size << dirblklog
         self._inodes = {}
+        self.damage, self._told = Damage(), set()
         self.fork_at = 176 if self.v5 else 100
         self._gone, self._lock = None, threading.RLock()
         self.meta_uuid = sb[248:264] if incompat & 4 and self.v5 \
@@ -158,6 +167,37 @@ class XfsFS(object):
         if ag >= self.agcount or block >= self.agblocks:
             return None
         return (ag * self.agblocks + block) * self.block_size
+
+    def _sum_ok(self, data, at, offset):
+        """Whether a structure read from `offset`, with its checksum at `at`,
+        is as it was written. What the log still had to say about one was
+        logged without a new checksum."""
+        if not self.v5 or len(data) < at + 4 or \
+                self.source is not self.disk and self.source.touches(
+                    offset, len(data)):
+            return True
+        want, = struct.unpack_from("<I", data, at)
+        return crc32c(bytes(data[:at]) + b"\0\0\0\0"
+                      + bytes(data[at + 4:])) == want
+
+    def _live(self, ino):
+        return ino.known and not (ino.freed or ino.logged)
+
+    def _note(self, text, ino, where=""):
+        self.damage.add(text, "inode %d%s" % (ino.num, where),
+                        "xfs:%d" % ino.num)
+
+    def _named_inode(self, num):
+        """The inode of a name that is there, with any damage noted."""
+        ino = self.inode(num)
+        if num not in self._told:
+            self._told.add(num)
+            if ino is None or ino.freed:
+                self.damage.add(BAD_INODE, "inode %d" % num,
+                                "xfs:%d" % (num if ino else -num))
+            elif not self._sum_ok(ino.raw, 100, ino.table_offset):
+                self._note(WRONG_INODE, ino)
+        return ino
 
     def _read_block(self, fsblock, count=1):
         at = self._byte(fsblock)
@@ -237,7 +277,15 @@ class XfsFS(object):
                         lo & (1 << 21) - 1, bool(hi >> 63)))
         return out
 
-    def _map(self, fork, fmt, count):
+    def _map(self, fork, fmt, count, ino=None, text=None):
+        """The extents of a fork. `ino` is given for a file that is there,
+        whose damage is worth telling, and `text` says what it costs."""
+        out = self._map_records(fork, fmt, count, ino, text)
+        if ino is not None and fmt in (EXTENTS, BTREE) and len(out) != count:
+            self._note(text, ino)
+        return out
+
+    def _map_records(self, fork, fmt, count, ino, text):
         if fmt == EXTENTS:
             return self._records(fork, count)
         if fmt != BTREE or len(fork) < 4:
@@ -263,6 +311,8 @@ class XfsFS(object):
             got, n = struct.unpack_from(">HH", b, 4)
             if got != level:
                 continue
+            if ino is not None and not self._sum_ok(b, 64, self._byte(at)):
+                self._note(text, ino)
             if level:
                 todo += [(level - 1, p) for p in struct.unpack_from(
                     ">%dQ" % min(n, most), b, head + most * 8)]
@@ -294,8 +344,14 @@ class XfsFS(object):
                 ino.flags & REALTIME and ino.kind == "file":
             return []
         else:
-            ext = sorted(self._map(ino.fork, ino.format, ino.nextents))
+            live = self._live(ino)
+            ext = sorted(self._map(
+                ino.fork, ino.format, ino.nextents, ino if live else None,
+                BAD_FOLDER_MAP if ino.is_dir else BAD_MAP))
             size = ino.size
+            if live and any(None in (self._byte(b), self._byte(b + n - 1))
+                            for _at, b, n, _u in ext if n):
+                self._note(OUTSIDE, ino)
         blocks = -(-size // self.block_size)
         out, at = [], 0
         for logical, block, count, unwritten in ext:
@@ -341,7 +397,11 @@ class XfsFS(object):
             for at in range(0, r["length"], self.block_size):
                 b = self.source.read_at(r["offset"] + at, self.block_size)
                 if self.v5:
-                    if b[:4] != b"XSLM":
+                    good = b[:4] == b"XSLM"
+                    if self._live(ino) and not (good and self._sum_ok(
+                            b, 12, r["offset"] + at)):
+                        self._note(BAD_LINK, ino)
+                    if not good:
                         return out[:ino.size]
                     b = b[56:56 + struct.unpack_from(">I", b, 8)[0]]
                 out += b
@@ -393,14 +453,15 @@ class XfsFS(object):
     # --- folders ----------------------------------------------------------------
 
     def _dir_blocks(self, ino):
-        """Each block of a folder's data, in order."""
+        """(where, content) of each block of a folder's data, in order."""
         size = self.dir_block
         runs = [r for r in self.runs(ino) if not r["sparse"]
                 and r["logical"] * self.block_size < LEAF_OFFSET]
         if size == self.block_size:
             for r in runs:
                 for at in range(0, r["length"], size):
-                    yield self.source.read_at(r["offset"] + at, size)
+                    yield r["offset"] + at, self.source.read_at(
+                        r["offset"] + at, size)
             return
         parts = {}
         for r in runs:
@@ -409,7 +470,7 @@ class XfsFS(object):
                 parts.setdefault(where // size, {})[where % size] = \
                     r["offset"] + i * self.block_size
         for n in sorted(parts):
-            yield b"".join(
+            yield parts[n].get(0, 0), b"".join(
                 self.source.read_at(parts[n][at], self.block_size)
                 if at in parts[n] else bytes(self.block_size)
                 for at in range(0, size, self.block_size))
@@ -417,15 +478,19 @@ class XfsFS(object):
     def _names(self, ino):
         """[(name, inode, type)] that a folder has, and the same of what is
         left of names it had."""
-        live, left = [], []
+        live, left, told = [], [], self._live(ino)
         if ino.format == LOCAL:
             f = ino.fork[:ino.size]
             if len(f) < 6:
+                if told:
+                    self._note(BAD_FOLDER, ino)
                 return live, left
             wide = 8 if f[1] else 4
             at, tail = 2 + wide, (1 if self.ftype else 0) + wide
             for _ in range(f[0]):
                 if at + 3 > len(f) or at + 3 + f[at] + tail > len(f):
+                    if told:
+                        self._note(BAD_FOLDER, ino)
                     break
                 end = at + 3 + f[at]
                 kind = f[end] if self.ftype else 0
@@ -433,11 +498,18 @@ class XfsFS(object):
                     f[end + tail - wide:end + tail], "big"), kind))
                 at = end + tail
             return live, left
-        for b in self._dir_blocks(ino):
-            magic, end = b[:4], len(b)
+        some = False
+        for place, b in self._dir_blocks(ino):
+            some, magic, end = True, b[:4], len(b)
+            where = ", block at byte %d" % place
+            if told and magic in (b"XDB3", b"XDD3") and \
+                    not self._sum_ok(b, 4, place):
+                self._note(WRONG_FOLDER, ino, where)
             if magic in (b"XD2B", b"XDB3"):
                 end -= 8 + 8 * struct.unpack_from(">I", b, end - 8)[0]
             elif magic not in (b"XD2D", b"XDD3"):
+                if told:
+                    self._note(BAD_FOLDER, ino, where)
                 continue
             at = 64 if magic in (b"XDB3", b"XDD3") else 16
             # The blocks of a deleted folder can be another's now. Only some
@@ -451,16 +523,22 @@ class XfsFS(object):
                 if b[at:at + 2] == b"\xff\xff":
                     size, = struct.unpack_from(">H", b, at + 2)
                     if size < 8 or size % 8 or at + size > end:
+                        if told:
+                            self._note(BAD_FOLDER, ino, where)
                         break
                     self._left_names(b, at, at + size, ino, left)
                 else:
                     num, n = struct.unpack_from(">QB", b, at)
                     size = self._entry_size(n)
                     if not n or at + size > end:
+                        if told:
+                            self._note(BAD_FOLDER, ino, where)
                         break
                     live.append((b[at + 9:at + 9 + n], num,
                                  b[at + 9 + n] if self.ftype else 0))
                 at += size
+        if told and not some:
+            self._note(BAD_FOLDER_MAP, ino)
         return live, left
 
     def _tail_names(self, ino):
@@ -524,6 +602,8 @@ class XfsFS(object):
     def listdir(self, node=None, path="/"):
         ino = self.inode(self.root_node if node is None else node) \
             if node is None or node > 0 else None
+        if node in (None, self.root_node):      # named by nothing
+            self._named_inode(self.root_node)
         if ino is None or not (ino.is_dir or ino.freed):
             return []
         out, here = [], set()
@@ -535,7 +615,8 @@ class XfsFS(object):
             if name in (b".", b".."):
                 continue
             here.add(num)
-            child = self.inode(num)
+            child = self._named_inode(num) if not (
+                ino.freed or ino.logged) else self.inode(num)
             if child is None or child.freed:
                 # The name is there and its inode is not: a damaged volume,
                 # or one whose log was not replayed.
@@ -633,8 +714,9 @@ class XfsFS(object):
                 at += 3 + n + v
             return out
         place = {}
+        told = ino if self._live(ino) else None
         for logical, block, count, _ in self._map(
-                ino.attr_fork, ino.aformat, ino.nattr):
+                ino.attr_fork, ino.aformat, ino.nattr, told, BAD_XATTR):
             for i in range(min(count, XATTR_BLOCKS)):
                 place[logical + i] = block + i
         head = 56 if self.v5 else 12
@@ -650,6 +732,9 @@ class XfsFS(object):
             if len(b) < self.block_size:
                 break
             magic, = struct.unpack_from(">H", b, 8)
+            if told and (magic not in (0xFEBE, 0x3EBE, 0xFBEE, 0x3BEE) or
+                         not self._sum_ok(b, 12, self._byte(place[at]))):
+                self._note(BAD_XATTR, ino)
             if magic in (0xFEBE, 0x3EBE):
                 at, = struct.unpack_from(">I", b, (64 if self.v5 else 16) + 4)
                 continue
@@ -800,6 +885,9 @@ class XfsFS(object):
             except (ValueError, struct.error):
                 pass
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         feats = [name for bit, name in (
             (FTYPE, "ftype"), (2, "sparse inodes"), (BIGTIME, "bigtime"),
@@ -813,6 +901,7 @@ class XfsFS(object):
             "groups": self.agcount, "features": feats,
             "realtime": bool(self.rblocks), "clean": self.clean(),
             "log_replayed": self.replayed,
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):

@@ -73,6 +73,31 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A damaged volume now says that it is damaged.** In every release so far,
+  Strata read around damaged or unreadable parts of a volume's own records and
+  mostly said nothing, so a listing or a search could be missing files, or a file
+  could be missing part of its content, without a word. Damage is now shown above
+  the listing, in the folder tree, on the file it affects and with search
+  results, and it is kept in the case, its audit log and its report. This covers
+  NTFS, FAT, exFAT, ext2/3/4, XFS, Btrfs, ZFS, HFS, HFS+, APFS, ISO 9660 and UDF.
+  Damage inside a file's own content is only noticed where the file system keeps
+  checksums of it. **Look again at volumes with damage**: disks with bad sectors,
+  incomplete images, media that was partly overwritten. Results from sound
+  volumes are not affected.
+- **More is read from damaged volumes.** NTFS: the volume's copy of the file
+  table's first record is used when the record itself is damaged. FAT: the second
+  copy of the allocation table is used where the first makes no sense. ext2/3/4:
+  one damaged block of a folder no longer hides the names after it, and a file
+  whose inode is damaged is listed by name. HFS+: one damaged part of the catalog
+  no longer hides everything after it.
+- **NTFS volumes whose file table is in very many pieces are read whole.** The
+  part of the table described outside its first record was ignored, and files
+  recorded there were not listed. **Look again at large, heavily fragmented NTFS
+  volumes.**
+- **ext4 volumes made with the `meta_bg` option are read.** Files outside the
+  first groups were missing or wrong.
+- **FAT32 volumes that use only one of their two allocation tables** are read
+  from the one in use.
 - **VDI disks that QEMU wrote were opened as raw data**, with the format's own
   header taken for the start of the disk, so no volume was found. The same goes
   for the content files of ESXi snapshots (`-sesparse.vmdk`), and for Parallels

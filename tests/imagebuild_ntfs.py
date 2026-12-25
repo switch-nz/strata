@@ -364,7 +364,9 @@ def build_ntfs():
 
     mft_bytes = MFT_RECORDS * RECORD
     sysfile(0, "$MFT", [nonresident_attr(
-        0x80, [(MFT_LCN, mft_bytes // CLUSTER)], mft_bytes)])
+        0x80, [(MFT_LCN, mft_bytes // CLUSTER)], mft_bytes)], extra=[
+            # which records are in use: all but 12-15, 19 and 28-31
+            resident_attr(0xB0, b"\xff\x0f\xf7\x0f")])
     sysfile(1, "$MFTMirr", [nonresident_attr(
         0x80, [(MFTMIRR_LCN, 4)], 4 * RECORD)])
     sysfile(2, "$LogFile", [resident_attr(0x80, b"")])

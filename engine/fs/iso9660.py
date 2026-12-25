@@ -15,6 +15,7 @@ import struct
 import zlib
 
 from ..text import t as _t
+from .damage import Damage
 from .ranges import read_runs
 from .streams import UnsupportedStream
 
@@ -148,7 +149,7 @@ class Iso9660:
     def __init__(self, source):
         self.source = source
         self.size = getattr(source, "size", 0) or 0
-        self.findings = []
+        self.findings, self.damage = [], Damage()
         self._made = {}         # folders of this reader's own: node -> entries
         self._trees_of = {}     # directory's node -> tree
         self._known = {}        # node -> entry
@@ -167,14 +168,14 @@ class Iso9660:
             if sound:
                 self.tree = sound[0]
             else:
-                self.findings.append(_t("iso.root_damaged"))
+                self._say(_t("iso.root_damaged"))
         self.block = self.tree.block
         self.udf = udf(source)
         if self.udf:
             self.findings.append(_t("iso.udf"))
         need = max(t.blocks * t.block for t in now)
         if self.size and need > self.size:
-            self.findings.append(_t("iso.short") % (need, self.size))
+            self._say(_t("iso.short") % (need, self.size))
         if len(self.sessions) > 1:
             self.findings.append(_t("iso.sessions") % len(self.sessions))
 
@@ -305,6 +306,8 @@ class Iso9660:
         while i < len(data):
             n = data[i]
             if n == 0:                  # the rest of the sector is unused
+                if not i % SECTOR:      # but never all of it
+                    self._say(_t("iso.directory_damaged") % (at + i))
                 i = (i // SECTOR + 1) * SECTOR
                 continue
             rec = data[i:i + n]
@@ -315,7 +318,9 @@ class Iso9660:
             yield at + i, rec
             i += n
 
-    def _say(self, text):
+    def _say(self, text, damaged=True):
+        if damaged:
+            self.damage.add(text)
         if text not in self.findings and len(self.findings) < 50:
             self.findings.append(text)
 
@@ -586,7 +591,7 @@ class Iso9660:
             empty -= sum(1 for e, _path in self._walk(self.tree)
                          if e["type"] == "file" and not e["size"])
             if empty > 0:
-                self._say(_t("iso.empty_only") % (empty, name))
+                self._say(_t("iso.empty_only") % (empty, name), False)
         if not wanted and not files:
             return
         self._made[tree.root] = []
@@ -776,6 +781,9 @@ class Iso9660:
     def label(self):
         return self.tree.label or self.primary.label or None
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         p = self.primary
         return {
@@ -788,6 +796,7 @@ class Iso9660:
             "preparer": p.preparer, "application": p.application,
             "created": p.created, "modified": p.modified,
             "findings": list(self.findings),
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):

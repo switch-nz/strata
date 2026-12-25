@@ -1,4 +1,5 @@
 from .streams import NoSuchStream
+from .damage import Damage
 import struct
 import datetime
 import threading
@@ -77,6 +78,25 @@ def apply_fixups(buf, sector_size):
             ok = False
         b[end:end + 2] = buf[usa_off + i * 2: usa_off + i * 2 + 2]
     return bytes(b), ok
+
+BAD_RECORD = ("A file record that is in use is damaged: the file or folder it "
+              "describes, with everything in such a folder, is missing from "
+              "the listing, or part of a larger file is.")
+TORN_RECORD = ("A file record was only partly written, or is damaged: what is "
+               "shown of the file or folder it describes may be wrong.")
+NO_MFT = ("The first record of the file table is damaged. The copy the volume "
+          "keeps of it was used instead.")
+NO_MFT_COPY = ("The first record of the file table and the copy the volume "
+               "keeps of it are both damaged. The table was read as one "
+               "piece from where it begins, so files may be missing.")
+BAD_PIECES = ("A file's list of the records that describe it is damaged, or "
+              "points at one that is: part of its content or some of its "
+              "names are missing here.")
+SHORT_RUNS = ("The list of where a file's content is ends before the content "
+              "does: the rest of the file is missing here.")
+NO_BITMAP = ("The list of which file records are in use is damaged, so "
+             "whether any record that cannot be read was in use is not "
+             "known.")
 
 RUN_TOO_LONG = ("A data run claimed more clusters than the volume holds. "
                 "That run and everything after it in the same run list was "
@@ -283,6 +303,7 @@ class MftRecord:
                        None)
         if listing is None or self.fs is None:
             return
+        broken = False
         try:
             if listing.resident:
                 body = listing.body
@@ -298,8 +319,9 @@ class MftRecord:
                         break
                 body = bytes(got[:listing.real_size])
         except Exception:
-            return
+            body = b""
         if not body:
+            self._broken_list()
             return
 
         wanted = {}
@@ -309,6 +331,7 @@ class MftRecord:
             guard += 1
             type_id, entry_len = struct.unpack_from("<IH", body, pos)
             if entry_len < 26 or pos + entry_len > len(body):
+                broken = True
                 break
             name_len = body[pos + 6]
             name_off = body[pos + 7]
@@ -333,6 +356,10 @@ class MftRecord:
                                                   follow_list=False)
                 except Exception:
                     records[ref] = None
+        if broken or any(rec is None or not rec.in_use
+                         or rec.base_reference != self.number
+                         for rec in records.values()):
+            self._broken_list()
 
         for (type_id, name), entries in wanted.items():
             if type_id == FILE_NAME:
@@ -376,6 +403,11 @@ class MftRecord:
                         have.runs.extend(extra.runs)
                         have.real_size = max(have.real_size, extra.real_size)
                         have.alloc_size = max(have.alloc_size, extra.alloc_size)
+
+    def _broken_list(self):
+        if self.in_use and getattr(self.fs, "damage", None) is not None:
+            self.fs.damage.add(BAD_PIECES, "record %d" % self.number,
+                               "mft:%d" % self.number)
 
     def _interpret(self, a):
         if a.type_id == STANDARD_INFORMATION and a.resident and len(a.body) >= 48:
@@ -465,6 +497,7 @@ class NtfsFS:
             self.record_size = 1024
 
         self.findings = []
+        self.damage = Damage()
         self.mft_offset = self.mft_cluster * self.cluster_size
         self.data_offset = 0
         self._mft_runs = None
@@ -476,14 +509,32 @@ class NtfsFS:
         self._load_mft_runs()
 
     def _load_mft_runs(self):
-        buf = self.source.read_at(self.mft_offset, self.record_size)
-        rec = MftRecord(0, buf, self)
-        runs = []
-        for a in rec.data_attrs():
-            if a.name == "" and not a.resident:
-                runs = a.runs
-                self.mft_size = a.real_size
-                break
+        at = self.mft_offset
+        rec = MftRecord(0, self.source.read_at(at, self.record_size), self,
+                        follow_list=False)
+        if not (rec.valid and rec.fixup_ok):
+            other = self.mftmirr_cluster * self.cluster_size
+            copy = MftRecord(0, self.source.read_at(other, self.record_size),
+                             self, follow_list=False)
+            good = copy.valid and copy.fixup_ok
+            self.damage.add(NO_MFT if good else NO_MFT_COPY)
+            if good:
+                rec, at = copy, other
+        runs = self._table_runs(rec)
+        if runs and any(a.type_id == ATTRIBUTE_LIST for a in rec.attrs):
+            # A table in many pieces has the rest of its runs in further
+            # records, which are found through the runs known so far.
+            while True:
+                self._mft_runs = runs
+                rec = MftRecord(0, self.source.read_at(at, self.record_size),
+                                self)
+                more = self._table_runs(rec)
+                if len(more) <= len(runs):
+                    break
+                runs = more
+        if at != self.mft_offset:
+            rec.record_offset = at
+            self._cache[0] = rec
         self._mft_runs = runs or [(self.mft_cluster,
                                    max(1, min(1 << 20, self.cluster_count)))]
         self.record_count = sum(l for _, l in self._mft_runs) \
@@ -494,6 +545,13 @@ class NtfsFS:
             if self.record_count > most:
                 _note(self.findings, MFT_RECORDS_CLAMPED)
                 self.record_count = most
+
+    def _table_runs(self, rec):
+        for a in rec.data_attrs():
+            if a.name == "" and not a.resident:
+                self.mft_size = a.real_size
+                return list(a.runs)
+        return []
 
     def _record_offset(self, n):
         target = n * self.record_size
@@ -729,6 +787,7 @@ class NtfsFS:
                                else max_bytes)
         for a in rec.data_attrs():
             if a.name == stream:
+                self._whole_runs(rec, a)
                 return self.read_attr(a, max_bytes)
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
@@ -744,6 +803,7 @@ class NtfsFS:
             return packed.read(off, length)
         for a in rec.data_attrs():
             if a.name == stream:
+                self._whole_runs(rec, a)
                 return self.read_attr_range(a, off, length)
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
@@ -791,11 +851,62 @@ class NtfsFS:
     def _build_tree_locked(self, limit, progress):
         total = int(self.record_count if limit is None
                     else min(limit, self.record_count))
+        self._check_records()
         build = self._tree_native if native.available() else self._tree_py
         self._tree = build(total, progress)
         if self.tree_store is not None:
             self.tree_store[1](self._tree)
         return self._tree
+
+    def _check_records(self):
+        """Note every file record that is in use, as the file table's own
+        list has it, and is damaged. A record that was never used holds
+        anything at all, so that alone says nothing."""
+        rec = self.record(0)
+        table = next((a for a in rec.attrs if a.type_id == BITMAP), None) \
+            if rec else None
+        try:
+            used = self.read_attr(table) if table else b""
+        except Exception:
+            used = b""
+        if not used or not used[0] & 1:     # record 0 is always in use
+            self.damage.add(NO_BITMAP)
+            used = b""
+        size, step = self.record_size, self.bytes_per_sector
+        for first, count, offset in self._record_spans(
+                int(min(self.record_count, len(used) * 8))):
+            if not any(used[first // 8:(first + count + 7) // 8]):
+                continue
+            try:
+                buf = self.source.read_at(offset, count * size)
+            except Exception:
+                buf = b""
+            for k in range(count):
+                n = first + k
+                if not used[n >> 3] >> (n & 7) & 1:
+                    continue
+                at = k * size
+                if buf[at:at + 4] != b"FILE":
+                    if n or not self._cache.get(0):
+                        self.damage.add(BAD_RECORD, "record %d" % n,
+                                        "mft:%d" % n)
+                    continue
+                # The last two bytes of each sector repeat a number.
+                usa, words = struct.unpack("<HH", buf[at + 4:at + 8])
+                mark = buf[at + usa:at + usa + 2]
+                if any(buf[at + s * step - 2:at + s * step] != mark
+                       for s in range(1, min(words, size // step + 1))) \
+                        or usa + words * 2 > size:
+                    self.damage.add(TORN_RECORD, "record %d" % n,
+                                    "mft:%d" % n)
+
+    def _whole_runs(self, rec, a):
+        """Note an attribute whose runs do not reach its end."""
+        if a.resident or a.start_vcn or not rec.in_use:
+            return
+        if sum(n for _lcn, n in a.runs) * self.cluster_size < a.real_size:
+            self.damage.add(SHORT_RUNS, "record %d" % rec.number,
+                            "mft:%d" % rec.number)
 
     def _tree_py(self, total, progress=None):
         """The file tree of the first `total` records, one at a time in
@@ -822,9 +933,9 @@ class NtfsFS:
                 progress(first / total)
             rows, times = self._tree_rows(offset, count)
             for n, row in enumerate(rows, first):
-                if row == 0:
+                if row == 0 and n not in self._cache:
                     continue
-                if row is None:
+                if not row:     # None, or read from the table's copy
                     self._add_node_py(n, nodes, children)
                     continue
                 (name, flags, size, parent, created, modified, accessed,
@@ -968,6 +1079,7 @@ class NtfsFS:
         for a in rec.data_attrs():
             if a.name == want:
                 found = True
+                self._whole_runs(rec, a)
             if a.name == want and not a.resident:
                 info["runs"] = self.attribute_extents(a)
                 if a.real_size % self.cluster_size:
@@ -1028,6 +1140,9 @@ class NtfsFS:
                                 "verify content before relying on it.")
         return info
 
+    def damage_texts(self):
+        return list(self.findings) + self.damage.texts()
+
     def info(self):
         rec = self.record(3)
         label = ""
@@ -1045,6 +1160,8 @@ class NtfsFS:
             "mft_record_size": self.record_size,
             "mft_records": int(self.record_count),
             "serial": "%016X" % self.serial,
+            "findings": list(self.findings),
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):

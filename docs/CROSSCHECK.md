@@ -469,6 +469,12 @@ byte of the disk is listed once, and that a volume it cannot read is named with
 the reason. The results are in
 [CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
 
+## Damaged volumes
+
+A volume that is damaged has to say so, on the volume and on the files it can
+tell are affected. How that was measured, before and after, is in
+[CROSSCHECK-DAMAGE-RESULTS.md](CROSSCHECK-DAMAGE-RESULTS.md).
+
 ## Not yet covered
 
 FileVault is compared on one public volume of each kind (dfVFS's) plus

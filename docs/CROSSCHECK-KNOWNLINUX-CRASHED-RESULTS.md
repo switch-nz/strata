@@ -6,7 +6,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 | Area | Agree | Differ | Noted, not counted |
 |---|---|---|---|
-| ext4-busy volume | 3 | 0 | 0 |
+| ext4-busy volume | 4 | 0 | 0 |
 | ext4-busy listing | 1876 | 0 | 0 |
 | ext4-busy owners and permissions | 938 | 0 | 0 |
 | ext4-busy times | 3752 | 0 | 0 |
@@ -15,7 +15,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4-busy extended attributes | 64 | 0 | 0 |
 | ext4-busy links | 75 | 0 | 0 |
 | ext4-busy deleted files | 0 | 0 | 1 |
-| xfs-busy volume | 3 | 0 | 0 |
+| xfs-busy volume | 4 | 0 | 0 |
 | xfs-busy listing | 1874 | 0 | 0 |
 | xfs-busy owners and permissions | 937 | 0 | 0 |
 | xfs-busy times | 3748 | 0 | 0 |
@@ -24,7 +24,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-busy extended attributes | 64 | 0 | 0 |
 | xfs-busy links | 75 | 0 | 0 |
 | xfs-busy deleted files | 0 | 0 | 1 |
-| xfs-busy-v4 volume | 3 | 0 | 0 |
+| xfs-busy-v4 volume | 4 | 0 | 0 |
 | xfs-busy-v4 listing | 1874 | 0 | 0 |
 | xfs-busy-v4 owners and permissions | 937 | 0 | 0 |
 | xfs-busy-v4 times | 3748 | 0 | 0 |
@@ -33,7 +33,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-busy-v4 extended attributes | 64 | 0 | 0 |
 | xfs-busy-v4 links | 75 | 0 | 0 |
 | xfs-busy-v4 deleted files | 0 | 0 | 1 |
-| xfs-busy-small volume | 3 | 0 | 0 |
+| xfs-busy-small volume | 4 | 0 | 0 |
 | xfs-busy-small listing | 1874 | 0 | 0 |
 | xfs-busy-small owners and permissions | 937 | 0 | 0 |
 | xfs-busy-small times | 3748 | 0 | 0 |
@@ -42,7 +42,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-busy-small extended attributes | 64 | 0 | 0 |
 | xfs-busy-small links | 75 | 0 | 0 |
 | xfs-busy-small deleted files | 0 | 0 | 1 |
-| xfs-wrapped volume | 3 | 0 | 0 |
+| xfs-wrapped volume | 4 | 0 | 0 |
 | xfs-wrapped listing | 1960 | 0 | 0 |
 | xfs-wrapped owners and permissions | 980 | 0 | 0 |
 | xfs-wrapped times | 3920 | 0 | 0 |
@@ -51,7 +51,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-wrapped extended attributes | 83 | 0 | 0 |
 | xfs-wrapped links | 86 | 0 | 0 |
 | xfs-wrapped deleted files | 0 | 0 | 1 |
-| btrfs-busy volume | 3 | 0 | 0 |
+| btrfs-busy volume | 4 | 0 | 0 |
 | btrfs-busy listing | 1794 | 0 | 0 |
 | btrfs-busy owners and permissions | 897 | 0 | 0 |
 | btrfs-busy times | 3577 | 0 | 1 |
@@ -60,7 +60,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | btrfs-busy extended attributes | 51 | 0 | 0 |
 | btrfs-busy links | 63 | 0 | 0 |
 | btrfs-busy deleted files | 0 | 0 | 1 |
-| btrfs-busy-packed volume | 3 | 0 | 0 |
+| btrfs-busy-packed volume | 4 | 0 | 0 |
 | btrfs-busy-packed listing | 1770 | 0 | 0 |
 | btrfs-busy-packed owners and permissions | 885 | 0 | 0 |
 | btrfs-busy-packed times | 3521 | 0 | 1 |

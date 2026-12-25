@@ -18,6 +18,7 @@ import struct
 
 from ..text import t as _t
 from . import iso9660
+from .damage import Damage
 from .ranges import read_runs
 from .streams import NoSuchStream
 
@@ -157,7 +158,7 @@ class Udf:
     def __init__(self, source):
         self.source = source
         self.size = getattr(source, "size", 0) or 0
-        self.findings = []
+        self.findings, self.damage = [], Damage()
         self._known = {}            # node -> parsed file entry
         self._names = {}            # node -> entry
         self._lost = None           # entries that no name leads to
@@ -170,7 +171,9 @@ class Udf:
         self._volume(anchor)
         self._set()
 
-    def _say(self, words):
+    def _say(self, words, damaged=True):
+        if damaged:
+            self.damage.add(words)
         if words not in self.findings and len(self.findings) < 50:
             self.findings.append(words)
 
@@ -247,7 +250,7 @@ class Udf:
         if last is not None:
             self.written = when(last[16:28])
             if struct.unpack_from("<I", last, 28)[0] == 0:
-                self._say(_t("udf.open"))
+                self._say(_t("udf.open"), False)
         return last
 
     def _maps(self, logical):
@@ -699,7 +702,7 @@ class Udf:
                 if node in looked:
                     continue
                 if len(looked) >= MAX_LOOKED_AT:
-                    self._say(_t("udf.lost_many"))
+                    self._say(_t("udf.lost_many"), False)
                     todo = []
                     break
                 looked.add(node)
@@ -879,6 +882,9 @@ class Udf:
     def label(self):
         return self.label_text or None
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         return {
             "type": self.name, "label": self.label(),
@@ -889,6 +895,7 @@ class Udf:
             "partitions": [{"offset": a, "size": n} for a, n in
                            self.partitions.values()],
             "findings": list(self.findings),
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):
