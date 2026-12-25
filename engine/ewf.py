@@ -75,16 +75,6 @@ def _has_ewf_signature(path):
     except OSError:
         return False
 
-def matching(directory, pattern):
-    """What `directory` holds under names that `pattern` matches."""
-    found = []
-    for name in os.listdir(directory):
-        if pattern.match(name):
-            found.append(os.path.join(directory, name))
-
-    # In no order: the system gives none.
-    return found
-
 def discover_segments(path):
     base, ext = os.path.splitext(path)
     directory = os.path.dirname(os.path.abspath(path)) or "."
@@ -102,8 +92,19 @@ def _discover_segments_v1(path, ext, directory, prefix):
         + re.escape(stem.upper()) + r"[A-Z]{2}|[A-Z]{3})$",
         re.IGNORECASE,
     )
-    found = matching(directory, pattern)
+    return _ordered_v1(path, matching(directory, pattern))
 
+def matching(directory, pattern):
+    """What `directory` holds under names that `pattern` matches."""
+    found = []
+    for name in os.listdir(directory):
+        if pattern.match(name):
+            found.append(os.path.join(directory, name))
+
+    # In no order: the system gives none.
+    return found
+
+def _ordered_v1(path, found):
     # Past .E99 segments are lettered (.EAA ... .ZZZ), which a sidecar such
     # as notes.txt also matches. Lettered names only count once .E99 exists,
     # and only when they carry the EWF signature.
