@@ -361,10 +361,10 @@ class HfsPlus:
         """(file_id, {"name", "size", "value"?}) for one attributes B-tree
         leaf record, or None if the key or record header does not fit in
         the node. Only kHFSPlusAttrInlineData (0x10) carries its value
-        here -- the value lives inside the record; a fork-based attribute
-        (0x20, used once an attribute is too large to stay inline) points
-        at allocation blocks this does not walk, so only its name and
-        size are reported."""
+        here -- the value lives inside the record. An attribute too large
+        for that has blocks of its own (0x20): its name, its size and those
+        blocks, "_extents", are reported. Where it has more than eight
+        pieces the rest are in further records (0x30), "_more"."""
         if key_off + 14 > len(node):
             return None
         file_id = struct.unpack_from(">I", node, key_off + 4)[0]
@@ -381,6 +381,14 @@ class HfsPlus:
             if len(value) == size:
                 return file_id, {"name": name, "size": size, "value": value}
             return file_id, {"name": name, "size": size}
+        if rtype == ATTR_FORK_DATA and data_off + 88 <= len(node):
+            fork = Fork(node, data_off + 8)
+            return file_id, {"name": name, "size": fork.logical_size,
+                             "_extents": list(fork.extents)}
+        if rtype == ATTR_EXTENTS and data_off + 72 <= len(node):
+            found = struct.unpack_from(">16I", node, data_off + 8)
+            return file_id, {"name": name, "size": None, "_more": [
+                (s, c) for s, c in zip(found[::2], found[1::2]) if c]}
         return file_id, {"name": name, "size": None}
 
     def _xattrs_index(self):
@@ -401,20 +409,32 @@ class HfsPlus:
                     if got is None:
                         continue
                     file_id, rec = got
-                    by_cnid.setdefault(file_id, []).append(rec)
+                    known = by_cnid.setdefault(file_id, [])
+                    # The records of one attribute follow each other.
+                    if "_more" in rec and known and "_extents" in known[-1] \
+                            and known[-1]["name"] == rec["name"]:
+                        known[-1]["_extents"] += rec["_more"]
+                    else:
+                        known.append(rec)
         self._xattrs = by_cnid
         return by_cnid
 
     def _folder(self, node, off, name, parent):
         (valence, cnid, created, modified, attr_mod, accessed,
          backup) = struct.unpack_from(">IIIIIII", node, off + 4)
-        return {
+        rec = {
             "name": name, "is_dir": True, "cnid": cnid, "parent": parent,
             "size": 0, "valence": valence,
             "created": mactime(created), "modified": mactime(modified),
             "accessed": mactime(accessed), "attr_modified": mactime(attr_mod),
             "deleted": False,
         }
+        if off + 44 <= len(node):
+            uid, gid = struct.unpack_from(">II", node, off + 32)
+            mode = struct.unpack_from(">H", node, off + 42)[0]
+            if mode:
+                rec.update({"mode": mode, "uid": uid, "gid": gid})
+        return rec
 
     def _file(self, node, off, name, parent):
         flags = struct.unpack_from(">H", node, off + 2)[0]
@@ -652,6 +672,10 @@ class HfsPlus:
                 for fork in ("data", "rsrc"):
                     for s, c in self._all_extents(rec, fork):
                         out.append((s * bs, (s + c) * bs))
+        for attrs in self._xattrs_index().values():
+            for x in attrs:
+                for s, c in x.get("_extents") or x.get("_more") or ():
+                    out.append((s * bs, (s + c) * bs))
         return out
 
     def volume_name(self):

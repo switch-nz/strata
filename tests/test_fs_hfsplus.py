@@ -49,12 +49,12 @@ class AttrRecord(unittest.TestCase):
         self.assertEqual(rec["size"], len(value))
         self.assertEqual(rec["value"], value)
 
-    def test_fork_data_record_reports_name_but_no_size_or_value(self):
+    def test_fork_data_record_cut_short_reports_only_the_name(self):
         key = attr_key(7, "com.apple.ResourceFork")
         key_off = 0
         data_off = key_off + 2 + (len(key) - 2)
         data_off += data_off & 1
-        record = struct.pack(">III", ATTR_FORK_DATA, 0, 0) + b"\x00" * 60
+        record = struct.pack(">III", ATTR_FORK_DATA, 0, 0) + b"\x00" * 40
         node = build_node(key_off, key, data_off, record)
 
         file_id, rec = HfsPlus._attr_record(node, key_off, data_off)

@@ -97,5 +97,36 @@ class Damaged(unittest.TestCase):
         self.assertLessEqual(len(fs.catalog_fork.extents), 8)
 
 
+class LargeAttributes(unittest.TestCase):
+    """An attribute too large for a record has blocks of its own."""
+
+    def setUp(self):
+        self.value = bytes(range(256)) * 300
+        self.fs = open_fs(hb.build([hb.File("a", b"x", xattrs={
+            "large": self.value, "small": b"s"}), hb.Dir("d", [])]))
+
+    def test_its_size_is_given_and_it_is_listed_once(self):
+        e = [e for e in self.fs.listdir() if e["name"] == "a"][0]
+        got = [(x["name"], x["size"]) for x in self.fs.stat(e)["xattrs"]]
+        self.assertEqual(sorted(got), [("large", len(self.value)),
+                                       ("small", 1)])
+
+    def test_its_blocks_are_in_use(self):
+        x = [x for recs in self.fs._xattrs_index().values() for x in recs
+             if x["name"] == "large"][0]
+        self.assertGreater(len(x["_extents"]), 8)
+        used = self.fs.allocated_extents()
+        got = b""
+        for start, count in x["_extents"]:
+            at = start * self.fs.block_size
+            self.assertIn((at, at + count * self.fs.block_size), used)
+            got += self.fs.source.read_at(at, count * self.fs.block_size)
+        self.assertEqual(got[:len(self.value)], self.value)
+
+    def test_a_folder_has_its_mode_and_owner(self):
+        d = [e for e in self.fs.listdir() if e["is_dir"]][0]
+        self.assertEqual((d["mode"], d["uid"], d["gid"]), (0o40755, 501, 20))
+
+
 if __name__ == "__main__":
     unittest.main()

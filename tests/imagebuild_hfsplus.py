@@ -335,8 +335,28 @@ def build(entries, block_size=4096, node_size=4096, name="TESTVOL",
 
     # attribute records
     attrs = []
+    attr_values = []            # (extents, value) of those kept in blocks
     for f in files:
         for aname, value in f.xattrs.items():
+            if len(value) > 3802:
+                # Too large for a record: blocks of its own, here one by one
+                # and apart, so that a long one needs further records.
+                pieces = []
+                for _ in range(blocks_for(len(value))):
+                    pieces.append(take(1))
+                    take(1)
+                attr_values.append((pieces, value))
+                rec = struct.pack(">II", 0x20, 0) + _fork_extents(
+                    len(value), pieces, len(pieces))
+                attrs.append((attr_sort(f.cnid, aname),
+                              attr_key(f.cnid, aname), rec))
+                for i in range(8, len(pieces), 8):
+                    rec = struct.pack(">II", 0x30, 0) + b"".join(
+                        struct.pack(">II", *p)
+                        for p in pieces[i:i + 8]).ljust(64, b"\0")
+                    attrs.append((attr_sort(f.cnid, aname, i),
+                                  attr_key(f.cnid, aname, i), rec))
+                continue
             rec = struct.pack(">IIII", 0x10, 0, 0, len(value)) + value
             attrs.append((attr_sort(f.cnid, aname), attr_key(f.cnid, aname), rec))
 
@@ -346,7 +366,7 @@ def build(entries, block_size=4096, node_size=4096, name="TESTVOL",
     # fixed system files first: bitmap (1 block per 32768*bs blocks) etc.
     # (their sizes depend on the total, so reserve generously)
     est_blocks = 64 + sum(blocks_for(len(f.data)) + blocks_for(len(f.rsrc))
-                          for f in files)
+                          for f in files) + cursor[0]
     bitmap_bytes = (est_blocks + 7) // 8 + 8
     alloc = take(bitmap_bytes)
     extents_tree = btree([], node_size, 10, 0)
@@ -406,6 +426,8 @@ def build(entries, block_size=4096, node_size=4096, name="TESTVOL",
             at += count * block_size
 
     write(cat_tree, cat_ext)
+    for pieces, value in attr_values:
+        write(value, pieces)
     if attr_tree:
         write(attr_tree, attr_ext)
 

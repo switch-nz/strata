@@ -52,6 +52,9 @@ records, not how the code changed.
   exchange files when they save. Strata looked for the content under the file's
   own number, where such a file keeps it under another. Names, sizes and times
   were right; contents and hashes were not.
+- HFS+: an extended attribute too large to be kept in the volume's own records
+  is listed with its size, and the space that it takes is no longer searched as
+  free space. Folders show their owner.
 - The numbers of files and folders in an APFS volume's details were those of
   folders and links.
 
