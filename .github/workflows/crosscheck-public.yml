@@ -25,6 +25,8 @@ on:
     paths:
       - 'tests/crosscheck.py'
       - 'tests/crosscheck_deleted.py'
+      - 'tests/crosscheck_lostfolders.py'
+      - 'engine/fs/fatlost.py'
       - 'tests/crosscheck_public.json'
       - 'tests/crosscheck_public_baseline.json'
       - 'tests/crosscheck_carve*'
@@ -44,6 +46,8 @@ on:
     paths:
       - 'tests/crosscheck.py'
       - 'tests/crosscheck_deleted.py'
+      - 'tests/crosscheck_lostfolders.py'
+      - 'engine/fs/fatlost.py'
       - 'tests/crosscheck_public.json'
       - 'tests/crosscheck_public_baseline.json'
       - 'tests/crosscheck_carve*'
@@ -98,7 +102,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-utils dislocker testdisk foremost scalpel \
-            hfsutils sleuthkit
+            hfsutils sleuthkit dosfstools mtools
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
@@ -120,6 +124,9 @@ jobs:
       - name: Deleted files on NTFS
         if: always()
         run: python3 tests/crosscheck_deleted.py
+      - name: Folders on FAT that nothing names
+        if: always()
+        run: python3 tests/crosscheck_lostfolders.py
       - name: Carve
         if: always()
         run: python3 tests/crosscheck.py --carve --strict

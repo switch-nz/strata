@@ -5,6 +5,7 @@ from array import array
 import sys
 
 from .damage import Damage, short_read
+from . import fatlost
 from .ranges import read_runs
 
 BROKEN = ("The file allocation table is damaged: what says where a file goes "
@@ -85,7 +86,7 @@ def marked(boot):
         boot[82:90] == b"FAT32   "
 
 
-class FatFS:
+class FatFS(fatlost.Lost):
     name = "FAT"
     root_node = 0
 
@@ -192,6 +193,7 @@ class FatFS:
         # First clusters of the deleted and of the live folders listed so
         # far (a folder is only ever opened after its parent was listed).
         self._deleted_dirs, self._live_dirs = set(), set()
+        self._init_lost()
         self._runs = {}
         self.label = self._root_label() or self.label
 
@@ -399,10 +401,21 @@ class FatFS:
             buf += self.source.read_at(self.cluster_offset(c), self.cluster_size)
         return bytes(buf), first_off
 
+    _lost_kind = staticmethod(fatlost.fat_kind)
+
+    def _free_clusters(self):
+        return [c for c in range(2, self.cluster_count + 2)
+                if self._fat_entry(c) == 0]
+
     def listdir(self, cluster=0, path="/"):
+        if cluster == fatlost.NODE:
+            return self._lost_list(path)
         gone = cluster in self._deleted_dirs and \
             cluster not in self._live_dirs
-        if gone:
+        lost = self._lost_data(cluster)
+        if lost:
+            gone, (data, base) = True, lost
+        elif gone:
             # Its clusters were let go. Unless a folder that says it starts
             # here is still there, they hold something else by now.
             base = self.cluster_offset(cluster)
@@ -468,6 +481,10 @@ class FatFS:
                     parts = [p for _, p, _ in sorted(
                         lfn, key=lambda x: x[0] & 0x3F)]
                 long_name = "".join(parts)
+            # Whether its name can have begun before what there is of a lost
+            # folder.
+            cut = lost and i == 32 * len(lfn) and not (
+                lfn and lfn[0][0] != 0xE5 and lfn[0][0] & 0x40)
             lfn = []
             if sname in (".", "..") or attr & 0x08:
                 continue
@@ -502,8 +519,12 @@ class FatFS:
                 "entry_offset": base + i,
                 "id": "%d:%d" % (cluster, i),
             })
+            if cut:
+                entries[-1]["name_cut"] = True
             if places != 1 or not certain:
                 entries[-1]["start_cluster_places"] = places
+        if cluster in (0, self.root_cluster):
+            entries += self._lost_top(path)
         return entries
 
     @staticmethod
@@ -567,7 +588,11 @@ class FatFS:
         return {"offset": off, "length": self.cluster_size - used_in_last}
 
     def stat(self, entry):
+        if entry.get("made"):
+            return self._lost_stat(entry)
         info = {"filesystem": self.name, "cluster_size": self.cluster_size}
+        if entry.get("name_cut"):
+            info["note"] = fatlost.CUT_NOTE
         if entry["is_dir"] and entry.get("start_cluster"):
             info["record_offset"] = self.cluster_offset(entry["start_cluster"])
         if not entry["is_dir"] and entry["start_cluster"]:

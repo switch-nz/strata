@@ -1,6 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from .damage import Damage, short_read
+from . import fatlost
 from .fat import AFTER_END, BAD_ENTRY, BROKEN, LOST
 import datetime
 import struct
@@ -43,7 +44,7 @@ def _ts(packed, tenths=0, tz=0):
 NO_BITMAP = ("The volume's list of clusters in use is damaged or missing, so "
              "whether every file is listed could not be checked.")
 
-class ExfatFS:
+class ExfatFS(fatlost.Lost):
     name = "exFAT"
     root_node = 0
 
@@ -83,6 +84,7 @@ class ExfatFS:
         self._use_checked = False
         self._upcase = None
         self._deleted_dirs = set()
+        self._init_lost()
         self._dir_streams = {}     # first cluster -> (contiguous, length)
         src_size = getattr(source, "size", 0) or 0
         if src_size and self.cluster_size:
@@ -216,13 +218,30 @@ class ExfatFS:
                              and e["start_cluster"])
         return self._dir_streams.get(cluster)
 
+    _lost_kind = staticmethod(fatlost.exfat_kind)
+
+    def _free_clusters(self):
+        used = self._load_bitmap()
+        return [n + 2 for n in range(min(self.cluster_count, len(used) * 8))
+                if not used[n >> 3] >> (n & 7) & 1]
+
     def listdir(self, cluster=0, path="/"):
+        if cluster == fatlost.NODE:
+            return self._lost_list(path)
         cluster = cluster or self.root_cluster
-        return self._list(cluster, path, self._dir_stream(cluster))
+        if cluster in self._lost_dirs:
+            return self._list(cluster, path, None)
+        out = self._list(cluster, path, self._dir_stream(cluster))
+        if cluster == self.root_cluster:
+            out += self._lost_top(path)
+        return out
 
     def _list(self, cluster, path, dir_stream):
         gone = cluster in self._deleted_dirs
-        if dir_stream and dir_stream[0]:
+        lost = self._lost_data(cluster)
+        if lost:
+            data = lost[0]
+        elif dir_stream and dir_stream[0]:
             data = self._read_dir_bytes(cluster, True, dir_stream[1],
                                         None if gone else path)
         else:
@@ -419,6 +438,8 @@ class ExfatFS:
                 "length": self.cluster_size - tail}
 
     def stat(self, entry):
+        if entry.get("made"):
+            return self._lost_stat(entry)
         info = {"filesystem": "exFAT", "cluster_size": self.cluster_size,
                 "contiguous": entry.get("contiguous")}
         if entry["is_dir"] and entry.get("start_cluster"):

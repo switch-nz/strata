@@ -17,11 +17,14 @@ those, and how many is printed. So is how many files The Sleuth Kit lists
 twice, in their folder and in $OrphanFiles.
 
 On FAT, exFAT and ext every name that The Sleuth Kit finds in a folder must be
-listed there. What it puts in $OrphanFiles on these, found by going through the
-whole volume, Strata does not list yet: how many there are is printed. So is how many are older copies of the
-name of a file that is still there, on ext. Sizes are
-compared on FAT and exFAT; on ext the inode a deleted name points to is often
-another file's by now, which Strata says and The Sleuth Kit marks.
+listed there. How many are older copies of the name of a file that is still
+there, on ext, is printed. Sizes are compared on FAT and exFAT; on ext the inode
+a deleted name points to is often another file's by now, which Strata says and
+The Sleuth Kit marks. For what it puts in $OrphanFiles on FAT and exFAT, found by
+going through the whole volume, how much of it Strata lists with the same name
+and size is printed, with what it does not list: single entries that are not in
+a folder's cluster. On ext Strata does not look for those yet.
+tests/crosscheck_lostfolders.py makes volumes for this and is strict about it.
 
 Names are printed only for published images, or with --names. Exits with 1
 when anything differs. Needs The Sleuth Kit's fls (apt install sleuthkit)."""
@@ -86,8 +89,9 @@ KINDS = (("NTFS", "ntfs"), ("FAT", "fat"), ("exFAT", "exfat"), ("ext", "ext"))
 OTHER = re.compile(r"\S/(\S) \* \d+(\(realloc\))?:\t(.*)")
 
 
-def compare_names(path, name, show, fs, kind, offset):
-    """How many differences there are in the names in folders."""
+def compare_names(path, name, show, fs, kind, offset, strict):
+    """How many differences there are in the names in folders, and when
+    `strict` in $OrphanFiles too."""
     mine, there = {}, set()
     for e in filesearch.collect(fs, getattr(fs, "root_node", None)):
         if e.get("deleted"):
@@ -105,7 +109,10 @@ def compare_names(path, name, show, fs, kind, offset):
             name, got.stderr.decode("utf-8", "replace").strip()[:80]))
         return 0
     agree, orphans, twice, still, bad = 0, 0, 0, 0, []
-    where = {}
+    where, missed = {}, []
+    sizes = {}                  # by name alone: it lists orphans in one place
+    for k, v in mine.items():
+        sizes.setdefault(k.split("/")[-1], []).extend(v)
     for line in got.stdout.decode("utf-8", "replace").splitlines():
         m = OTHER.match(line)
         if not m:
@@ -114,6 +121,9 @@ def compare_names(path, name, show, fs, kind, offset):
         size = 0 if m.group(1) == "d" else int(cells[5])
         if cells[0].startswith("$OrphanFiles/"):
             orphans += 1
+            last = cells[0].split("/")[-1]
+            if kind != "ext" and size not in sizes.get(last, ()):
+                missed.append((cells[0], size))
         elif cells[0].endswith("/^"):
             continue            # its sign for a control character: no name
         elif kind == "ext" and cells[0] in there:
@@ -138,10 +148,16 @@ def compare_names(path, name, show, fs, kind, offset):
               name, offset, fs.name, agree, len(bad), twice, still, orphans))
     for k, a, b in bad[:SHOWN]:
         print("    %s here %s, there %s" % (ascii(k) if show else "", a, b))
-    return len(bad)
+    if kind != "ext" and orphans:
+        print("    %d of the names in $OrphanFiles are listed here with the "
+              "same size" % (orphans - len(missed)))
+    for k, size in missed[:SHOWN]:
+        print("    in $OrphanFiles, not here: %s, %d bytes" % (
+            ascii(k) if show else "", size))
+    return len(bad) + (len(missed) if strict else 0)
 
 
-def compare(path, name, show):
+def compare(path, name, show, strict=False):
     """How many differences there are in the volumes of an image."""
     try:
         img = ewf.open_image(path)
@@ -162,7 +178,8 @@ def compare(path, name, show):
             print("%s: not opened (%s)" % (name, str(exc)[:80]))
             continue
         if kind != "ntfs":
-            bad += compare_names(path, name, show, fs, kind, p["offset"])
+            bad += compare_names(path, name, show, fs, kind, p["offset"],
+                                 strict)
             continue
         mine, left, every = ours(fs)
         names = {}

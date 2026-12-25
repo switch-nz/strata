@@ -485,10 +485,22 @@ XP) all 1,973 are listed, and 660 more.
 
 On FAT, exFAT and ext every deleted name that The Sleuth Kit finds in a folder
 must be listed there. On the published images 334 names agree and none differ;
-263 of them are on an ext3 volume of a live Linux system. Not listed yet is what
-The Sleuth Kit puts in `$OrphanFiles` on these file systems, which it finds by
-going through the whole volume: 20 files on one exFAT image, 23 on the ext3 one
-and one on a FAT16 one.
+263 of them are on an ext3 volume of a live Linux system.
+
+Folders that no other folder names any more are found on FAT and exFAT by going
+through the free clusters, as The Sleuth Kit does for its `$OrphanFiles`.
+`tests/crosscheck_lostfolders.py` makes six FAT volumes with mkfs.vfat and
+mtools, deletes everything or formats them again, and compares. All 5,113 names
+The Sleuth Kit finds are listed with the same size. On the three that were
+formatted again all 2,691 files written before are there with their contents,
+2,673 with their full name and 18 with a part of it or the short name, because
+the name was cut in two by the end of a cluster. On the published exFAT image 19
+of The Sleuth Kit's 20 are listed; the other is a record without a name or a
+size.
+
+Not listed: single entries in a cluster that does not start as a folder does
+(one on a published FAT16 image), and on ext the files that The Sleuth Kit puts
+in `$OrphanFiles` (23 on the ext3 volume).
 
 ## Damaged volumes
 

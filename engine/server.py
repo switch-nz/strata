@@ -93,6 +93,7 @@ from .fs import ntfs as ntfs_mod
 from .fs import streams as streams_mod
 from .fs import apfs as apfs_mod
 from .fs import zfs as zfs_mod
+from .fs import fatlost as fatlost_mod
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "web")
@@ -1058,6 +1059,18 @@ class Session:
             if task and task["state"] in ("running", "done"):
                 return task
 
+            if hasattr(fs, "find_lost"):
+                def look(progress):
+                    return {"folders": len(fs.find_lost(progress))}
+
+                fs.lost_pending = True
+                task = self.start_task(
+                    "lost-folders", look,
+                    label="Looking for folders that nothing names",
+                    detail="One pass over the free clusters.")
+                ev.index_tasks[offset] = task
+                return task
+
             def build(progress):
                 nodes, _ = fs.build_tree(progress=progress)
                 return {"records": len(nodes)}
@@ -1172,9 +1185,10 @@ class Session:
         return self.snapshot_fs(offset, snap_index, ev=ev)
 
     def _attach_tree_cache(self, fs, ev, offset, snap=None):
-        if not hasattr(fs, "tree_store"):
-            return
-        if fs.tree_store is not None or self.case is None:
+        slot = next((n for n in ("tree_store", "lost_store")
+                     if hasattr(fs, n)), None)
+        if slot is None or getattr(fs, slot) is not None \
+                or self.case is None:
             return
         cache = self.case.cache_dir(create=True)
         if not cache:
@@ -1190,6 +1204,12 @@ class Session:
         want = treecache_mod.stamp(
             base or ev.path, offset, snap=snap, parents=parents,
             extra=getattr(ev.image, "stamp_extra", ""))
+        if slot == "lost_store":
+            path = os.path.splitext(path)[0] + "-lost.json"
+            fs.lost_store = (lambda: treecache_mod.load_lost(path, want),
+                             lambda found: treecache_mod.save_lost(
+                                 path, found, want))
+            return
         fs.tree_store = (lambda: treecache_mod.load(path, want, fs.damage),
                          lambda tree: treecache_mod.save(path, tree, want,
                                                          fs.damage))
@@ -1986,6 +2006,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"building": True,
                                         "task": s.ensure_index(ikey, fs,
                                                                ev=ev)})
+            if hasattr(fs, "find_lost") and fs._lost is None:
+                # Looked for while the top folder is shown already. Once
+                # stopped, only opening the folder for them starts it again.
+                task = ev.index_tasks.get(off)
+                if task is None or handle == fatlost_mod.NODE:
+                    task = s.ensure_index(off, fs, ev=ev)
+                if handle == fatlost_mod.NODE and task["state"] == "running":
+                    return self._send(200, {"building": True, "task": task})
             entries = fs.listdir(handle, self._q("path", "/"))
             # Datasets below one that is locked are listed, with a notice.
             locked = fs.locked_at(handle) if hasattr(fs, "locked_at") \
