@@ -10,6 +10,7 @@ on:
     paths:
       - "engine/raid.py"
       - "engine/mdraid.py"
+      - "engine/lvm.py"
       - "engine/volume.py"
       - "tests/crosscheck_md.py"
       - "tests/crosscheck_lvm.py"

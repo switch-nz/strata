@@ -21,7 +21,8 @@ C = b.CHUNK
 
 
 def look(**blobs):
-    return mdraid.look(sorted(blobs), lambda p: Mem(blobs[p]))
+    return mdraid.look(sorted(blobs), lambda p: Mem(
+        blobs[os.path.basename(p)]))
 
 
 def opened(blobs, definition):

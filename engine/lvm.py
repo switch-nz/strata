@@ -189,6 +189,11 @@ class Physical:
         elif not self.areas:
             self.problem = "It holds no metadata of its own."
 
+    @property
+    def seqno(self):
+        """How new its description of the group is; -1 if it has none."""
+        return -1 if self.group is None else self.group.get("seqno", 0)
+
     def _area(self, area, length):
         head = self.source.read_at(self.offset + area, SECTOR)
         if len(head) < SECTOR or head[4:20] != AREA_MAGIC:
@@ -218,6 +223,16 @@ class Physical:
             if isinstance(value, dict) and "extent_size" in value:
                 return _number(value, "seqno"), name, value
         raise LvmError("Its metadata describes no volume group.")
+
+
+def _why_alone(p, physicals, taken):
+    if p.problem:
+        return p.problem
+    for q in physicals:
+        if q.offset in taken and _bare(q.uuid) == _bare(p.uuid):
+            return ("It is another copy of the one at 0x%X, as the disks of "
+                    "a mirror are; that one is read." % q.offset)
+    return "Its volume group does not list it."
 
 
 def _number(d, key):
@@ -256,7 +271,11 @@ class Group:
         self.volumes = {k: v for k, v in
                         _section(desc, "logical_volumes").items()
                         if isinstance(v, dict)}
-        here = {_bare(p.uuid): p for p in physicals}
+        here = {}
+        for p in physicals:             # the newest of several copies
+            old = here.get(_bare(p.uuid))
+            if old is None or p.seqno > old.seqno:
+                here[_bare(p.uuid)] = p
         self.places, self.missing, self.known = {}, [], {}
         for key, pv in _section(desc, "physical_volumes").items():
             if not isinstance(pv, dict):
@@ -617,6 +636,80 @@ def groups(source, places):
         taken.update(q.offset for q, _, _ in g.places.values())
     for p in physicals:
         if p.offset not in taken:
-            alone.append((p.offset, p, p.problem or
-                          "Its volume group does not list it."))
+            alone.append((p.offset, p, _why_alone(p, physicals, taken)))
     return out, alone
+
+
+def across(paths, sets, opener):
+    """The volume groups whose disks are among the images at `paths` and the
+    RAID `sets`, definitions of ones made of those images. Returns those that
+    need more than one of them, as mdraid.sets does, and the names of the
+    images that hold an LVM2 disk themselves."""
+    from . import volume
+    from .raid import RaidError, RaidImage
+    found, on = [], set()
+    # Sets first: a mirror is taken as a whole, not as one of its disks.
+    for member in [{"set": d} for d in sets] + [
+            {"path": path} for path in paths]:
+        made = member.get("set")
+        name = made["name"] if made else \
+            member["path"].replace("\\", "/").rsplit("/", 1)[-1]
+        try:
+            img = RaidImage(made, opener) if made else opener(member["path"])
+        except RaidError:
+            continue                    # said when the set is assembled
+        try:
+            layout = volume.Layout(volume._scan(img))
+            volume.open_md(img, layout)
+            here = [(p["offset"], p["size"]) for p in layout["partitions"]
+                    if p.get("detected") == "LVM2"]
+            for at, size in here:
+                try:
+                    found.append((member, name, Physical(img, at, size)))
+                except (LvmError, struct.error, RecursionError):
+                    continue
+        finally:
+            getattr(img, "close", lambda: None)()
+        if here and not made:
+            on.add(name)
+    best = {}
+    for _, _, p in found:
+        if p.group is not None:
+            key = _bare(p.group.get("id"))
+            if key not in best or p.seqno > best[key].seqno:
+                best[key] = p
+    return [g for g in (_across(p, found) for p in best.values()) if g], on
+
+
+def _across(newest, found):
+    """One group: None if one image holds all that is here of it."""
+    wanted = [pv for pv in _section(newest.group,
+                                    "physical_volumes").values()
+              if isinstance(pv, dict)]
+    members, notes, gone = [], [], []
+    for pv in wanted:
+        held = [f for f in found if _bare(f[2].uuid) == _bare(pv.get("id"))]
+        if not held:
+            gone.append(str(pv.get("device") or pv.get("id")))
+            continue
+        # The first of the newest: a set comes before its own disks.
+        member, name, p = max(held, key=lambda f: f[2].seqno)
+        if member not in members:
+            members.append(member)
+        old = [f for f in held if f[0] is not member and "set" not in member]
+        if old:
+            notes.append("%s and %s are copies of one disk. The first is "
+                         "used." % (name, " and ".join(f[1] for f in old)))
+    if len(members) < 2 and not gone:
+        return None
+    if gone:
+        notes.append(
+            "%d of the group's %d disks %s not among these images (Linux knew "
+            "%s as %s). Volumes with a part there cannot be read." % (
+                len(gone), len(wanted), "is" if len(gone) == 1 else "are",
+                "it" if len(gone) == 1 else "them", ", ".join(gone)))
+    return {"title": "LVM volume group %s, over %d disks" % (
+                newest.name, len(wanted)),
+            "definition": {"name": str(newest.name)[:80], "level": "lvm",
+                           "members": members} if len(members) > 1 else None,
+            "notes": notes, "members": []}

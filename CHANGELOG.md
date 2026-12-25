@@ -28,6 +28,15 @@ records, not how the code changed.
   showed as unrecognised. Its data track is listed as a volume and read from
   the data alone, while the image, its hash and the places given in it stay
   those of the file. Sound after the data is listed as a part of its own.
+- **LVM volume groups over several disks are read from all their images
+  together.** Before, a volume with parts on two disks was named and not read.
+  In the RAID dialog, choose the image of each disk and "Read from the disks":
+  Strata finds which belong together and lists the volumes over all of them. The
+  disks can themselves be in RAID sets, as in NAS boxes with drives of different
+  sizes, where one volume lies over several sets of the same disks. A disk that
+  is not there, or that two images are copies of, is said. Checked against
+  Linux itself (docs/CROSSCHECK-LVM-RESULTS.md,
+  docs/CROSSCHECK-MD-RESULTS.md).
 
 ### Validation
 

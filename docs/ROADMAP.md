@@ -114,8 +114,10 @@ recognised and refused by name today; these entries are about *reading* it.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
-      (`engine/lvmcow.py`). Not read: cached volumes, RAID 4, 5, 6 and 10, a
-      group over several images, thin volumes with an origin outside their
+      (`engine/lvmcow.py`). A group over several
+      disks, or over RAID sets made of them, is read from all their images
+      together (`raid.LVM`). Not read: cached volumes, RAID 4, 5, 6 and 10, a
+      group over several disks that are each encrypted, thin volumes with an origin outside their
       pool, snapshots whose store has filled up, and volumes
       that were removed, whose earlier descriptions often stay in the metadata
       area.

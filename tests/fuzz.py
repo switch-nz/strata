@@ -146,12 +146,10 @@ def run_vss(data):
             read += 1
 
 
-def run_lvm(data):
+def _lvm_sums(data):
     """LVM's metadata, with its checksums put right again, so that what was
     changed is read and not refused."""
     import imagebuild_lvm as b
-    from engine import volume
-    from engine.ewf import OffsetReader
     out = bytearray(data)
     if len(out) > b.AREA + b.AREA_SIZE:
         start = b.AREA + b.SECTOR
@@ -162,14 +160,46 @@ def run_lvm(data):
         for lo, hi, crc_at in ((532, 1024, 528),
                                (b.AREA + 4, start, b.AREA)):
             struct.pack_into("<I", out, crc_at, b.crc(bytes(out[lo:hi])))
-    img = BytesImage(bytes(out))
-    layout = volume.scan(img)
+    return bytes(out)
+
+
+def run_lvm(data):
+    from engine import volume
+    img = BytesImage(_lvm_sums(data))
+    _read_lvm(img, volume.scan(img))
+
+
+def _read_lvm(img, layout):
+    from engine import volume
     for p in layout["partitions"]:
         reader = volume.region(img, layout, p)
         for off in (0, max(0, p["size"] - 700)):
             reader.read_at(off, 4096)
         volume.place_runs(layout, p["offset"],
                           [{"offset": 0, "length": p["size"]}])
+
+
+def run_lvm_disks(data):
+    """The first of two disks of a volume group, with the other as it was."""
+    from engine import mdraid, raid, volume
+    from test_lvm_disks import disks
+    images = {"a": BytesImage(_lvm_sums(data)), "b": BytesImage(disks()[1])}
+
+    def opener(path):
+        return images[os.path.basename(path)]
+
+    for s in mdraid.look(["a", "b"], opener)["sets"]:
+        if s["definition"]:
+            try:
+                img = raid.RaidImage(s["definition"], opener)
+            except (ValueError, raid.RaidError):
+                continue
+            _read_lvm(img, volume.scan(img))
+
+
+def _lvm_disks_seed():
+    from test_lvm_disks import disks
+    return disks()[0]
 
 
 def run_lvm_kept(data):
@@ -962,6 +992,7 @@ def targets():
         pass
     import imagebuild_lvm
     out["lvm"] = (imagebuild_lvm.build, run_lvm)
+    out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)
     out["aff4"] = (_aff4_seed, run_aff4)
     out["ex01"] = (_ex01_seed, run_ex01)

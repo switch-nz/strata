@@ -105,14 +105,28 @@ fill /dev/md23 stale 5
 q mdadm /dev/md23 --fail /dev/vdb15 --remove /dev/vdb15
 q mount -t ext4 /dev/md23 /mnt; echo later > /mnt/later.txt; umount /mnt
 
+# One volume over two sets of different kinds, as a NAS makes of disks that
+# differ in size.
+array shr1 25 "c a b" --level=5 --raid-devices=3 --chunk=64
+array shr2 26 "b d" --level=1 --raid-devices=2
+q pvcreate -y /dev/md24 /dev/md25
+q vgcreate -y shr /dev/md24 /dev/md25
+q lvcreate -y -n volume_1 -l 10 shr /dev/md24
+q lvextend -l +6 shr/volume_1 /dev/md25
+q lvextend -l +3 shr/volume_1 /dev/md24
+fill /dev/shr/volume_1 shr/volume_1 30
+
 sync
 echo 3 > /proc/sys/vm/drop_caches
 for x in $names; do
   d=/dev/md${x#*:}
   echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
 done
-echo "VOLUME nas/volume_1 $(blockdev --getsize64 /dev/vg1/volume_1) $(sha256sum < /dev/vg1/volume_1 | cut -d' ' -f1)"
-q vgchange -an vg1
+for x in nas/volume_1:vg1 shr/volume_1:shr; do
+  d=/dev/${x#*:}/volume_1
+  echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
+done
+q vgchange -an vg1 shr
 for p in /dev/vd[a-d][0-9]*; do
   mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
   echo

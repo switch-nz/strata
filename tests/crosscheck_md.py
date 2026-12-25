@@ -34,7 +34,7 @@ from engine import mdraid, raid, volume                       # noqa: E402
 from engine.fs import ntfs                                     # noqa: E402
 
 DISKS = "abcd"
-SETS = 24
+SETS = 26
 PART_MB = 40
 LARGER = {("a", 12): 24}                    # MB more, for a set of two zones
 SIZE_MB = 2 + SETS * PART_MB + 24 + 2
@@ -176,9 +176,11 @@ def check(folder):
     # Each set, put together from the disks in an order of no meaning.
     got = mdraid.look([images[d].path for d in "dbca"], opener)
     c.eq("sets", "the disks", "say nothing is missing", got["notes"], [])
-    c.eq("sets", "the disks", "sets found", len(got["sets"]), SETS)
+    groups = [s for s in got["sets"] if s["title"].startswith("LVM")]
+    made = [s for s in got["sets"] if s not in groups]
+    c.eq("sets", "the disks", "sets found", len(made), SETS)
     by_place = {}
-    for s in got["sets"]:
+    for s in made:
         for m in s["members"]:
             by_place[where[m["path"]], m["offset"]] = s
     for name, members in t["members"].items():
@@ -212,6 +214,24 @@ def check(folder):
         elif r.consistency["kind"] and None not in members:
             c.eq("contents", name, "copies that differ",
                  r.consistency["differing_ranges"], 0)
+
+    # A volume over two sets, from the same disks.
+    c.eq("a volume over two sets", "the disks", "volume groups found",
+         [s["title"] for s in groups], ["LVM volume group shr, over 2 disks"])
+    for s in groups:
+        c.eq("a volume over two sets", "shr", "notes", s["notes"], [])
+        r = raid.RaidImage(s["definition"], opener)
+        layout = volume.scan(r)
+        for p in layout["partitions"]:
+            if p["type"] != "Logical volume":
+                continue
+            name = p["slot"]
+            v = volume.region(r, layout, p)
+            size, sha = t["volumes"][name]
+            c.eq("a volume over two sets", name, "size", v.size, size)
+            c.eq("a volume over two sets", name, "SHA-256",
+                 lvmcheck.digest(v), sha)
+            check_files(c, name, v, t)
 
     # One disk of a mirror, read by itself.
     layouts = {d: volume.scan(im) for d, im in images.items()}
