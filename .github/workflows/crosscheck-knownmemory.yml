@@ -79,18 +79,17 @@ jobs:
           test ! -e ~/out/failed
       - name: Compare with MemProcFS
         if: matrix.tool == 'MemProcFS'
-        # The Python package has no reader of Microsoft's symbols; the release
-        # of the same version on GitHub has it (libpdbcrust.so).
+        # The Python package has no reader of Microsoft's symbols, and knows no
+        # compressed store as new as this one's. The release on GitHub does.
         run: |
           mkdir ~/tool && cd ~/tool
-          url=$(curl -sSfL "https://api.github.com/repos/ufrisk/MemProcFS/releases?per_page=60" |
-            grep -oE 'https://[^"]*v5\.19\.4-linux_x64-[0-9]+\.tar\.gz' | head -1)
-          curl -sSfL -o tool.tar.gz "$url"
-          sha256sum tool.tar.gz; tar -xzf tool.tar.gz; ls
-          to=$(python3 -I -c "import memprocfs, os; print(os.path.dirname(memprocfs.__file__))")
-          cp libpdbcrust*.so "$to"/
+          curl -sSfL "https://api.github.com/repos/ufrisk/MemProcFS/releases?per_page=10" |
+            grep -oE 'https://[^"]*linux_x64-[0-9]+\.tar\.gz' | tee /dev/stderr | head -1 > url
+          curl -sSfL -o tool.tar.gz "$(cat url)"
+          sha256sum tool.tar.gz; tar -xzf tool.tar.gz
+          python3 -m pip uninstall -q -y memprocfs leechcorepyc
           cd "$GITHUB_WORKSPACE"
-          python3 tests/crosscheck_memprocfs.py image ~/sample/memory.mem
+          PYTHONPATH=~/tool python3 tests/crosscheck_memprocfs.py image ~/sample/memory.mem
       - name: Compare with LeechCore
         if: matrix.tool == 'LeechCore'
         run: python3 tests/crosscheck_memprocfs.py hiberfil ~/sample/hiberfil.sys

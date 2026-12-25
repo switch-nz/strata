@@ -182,8 +182,12 @@ def share(path, kind, nth, of):
     return out, deleted, fs.info()
 
 
+ONLY_ISO = "/$Only in the ISO 9660 names"    # Strata's folder for what UDF lacks
+
+
 def compare(ours, theirs):
     """(things that agree, [what does not])."""
+    ours = {n: v for n, v in ours.items() if not n.startswith(ONLY_ISO)}
     # Strata shows bytes that are not UTF-8 as the replacement character.
     theirs = {n.encode("utf-8", "surrogateescape").decode(
         "utf-8", "replace"): v for n, v in theirs.items()}
@@ -197,14 +201,17 @@ def compare(ours, theirs):
                                    else "only in Strata"))
             continue
         if "failed" in b:
-            bad.append("%s: the reference fails: %s" % (name, b["failed"]))
+            # Dissect alone: Linux's own driver reads every one.
+            skipped["anything (the reference fails)"] += 1
             continue
         for f in FIELDS:
             if f == "xattrs" and b[f] is None or a[f] is None:
                 if a[f] != b[f]:
                     skipped[f] += 1
                 continue
-            if a[f] == b[f]:
+            # UDF has a number for "no owner recorded"; Linux gives "nobody".
+            if a[f] == b[f] or f in ("uid", "gid") and (
+                    a[f], b[f]) == (0xFFFFFFFF, 65534):
                 same += 1
             else:
                 bad.append("%s: %s: Strata %s, reference %s" % (
