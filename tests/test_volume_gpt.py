@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import imagebuild_fat                                         # noqa: E402
 import imagebuild_gpt as g                                    # noqa: E402
 import imagebuild_hfsplus as hb                               # noqa: E402
 from engine import volume                                     # noqa: E402
@@ -111,6 +112,61 @@ class HfsLabel(unittest.TestCase):
         # blank the volume header's catalog fork
         data[1024 + 272:1024 + 352] = bytes(80)
         self.assertIsNone(volume.volume_label(Mem(bytes(data)), 0, "HFS+"))
+
+
+class TwoTables(unittest.TestCase):
+    """A sound GPT, and an MBR that lists partitions without the 0xEE entry
+    of a GPT disk. M57 Terry's disk (terry-2009-12-11-002.E01) is one: its
+    Windows volume is in the MBR alone, and was not listed."""
+
+    def scan(self, mbr, content=None):
+        import struct
+        fat = imagebuild_fat.build_fat()
+        data, _ = g.build(
+            [(6000, 9000, g.BASIC, "old", content)],
+            24576)
+        disk = bytearray(data)
+        disk[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\0\0", 7,
+                                    b"\0\0\0", *mbr)
+        return disk, fat
+
+    def slots(self, disk):
+        got = volume.scan(Mem(bytes(disk)))
+        return [(p["slot"], p["start_sector"], p["detected"])
+                for p in got["partitions"] if p["allocated"]], got["findings"]
+
+    def test_the_mbr_is_used_as_an_operating_system_would(self):
+        disk, fat = self.scan((64, 9000))
+        disk[64 * 512:64 * 512 + len(fat)] = fat
+        slots, findings = self.slots(disk)
+        self.assertEqual(slots, [("MBR 1", 64, "FAT16")])
+        self.assertEqual(len(findings), 1)
+        self.assertIn("left over from earlier use", findings[0])
+        self.assertIn("GPT 1 at 0x2EE000", findings[0])
+
+    def test_the_gpt_is_used_if_only_its_partitions_hold_filesystems(self):
+        disk, fat = self.scan((64, 100))
+        disk[6000 * 512:6000 * 512 + len(fat)] = fat
+        slots, findings = self.slots(disk)
+        self.assertEqual(slots, [("GPT 1", 6000, "FAT16")])
+        self.assertIn("The GPT layout is shown", findings[0])
+
+    def test_a_hybrid_disk_is_still_read_by_its_gpt(self):
+        import struct
+        disk, fat = self.scan((64, 9000))
+        disk[64 * 512:64 * 512 + len(fat)] = fat
+        disk[462:478] = struct.pack("<B3sB3sII", 0, b"\0\0\0", 0xEE,
+                                    b"\0\0\0", 1, 63)
+        slots, findings = self.slots(disk)
+        self.assertEqual([s[:2] for s in slots], [("GPT 1", 6000)])
+        self.assertEqual(findings, [])
+
+    def test_an_mbr_that_repeats_the_gpt_changes_nothing(self):
+        disk, fat = self.scan((6000, 9000))
+        disk[6000 * 512:6000 * 512 + len(fat)] = fat
+        slots, findings = self.slots(disk)
+        self.assertEqual(slots, [("GPT 1", 6000, "FAT16")])
+        self.assertEqual(findings, [])
 
 
 if __name__ == "__main__":

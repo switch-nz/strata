@@ -461,6 +461,40 @@ def _ordinary_mbr(source):
     types = [d[446 + i * 16 + 4] for i in range(4)
              if any(d[446 + i * 16 + 8:446 + i * 16 + 16])]
     return bool(types) and 0xEE not in types and 0 not in types
+
+def _gpt_or_mbr(source, ss, gpt):
+    """Which table is the disk's, when it has a sound GPT and an MBR that
+    lists partitions without the 0xEE entry a GPT disk's carries: the GPT's
+    partitions (none if it is the MBR), and what to say.
+
+    Windows and Linux go by the MBR then. Such a disk was once GPT and has
+    been partitioned again since, by something that left the GPT behind."""
+    mbr = parse_mbr(source, ss, [])[1]
+    if {p["offset"] for p in mbr} <= {p["offset"] for p in gpt}:
+        return gpt, None        # the same partitions, some listed twice
+    listed = "; ".join("%s at 0x%X (%d bytes%s)" % (
+        p["slot"], p["offset"], p["size"],
+        ", " + p["detected"] if p.get("detected") else "")
+        for p in [dict(p, detected=identify_fs(source, p["offset"]))
+                  for p in gpt[:16]])
+    here = [p for p in mbr if not p.get("container")
+            and identify_fs(source, p["offset"])]
+    if here or not any(identify_fs(source, p["offset"]) for p in gpt):
+        return [], (
+            "This disk has two partition tables that disagree: an ordinary "
+            "MBR, without the entry a GPT disk's MBR carries, and a GPT. The "
+            "MBR layout is shown, as Windows and Linux would use it. The GPT "
+            "is left over from earlier use of the disk. It lists: %s."
+            % listed)
+    return gpt, (
+        "This disk has two partition tables that disagree: a GPT, and an "
+        "ordinary MBR, without the entry a GPT disk's MBR carries. Windows "
+        "and Linux would use the MBR, but no filesystem starts where it "
+        "says one does, and one does where the GPT says so. The GPT layout "
+        "is shown. The MBR lists: %s." % "; ".join(
+            "%s at 0x%X (%d bytes)" % (p["slot"], p["offset"], p["size"])
+            for p in mbr))
+
 MAX_LOGICAL = 128
 
 def parse_mbr(source, sector_size=512, findings=None):
@@ -909,6 +943,10 @@ def scan(source):
         }
     scheme, parts, gpt_findings = parse_gpt(
         source, ss, backup_ok=not _ordinary_mbr(source))
+    if parts and _ordinary_mbr(source):
+        parts, note = _gpt_or_mbr(source, ss, parts)
+        gpt_findings = ([note] if note else []) + (
+            gpt_findings if parts else [])
 
     if not parts:
         at_zero = identify_fs(source, 0)
