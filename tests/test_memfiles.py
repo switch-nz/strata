@@ -55,6 +55,7 @@ def files_layout(kernel):
         "ControlArea": f(0, 8), "SubsectionBase": f(8, 8),
         "NextSubsection": f(0x10, 8),
         "PtesInSubsection": f(0x2C, 4, "unsigned long"),
+        "NumberOfFullSectors": f(0x30, 4, "unsigned long"),
         "StartingSector": f(0x34, 4, "unsigned long")}}
     t["_SHARED_CACHE_MAP"] = {"size": 0x200, "fields": {
         "FileSize": f(8, 8, "_LARGE_INTEGER"),
@@ -73,7 +74,7 @@ class CachedFiles(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def build(self, device_type=7, broken_segment=False, last=None,
-              start=2, count=2, cache=None):
+              start=2, count=2, cache=None, program=None):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, FILES + 0x1000, TYPES):
             p.map(va)
@@ -116,6 +117,10 @@ class CachedFiles(unittest.TestCase):
             p.write(pa, bytes([0x41 + i]) * 0x1000)
         entries = [pages[0] | 0x1, 0, pages[2] | 0x800,
                    (pages[3] if last is None else last) | 0x1]
+        if program:                     # {page: whether it is in memory}
+            entries = [pages[i] | 1 if program[i] else 0 for i in range(4)]
+            p.write_virtual(sub1 + 0x30, struct.pack("<I", 3))
+            p.write_virtual(sub2 + 0x30, struct.pack("<I", 15))
         p.write_virtual(protos, struct.pack("<4Q", *entries))
         p.write_virtual(sub1, struct.pack("<QQQ", ca, protos, sub2))
         p.write_virtual(sub1 + 0x2C, struct.pack("<I", 2))
@@ -218,6 +223,26 @@ class CachedFiles(unittest.TestCase):
                                                       "data")
         self.assertEqual(data[0x2000:], b"C" * 0x200 + b"D" * 0x1000)
         self.assertEqual(have, [(0, 0x1000), (0x2000, 0x1200)])
+
+    def test_what_a_program_fills_in_itself_is_not_in_its_file(self):
+        """The first section takes two pages in memory, and three sectors in
+        the file, where the second section follows it."""
+        for second, want, held in (
+                (True, b"A" * 0x600 + b"C" * 0x1000 + b"D" * 0x1000,
+                 [(0, 0x2600)]),
+                (False, b"A" * 0x600 + bytes(0x1000) + b"D" * 0x1000,
+                 [(0, 0x600), (0x1600, 0x1000)])):
+            img, ident, layout, proc, fo = self.build(
+                start=3, program=[True, True, second, True])
+            with mock.patch.object(memfiles._Files, "is_image",
+                                   lambda self, ca: True):
+                data, have, _name = memfiles.read_section(
+                    img, ident, layout, fo, "data")
+                r = memfiles.cached_files(img, ident, layout, [proc])
+            self.assertEqual((data, have), (want, held))
+            s = r["files"][0]["sections"][0]
+            self.assertEqual((s["pages_in_memory"], s["pages_not"]),
+                             (2 + second, 1 - second))
 
     def test_section_with_impossibly_many_entries_is_reported(self):
         img, ident, layout, proc, fo = self.build(count=0xFFFFFFFF)

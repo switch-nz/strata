@@ -54,6 +54,38 @@ Windows spells the value `HostName`, as Windows 10 version 1709 does. A drive
 letter of an opened TrueCrypt or VeraCrypt volume showed its target as odd
 characters; it now says which it was.
 
+**Look again at the processes of Windows memory captures where Strata lists odd
+names or possible injected code.** A computer goes on running while its memory is
+captured, so memory that Strata is led to can by then hold something else. Strata
+took what was there as it was. On one Windows 11 capture, compared with MemProcFS
+and Volatility:
+
+- 15 DLLs and a few open objects and files had odd characters for a name. Their
+  names are now left out, and Strata says why.
+- 207 of about 42,000 open handles were not handles, and 9 memory regions were not
+  regions. One of those was listed as possible injected code.
+- Page tables of 5 processes held other data by then. A page table says where the
+  memory of a process is, so what Strata showed at some of their addresses was
+  other memory. Those addresses are now given as not known.
+- 3 processes also listed memory regions of another process as theirs, 39 in all.
+
+These are no longer listed, and a note on the process says that some were left out.
+
+**Look again at programs and DLLs exported from a Windows memory capture** whose
+data goes on in memory past what is in their file. Strata could put zeros or that
+data where the next part of the file belongs, and say that it had been in memory.
+On that capture this was 2 of 1,136 programs, by a few sectors each. Copies no
+longer end with such data either, so some are shorter than before.
+
+**Committed pages of memory regions are now shown for Windows 11 24H2 and later.**
+They were left blank.
+
+**Open again disks of FreeBSD with ZFS that Strata said had no recognised file
+system.** FreeBSD makes the disks it publishes for virtual machines and clouds
+with a tool that writes a ZFS pool's label in another order than ZFS does. Strata
+did not see the pool, and said that the table declares FreeBSD ZFS but no
+recognised file system starts there. It is now opened.
+
 ### Added
 
 - **Folders on FAT and exFAT that nothing names any more are listed**, with what
@@ -75,6 +107,12 @@ characters; it now says which it was.
   ZFS. Such files are named among those that could not be hashed. **Look again at
   hashes of files on damaged volumes** where many files share the hash of an empty
   file (MD5 `d41d8cd98f00b204e9800998ecf8427e`). Sound volumes are not affected.
+- **Linux memory: part of a program's title is no longer shown as an environment
+  variable.** A program can write a title over its own command line, as the SSH
+  server does, and a long one goes on into its environment. The end of the title
+  was listed there as if it were a variable. The process now says that this has
+  happened, and lists only the variables the title left. Command lines, and the
+  environments of other programs, were right.
 
 ## [0.21.0] - 2026-12-26
 

@@ -160,6 +160,21 @@ class Modules(unittest.TestCase):
         self.assertEqual([m["name"] for m in k["modules"]], ["a.sys", None])
         self.assertEqual(k["modules"][1]["base"], "0x7FF600100000")
 
+    def test_names_that_are_other_data_are_not_shown(self):
+        for junk in ("a\0\u3340\u7ff8.dll", "\x07b.dll"):
+            _, d = self.build(["a.dll", junk])
+            self.assertEqual([(m["name"], m["path"]) for m in d["dlls"]],
+                             [("a.dll", "C:\\Windows\\a.dll"), (None, None)])
+            self.assertEqual(d["dlls"][1]["base"], "0x7FF600100000")
+            self.assertIn("The names of 1 DLL(s) are not shown",
+                          d["findings"][0])
+
+    def test_what_cannot_be_a_name(self):
+        for text in ("\0\0", "\\\u4449\x02\0\x04", "\ucccc\u8348\uffff"):
+            self.assertTrue(memmod.not_a_name(text), text)
+        for text in (None, "", "a.exe\0b", "\u6587\u4ef6.txt", "a\uf03ab"):
+            self.assertFalse(memmod.not_a_name(text), text)
+
     def test_loader_data_not_in_memory(self):
         _, d = self.build(["a.dll"], ldr=False)
         self.assertEqual(d["dlls"], [])

@@ -110,6 +110,7 @@ def compare_regions(ours, theirs, explained):
         for g in r.get("regions", []):
             s[(pid, int(g["start"], 16))] = g
     private_files = []
+    marks = 0
     for key in sorted(set(s) | set(v), key=lambda k: (k[0] or 0, k[1] or 0)):
         pid, start = key
         a, b = s.get(key), v.get(key)
@@ -117,7 +118,7 @@ def compare_regions(ours, theirs, explained):
         if b is None:
             diffs.append("%s: only Strata lists it" % label)
             continue
-        if a["private"] and _file(b.get("File")):
+        if a and a["private"] and _file(b.get("File")):
             # Volatility reads the mapped-file fields of every region; a
             # private region's VAD is the short form, so what it reads is
             # whatever memory follows it.
@@ -125,7 +126,8 @@ def compare_regions(ours, theirs, explained):
         if a is None:
             why = ours.get(pid, {}).get("unavailable") or (
                 "; ".join(f for f in ours.get(pid, {}).get("findings", [])
-                          if "not in the captured" in f))
+                          if "not in the captured" in f or
+                          "is one of another process" in f))
             if why:
                 explained.append("%s: only Volatility lists it; Strata "
                                  "says why it does not: %s" % (label, why))
@@ -145,9 +147,17 @@ def compare_regions(ours, theirs, explained):
              else _file(b.get("File"))),
         )
         for what, mine, its in checks:
-            if mine != its:
+            if what == "commit charge" and mine is None and its and \
+                    its > (int(a["end"], 16) + 1 - start) >> 12:
+                marks += 1
+            elif mine != its:
                 diffs.append("%s: %s Strata %r / Volatility %r"
                              % (label, what, mine, its))
+    if marks:
+        explained.append(
+            "%d regions whose commit charge is more than all their pages, a "
+            "mark of the kernel's own: Volatility gives the number, Strata "
+            "gives none" % marks)
     if private_files:
         explained.append(
             "%d private regions where Volatility shows a file name (%s): "

@@ -1400,6 +1400,11 @@
   },
   "_MMVAD_SHORT": {
    "fields": {
+    "CommitCharge": {
+     "offset": 52,
+     "size": 4,
+     "type": "unsigned long"
+    },
     "EndingVpn": {
      "offset": 28,
      "size": 4,

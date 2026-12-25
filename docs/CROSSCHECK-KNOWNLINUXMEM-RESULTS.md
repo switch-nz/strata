@@ -16,6 +16,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, x86_64, marke
 | Kernel modules | 83 | 0 | 2 |
 | Sockets | 13 | 0 | 1 |
 | Open files | 1 | 0 | 0 |
+| Volatility | 804 | 0 | 4 |
 | Volume keys | 6 | 0 | 0 |
 
 ## Differences, and what is noted but not counted
@@ -31,3 +32,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, x86_64, marke
 - noted: Kernel modules sha256_ssse3 uses: 1, then 3
 - noted: Kernel modules lime: loaded since (loading)
 - noted: Sockets Strata says: 17 open sockets of other kinds (such as netlink, by which programs talk to the kernel) are not listed here; each process's open files show them.
+- noted: Volatility task list: Volatility leaves out processes that have ended and are still on the list; Linux lists them, and so does Strata: PID 664
+- noted: Volatility scan: 243 of Volatility's are copies, lying elsewhere in memory, of task structures that are on both lists: each names the original as itself
+- noted: Volatility PID 599 command line: the process wrote over its arguments; Strata gives what Linux itself gives then, which goes on into the environment, and Volatility stops at the arguments
+- noted: Volatility open files: 161 are the kernel's own objects: Linux names their kind (anon_inode:[eventfd]), and so does Strata; Volatility gives their number

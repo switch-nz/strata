@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -98,7 +99,7 @@ class Handles(unittest.TestCase):
 
     def build(self, new=True, levels=0, missing_page=False, limit=None,
               stale_entry=False, count=6, unaligned=False,
-              repeat=False):
+              repeat=False, reused=False):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, TABLE, TABLE + 0x1000, TABLE + 0x2000,
                    TABLE + 0x3000, OBJ, OBJ + 0x1000, TYPES, KEYS):
@@ -200,6 +201,8 @@ class Handles(unittest.TestCase):
             p.write_virtual(stale + 8, struct.pack("<Q", 0xBAD0B0B0))
         if stale_entry:
             heads.append(stale)
+        if reused:                          # an address in no kernel
+            heads.append(0x285B05017F00)
         # Entry 0 of a page is the table's own; it holds junk here that
         # must not be read as a handle.
         pages = [TABLE + 0x1000, TABLE + 0x2000]
@@ -251,6 +254,13 @@ class Handles(unittest.TestCase):
         self.assertEqual([h["access"] for h in r["handles"]],
                          [0x1F0000 + i for i in range(6)])
 
+    def test_name_that_is_other_data_is_not_shown(self):
+        with mock.patch.object(memhandle._Objects, "file_name",
+                               lambda self, body: "\\\u4449\x02\0"):
+            h = self.build()["handles"][0]
+        self.assertEqual((h["type"], h["name"]), ("File", None))
+        self.assertIn("holds other data now", h["note"])
+
     def test_windows_10_style_table(self):
         r = self.build()
         self.assertEqual(r["findings"], [])
@@ -264,6 +274,13 @@ class Handles(unittest.TestCase):
             last = r["handles"][-1]
             self.assertEqual((last["handle"], last["type"]), (28, None))
             self.assertIn("any of the kernel's types", last["note"])
+
+    def test_entries_that_hold_other_data_are_not_listed(self):
+        for new in (True, False):
+            r = self.build(new=new, reused=True)
+            self.check(r, [4, 8, 12, 16, 20, 24])
+            self.assertIn("1 entries of this process's handle table do not "
+                          "point into the kernel's memory", r["findings"][0])
 
     def test_table_with_no_handles_counted_is_not_read(self):
         r = self.build(new=False, count=0)

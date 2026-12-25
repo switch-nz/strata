@@ -110,6 +110,10 @@ def compare_handles(ours, theirs, explained):
                     "stored as 0 before Windows 10's scrambling is undone, "
                     "and Volatility skips a handle whose stored byte is 0"
                     % (label, a["type"], a.get("name")))
+            elif a.get("type") == "Key" and a.get("name") is None:
+                explained.append("%s: only Strata lists it, as a registry "
+                                 "key whose name cannot be read; Volatility "
+                                 "leaves such a handle out" % label)
             else:
                 diffs.append("%s (%s %r): only Strata lists it"
                              % (label, a.get("type"), a.get("name")))
@@ -147,6 +151,9 @@ def compare_handles(ours, theirs, explained):
                 "%s (%s): name %r carries more after a NUL inside its "
                 "recorded length; Volatility stops at the NUL"
                 % (label, a.get("type"), a.get("name")))
+        elif ours_name is None and a.get("note"):
+            explained.append("%s (%s): name Volatility %r; Strata: %s" % (
+                label, a.get("type"), b.get("Name"), a["note"]))
         elif ours_name != theirs_name:
             diffs.append("%s (%s): name Strata %r / Volatility %r"
                          % (label, a.get("type"), a.get("name"),

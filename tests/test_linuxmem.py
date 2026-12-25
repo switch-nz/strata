@@ -259,6 +259,25 @@ class Details(unittest.TestCase):
         d = self.one(args=[b"new title"], end=b"", env=[b" and on", b"X=1"])
         self.assertTrue(d["renamed_itself"])
         self.assertEqual(d["arguments"], ["new title and on"])
+        # The title is no variable.
+        self.assertEqual(d["environment"], [["X", "1"]])
+        self.assertIn("written over the start of its environment",
+                      d["findings"][0])
+        d = self.one(args=[b"new title"], end=b"", env=[
+            b" and on", b"cut", b"X=1", b"=", b"Y=2"])
+        self.assertEqual(d["environment"], [["X", "1"], ["Y", "2"]])
+
+    def test_title_that_ends_where_the_environment_starts(self):
+        # Linux itself reads on into the first variable for the title.
+        d = self.one(args=[b"new title"], end=b"", env=[b"X=1", b"Y=2"])
+        self.assertEqual(d["arguments"], ["new titleX=1"])
+        self.assertEqual(d["environment"], [["X", "1"], ["Y", "2"]])
+        self.assertEqual(d["findings"], [])
+
+    def test_renamed_itself_within_its_arguments(self):
+        d = self.one(args=[b"title", b"left"], end=b"!", env=[b"X=1"])
+        self.assertEqual(d["findings"], [])
+        self.assertEqual(d["environment"], [["X", "1"]])
 
     def test_program_deleted_since(self):
         m = machine()

@@ -149,6 +149,13 @@ def compare_scan(ours, theirs, notes):
                              "overwritten" % (pa, s[pa]["name"],
                                               s[pa]["pid"]))
                 continue
+            if s[pa].get("copy_of_listed"):
+                # Explained: a page the kernel's address space no longer
+                # has. Since Windows 10 Volatility scans only that.
+                notes.append("scan 0x%X %s (PID %s): only Strata finds it, a "
+                             "copy of a process on the list" % (
+                                 pa, s[pa]["name"], s[pa]["pid"]))
+                continue
             diffs.append("scan 0x%X %s (PID %s): only Strata finds it" % (
                 pa, s[pa]["name"], s[pa]["pid"]))
         elif pa not in s:

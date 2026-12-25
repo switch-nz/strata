@@ -1,0 +1,115 @@
+name: Operating system disks
+
+# Reads published virtual machine disks of Rocky Linux (XFS), Fedora and
+# openSUSE (Btrfs) and FreeBSD (ZFS) with Strata, with the file system drivers
+# of Linux and with Dissect, and compares every file. See
+# tests/crosscheck_osimages.py. Any difference from Linux fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/xfs.py"
+      - "engine/fs/btrfs*.py"
+      - "engine/fs/zfs*.py"
+      - "tests/crosscheck_osimages.py"
+      - ".github/workflows/crosscheck-osimages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crosscheck-osimages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  disk:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Rocky Linux 9.4 (XFS)
+            kind: XFS
+            url: https://dl.rockylinux.org/vault/rocky/9.4/images/x86_64/Rocky-9-GenericCloud-Base-9.4-20240609.0.x86_64.qcow2
+          - name: Fedora 41 (Btrfs)
+            kind: Btrfs
+            url: https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-41-1.4.x86_64.qcow2
+          - name: openSUSE Leap 15.6 (Btrfs)
+            kind: Btrfs
+            url: https://download.opensuse.org/distribution/leap/15.6/appliances/openSUSE-Leap-15.6-Minimal-VM.x86_64-kvm-and-xen.qcow2
+          - name: FreeBSD 14.1 (ZFS)
+            kind: ZFS
+            url: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-zfs.raw.xz
+          - name: Windows Server 2022 disc (UDF)
+            kind: UDF
+            url: https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso
+    env:
+      KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the references
+        run: |
+          python3 -m pip install -q 'dissect.target[full]==3.25.1'
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q qemu-utils zfsutils-linux >/dev/null
+      - name: Download the disk
+        env:
+          URL: ${{ matrix.url }}
+        run: |
+          mkdir ~/d && cd ~/d
+          curl -sSfL --retry 5 --retry-all-errors -o "$(basename "$URL")" "$URL"
+          sha256sum -- *
+          case "$URL" in *.xz) unxz -T0 -- *.xz ;; esac
+      # The references read a raw copy, which Linux may bring up to date from
+      # the file system's log. Strata reads the file as it was published.
+      - name: Read it with Linux
+        run: |
+          cd ~/d; image=$(ls)
+          case "$image" in
+            *.qcow2) qemu-img convert -O raw "$image" ../disk.raw ;;
+            *) ln "$image" ../disk.raw ;;
+          esac
+          cd "$GITHUB_WORKSPACE"
+          sudo mkdir /m
+          if [ "$KIND" = UDF ]; then
+            sudo mount -t udf -o ro,loop ~/disk.raw /m
+            sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json
+            exit 0
+          fi
+          loop=$(sudo losetup -fP --show ~/disk.raw); sudo udevadm settle
+          sudo lsblk -b -o NAME,START,SIZE,FSTYPE "$loop"
+          want=$(echo "$KIND" | tr A-Z a-z)
+          [ "$want" != zfs ] || want=zfs_member
+          part=$(lsblk -b -n -l -o SIZE,PATH,FSTYPE "$loop" |
+            awk -v f=$want '$3 == f' | sort -n | tail -1 | awk '{print $2}')
+          case "$KIND" in
+            XFS|Btrfs)
+              offset=$(($(cat /sys/class/block/"$(basename "$part")"/start) * 512))
+              python3 tests/crosscheck_osimages.py dissect ~/disk.raw $offset ~/dissect.json
+              how=ro; [ "$KIND" = XFS ] || how=ro,subvolid=5
+              sudo mount -o $how "$part" /m
+              sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json ;;
+            ZFS)
+              pool=$(sudo zpool import -d "$part" | awk '$1 == "pool:" {print $2}')
+              sudo zpool import -f -N -o readonly=on -d "$part" "$pool"
+              sudo zfs list -t all -o name,mountpoint,canmount,compression
+              n=0; dirs=()
+              for ds in $(sudo zfs list -H -o name -t filesystem); do
+                n=$((n + 1)); sudo mkdir "/m/$n"
+                sudo mount -t zfs -o ro,zfsutil "$ds" "/m/$n"
+                dirs+=("/m/$n=${ds#"$pool"}")
+              done
+              sudo python3 tests/crosscheck_osimages.py mount "${dirs[@]}" ~/linux.json ;;
+          esac
+      - name: Compare
+        run: |
+          python3 tests/crosscheck_osimages.py check ~/d/* "$KIND" \
+            ~/linux.json $(ls ~/dissect.json 2>/dev/null)

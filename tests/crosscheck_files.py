@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -52,6 +53,21 @@ import crosscheck_processes as cp  # noqa: E402
 from crosscheck_modules import LOW, _num, _text  # noqa: E402
 
 KINDS = {"DataSectionObject": "data", "ImageSectionObject": "image"}
+
+
+def _not_the_files(r, ca, ca_size):
+    """[(start, end)] of the places in the file that Volatility writes a
+    program's own memory to: what its sections have beyond the file."""
+    out, sub, seen = [], ca + ca_size, set()
+    while sub and sub not in seen:
+        seen.add(sub)
+        start = (r.value(sub, "_SUBSECTION", "StartingSector") or 0) * 512
+        full = r.value(sub, "_SUBSECTION", "NumberOfFullSectors") or 0
+        count = r.value(sub, "_SUBSECTION", "PtesInSubsection") or 0
+        out.append((start + full * 512, start + count * memfiles.PAGE))
+        nxt = r.value(sub, "_SUBSECTION", "NextSubsection")
+        sub = r.paging.canonical(nxt) if nxt else 0
+    return out
 
 
 def strata(path):
@@ -134,6 +150,9 @@ def strata(path):
                     "file_object": int(item["file_object"], 16) & LOW,
                     "name": item["name"], "sha256":
                     hashlib.sha256(data).hexdigest(), "length": len(data),
+                    "parts": _parts(data), "have": _have,
+                    "past": _not_the_files(f.r, ca, f.ca_size)
+                    if sec["kind"] == "image" else [],
                     "pages": sec["pages_in_memory"],
                     "size_matches": whole is not None and
                     sec["size"] == whole * memfiles.PAGE}
@@ -208,9 +227,42 @@ def vol_dumpfiles(python, path, symdir, outdir):
                 data = fh.read()
             r["_sha256"] = hashlib.sha256(data).hexdigest()
             r["_length"] = len(data)
+            r["_parts"] = _parts(data)
             r["_zeros"] = not data.strip(b"\0")
             os.remove(full)
     return rows
+
+
+def _parts(data):
+    """The CRC of each 512 bytes, to say where two copies differ."""
+    return [zlib.crc32(data[i:i + 512]) for i in range(0, len(data), 512)]
+
+
+def _only_past(ours, theirs):
+    """Whether what differs is only what the program's sections have beyond
+    the file, in places Strata says it does not have."""
+    none = zlib.crc32(b"\0" * 512)
+    a, b = ours["parts"], theirs or []
+    if len(a) > len(b):
+        return False
+    a = a + [none] * (len(b) - len(a))
+    for i, (x, y) in enumerate(zip(a, b)):
+        at = i * 512
+        if x != y and not (
+                x == none and any(s <= at < e for s, e in ours["past"]) and
+                not any(o < at + 512 and at < o + n
+                        for o, n in ours["have"])):
+            return False
+    return True
+
+
+def _where(a, b):
+    none = zlib.crc32(b"\0" * 512)
+    out = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    return "%d of %d sectors differ, %d of them zeros in Strata, %d in " \
+        "Volatility, the first at 0x%X" % (
+            len(out), max(len(a), len(b)), sum(a[i] == none for i in out),
+            sum(b[i] == none for i in out), out[0] * 512 if out else 0)
 
 
 def _page_hashes(path):
@@ -310,7 +362,7 @@ def compare(ours, theirs, explained, x86, cas=None):
                      "%s" % (_num(r.get("FileObject")) & LOW, kind,
                              _text(r.get("FileName")), why,
                              _text(r.get("Result"))))
-    same = 0
+    same = program = 0
     empty = ours.pop(None, set())
     misread = ours.pop("misread", set())
     for key in sorted(set(ours) | set(v)):
@@ -323,6 +375,11 @@ def compare(ours, theirs, explained, x86, cas=None):
                     "%s (%s): only Strata reads it; its segment's size is "
                     "not its page count times 4 KiB, which Volatility "
                     "requires" % (label, a["name"]))
+            elif a["name"] is None:
+                explained.append("%s (%d pages): only Strata reads it; its "
+                                 "name cannot be read, and Volatility "
+                                 "leaves such a file out"
+                                 % (label, a["pages"]))
             else:
                 diffs.append("%s (%s, %d pages): only Strata reads it"
                              % (label, a["name"], a["pages"]))
@@ -364,6 +421,8 @@ def compare(ours, theirs, explained, x86, cas=None):
             continue
         if (a["sha256"], a["length"]) == (b.get("_sha256"), b.get("_length")):
             same += 1
+        elif _only_past(a, b.get("_parts")):
+            program += 1
         elif x86:
             explained.append(
                 "%s (%s): bytes differ (Strata %d bytes, Volatility %s); "
@@ -372,9 +431,14 @@ def compare(ours, theirs, explained, x86, cas=None):
                 % (label, a["name"], a["length"], b.get("_length")))
         else:
             diffs.append("%s (%s): bytes differ (Strata %d bytes %s, "
-                         "Volatility %s bytes %s)"
+                         "Volatility %s bytes %s): %s"
                          % (label, a["name"], a["length"], a["sha256"][:16],
-                            b.get("_length"), (b.get("_sha256") or "")[:16]))
+                            b.get("_length"), (b.get("_sha256") or "")[:16],
+                            _where(a["parts"], b.get("_parts") or [])))
+    if program:
+        explained.append("%d programs are the same but for what their "
+                         "sections have in memory beyond the file, which "
+                         "Volatility writes to the file too" % program)
     return diffs, same
 
 

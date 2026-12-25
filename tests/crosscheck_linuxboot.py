@@ -509,6 +509,28 @@ PLUGINS = ("pslist.PsList", "pidhashtable.PIDHashTable", "psscan.PsScan",
            "sockstat.Sockstat")
 
 
+def same_start(theirs, ours, boot):
+    """Whether two start times agree. Volatility counts from the whole second
+    the machine started in, as `ps` does; Strata from the moment itself."""
+    def when(text):
+        return datetime.datetime.strptime(
+            text[:19] + (text[19:].rstrip("Z").split("+")[0] or ".0"),
+            "%Y-%m-%dT%H:%M:%S.%f")
+    if not theirs or not ours or not boot:
+        return not theirs and not ours
+    part = when(boot) - when(boot).replace(microsecond=0)
+    return abs((when(ours) - when(theirs) - part).total_seconds()) < 1e-5
+
+
+def leader_of(phys, at):
+    """Where the task structure at a physical address says it is itself (it
+    names the first task of its process; these are the first)."""
+    k = linuxmem.attach(phys)
+    off = k.types.offset("task_struct", "group_leader", 8)
+    base = k.pointer(k.symbols.get("page_offset_base"))
+    return int.from_bytes(phys.read_at(at + off, 8), "little") - base
+
+
 def check_volatility(c, folder, phys, listing):
     area = "Volatility"
     with futures.ThreadPoolExecutor(4) as pool:
@@ -518,10 +540,12 @@ def check_volatility(c, folder, phys, listing):
     theirs = {v["OFFSET (V)"] & LOW48: v
               for v in vol["pslist.PsList"]}
     mine = {va for va, p in rows.items() if p["on_list"]}
-    ended = {va for va in mine - set(theirs) if rows[va]["state"] == "Z"}
+    # Its last thread has gone (Z), or its users have been given up already.
+    ended = {va for va in mine - set(theirs)
+             if rows[va]["state"] == "Z" or rows[va]["ended"]}
     if ended:
         c.note(area, "task list", "Volatility leaves out processes that have "
-               "ended and wait for their parent (zombies); Linux lists them, "
+               "ended and are still on the list; Linux lists them, "
                "and so does Strata: PID %s" % ", ".join(
                    str(rows[a]["pid"]) for a in sorted(ended)))
     c(area, "task list", set(theirs) == mine - ended, "only Volatility: %s, only "
@@ -535,6 +559,9 @@ def check_volatility(c, folder, phys, listing):
             continue
         c(area, "PID %d" % v["PID"], p["name"][:15] == v["COMM"][:15] and all(
             v[a] == p[b] for a, b in fields), "%s, Strata %s" % (v, p))
+        c(area, "PID %d start" % v["PID"], same_start(
+            v["CREATION TIME"], p["created"], listing["boot_time"]),
+          "%s, Strata %s" % (v["CREATION TIME"], p["created"]))
     hashed = {v["OFFSET"] & LOW48
               for v in vol["pidhashtable.PIDHashTable"]
               if v["PID"] == v["TID"]}
@@ -543,6 +570,13 @@ def check_volatility(c, folder, phys, listing):
         len(hashed), len(table)))
     found = {v["OFFSET (P)"] for v in vol["psscan.PsScan"]
              if v["PID"] == v["TID"]}
+    every = {int(p["physical"], 16) for p in listing["processes"]}
+    copies = {at for at in found - every if leader_of(phys, at) in every}
+    if copies:
+        c.note(area, "scan", "%d of Volatility's are copies, lying elsewhere "
+               "in memory, of task structures that are on both lists: each "
+               "names the original as itself" % len(copies))
+        found -= copies
     ours = {int(p["physical"], 16) for p in listing["processes"]
             if p["in_scan"]}
     c(area, "scan", found == ours, "only Volatility: %s, only Strata: %s" % (
@@ -588,9 +622,10 @@ def check_volatility_more(c, phys, listing, vol):
               for v in vol["lsof.Lsof"] if v["PID"] == v["TID"]}
     numbered = 0
     for key in sorted(set(files) | set(theirs)):
-        if files.get(key, ("",))[0].startswith("anon_inode:[") and \
-                theirs.get(key) == ("anon_inode:[%d]" % files[key][1],
-                                    files[key][1]):
+        name, inode = files.get(key, ("", 0))
+        if name.startswith("anon_inode:") and theirs.get(key) in (
+                ("anon_inode:[%d]" % inode, inode),
+                ("<unsupported d_op symbol> pidfs_dname:[%d]" % inode, inode)):
             numbered += 1
             continue
         c(area, "PID %d open file %d" % key, files.get(key)
@@ -601,12 +636,17 @@ def check_volatility_more(c, phys, listing, vol):
                "names their kind (anon_inode:[eventfd]), and so does Strata; "
                "Volatility gives their number" % numbered)
     mine = {}
-    for r in linuxnet.connections(phys)["connections"]:
+    listing = linuxnet.connections(phys)
+    for r in listing["connections"]:
         for p in r["processes"]:
             mine[p["pid"], p["fd"]] = r
-    seen = set()
+    seen, others = set(), set()
     for v in vol["sockstat.Sockstat"]:
         key = v["PID"], v["FD"]
+        if key not in mine and v["Family"] not in (
+                "AF_INET", "AF_INET6", "AF_UNIX"):
+            others.add(v["Sock Offset"])
+            continue
         r = mine.get(key)
         seen.add(key)
         if r is None:
@@ -624,6 +664,10 @@ def check_volatility_more(c, phys, listing, vol):
             good = good and r["local_address"] == v["Source Addr"]
         c(area, "PID %d socket %d (%s)" % (key + (r["protocol"],)), good,
           "%s, Strata %s" % (v, r))
+    said = [int(f.split()[0]) for f in listing["findings"]
+            if "of other kinds" in f]
+    c(area, "sockets of other kinds", [len(others)] * bool(others) == said,
+      "%d, Strata says %s" % (len(others), said))
     c(area, "sockets of processes", seen == set(mine), "only one has %s"
       % sorted(seen ^ set(mine)))
 

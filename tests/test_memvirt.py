@@ -1,3 +1,4 @@
+import hashlib
 import os
 import struct
 import shutil
@@ -176,6 +177,36 @@ class PagingModes(unittest.TestCase):
             self.assertIn("not captured", cm.exception.reason)
         finally:
             img.close()
+
+    def test_page_table_that_holds_other_data(self):
+        """Its memory was given to something else before it was captured."""
+        code = b"".join(hashlib.sha256(b"%d" % i).digest()
+                        for i in range(PAGE // 32))
+        for mode in ("x64", "pae"):
+            p, _, _ = build.windows_like(mode)
+            last = len(p.LEVELS[mode]) - 1
+            kept = p.map(0x70000000)
+            p.map(0x70200000)
+            table = p._slot(0x70200000, last) & ~0xFFF
+            p.write(table, code)
+            # The same mark on all entries, as with memory encryption.
+            marked = p._slot(0x70000000, last)
+            if mode == "x64":
+                p._set(marked, p._get(marked) | 1 << 51)
+            img = self.image(p, mode + "-reused.lime")
+            try:
+                paging = memvirt.Paging(img, p.dtb, mode)
+                with self.assertRaises(memvirt.Unavailable) as cm:
+                    paging.translate(0x70200000)
+                self.assertIn("holds other data now", cm.exception.reason)
+                self.assertEqual(paging.reused_tables, {table})
+                self.assertEqual(
+                    [r[0] for r in paging.walk(0x70000000, 0x70400000)],
+                    [0x70000000])
+                self.assertEqual(paging.translate(0x70000000)[0] &
+                                 0xFFFFFFFF, kept)
+            finally:
+                img.close()
 
     def test_pae_top_table_also_named_as_a_directory(self):
         """PAE's 32-byte top table named by a directory entry too, where a

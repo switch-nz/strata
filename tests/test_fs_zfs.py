@@ -54,6 +54,23 @@ class Reading(unittest.TestCase):
         self.assertEqual((part["detected"], part["label"],
                           part.get("note")), ("ZFS", "tank", None))
 
+    def test_made_by_freebsd_makefs(self):
+        # Its label starts with "txg" where ZFS's own starts with "version".
+        # FreeBSD's published virtual machine disks are made with it.
+        write = build.nvlist
+
+        def other_order(values):
+            if "txg" in values:
+                values = dict([("txg", values["txg"])] + [
+                    x for x in values.items() if x[0] != "txg"])
+            return write(values)
+        with mock.patch.object(build, "nvlist", other_order):
+            source = Bytes(build.build())
+        self.assertEqual(source.data[(16 << 10) + 24:][:3], b"txg")
+        part = volume.scan(source)["partitions"][0]
+        self.assertEqual((part["detected"], part["label"]), ("ZFS", "tank"))
+        self.assertEqual(set(named(ntfs.open_fs(source))), set(self.root))
+
     def test_datasets(self):
         rows = {d["name"]: d for d in self.fs.info()["datasets"]}
         self.assertEqual(sorted(rows), ["tank", "tank/child", "tank/disk",
