@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **Examiner validation pack for 0.19.0**
+  ([docs/validation/0.19.0.md](docs/validation/0.19.0.md)). New in it: Linux
+  LVM disks, Linux RAID, CD and DVD images, and Volume Shadow Copies and
+  BitLocker To Go in the automatic runs.
 - **UDF volumes are read**: video DVDs, Blu-ray discs, Windows installation
   discs, and USB sticks and camera cards formatted so. A disc that has only UDF
   showed as unrecognised. Deleted names are listed with what their file entries
