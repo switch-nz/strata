@@ -1474,6 +1474,16 @@ ENCRYPTED_SIGS = (
 )
 
 def open_fs(source):
+    """The file system of a volume. One that is read with a copy of its lost
+    first sectors (engine/headers.py) says so."""
+    fs = _open_fs(source)
+    text = getattr(source, "repaired", None)
+    if text and getattr(fs, "damage", None) is not None:
+        fs.damage.add(text)
+    return fs
+
+
+def _open_fs(source):
     from . import fat, exfat, ext4, xfs, btrfs, zfs, apfs, hfs, hfsplus, \
         ad1fs, iso9660, udf
     from .. import ad1 as ad1_mod, bitlocker, lvm

@@ -1110,6 +1110,7 @@ def scan(source):
     if not getattr(source, "memory", False):
         open_ldm(source, layout)
         open_md(source, layout)
+        open_lost(source, layout)
         open_apfs(source, layout)
         open_lvm(source, layout)
         open_btrfs(source, layout)
@@ -1266,6 +1267,27 @@ def open_md(source, layout):
     layout["partitions"] = out
 
 
+def open_lost(source, layout):
+    """Open the partitions in which nothing is recognised because their first
+    sectors are lost, by the copies that file systems keep of them."""
+    from . import headers
+    for p in layout["partitions"]:
+        if p.get("detected") or p.get("container") or p.get("pieces") \
+                or p.get("allocated") is False or p["offset"] in layout.regions:
+            continue
+        try:
+            got = headers.restore(region(source, layout, p))
+            detected = identify_fs(got, 0) if got else None
+        except Exception:
+            continue
+        if not detected:
+            continue
+        layout.regions[p["offset"]] = got
+        notes = [got.repaired, _volume_note(got, 0, got.size, detected)]
+        p.update(detected=detected, label=volume_label(got, 0, detected),
+                 note=" ".join(n for n in notes if n))
+
+
 def open_apfs(source, layout):
     """An APFS partition is a container that several volumes share: a Mac's
     own disk has five or more, and its users' files are on one of them. The
@@ -1309,7 +1331,8 @@ def open_apfs(source, layout):
             used.add(at)
             title = "%s, volume %d" % (p["slot"], i + 1)
             layout.regions[at] = apfs.VolumeReader(
-                source, p["offset"], p["size"], oid, title)
+                source, p["offset"], p["size"], oid, title,
+                over=layout.regions.get(p["offset"]))
             out.append({
                 "scheme": "APFS", "slot": title, "type_id": "-",
                 "type": "APFS volume", "detected": "APFS",
