@@ -139,6 +139,34 @@
     "reason": "dislocker 0.7.3 crashes on this Vista volume (\"Can't prepare the crypt structure\"). Dissect reads it, and agrees with Strata on every byte."
   },
   {
+    "case": "public:bde-vista",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "strata:ValueError",
+    "reason": "This test file keeps only the first 22 MB of a 96 GB Vista volume, so the catalog of its shadow copies is not in it. Strata says the list is cut short; libvshadow looks for the end of the volume and gives up."
+  },
+  {
+    "case": "public:bde-vista",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "libvshadow:refused",
+    "reason": "This test file keeps only the first 22 MB of a 96 GB Vista volume, so the catalog of its shadow copies is not in it. Strata says the list is cut short; libvshadow looks for the end of the volume and gives up."
+  },
+  {
+    "case": "public:bde-win7-partial",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "strata:ValueError",
+    "reason": "This test file keeps only four pieces of the Windows 7 volume and has zeros for the rest, the catalog of its shadow copies among them. Strata says the list is damaged; libvshadow looks for the end of the volume, past the end of the file, and gives up."
+  },
+  {
+    "case": "public:bde-win7-partial",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "libvshadow:refused",
+    "reason": "This test file keeps only four pieces of the Windows 7 volume and has zeros for the rest, the catalog of its shadow copies among them. Strata says the list is damaged; libvshadow looks for the end of the volume, past the end of the file, and gives up."
+  },
+  {
     "case": "public:bde-win7-partial",
     "facet": "decrypt",
     "kind": "error",
