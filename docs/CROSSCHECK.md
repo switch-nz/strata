@@ -368,6 +368,15 @@ with what it read, and what Strata lists as only in another tree with what
 Linux finds there. The results are in
 [CROSSCHECK-ISO-RESULTS.md](CROSSCHECK-ISO-RESULTS.md).
 
+`tests/crosscheck_udf.py` does the same for UDF: Linux's own driver writes,
+changes and deletes files on volumes that mkudffs formatted for each kind of
+medium, and reads a DVD image that genisoimage wrote. The results are in
+[CROSSCHECK-UDF-RESULTS.md](CROSSCHECK-UDF-RESULTS.md).
+
+`tests/crosscheck_knownudf.py` compares two volumes that Windows 11 made, of
+UDF 2.01 and 2.50, with what Windows read from them: names, times, contents,
+named streams, places on the disk, and what two deleted files held.
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty

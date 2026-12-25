@@ -360,6 +360,26 @@ def run_mdraid(data):
                 r.read_at(at, 4096)
 
 
+def _udf_seed():
+    import imagebuild_udf as b
+    meta = struct.pack("<BB2x", 2, 64) + b.regid(b"*UDF Metadata Partition") \
+        + struct.pack("<HHIIIIH", 1, 0, 50, 51, 0xFFFFFFFF, 32, 32) + bytes(6)
+    names = b.ident("", 1, 1, flags=10) + b.ident("a.bin", 4, 1) + \
+        b.ident("gone", 5, 1, flags=4) + b.ident("link", 6, 1) + \
+        b.ident("in", 1, 1, flags=2)
+    return b.volume({
+        50: b.entry(50, 250, 16 * b.S, b.short_ad(8 * b.S, 60) +
+                    b.short_ad(8 * b.S, 80), form=0),
+        60: b.file_set(0, 1, 1), 61: b.entry(1, 4, len(names), names),
+        64: b.entry(4, 5, 3 * b.S, b.long_ad(b.S, 20) +
+                    b.long_ad(b.S, 7, 1, 3), form=1),
+        67: b.tagged(258, 7, struct.pack("<II", 0, 16) +
+                     b.long_ad(2 * b.S, 21)),
+        65: b.entry(5, 5, 5, b"hello", extended=False),
+        66: b.entry(6, 12, 9, b"\2\0\0\0\5\1\0\0\x08")},
+        [struct.pack("<BBHH", 1, 6, 1, 0), meta], file_set=(0, 1), size=100)
+
+
 def _iso_seed():
     import imagebuild_iso as b
     svd = b.descriptor(2, "Long".encode("utf-16-be"),
@@ -906,6 +926,7 @@ def targets():
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
+    out["udf"] = (_udf_seed, run_fs)
     out["iso9660"] = (_iso_seed, run_fs)
     out["mdraid"] = (_mdraid_seed, run_mdraid)
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)

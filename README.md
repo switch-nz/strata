@@ -82,6 +82,7 @@ reachable throughout, and deleted entries where the table says so.
 | **APFS** | container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
 | **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, symbolic links, transparently compressed files (zlib, LZVN, LZFSE, stored), and volumes inside an HFS wrapper |
 | **ISO 9660** (CDs, DVDs and disc images) | plain, Joliet and Rock Ridge names, files in several extents or interleaved, zisofs compression, boot images; what only one of a disc's trees of names lists, and files that a later session replaced or removed, in folders of their own |
+| **UDF** 1.02 to 2.60 (DVDs, Blu-ray, Windows installation discs, some USB sticks) | files of every kind of allocation, folders, symlinks, deleted names with what their entries still say; virtual, sparable and metadata partitions; the files that only the disc's ISO 9660 volume lists |
 | **HFS** (Mac OS Standard) | master directory block, catalog and extents-overflow B-trees, both forks, Finder type and creator, Mac Roman names, local-time timestamps |
 
 **Encrypted volumes** — BitLocker (FVE), LUKS1 and LUKS2 (Argon2id/i/d and

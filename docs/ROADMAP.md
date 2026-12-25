@@ -102,9 +102,13 @@ recognised and refused by name today; these entries are about *reading* it.
       set, RAID 4, concatenation, nested sets, RAID 0 over disks of different
       sizes that Linux md did not make, and Windows dynamic disks.
 - [~] **Disc images** — ISO 9660 with Joliet and Rock Ridge is read, earlier
-      sessions included (`engine/fs/iso9660.py`), checked against Linux
-      (`tests/crosscheck_iso.py`). Not done: UDF, raw 2352-byte sectors
-      (`.bin`), and audio tracks.
+      sessions included (`engine/fs/iso9660.py`), and UDF
+      (`engine/fs/udf.py`), checked against Linux (`tests/crosscheck_iso.py`,
+      `tests/crosscheck_udf.py`), and UDF against Windows 11 as well, its
+      metadata partition included (`tests/crosscheck_knownudf.py`). UDF's
+      virtual and sparable partitions are checked only on built volumes. Not
+      done: earlier versions of a UDF disc written once, raw 2352-byte
+      sectors (`.bin`), and audio tracks.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes

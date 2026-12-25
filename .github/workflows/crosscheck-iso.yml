@@ -9,10 +9,13 @@ on:
   push:
     paths:
       - "engine/fs/iso9660.py"
+      - "engine/fs/udf.py"
       - "engine/volume.py"
       - "tests/crosscheck_iso.py"
       - "tests/crosscheck_lvm.py"
       - "tests/isoboot/**"
+      - "tests/crosscheck_udf.py"
+      - "tests/udfboot/**"
       - ".github/workflows/crosscheck-iso.yml"
   workflow_dispatch:
 
@@ -44,7 +47,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd \
             lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs \
-            genisoimage xorriso
+            genisoimage xorriso udftools
       - name: Download the kernel
         # A release version, which stays in the archive.
         run: |
@@ -57,12 +60,17 @@ jobs:
           PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_iso.py make \
             --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
             --modules ~/kernel/extra.deb --out ~/discs
+          PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_udf.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --out ~/udf
       - name: Check
         id: compare
         run: |
           set +e
           python3 tests/crosscheck_iso.py check ~/discs --results /tmp/results.md
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
-          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+          one=$?
+          python3 tests/crosscheck_udf.py check ~/udf --results /tmp/udf.md
+          echo "rc=$((one + $?))" >> "$GITHUB_OUTPUT"
+          cat /tmp/results.md /tmp/udf.md >> "$GITHUB_STEP_SUMMARY"
       - name: Result
         run: test "${{ steps.compare.outputs.rc }}" = 0

@@ -11,6 +11,19 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **UDF volumes are read**: video DVDs, Blu-ray discs, Windows installation
+  discs, and USB sticks and camera cards formatted so. A disc that has only UDF
+  showed as unrecognised. Deleted names are listed with what their file entries
+  still say. Windows cuts the link between the two when it deletes; such files
+  are in a folder at the top, whole but without their names. Named streams are
+  listed and can be read. On a disc that has an ISO 9660 volume as well, the UDF
+  names are shown, as Windows shows them, and a folder at the top holds the
+  files that only the ISO 9660 volume lists. Checked against volumes that Linux
+  wrote (docs/CROSSCHECK-UDF-RESULTS.md) and on two that Windows 11 made, one of
+  them UDF 2.50, the arrangement Blu-ray discs use.
+
 ### Validation
 
 - New reference disks made by Windows 11, for later checks: an NTFS volume with
