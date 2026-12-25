@@ -38,6 +38,9 @@ records, not how the code changed.
   in it, on a volume Windows made and on 24 built to be hard to read. More real
   images are in the comparison too: a BitLocker To Go drive, and VHD, VHDX,
   VMDK and QCOW2 disks. No unexplained difference (docs/CROSSCHECK.md).
+- New reference disks made by Windows 11, for later checks: an NTFS volume with
+  shadow copies, and UDF volumes. Each comes with a record of what Windows
+  itself reads from it. They change nothing in Strata by themselves.
 
 ### Fixed
 

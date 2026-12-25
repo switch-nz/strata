@@ -208,3 +208,41 @@ TPM and no disc in its drive, and takes about 15 minutes.
 Restore the machine's disk afterwards. The keys and passwords in
 `bitlocker.json` and `auto.json` are made up for these volumes and
 protect nothing else.
+
+## Shadow copies
+
+`shadowcopies.ps1` makes a 1 GB NTFS disk with five shadow copies, deletes the
+oldest after the third, and changes, renames, moves and deletes files between
+them. Defrag moves files between the second and third. It records what Windows
+reads from each of the four that are left. The sample is
+`known-shadowcopies-win11-26300.zip` on the draft release.
+
+1. In the machine, elevated: `shadowcopies.ps1 -Out C:\knownvss`. It takes
+   about 10 minutes and 2.5 GB. The machine's own drive C: is not touched.
+2. Copy `C:\knownvss` out.
+
+What to know when comparing with it:
+
+- `shadow.vhd` is the disk as it was when the shadow copies were read. The
+  hashes in `raw-N.sha256` are of 16 KiB blocks of the whole device.
+- Some blocks read differently in Windows itself once the disk has been
+  detached and attached again. `again_raw` in `shadow.json` lists them. In
+  this sample they all lie in Windows' own shadow storage files in
+  `System Volume Information`, not in any other file.
+- A block that is free in a shadow copy (see `used-N.bin`) need not hold what
+  it held when the shadow copy was made.
+- Folder times are read from each folder itself. The times in the listing of
+  the folder above can be older.
+
+## UDF
+
+`udf.ps1` makes a 100 MB disk in each of UDF 2.50 and 2.01, with files in
+folders, two files in about 20 pieces, a named stream, and two files deleted
+afterwards. In the machine, elevated: `udf.ps1 -Out C:\knownudf`. It takes
+about 2 minutes. The sample is `known-udf-win11-26300.zip` on the draft
+release.
+
+The positions in `extents` are in clusters of 512 bytes, counted from the
+start of UDF's own partition: sector 288 of the volume in this sample. There,
+the content of both deleted files is still on the disk. Files without extents
+are empty or kept inside their file entry.
