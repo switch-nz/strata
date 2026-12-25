@@ -24,6 +24,12 @@ records, not how the code changed.
   wrote (docs/CROSSCHECK-UDF-RESULTS.md) and on two that Windows 11 made, one of
   them UDF 2.50, the arrangement Blu-ray discs use.
 
+### Validation
+
+- New reference disks made by Windows 11, for later checks: an NTFS volume with
+  shadow copies, and UDF volumes. Each comes with a record of what Windows
+  itself reads from it. They change nothing in Strata by themselves.
+
 ## [0.19.0] - 2026-12-25
 
 **Look again at these, if read with 0.18.0 or earlier:**
