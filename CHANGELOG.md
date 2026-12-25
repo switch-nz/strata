@@ -41,7 +41,8 @@ records, not how the code changed.
 - **Encrypted Apple disk images are opened with their password**: `.dmg`,
   `.sparseimage` and `.sparsebundle`, with AES-128 or AES-256. Strata asks for the
   password each time and does not keep it. The case log says that the image was
-  opened with one.
+  opened with one. Compared with what macOS 26 reads from images it encrypted
+  (docs/CROSSCHECK-APPLE-RESULTS.md).
 - **Android sparse images (`.simg`) are read.** Space that the image leaves out
   is shown as zeros, with a note, since nothing says what the device held there.
 - **Apple disk images (`.dmg`) in several files, and ones with ADC compression,

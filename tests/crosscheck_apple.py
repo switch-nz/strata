@@ -353,42 +353,6 @@ def encrypted(c, tmp, keep):
                                         else "no password"), good)
             compare(c, area, name, path, size, want, ["unused space"],
                     password=password)
-            probe(path, password)
-
-
-def probe(path, password):
-    from engine import appleenc
-    from engine.crypto import aes
-    import hmac
-    p = os.path.join(path, "token") if os.path.isdir(path) else path
-    with open(p, "rb") as fh:
-        head = fh.read(4096)
-        print("PROBE", p, os.path.getsize(p), head.rstrip(b"\0").hex())
-        if not os.path.isdir(path):
-            return
-        try:
-            h = appleenc.open_header(fh)
-            keys = h.unlock(password)
-        except Exception as exc:
-            print("PROBE", repr(exc))
-            return
-    folder = os.path.join(path, "bands")
-    band = plistlib.load(open(os.path.join(path, "Info.plist"), "rb"))
-    print("PROBE", band, h.block, h.data_size, h.data_offset)
-    for name in sorted(os.listdir(folder), key=lambda n: int(n, 16))[:4]:
-        n = int(name, 16)
-        with open(os.path.join(folder, name), "rb") as fh:
-            data = fh.read()
-        print("PROBE band", name, len(data), data[:32].hex())
-        for label, first in (("own", 0),
-                             ("disk", n * band["band-size"] // h.block)):
-            zeros = 0
-            for i in range(0, min(len(data), 1 << 18), h.block):
-                iv = hmac.new(keys[1], struct.pack(">I", first + i // h.block),
-                              hashlib.sha1).digest()[:16]
-                zeros += aes.cbc_decrypt(keys[0], iv, data[
-                    i:i + h.block]) == bytes(h.block)
-            print("PROBE numbering", label, "blocks of zeros:", zeros)
 
 
 def report(c, versions):
