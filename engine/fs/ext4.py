@@ -131,6 +131,12 @@ class Inode:
         return (self.mode & S_IFMT) == S_IFLNK
 
     @property
+    def is_short_link(self):
+        """A symbolic link whose target is in the inode, where the map of
+        blocks would be."""
+        return self.is_link and self.size < 60
+
+    @property
     def uses_extents(self):
         return bool(self.flags & FL_EXTENTS)
 
@@ -448,7 +454,7 @@ class Ext4FS:
     def runs(self, ino, read_block=None):
         """Where the inode's data is. `read_block` reads the blocks of the
         map itself, for a map as it was at some earlier time."""
-        if ino.inline:
+        if ino.inline or ino.is_short_link:
             return []
         read_block = read_block or ino.read_block
         out = []
@@ -495,7 +501,7 @@ class Ext4FS:
         if ino.inline:
             body = ino.block_area + ino.inline_xattr()
             return bytes(body[:limit])
-        if ino.is_link and ino.size < 60:
+        if ino.is_short_link:
             return bytes(ino.block_area[:ino.size])
         out = bytearray()
         for r in self.runs(ino):
@@ -601,7 +607,7 @@ class Ext4FS:
         ino = self.inode(entry["inode"])
         if not ino:
             return b""
-        if ino.inline or (ino.is_link and ino.size < 60):
+        if ino.inline or ino.is_short_link:
             data = self.read_inode_data(ino)
             return data[off:off + length]
         runs = self.runs(ino)
@@ -621,7 +627,7 @@ class Ext4FS:
             "mode": _mode_string(ino.mode), "links": ino.links,
             "uid": ino.uid, "gid": ino.gid,
             "mapping": "extent tree" if ino.uses_extents
-                       else ("inline" if ino.inline else "indirect blocks"),
+                       else ("inline" if ino.inline or ino.is_short_link else "indirect blocks"),
             "flags": "0x%08X" % ino.flags,
         }
         if ino.origin:
@@ -633,7 +639,7 @@ class Ext4FS:
                  "truncated": a["truncated"],
                  "value": base64.b64encode(a["value"]).decode("ascii")}
                 for a in xattrs]
-        if ino.inline:
+        if ino.inline or ino.is_short_link:
             info["note"] = ("Content is stored inside the inode itself. No "
                             "blocks are allocated, so there is nothing to "
                             "carve and nothing in slack.")

@@ -460,6 +460,12 @@ class Luks:
         fixed = getattr(self, "segment_size", None)
         return min(rest, fixed) if fixed else rest
 
+    def place(self, offset):
+        """Where a byte of the decrypted volume is in the encrypted one, and
+        how many follow it there."""
+        left = self.plaintext_size - offset
+        return (self.payload_offset + offset, left) if left > 0 else None
+
     def read(self, offset, length):
         if not self.master_key:
             raise Unsupported(_t("bitlocker.volume_locked"))

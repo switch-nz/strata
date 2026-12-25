@@ -3,19 +3,24 @@ unlocked, the hex view, searches, exports and the free-space index read what
 was decrypted, as they do for an encrypted partition."""
 
 import base64
+import json
 import os
 import shutil
 import sys
 import tempfile
 import time
 import unittest
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import imagebuild_ext4                                             # noqa: E402
 import imagebuild_luks                                             # noqa: E402
 import test_notes_api                                              # noqa: E402
 from test_notes_api import Client                                  # noqa: E402
+from engine import luks                                            # noqa: E402
+from test_filevault import Mem                                     # noqa: E402
 
 TEXT = b"STRATA-LUKS1-PLAINTEXT-"
 
@@ -27,9 +32,14 @@ def setUpModule():
 class WholeVolume(unittest.TestCase):
 
     def setUp(self):
+        self.data = imagebuild_luks.build_luks1("secret")[0]
+        self.open()
+        self.assertEqual([(p["offset"], p["detected"])
+                          for p in self.layout()], [(0, "LUKS")])
+
+    def open(self):
         self.dir = tempfile.mkdtemp(prefix="strata-whole-")
         self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
-        self.data = imagebuild_luks.build_luks1("secret")[0]
         path = os.path.join(self.dir, "volume.raw")
         with open(path, "wb") as fh:
             fh.write(self.data)
@@ -40,9 +50,9 @@ class WholeVolume(unittest.TestCase):
             "examiner": "T"})
         self.assertEqual(status, 200, r)
         self.addCleanup(lambda: self.c.call("POST", "/api/case/close", {}))
-        parts = r["volumes"]["partitions"]
-        self.assertEqual([(p["offset"], p["detected"]) for p in parts],
-                         [(0, "LUKS")])
+
+    def layout(self):
+        return self.c.call("GET", "/api/state")[1]["volumes"]["partitions"]
 
     def task(self, path, body):
         status, t = self.c.call("POST", path, body)
@@ -81,6 +91,41 @@ class WholeVolume(unittest.TestCase):
         # The image itself is still there to look at, as it was acquired.
         self.assertEqual(self.hex(""), self.data[:23])
         self.assertEqual(self.found(), [])
+
+    def test_a_file_is_placed_where_its_encrypted_bytes_are(self):
+        """The data of a LUKS volume starts after its header, so a place in
+        the volume is not that place in the image."""
+        ext4 = imagebuild_ext4.build_ext4()
+        self.data = imagebuild_luks.build_luks1("secret", ext4)[0]
+        self.open()
+        got = self.task("/api/unlock", {"part": 0, "secret": "secret"})
+        self.assertTrue(got["volumes"]["partitions"][0]["displaced"])
+        after = luks.Luks(Mem(self.data), len(self.data)).payload_offset
+        self.assertGreater(after, 0)
+        _, r = self.c.call("GET", "/api/dir?part=0")
+        placed = 0
+        for e in r["entries"]:
+            _, st = self.c.call("GET", "/api/stat?part=0&entry=" + quote(
+                json.dumps(e)))
+            for run in st.get("runs") or []:
+                if run.get("offset") is not None:
+                    self.assertEqual(run.get("absolute"),
+                                     after + run["offset"], (e, run))
+                    placed += 1
+        self.assertTrue(placed)
+        self.c.call("POST", "/api/lock", {"part": 0})
+        self.assertNotIn("displaced", self.layout()[0])
+
+    def test_a_mark_in_such_a_volume_says_which_volume(self):
+        self.c.call("POST", "/api/bookmark", {
+            "offset": 40, "length": 4, "label": "here", "frame": "volume",
+            "part": 0, "mark_in": "Partition 1"})
+        _, marks = self.c.call("GET", "/api/bookmarks")
+        self.assertEqual([(m["offset"], m["frame"], m["part"])
+                          for m in marks], [(40, "volume", 0)])
+        from engine import report
+        self.assertIn("0x28 in Partition 1", report.render(
+            {"bookmarks": marks}))
 
 
 if __name__ == "__main__":

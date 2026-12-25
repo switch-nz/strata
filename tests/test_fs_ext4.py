@@ -238,6 +238,8 @@ class FileContent(Ext4Fixture):
 
     def test_fast_symlink(self):
         self.assertEqual(self.read("link"), build.LINK_TARGET)
+        # Its text is not a map of blocks.
+        self.assertNotIn("runs", self.fs.stat(self.root["link"]))
 
     def test_read_range(self):
         data = build.CONTENT["legacy.txt"]

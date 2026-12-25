@@ -301,7 +301,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None):
         _e(b.get("category") or "—"),
         (_t("report.mark.in_file", b.get("offset") or 0,
             _e(b.get("mark_in") or _t("report.a_file")))
-         if b.get("frame") == "file" else "0x%X" % (b.get("offset") or 0)),
+         if b.get("frame") in ("file", "volume") else "0x%X" % (b.get("offset") or 0)),
         str(b.get("length") or 1),
         _e(b.get("source") or ""),
         "%s<br><span class=note>%s</span>" % (_e(b.get("examiner")),
