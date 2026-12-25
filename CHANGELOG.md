@@ -21,6 +21,15 @@ records, not how the code changed.
   so they found nothing and gave no warning. It concerns 0.17.0 and earlier:
   repeat those steps on such an image. Encrypted partitions of a disk with a
   partition table were read correctly.
+- **A disk partitioned again after being GPT could be shown by its old
+  layout.** If the disk kept a sound GPT from earlier use, but its MBR is an
+  ordinary one that lists the real partitions, Strata believed the GPT: the
+  Windows volume of the public M57 "Terry" disk was not listed at all, and one
+  unrecognised partition stood in its place. The MBR is now used, as Windows
+  and Linux do, and the older GPT and what it lists are reported. It concerns
+  0.17.0 and earlier: look again at a disk whose GPT partitions were not
+  recognised. Disks with a GPT disk's own MBR, hybrid ones included, are read
+  as before.
 - **The Triage view and the list of artefacts failed on every disk image.**
   Since 0.15.0 both pages gave an error in place of their contents: the
   summary of what needs attention first (locked volumes, volumes Strata does
