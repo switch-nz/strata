@@ -1099,6 +1099,7 @@ def scan(source):
     layout = Layout(_scan(source))
     if not getattr(source, "memory", False):
         open_md(source, layout)
+        open_apfs(source, layout)
         open_lvm(source, layout)
     return layout
 
@@ -1247,6 +1248,66 @@ def open_md(source, layout):
                 "%s holds %s and the records of a Linux RAID set. One of them "
                 "is left over from earlier use." % (p["slot"], found))
         p["note"] = " ".join(n for n in (p.get("note"), note) if n)
+    layout["partitions"] = out
+
+
+def open_apfs(source, layout):
+    """An APFS partition is a container that several volumes share: a Mac's
+    own disk has five or more, and its users' files are on one of them. The
+    partition is read as the first; list each of the others after it."""
+    from .fs import apfs
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    used = {p["offset"] for p in layout["partitions"]}
+    out = []
+    for p in layout["partitions"]:
+        out.append(p)
+        if p.get("detected") != "APFS":
+            continue
+        try:
+            found = list(apfs.ApfsContainer(
+                region(source, layout, p)).superblocks())
+        except (ValueError, struct.error, IndexError):
+            continue
+        if not found:
+            continue
+        names = ['"%s"' % (apfs.volume_name(buf) or "no name")
+                 for _oid, _block, buf in found]
+
+        def about(buf):
+            role = apfs.volume_role(buf)
+            return " macOS uses it as its %s volume." % role if role else ""
+
+        p["label"] = p.get("label") or _clean_label(
+            apfs.volume_name(found[0][2]))
+        if len(found) == 1:
+            continue
+        note = ("This APFS container holds %d volumes, which share its space. "
+                "This entry shows %s; the others are listed after it.%s"
+                % (len(found), names[0], about(found[0][2])))
+        p["note"] = " ".join(n for n in (p.get("note"), note) if n)
+        block_size = struct.unpack("<I", region(source, layout, p).read_at(
+            36, 4))[0]
+        for i, (oid, block, buf) in enumerate(found[1:], 1):
+            at = p["offset"] + block * block_size
+            if at in used:
+                continue
+            used.add(at)
+            title = "%s, volume %d" % (p["slot"], i + 1)
+            layout.regions[at] = apfs.VolumeReader(
+                source, p["offset"], p["size"], oid, title)
+            out.append({
+                "scheme": "APFS", "slot": title, "type_id": "-",
+                "type": "APFS volume", "detected": "APFS",
+                "name": _clean_label(apfs.volume_name(buf)),
+                "label": _clean_label(apfs.volume_name(buf)),
+                "start_sector": at // ss, "sector_count": p["size"] // ss,
+                "offset": at, "size": p["size"], "allocated": True,
+                "pieces": 1, "shared": True, "apfs": True,
+                "note": "Volume %d of the %d in the APFS container on %s. It "
+                        "shares the container's space, so it has no start or "
+                        "size of its own: it is listed at the place of its "
+                        "superblock, with the size of the container.%s"
+                        % (i + 1, len(found), p["slot"], about(buf))})
     layout["partitions"] = out
 
 

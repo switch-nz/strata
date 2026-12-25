@@ -103,10 +103,11 @@ class HardLinks(unittest.TestCase):
         self.assertEqual(first["link_inode"], 100)
         self.assertEqual(first["link_count"], 2)
 
-    def test_times_are_the_nodes_but_created_is_the_links(self):
+    def test_times_are_the_nodes(self):
+        # macOS puts the volume's creation time in the link's own record.
         first = find(self.fs, "first")
         self.assertTrue(first["modified"].startswith("2020-09-13"))
-        self.assertTrue(first["created"].startswith("2022-08-08"))
+        self.assertTrue(first["created"].startswith("2020-09-13"))
 
     def test_stat_shows_link_and_the_nodes_attributes(self):
         info = self.fs.stat(find(self.fs, "first"))

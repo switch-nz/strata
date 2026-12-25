@@ -357,6 +357,16 @@ and the files on them are compared with what mdadm says and Linux read. Each
 disk of a mirror is also read by itself. The results are in
 [CROSSCHECK-MD-RESULTS.md](CROSSCHECK-MD-RESULTS.md).
 
+## macOS volumes
+
+`tests/crosscheck_macos.py` runs on a Mac. macOS makes disk images with APFS
+volumes, three of them in one container, and HFS+ volumes, with and without
+case-sensitive names, and writes files of every shape to them: cloned,
+exchanged with another, with holes, in many pieces, compressed, hard-linked,
+with extended attributes and resource forks, with odd names and times. Each
+image is attached again read-only; what macOS lists and reads is compared with
+what Strata reads from the same bytes.
+
 ## Disc images
 
 `tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:

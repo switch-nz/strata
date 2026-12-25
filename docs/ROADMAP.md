@@ -145,6 +145,9 @@ recognised and refused by name today; these entries are about *reading* it.
       APFS hard links, and HFS names in scripts other than Mac Roman. The
       Apple Partition Map that classic Mac disks were partitioned with is
       read too (cross-checked against libvsapm and The Sleuth Kit).
+- [x] **Every volume of an APFS container** is listed and read. What the free
+      space of a container is comes from the files of its volumes, not from
+      the container's own allocation map.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a
