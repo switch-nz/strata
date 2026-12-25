@@ -6,7 +6,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 | Area | Agree | Differ | Noted, not counted |
 |---|---|---|---|
-| xfs-folders volume | 2 | 0 | 0 |
+| xfs-folders volume | 3 | 0 | 0 |
 | xfs-folders listing | 192 | 0 | 0 |
 | xfs-folders owners and permissions | 96 | 0 | 0 |
 | xfs-folders times | 384 | 0 | 0 |
@@ -14,7 +14,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-folders positions | 66 | 0 | 0 |
 | xfs-folders links | 9 | 0 | 0 |
 | xfs-folders deleted files | 821 | 0 | 1 |
-| xfs-folders-v4 volume | 2 | 0 | 0 |
+| xfs-folders-v4 volume | 3 | 0 | 0 |
 | xfs-folders-v4 listing | 162 | 0 | 0 |
 | xfs-folders-v4 owners and permissions | 81 | 0 | 0 |
 | xfs-folders-v4 times | 324 | 0 | 0 |
@@ -22,7 +22,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-folders-v4 positions | 57 | 0 | 0 |
 | xfs-folders-v4 links | 7 | 0 | 0 |
 | xfs-folders-v4 deleted files | 839 | 0 | 1 |
-| xfs-folders-small volume | 2 | 0 | 0 |
+| xfs-folders-small volume | 3 | 0 | 0 |
 | xfs-folders-small listing | 182 | 0 | 0 |
 | xfs-folders-small owners and permissions | 91 | 0 | 0 |
 | xfs-folders-small times | 364 | 0 | 0 |
@@ -30,7 +30,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs-folders-small positions | 67 | 0 | 0 |
 | xfs-folders-small links | 8 | 0 | 0 |
 | xfs-folders-small deleted files | 771 | 0 | 1 |
-| xfs-folders-short volume | 2 | 0 | 0 |
+| xfs-folders-short volume | 3 | 0 | 0 |
 | xfs-folders-short listing | 196 | 0 | 0 |
 | xfs-folders-short owners and permissions | 98 | 0 | 0 |
 | xfs-folders-short times | 392 | 0 | 0 |

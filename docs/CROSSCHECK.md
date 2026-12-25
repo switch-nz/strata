@@ -481,6 +481,12 @@ By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image o
 disk, which it found in the unused ends of folders' indexes and whose records
 hold other files now. Strata does not list those names yet.
 
+## Damaged volumes
+
+A volume that is damaged has to say so, on the volume and on the files it can
+tell are affected. How that was measured, before and after, is in
+[CROSSCHECK-DAMAGE-RESULTS.md](CROSSCHECK-DAMAGE-RESULTS.md).
+
 ## Not yet covered
 
 FileVault is compared on one public volume of each kind (dfVFS's) plus

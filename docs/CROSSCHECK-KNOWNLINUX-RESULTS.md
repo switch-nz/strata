@@ -6,7 +6,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 | Area | Agree | Differ | Noted, not counted |
 |---|---|---|---|
-| ext4 volume | 2 | 0 | 0 |
+| ext4 volume | 3 | 0 | 0 |
 | ext4 listing | 5294 | 0 | 0 |
 | ext4 owners and permissions | 2647 | 0 | 0 |
 | ext4 times | 10588 | 0 | 0 |
@@ -15,7 +15,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4 positions | 2595 | 0 | 0 |
 | ext4 links | 7 | 0 | 0 |
 | ext4 deleted files | 74 | 0 | 1 |
-| ext4-inline volume | 2 | 0 | 0 |
+| ext4-inline volume | 3 | 0 | 0 |
 | ext4-inline listing | 894 | 0 | 0 |
 | ext4-inline owners and permissions | 447 | 0 | 0 |
 | ext4-inline times | 1788 | 0 | 0 |
@@ -24,7 +24,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext4-inline positions | 395 | 0 | 0 |
 | ext4-inline links | 7 | 0 | 0 |
 | ext4-inline deleted files | 73 | 0 | 0 |
-| ext3 volume | 2 | 0 | 0 |
+| ext3 volume | 3 | 0 | 0 |
 | ext3 listing | 892 | 0 | 0 |
 | ext3 owners and permissions | 446 | 0 | 0 |
 | ext3 times | 1784 | 0 | 0 |
@@ -33,7 +33,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext3 positions | 393 | 0 | 0 |
 | ext3 links | 7 | 0 | 0 |
 | ext3 deleted files | 74 | 0 | 2 |
-| ext2 volume | 2 | 0 | 0 |
+| ext2 volume | 3 | 0 | 0 |
 | ext2 listing | 892 | 0 | 0 |
 | ext2 owners and permissions | 446 | 0 | 0 |
 | ext2 times | 1784 | 0 | 0 |
@@ -42,7 +42,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | ext2 positions | 393 | 0 | 0 |
 | ext2 links | 7 | 0 | 0 |
 | ext2 deleted files | 0 | 0 | 1 |
-| xfs volume | 2 | 0 | 0 |
+| xfs volume | 3 | 0 | 0 |
 | xfs listing | 5294 | 0 | 0 |
 | xfs owners and permissions | 2647 | 0 | 0 |
 | xfs times | 10588 | 0 | 0 |
@@ -51,7 +51,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | xfs positions | 2597 | 0 | 0 |
 | xfs links | 7 | 0 | 0 |
 | xfs deleted files | 50 | 0 | 2 |
-| btrfs volume | 2 | 0 | 0 |
+| btrfs volume | 3 | 0 | 0 |
 | btrfs listing | 5308 | 0 | 0 |
 | btrfs owners and permissions | 2654 | 0 | 0 |
 | btrfs times | 10616 | 0 | 0 |
@@ -60,7 +60,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 | btrfs positions | 2600 | 0 | 0 |
 | btrfs links | 7 | 0 | 0 |
 | btrfs deleted files | 62 | 0 | 0 |
-| ext4-crashed volume | 3 | 0 | 0 |
+| ext4-crashed volume | 4 | 0 | 0 |
 | ext4-crashed listing | 84 | 0 | 0 |
 | ext4-crashed owners and permissions | 42 | 0 | 0 |
 | ext4-crashed times | 168 | 0 | 0 |
