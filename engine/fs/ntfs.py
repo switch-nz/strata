@@ -1078,7 +1078,7 @@ ENCRYPTED_SIGS = (
 
 def open_fs(source):
     from . import fat, exfat, ext4, xfs, btrfs, zfs, apfs, hfs, hfsplus, \
-        ad1fs, iso9660
+        ad1fs, iso9660, udf
     from .. import ad1 as ad1_mod, bitlocker, lvm
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
@@ -1120,6 +1120,8 @@ def open_fs(source):
         return apfs.ApfsContainer(source).default_volume()
     if zfs.detect(source):
         return zfs.ZfsFS(source)
+    if udf.detect(source):
+        return udf.open_volume(source)
     if iso9660.detect(source):
         return iso9660.Iso9660(source)
     try:

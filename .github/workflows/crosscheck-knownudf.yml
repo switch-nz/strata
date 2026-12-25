@@ -1,0 +1,53 @@
+name: Known-state UDF
+
+# Compares what Strata reads from UDF volumes with what
+# Windows read from them: the sample tests/knownstate/udf.ps1 made,
+# once, on a throwaway Windows 11 VM. It is an asset of a draft release, not
+# public. See tests/knownstate/README.md.
+
+on:
+  push:
+    paths:
+      - "engine/fs/udf.py"
+      - "engine/volume.py"
+      - "tests/crosscheck_knownudf.py"
+      - ".github/workflows/crosscheck-knownudf.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownudf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownudf:
+    name: Known-state UDF
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: known-udf-win11-26300.zip
+          SHA256: 4a09da24a13221287a96b17b8e3d122d6dae3cf9bc660d932f693a06d6ba04a0
+        run: |
+          mkdir -p ~/sample && cd ~/sample
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq "[.[].assets[] | select(.name == \"$ASSET\")][0].id")
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "$SHA256  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what Windows read
+        run: python3 tests/crosscheck_knownudf.py --sample ~/sample

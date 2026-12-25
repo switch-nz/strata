@@ -345,7 +345,22 @@ def _iso(fs):
                                    "one quickly"))
     return spans[:MAX_SPANS]
 
+def _udf(fs):
+    first = min([a for a, _n in fs.partitions.values()] or [0])
+    spans = [_span("Volume descriptors", 0, first, METADATA,
+                   "where the partition is, and the volume's name")]
+    for at, size in fs.partitions.values():
+        spans.append(_span("Partition", at, size, DATA,
+                           "files, folders and their entries"))
+    for m in fs.maps:
+        if m and m[0] == "inside":
+            spans.extend(_span("Metadata file", r["offset"], r["length"],
+                               METADATA, "the folders and file entries")
+                         for r in m[1] if not r["sparse"])
+    return spans[:MAX_SPANS]
+
 MAPPERS = {
+    "UDF": _udf,
     "ISO 9660": _iso,
     "NTFS": _ntfs,
     "ext2": _ext, "ext3": _ext, "ext4": _ext,

@@ -5955,7 +5955,7 @@ def _entry_from_body(fs, body):
     fsname = (fs.name or "").upper()
     if fsname.startswith("NTFS"):
         entry["mft"] = n
-    elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS")):
+    elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS", "UDF")):
         entry["inode"] = n
     elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
         entry["oid"] = n

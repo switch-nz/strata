@@ -1,0 +1,58 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_udf.py makes: writes files
+# to UDF volumes of each kind with Linux's own driver, changes and deletes
+# some, and writes to the console what Linux then reads from each. The first
+# drive says what the others are.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mkdir -p /tmp /mnt
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+some() { dd if=/dev/urandom of="$1" bs=1000 count=$2 2>/dev/null; }
+
+list() {
+  cd /mnt
+  find . | while read -r f; do
+    [ "$f" = . ] && continue
+    h=-
+    if [ -L "$f" ]; then h=$(readlink "$f"); elif [ -f "$f" ]; then h=$(sha256sum < "$f" | cut -d' ' -f1); fi
+    echo "ENTRY $1|$(stat -c '%f|%s|%Y|%u|%g|%h' "$f")|$h|${f#./}"
+  done
+  cd /
+}
+
+echo TRUTH-START
+tr -d '\0' < /dev/vda > /tmp/plan
+while read name device how options; do
+  if [ $how = write ]; then
+    if ! mount -t udf -o $options /dev/$device /mnt; then echo "FAILED $name"; continue; fi
+    cd /mnt
+    mkdir -p folder/deeper many
+    some folder/big.bin 1500; some folder/deeper/a.dat 3; : > empty; echo short > short.txt
+    echo name > "a long name with spaces and more than a few words in it.txt"
+    echo name > "$(printf '\304\201\346\226\207.txt')"
+    i=0; while [ $i -lt 120 ]; do echo "file $i" > many/file$i.txt; i=$((i + 1)); done
+    # Written a piece at a time in turn, so neither is in one piece.
+    i=0; while [ $i -lt 40 ]; do
+      dd if=/dev/urandom bs=2048 count=3 2>/dev/null >> folder/left; sync
+      dd if=/dev/urandom bs=2048 count=3 2>/dev/null >> folder/right; sync
+      i=$((i + 1)); done
+    dd if=/dev/urandom of=folder/holes bs=2048 count=2 seek=100 2>/dev/null
+    dd if=/dev/urandom of=folder/holes bs=2048 count=1 seek=300 conv=notrunc 2>/dev/null
+    ln -s ../folder/big.bin many/link; ln -s /etc/some/where absolute; ln short.txt hard
+    chmod 640 folder/big.bin; chown 1000:100 folder/big.bin; touch -d "2020-02-03 04:05:06" short.txt
+    some gone.bin 700; some folder/gone-too.bin 5; sync
+    echo "GONE $name|$(stat -c %s gone.bin)|$(sha256sum < gone.bin | cut -d' ' -f1)|gone.bin"
+    echo "GONE $name|$(stat -c %s folder/gone-too.bin)|$(sha256sum < folder/gone-too.bin | cut -d' ' -f1)|folder/gone-too.bin"
+    rm gone.bin folder/gone-too.bin; mv many/file7.txt folder/moved.txt
+    cd /; umount /mnt || echo "FAILED umount $name"
+  fi
+  if ! mount -t udf -o ro,$options /dev/$device /mnt; then echo "FAILED $name read"; continue; fi
+  list $name
+  umount /mnt
+  echo "DONE $name"
+done < /tmp/plan
+echo TRUTH-END
+sync
+poweroff -f

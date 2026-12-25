@@ -192,6 +192,12 @@ def volume_label(source, offset, detected):
             return _fat_label(source, offset)
         if fs.startswith("HFS"):
             return _hfsplus_label(source, offset)
+        if fs == "UDF":
+            from .ewf import OffsetReader
+            from .fs import udf
+            return _clean_label(udf.open_volume(OffsetReader(
+                source, offset, max(0, getattr(source, "size", 0) - offset)
+            )).label())
         if fs == "ISO 9660":
             from .ewf import OffsetReader
             from .fs import iso9660
@@ -211,6 +217,14 @@ def _volume_note(source, offset, size, detected):
         return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
+    if detected == "UDF":
+        from .ewf import OffsetReader
+        from .fs import udf
+        try:
+            return " ".join(udf.open_volume(
+                OffsetReader(source, offset, size)).findings) or None
+        except (ValueError, struct.error) as exc:
+            return str(exc)
     if detected == "ISO 9660":
         from .ewf import OffsetReader
         from .fs import iso9660
@@ -372,7 +386,7 @@ def probe_vbr(source, offset):
     if len(d) < 512:
         return None
     from . import bitlocker, lvm
-    from .fs import iso9660, zfs
+    from .fs import iso9660, udf, zfs
     if zfs.on_top(source, offset):
         return "ZFS"
     # A BitLocker To Go drive starts as a plain FAT volume, which holds only
@@ -416,6 +430,8 @@ def probe_vbr(source, offset):
         return "Btrfs"
     if zfs.detect(source, offset):
         return "ZFS"
+    if udf.detect(source, offset):
+        return "UDF"
     if iso9660.detect(source, offset):
         return "ISO 9660"
     if d[510:512] == b"\x55\xAA":
@@ -429,7 +445,7 @@ def _iso_and_table(source, ss, parts, findings):
     Discs made to start from a USB stick have both. A stick that held such an
     image and was partitioned again has the disc's first sectors left, in
     front of its first partition, and no more of it than chance."""
-    from .fs import iso9660
+    from .fs import iso9660, udf
     if not iso9660.detect(source) or any(p["offset"] == 0 for p in parts):
         return None
     fs = iso9660.Iso9660(source)
@@ -460,8 +476,9 @@ def _iso_and_table(source, ss, parts, findings):
             p["note"] = ("A second way into the disc's own filesystem, for "
                          "when it is started from a USB stick. Its files are "
                          "those of the disc, listed there.")
-    return {"scheme": "-", "slot": "Disc", "type": "ISO 9660",
-            "detected": "ISO 9660", "type_id": "-", "start_sector": 0,
+    kind = "UDF" if udf.detect(source) else "ISO 9660"
+    return {"scheme": "-", "slot": "Disc", "type": kind,
+            "detected": kind, "type_id": "-", "start_sector": 0,
             "sector_count": size // ss, "offset": 0, "size": size,
             "allocated": True, "label": fs.label(),
             "note": " ".join(fs.findings) or None}
@@ -1455,7 +1472,7 @@ def _scan(source):
 
     if not parts:
         at_zero = identify_fs(source, 0)
-        if at_zero == "ISO 9660" and (parse_mbr(source, ss, [])[1] or
+        if at_zero in ("ISO 9660", "UDF") and (parse_mbr(source, ss, [])[1] or
                                       parse_apm(source, [], ss)[1]):
             at_zero = None
         if at_zero:
@@ -1534,7 +1551,7 @@ def _scan(source):
         p["label"] = volume_label(source, p["offset"], detected)
         if detected and detected not in p["type"] \
                 and p["type"] not in GENERIC_TYPES \
-                and not (detected == "ISO 9660" and not p["offset"]) \
+                and not (detected in ("ISO 9660", "UDF") and not p["offset"]) \
                 and not (detected.startswith("FAT") and
                          p["type"] == "EFI System") \
                 and (detected, p["type"]) != ("LVM2", "Linux LVM"):
