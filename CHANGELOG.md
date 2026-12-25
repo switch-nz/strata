@@ -11,6 +11,55 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
+**Look again at these, if read with 0.20.0 or earlier:**
+
+- **Volumes with damage**: disks with bad sectors, incomplete images, media that
+  was partly overwritten. Strata read around damaged parts of a volume's own
+  records and mostly said nothing, so files could be missing from a listing or a
+  search, or part of a file's content be wrong. Open the image again: damage is
+  now shown, and more is read despite it. Results from sound volumes are not
+  affected.
+- **NTFS volumes where deleted files matter.** Deleted files whose folder is gone
+  too were not listed, searched or hashed, or were shown in a folder they were
+  never in. They are now in `$OrphanFiles`. Files that are not deleted are not
+  affected, unless the volume is damaged. The timeline also left out what was in
+  deleted folders, on every file system.
+- **Large NTFS volumes whose file table is in very many pieces**, and **ext4
+  volumes made with the `meta_bg` option.** Files were missing, or wrong on ext4.
+- **Windows dynamic disks.** Volumes that did not start at the beginning of the
+  disk were missed, and a volume that goes on elsewhere was read as if it did not.
+- **Disk images that were opened as raw data, with nothing recognised**: VDI disks
+  that QEMU wrote, encrypted or sparse Apple images, and Android sparse images.
+- **The first disk of a virtual machine that has snapshots.** It is the oldest
+  state, and opened without a word about the later ones.
+
+New are snapshots of virtual machines, Hyper-V disks copied while in use, Apple's
+sparse and encrypted images, Windows dynamic disks, Btrfs over several disks,
+and volumes whose first sectors or partition table are lost. Each is described
+below.
+
+**Known limits:**
+
+- **Deleted files whose folder is gone** are looked for on NTFS only, not yet on
+  FAT, exFAT, ext2/3/4, HFS+ or APFS.
+- **Damage inside a file's own content** can only be noticed where the file system
+  keeps checksums of it. NTFS, FAT, exFAT, ext, XFS, HFS+ and APFS have none.
+  Use "Verify", which compares an image with the hashes taken when it was made.
+- **Lost volumes** are looked for in the usual places, not in every sector.
+  Encrypted volumes, and the parts of volumes made of several, are not opened by
+  the copy of their first sectors.
+- **Dynamic disks** were compared on disks that Windows Server 2003 R2 and 2008 R2
+  made, not on ones from Windows 8 or later or on system disks. Storage Spaces are
+  not read.
+- **Btrfs over several disks** is not read where each disk is encrypted.
+- **Virtual machine disks:** snapshots kept inside a QCOW2 file are named, not
+  read. Snapshots as ESXi writes them were built for the tests, not taken from an
+  ESXi host.
+- **Encrypted Apple images** that open only with a certificate, or that use the
+  encryption from before Mac OS X 10.5, are refused.
+
 ### Added
 
 - **Volumes that no partition table entry covers are found and opened**: after a
