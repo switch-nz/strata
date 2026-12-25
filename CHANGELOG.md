@@ -39,6 +39,17 @@ shown, and each artefact's own page still worked.
 New are BitLocker data drives opened with the key on the system drive, and
 kernel modules, open files and sockets from Linux memory images.
 
+**Known faults,** found too late for this release and in released versions
+before it. Fixes are planned for the next release:
+
+- **Image positions in an unlocked LUKS or FileVault volume.** The position in
+  the image given for a file, and for a mark in the report, leaves out the
+  volume's own header (usually 16 MB for LUKS2). Contents and hashes are right.
+- **Going to a search hit** while a file from the same volume is open shows that
+  file's bytes and not the volume's.
+- **Short symbolic links on ext volumes** are given a position on the disk that
+  they do not have: their target is kept in the inode.
+
 **Known limits:**
 
 - **Shadow copies** kept on another volume are not read, and deleted ones are
