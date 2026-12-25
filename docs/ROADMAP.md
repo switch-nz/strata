@@ -107,8 +107,10 @@ recognised and refused by name today; these entries are about *reading* it.
       `tests/crosscheck_udf.py`), and UDF against Windows 11 as well, its
       metadata partition included (`tests/crosscheck_knownudf.py`). UDF's
       virtual and sparable partitions are checked only on built volumes. Not
-      done: earlier versions of a UDF disc written once, raw 2352-byte
-      sectors (`.bin`), and audio tracks.
+      done: earlier versions of a UDF disc written once. Images of whole
+      2352-byte sectors are read when they start with a data track
+      (`engine/cdsectors.py`); a later data track, which only the `.cue`
+      places, is not, and their error codes are not checked.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes

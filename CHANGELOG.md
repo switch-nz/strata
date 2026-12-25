@@ -23,6 +23,11 @@ records, not how the code changed.
   files that only the ISO 9660 volume lists. Checked against volumes that Linux
   wrote (docs/CROSSCHECK-UDF-RESULTS.md) and on two that Windows 11 made, one of
   them UDF 2.50, the arrangement Blu-ray discs use.
+- **Disc images that keep whole sectors (`.bin`) are read.** Each 2352-byte
+  sector holds 2048 bytes of data among codes and addresses, so such an image
+  showed as unrecognised. Its data track is listed as a volume and read from
+  the data alone, while the image, its hash and the places given in it stay
+  those of the file. Sound after the data is listed as a part of its own.
 
 ### Validation
 
