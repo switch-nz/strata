@@ -276,7 +276,9 @@ class DmgImage:
         own = os.path.basename(self.path)
         for name in sorted(os.listdir(folder)):
             path = os.path.join(folder, name)
-            if name == own or not os.path.isfile(path):
+            # A link could lead out of the folder, and a pipe never ends.
+            if name == own or os.path.islink(path) \
+                    or not os.path.isfile(path):
                 continue
             try:
                 fh = open(path, "rb")

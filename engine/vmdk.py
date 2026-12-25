@@ -639,7 +639,7 @@ class VmdkImage(chain_mod.Child):
                 "The files of a disk are read only from the descriptor's own "
                 "folder. Put them beside the descriptor and open it again; a "
                 "descriptor that points elsewhere may have been altered.")
-        if not e["file"] or not os.path.exists(target):
+        if not e["file"] or not os.path.isfile(target):
             raise VmdkError(
                 _t("vmdk.vmdk_descriptor_names_r")
                 % (e["file"] or "no file"),

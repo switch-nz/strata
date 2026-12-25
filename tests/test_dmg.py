@@ -181,6 +181,21 @@ class Reading(Tmp):
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
             ewf.open_image(path)
         self.assertIn("missing here: 2", str(cm.exception))
+        # A link to the part, which could lead anywhere, is not followed.
+        away = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, away)
+        with open(os.path.join(away, "part"), "wb") as fh:
+            fh.write(parts[1])
+        try:
+            os.symlink(os.path.join(away, "part"),
+                       os.path.join(self.dir, names[1]))
+        except (OSError, NotImplementedError):
+            pass                        # Windows may not allow it
+        else:
+            with self.assertRaises(ewf.UnsupportedContainer) as cm:
+                ewf.open_image(path)
+            self.assertIn("missing here: 2", str(cm.exception))
+            os.unlink(os.path.join(self.dir, names[1]))
         self.write(parts[1][:-600] + parts[1][-512:], names[1])
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
             ewf.open_image(path)
