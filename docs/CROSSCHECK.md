@@ -469,11 +469,11 @@ byte of the disk is listed once, and that a volume it cannot read is named with
 the reason. The results are in
 [CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
 
-## Deleted files on NTFS
+## Deleted files
 
 `tests/crosscheck.py` compares the files that are there.
 `tests/crosscheck_deleted.py` compares the deleted ones with The Sleuth Kit's
-`fls`: the same names, in the same folder or in `$OrphanFiles` when their folder
+`fls`. On NTFS that means the same names, in the same folder or in `$OrphanFiles` when their folder
 is gone, with the same size. Names of deleted files that The Sleuth Kit finds in
 the unused parts of folders' indexes must be listed too. The *Cross-check (public images)* workflow runs it.
 By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image of
@@ -482,6 +482,13 @@ By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image o
 finds 4,479 names, of which 2,989 are of files that are listed anyway; Strata
 lists the other 1,490 as well, and 410 more. On the M57 "Jean" image (Windows
 XP) all 1,973 are listed, and 660 more.
+
+On FAT, exFAT and ext every deleted name that The Sleuth Kit finds in a folder
+must be listed there. On the published images 334 names agree and none differ;
+263 of them are on an ext3 volume of a live Linux system. Not listed yet is what
+The Sleuth Kit puts in `$OrphanFiles` on these file systems, which it finds by
+going through the whole volume: 20 files on one exFAT image, 23 on the ext3 one
+and one on a FAT16 one.
 
 ## Damaged volumes
 

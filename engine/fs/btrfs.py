@@ -159,6 +159,10 @@ def _names(data):
     return out
 
 
+UNREAD = ("Where this file's content from offset %d is cannot be told: a block of "
+          "the volume's records that says so cannot be read.")
+NO_RECORD = ("The folder has this name, and the record of the file itself cannot be "
+             "found.")
 BAD_BLOCK = ("A block of the volume's records is damaged in every copy there "
              "is: files, folders or parts of them are missing here.")
 
@@ -195,6 +199,7 @@ class Inode(object):
             for at in (112, 124, 136, 148))
         self.kind = OF_MODE.get(self.mode & 0xF000, "")
         self.is_dir = self.kind == "dir"
+        self.unread = []        # blocks with more about it that are damaged
 
 
 class Block(object):
@@ -493,8 +498,9 @@ class BtrfsFS(object):
             b.places.append(x[3:])
         return b
 
-    def _items(self, tree, first, last):
-        """(key, data) from `first` to `last`, both included."""
+    def _items(self, tree, first, last, unread=None):
+        """(key, data) from `first` to `last`, both included. The places of
+        the blocks that cannot be read are added to `unread`."""
         todo, seen = [tuple(tree[:3])], set()
         while todo:
             at, generation, level = todo.pop()
@@ -504,6 +510,8 @@ class BtrfsFS(object):
             seen.add(at)
             b = self._block(at, generation, level)
             if b is None:
+                if unread is not None:
+                    unread.append(at)
                 continue
             i = bisect.bisect_left(b.keys, first)
             if b.level:
@@ -539,26 +547,26 @@ class BtrfsFS(object):
         at, size = b.places[k]
         return b.raw[101 + at:101 + at + size]
 
-    def _of(self, tree, num, first, last=None):
+    def _of(self, tree, num, first, last=None, unread=None):
         """An inode's items of a type, or of a range of types, with what the
         log changes."""
         new = self.changed.get(tree, {}).get(num)
         if new is None:
-            return self.stored(tree, num, first, last)
-        out = dict(self.stored(tree, num, first, last))
+            return self.stored(tree, num, first, last, unread)
+        out = dict(self.stored(tree, num, first, last, unread))
         out.update((key, data) for key, data in new.items()
                    if first <= key[1] <= (last or first))
         return [(key, out[key]) for key in sorted(out)
                 if out[key] is not None]
 
-    def stored(self, tree, num, first, last=None):
+    def stored(self, tree, num, first, last=None, unread=None):
         """The same, as they are in the subvolume's own tree."""
         root = self.trees.get(tree)
         if root is None:
             return ()
         return self._items(root, (num, first, 0),
                            (num, first if last is None else last,
-                            (1 << 64) - 1))
+                            (1 << 64) - 1), unread)
 
     def _replay(self, level):
         """Works out what the log changes, or None if it cannot be read."""
@@ -621,7 +629,8 @@ class BtrfsFS(object):
         """[(offset, data)] of one type, live or left."""
         if not ino.gone:
             return [(key[2], data)
-                    for key, data in self._of(ino.tree, ino.num, kind)]
+                    for key, data in self._of(ino.tree, ino.num, kind,
+                                              unread=ino.unread)]
         left = self.gone.items.get((ino.tree, ino.num), {})
         return sorted((offset, data) for (k, offset), (_, data)
                       in left.items() if k == kind)
@@ -883,7 +892,11 @@ class BtrfsFS(object):
     def _for(self, entry, stream):
         if stream:
             raise UnsupportedStream("Btrfs", stream)
-        return self.inode(entry["inode"])
+        ino = self.inode(entry["inode"])
+        if ino is None and not entry.get("deleted") \
+                and not entry.get("is_dir"):
+            raise ValueError(NO_RECORD)
+        return ino
 
     def read_file(self, entry, max_bytes=None, stream=""):
         ino = self._for(entry, stream)
@@ -902,19 +915,30 @@ class BtrfsFS(object):
         if off < 0 or off >= end:
             return b""
         out, at = [], off
+        ino.unread = []
         for x in self.extents(ino):
             if x.at >= end:
                 break
             if x.at + x.length <= at:
                 continue
             if x.at > at:
+                self._known(ino, at)
                 out.append(bytes(x.at - at))        # a hole
                 at = x.at
             n = min(end, x.at + x.length) - at
             out.append(self._piece(x, at - x.at, n).ljust(n, b"\0"))
             at += n
-        out.append(bytes(end - at))
+        if end > at:
+            self._known(ino, at)
+            out.append(bytes(end - at))
         return b"".join(out)
+
+    @staticmethod
+    def _known(ino, at):
+        """Nothing was found for a part of a file. That is a hole, unless the
+        records could not all be read."""
+        if ino.unread:
+            raise ValueError(UNREAD % at)
 
     def runs(self, ino):
         """Where the content is, holes included, end to end. A compressed
@@ -926,6 +950,7 @@ class BtrfsFS(object):
         out, at, gaps = [], 0, 0
         self._made = 0
         packed = False
+        ino.unread = []
 
         def hole(start, length):
             return {"offset": 0, "length": length, "block": 0,
@@ -938,7 +963,7 @@ class BtrfsFS(object):
                 # Kept in the tree. More extents can follow it.
                 at = -(-x.length // self.sector) * self.sector
                 continue
-            if x.at > at:
+            if x.at > at and not ino.unread:
                 out.append(hole(at, x.at - at))
             at = x.at + x.length
             if not x.disk:
@@ -969,7 +994,7 @@ class BtrfsFS(object):
                 out.append(r)
         whole = -(-ino.size // self.sector) * self.sector
         if whole > at and ino.kind == "file" and not gaps \
-                and not self._made:
+                and not self._made and not ino.unread:
             out.append(hole(at, whole - at))
         for r in out:
             r["used"] = r["length"] if "unpacked" in r else max(0, min(
@@ -1006,6 +1031,8 @@ class BtrfsFS(object):
                             raw and Inode(where[0], where[1], raw[1], True),
                             path)
             e["deleted"] = True
+            if raw is None and not e["is_dir"]:
+                e["name_only"] = True
             out.append(e)
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
                                 e["deleted"]))
@@ -1098,7 +1125,8 @@ class BtrfsFS(object):
             if packed:
                 info["runs_compressed"] = True
             tail, last = ino.size % self.sector, runs[-1]
-            if tail and not packed and not gaps and ino.kind == "file" and \
+            if tail and not packed and not gaps and not ino.unread and \
+                    ino.kind == "file" and \
                     not last["sparse"] and last["initialised"] and \
                     0 <= last["length"] - last["used"] < self.sector:
                 info["slack"] = {
@@ -1108,6 +1136,11 @@ class BtrfsFS(object):
                 notes.append("Some of the space was set aside and never "
                              "written. It reads as zeros, and may still hold "
                              "earlier content on disk.")
+        if ino.unread:
+            notes.append("A block of the volume's records that says where "
+                         "this file's content is cannot be read. The places "
+                         "of the other parts are given, and the file is only "
+                         "read as far as they go.")
         if gaps:
             notes.append("Part of the content is not on %s." % (
                 "this device" if len(self.at) < 2 else "the devices here")

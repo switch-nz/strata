@@ -2865,13 +2865,14 @@ async function showEntry(e, part, from = null, stream = null) {
       ? `<div class="notice">${esc(st.recovery || 'Entry is marked deleted.')}</div>`
       : ''}
     ${kv([
-      e.name_only ? !e.is_dir && [txt('ui.kv.size_then'), fmt.bytes(e.size_was)]
+      e.name_only ? !e.is_dir && e.size_was != null && [txt('ui.kv.size_then'), fmt.bytes(e.size_was)]
         : [txt('ui.kv.size'), fmt.bytes(stream ? stream.size : e.size), true],
       stream && [txt('ui.kv.file_size'), fmt.bytes(e.size)],
       e.short_name && [txt('ui.kv.short_name'), e.short_name],
       e.mft !== undefined && (!e.name_only || e.number != null)
         && [txt('ui.kv.mft_record'), e.name_only ? e.number : e.mft],
-      e.inode !== undefined && [txt('ui.kv.inode'), e.number ?? e.inode],
+      e.inode !== undefined && (!e.name_only || e.number != null)
+        && [txt('ui.kv.inode'), e.number ?? e.inode],
       e.oid !== undefined && [txt('ui.kv.object_id'), e.oid],
       e.mode && [txt('ui.kv.mode'), e.mode],
       (e.uid !== undefined && e.uid !== null) && [txt('ui.kv.owner'), e.uid + ':' + e.gid],

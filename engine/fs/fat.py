@@ -424,7 +424,10 @@ class FatFS:
                     self.damage.add(AFTER_END, where)
                 break
             attr = e[11]
-            if attr == 0x0F:
+            # Some systems clear the attributes of a deleted name's parts.
+            # The zero bytes in it are in no short name.
+            if attr == 0x0F or not attr and e[0] == 0xE5 \
+                    and not any(e[2:11:2]) and e[26:28] == b"\0\0":
                 seq = e[0]
                 part = (e[1:11] + e[14:26] + e[28:32]).decode("utf-16-le", "replace")
                 part = part.split("\uffff")[0].split("\x00")[0]

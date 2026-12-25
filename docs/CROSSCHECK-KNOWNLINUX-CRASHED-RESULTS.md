@@ -72,7 +72,7 @@ Sample: Debian GNU/Linux 13 (trixie), kernel 6.12.122+deb13-amd64, cryptsetup 2.
 
 ## Differences, and what is noted but not counted
 
-- noted: ext4-busy deleted files names: 51 listed, and not checked
+- noted: ext4-busy deleted files names: 54 listed, and not checked
 - noted: xfs-busy deleted files names: 170 listed, and not checked
 - noted: xfs-busy-v4 deleted files names: 172 listed, and not checked
 - noted: xfs-busy-small deleted files names: 158 listed, and not checked
