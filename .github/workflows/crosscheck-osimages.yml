@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crosscheck-osimages-${{ github.sha }}
+  group: crosscheck-osimages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +65,7 @@ jobs:
           URL: ${{ matrix.url }}
         run: |
           mkdir ~/d && cd ~/d
-          curl -sSfL --retry 4 -o "$(basename "$URL")" "$URL"
+          curl -sSfL --retry 5 --retry-all-errors -o "$(basename "$URL")" "$URL"
           sha256sum -- *
           case "$URL" in *.xz) unxz -T0 -- *.xz ;; esac
       # The references read a raw copy, which Linux may bring up to date from

@@ -76,7 +76,8 @@ class Regions(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def build(self, lost_branch=False, loop=False, big=False):
+    def build(self, lost_branch=False, loop=False, big=False,
+              reused=False, newer=False, other=None):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, TYPES):
             p.map(va)
@@ -142,6 +143,16 @@ class Regions(unittest.TestCase):
         if loop:
             # The last region's right link leads back to the root.
             p.write_virtual(f + 8, struct.pack("<Q", VADS + 0x210))
+        if reused:
+            # Its left link leads to memory that holds something else.
+            p.write_virtual(f, struct.pack("<Q", vad(
+                7, 0, 0x10000, 6, 1, 1, b"NpFr", right=a)))
+        if other is not None:
+            # Its right link leads to a region at `other`, which hangs from
+            # one in another process's tree.
+            g = vad(8, other, 1, 4, 1, 1, b"VadS")
+            p.write_virtual(g + 16, struct.pack("<Q", VADS + 0x910))
+            p.write_virtual(f + 8, struct.pack("<Q", g))
         if big:
             # 8 GiB reserved, one page of it in memory near its end: past
             # the first 65,536 pages, where a page-by-page look gave up.
@@ -159,6 +170,13 @@ class Regions(unittest.TestCase):
         self.addCleanup(getattr(img, "close", lambda: None))
         ident = memvirt.identify(img)
         layout = vad_layout(ident["kernel"])
+        if newer:
+            # As in Windows 11 24H2: no second word of flags.
+            t = layout["types"]
+            t["_MMVAD_SHORT"]["fields"]["CommitCharge"] = {
+                "offset": 0x34, "size": 4, "bits": [0, 31],
+                "type": "bitfield"}
+            del t["_MMVAD_SHORT"]["fields"]["u1"], t["_MMVAD_FLAGS1"]
         return memvad.process_regions(
             img, ident, layout, {"eprocess": "0x%X" % EP,
                                  "dtb": ident["dtb"]})
@@ -205,6 +223,26 @@ class Regions(unittest.TestCase):
         self.assertEqual(len(r["regions"]), 6)
         self.assertIn("1 link(s) of this process's region tree lead back",
                       r["findings"][0])
+
+    def test_link_to_memory_that_holds_something_else(self):
+        r = self.build(reused=True)
+        self.assertEqual(r["regions"], self.build()["regions"])
+        self.assertIn("to something that is not a region", r["findings"][0])
+
+    def test_link_into_another_process_is_not_followed(self):
+        r = self.build(other=USER - 0x10000)        # out of its place too
+        self.assertEqual(r["regions"], self.build()["regions"])
+        self.assertIn("is one of another process", r["findings"][0])
+
+    def test_region_that_moved_in_the_tree_is_listed(self):
+        r = self.build(other=USER + 0x50000)        # in its place
+        self.assertEqual(len(r["regions"]), 7)
+        self.assertEqual(r["findings"], [])
+
+    def test_pages_committed_in_newer_windows(self):
+        self.assertEqual([g["commit"] for g in
+                          self.build(newer=True)["regions"]],
+                         [0, 2, 1, 1, 1, 1])
 
     def test_content_deep_in_a_large_region_is_found(self):
         r = self.build(big=True)

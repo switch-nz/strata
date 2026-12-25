@@ -145,6 +145,22 @@ def compare_dlls(ours, theirs, explained):
             else:
                 before = len(diffs)
                 compare_fields(label, mine[base], vol[base], diffs)
+                if mine[base].get("other_data") and all(
+                        " name None vs " in d or " path None vs " in d
+                        for d in diffs[before:]):
+                    explained.append("%s: Volatility shows as its name what "
+                                     "the memory holds now, which is no "
+                                     "name; Strata says so" % label)
+                    del diffs[before:]
+                elif _text(vol[base].get("Name")) is None and \
+                        _text(vol[base].get("Path")) is None and \
+                        mine[base].get("name") and mine[base].get("path") \
+                        and mine[base]["path"].lower().endswith(
+                            "\\" + mine[base]["name"].lower()) and \
+                        len(diffs) == before + 2:
+                    explained.append("%s: only Strata could read its name "
+                                     "and path, which agree" % label)
+                    del diffs[before:]
                 if mine[base].get("name") is None and \
                         _text(vol[base].get("Name")) is None and \
                         _text(vol[base].get("Path")) is None and \

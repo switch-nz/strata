@@ -54,6 +54,23 @@ Windows spells the value `HostName`, as Windows 10 version 1709 does. A drive
 letter of an opened TrueCrypt or VeraCrypt volume showed its target as odd
 characters; it now says which it was.
 
+**Look again at the processes of Windows memory captures where Strata lists odd
+names or possible injected code.** A computer goes on running while its memory is
+captured, so memory that Strata is led to can by then hold something else. Strata
+took what was there as it was. On one Windows 11 capture, compared with MemProcFS
+and Volatility:
+
+- 15 DLLs and a few open objects and files had odd characters for a name. Their
+  names are now left out, and Strata says why.
+- 207 of about 42,000 open handles were not handles, and 9 memory regions were not
+  regions. One of those was listed as possible injected code.
+- 3 processes also listed memory regions of another process as theirs, 39 in all.
+
+These are no longer listed, and a note on the process says that some were left out.
+
+**Committed pages of memory regions are now shown for Windows 11 24H2 and later.**
+They were left blank.
+
 **Open again disks of FreeBSD with ZFS that Strata said had no recognised file
 system.** FreeBSD makes the disks it publishes for virtual machines and clouds
 with a tool that writes a ZFS pool's label in another order than ZFS does. Strata

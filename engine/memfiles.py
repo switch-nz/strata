@@ -32,7 +32,7 @@ zeros in an exported copy and listed, never filled in from anywhere else.
 import struct
 
 from . import memhandle, memproc, memvad, memvirt
-from .memmod import _check, _string
+from .memmod import _check, _string, not_a_name
 
 PAGE = 0x1000
 FILE_DEVICE_DISK = 0x07
@@ -81,7 +81,7 @@ class _Files:
     def name(self, fo):
         r = self.r
         name = _string(r, fo + r.offset("_FILE_OBJECT", "FileName"))
-        return name
+        return None if not_a_name(name) else name
 
     def on_disk(self, fo):
         """True if the file object's device is a disk or network file

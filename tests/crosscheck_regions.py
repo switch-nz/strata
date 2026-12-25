@@ -125,7 +125,8 @@ def compare_regions(ours, theirs, explained):
         if a is None:
             why = ours.get(pid, {}).get("unavailable") or (
                 "; ".join(f for f in ours.get(pid, {}).get("findings", [])
-                          if "not in the captured" in f))
+                          if "not in the captured" in f or
+                          "is one of another process" in f))
             if why:
                 explained.append("%s: only Volatility lists it; Strata "
                                  "says why it does not: %s" % (label, why))

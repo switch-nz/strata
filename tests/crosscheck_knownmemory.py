@@ -26,21 +26,25 @@ import crosscheck_handles  # noqa: E402
 import crosscheck_hives  # noqa: E402
 import crosscheck_memory  # noqa: E402
 import crosscheck_modules  # noqa: E402
-import crosscheck_network  # noqa: E402
 import crosscheck_processes  # noqa: E402
 import crosscheck_regions  # noqa: E402
 
 PARTS = {"processes": crosscheck_processes, "modules": crosscheck_modules,
          "handles": crosscheck_handles, "hives": crosscheck_hives,
-         "regions": crosscheck_regions, "files": crosscheck_files,
-         "network": crosscheck_network}
+         "regions": crosscheck_regions, "files": crosscheck_files}
+# Not here: network connections. Volatility 2.28 has no layout for this
+# build's network driver and lists none; crosscheck_memprocfs.py has them.
 SAMPLE = {"memory.mem":
           "36c037de518f3617c8adfa39192646ed427fbde38ec94d3a8908224dda93f20b"}
 
 
 def masked(line, words):
-    out = re.sub(r"[A-Za-z_]+|[^\sA-Za-z_]+",
-                 lambda m: m.group() if m.group() in words else "#", line)
+    """A line without what came from the sample: only the comparison's own
+    words, addresses and counts are left."""
+    out = re.sub(r"0x[0-9A-F]+\b|\b\d+ (?=pages|sectors|of|in )|"
+                 r"[A-Za-z_]+|[^\sA-Za-z_]+",
+                 lambda m: m.group() if m.group() in words or
+                 re.match(r"0x|\d+ $", m.group()) else "#", line)
     return re.sub(r"#(\s*#)*", "#", out).strip()
 
 

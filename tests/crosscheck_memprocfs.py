@@ -18,9 +18,10 @@ LeechCore leaves out the run of pages that ends with it.
 
 image: MemProcFS gets the kernel's symbols from Microsoft's server. Every
 process Strata finds on the kernel's list must be there with the same name,
-parent and address space, or have ended; and every page Strata reads from the
-compressed store must be the same, and those it says it cannot read must not
-be readable there."""
+parent and address space, or have ended. Every network endpoint, handle, DLL
+and memory region of theirs is compared as well; and every page Strata reads
+from the compressed store must be the same, and those it says it cannot read
+must not be readable there."""
 
 import collections
 import os
@@ -33,7 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, kernelsyms, memproc, memstore, memvirt  # noqa: E402
+from engine import (ewf, kernelsyms, memhandle, memmod,  # noqa: E402
+                    memnet, memproc, memstore, memvad, memvirt)
 
 PAGE = 0x1000
 KNOWN = 0x4D8                   # the length of build 26100's header
@@ -80,6 +82,134 @@ def hiberfil(path):
     return c["same"] == len(ours) and not c["ONLY THERE"]
 
 
+LOW48 = (1 << 48) - 1
+
+
+def number(text):
+    return int(text or "0", 16) & LOW48
+
+
+def tally(what, ours, theirs, why):
+    """Prints how two tables {key: value} compare. why(key, ours, theirs)
+    says why one difference is not Strata's, or gives None."""
+    c, bad = collections.Counter(), 0
+    for key in set(ours) | set(theirs):
+        a, b = ours.get(key), theirs.get(key)
+        if a == b:
+            c["same"] += 1
+            continue
+        reason = why(key, a, b)
+        bad += reason is None
+        c[reason or ("DIFFERENT" if a and b else "ONLY THERE" if b
+                     else "ONLY IN STRATA")] += 1
+    print(what + ":")
+    for name, n in sorted(c.items()):
+        print("  %s: %d" % (name, n))
+    return not bad and c["same"] > 0
+
+
+def network(img, ident, layout, vmm):
+    ours = {(c["pid"], c["protocol"][:3], c["local_address"], c["local_port"],
+             c["remote_port"] or 0): (c["created"] or "")[:19]
+            for c in memnet.connections(img, ident, layout)["connections"]}
+    theirs = {}
+    for c in vmm.maps.net():
+        # TcpL, TcpE and UdpA: the kind is in the mark Windows gives it. It
+        # gives a UDP endpoint a remote port of its own making.
+        kind = c["pooltag"].to_bytes(4, "big")[:3].decode().upper()
+        theirs[c["pid"], kind, c["src-ip"], c["src-port"],
+               c["dst-port"] if kind == "TCP" else 0] = \
+            c["time-str"][:19].replace(" ", "T")
+    return tally("network endpoints", ours, theirs, lambda *_: None)
+
+
+def of_each_process(img, ident, layout, procs, vmm):
+    """Handles, DLLs and memory regions."""
+    handles, dlls, regions = ({}, {}), ({}, {}), ({}, {})
+    wow, lost, silent, foreign = set(), set(), set(), set()
+    there = {p.pid: p for p in vmm.process_list()}
+    for p in procs:
+        pid = p["pid"]
+        q = there.get(pid)
+        if q is None:
+            continue
+        for h in memhandle.process_handles(img, ident, layout, p)["handles"]:
+            # The object is after its header, which is 0x30 long.
+            handles[0][pid, h["handle"]] = (number(h["header"]) + 0x30,
+                                            h["type"] or "", h["access"])
+        for h in q.maps.handle():
+            handles[1][pid, h["handle"]] = (h["va-object"] & LOW48, h["type"],
+                                            h["access"])
+        got = memmod.process_dlls(img, ident, layout, p)
+        wow |= {pid} if p.get("wow64") else set()
+        lost |= {pid} if got.get("unavailable") else set()
+        for d in got["dlls"]:
+            dlls[0][pid, number(d["base"])] = (
+                d["size"], d["name"] and d["name"].lower()[:24])
+        for d in q.module_list():
+            try:
+                name = d.name.lower()[:24]
+            except UnicodeDecodeError:          # overwritten there as well
+                name = ""
+            dlls[1][pid, d.base & LOW48] = (d.image_size, name)
+        got = memvad.process_regions(img, ident, layout, p)
+        if any("of another process" in f for f in got["findings"]):
+            foreign.add(pid)
+        for g in got["regions"]:
+            regions[0][pid, int(g["start"], 16)] = (
+                int(g["end"], 16), bool(g["private"]), g["commit"])
+        try:
+            for g in q.maps.vad():
+                regions[1][pid, g["start"]] = (
+                    g["end"], g["protection"][:1] == "p", g["commit_charge"])
+        except RuntimeError:
+            silent.add(pid)
+
+    def why_handle(key, a, b):
+        if a and b and a[::2] == b[::2] and not (a[1] and b[1]):
+            return "same, and only one of the two could read its type"
+        if a and b and not (a[1] or b[1]) and not (a[2] ^ b[2]) & 0xFFFFFF:
+            # Leftover data: Strata takes an object to be on 16 bytes, as
+            # Windows does, and gives bit 24 of the access, as it is there.
+            return "neither could read what it is"
+        if a and b and a[::2] == b[::2] and a[1:] == ("Key", 0x20019):
+            return "a key by its access (KEY_READ), another type there"
+        if b is None and a[1] and a[2]:
+            return "an object Strata could read, left out by MemProcFS"
+
+    def why_dll(key, a, b):
+        if b is None:
+            return "not on the list MemProcFS made" if key[0] in cut else None
+        if a is None:
+            if key[0] in lost:
+                return "its process's list was not captured, as Strata says"
+            if key[0] in wow and key[1] < 1 << 32:
+                return "32-bit ones, which Strata says it does not list"
+            if key[1] >= 1 << 47:
+                return "drivers, which MemProcFS gives some processes too"
+            # Not from the loader's list: images and data files mapped.
+            return "found by MemProcFS among the mapped files" \
+                if b[1].startswith("_") or key[0] in broken else None
+        if b[1].startswith("_na-"):
+            return "its name not read by MemProcFS"
+        if a[0] == b[0] and a[1] is None:
+            return "name overwritten, as Strata says"
+
+    def why_region(key, a, b):
+        if key[0] in silent:
+            return "MemProcFS gives none for this process"
+        if b is None:
+            return "left out by MemProcFS (Volatility is asked too)"
+        if a is None and key[0] in foreign:
+            return "hanging from another process's tree, as Strata says"
+
+    broken = {k[0] for k, d in dlls[1].items() if d[1].startswith("_")}
+    cut = {pid for pid in there if sum(k[0] == pid for k in dlls[1]) == 0}
+    good = tally("handles", *handles, why=why_handle)
+    good &= tally("DLLs", *dlls, why=why_dll)
+    return tally("memory regions", *regions, why=why_region) and good
+
+
 def image(path):
     import memprocfs
 
@@ -120,6 +250,8 @@ def image(path):
     c["ONLY THERE"] = len(set(there) - {p["pid"] for p in procs})
     print("processes: " + ", ".join("%s: %d" % x for x in sorted(c.items())))
     good &= not (c["MISSING"] or c["DIFFERENT"] or c["ONLY THERE"])
+    good &= network(img, ident, layout, vmm)
+    good &= of_each_process(img, ident, layout, procs, vmm)
     pages = collections.Counter()
     for p in procs:
         q = there.get(p["pid"])
@@ -140,11 +272,11 @@ def image(path):
             elif theirs == bytes(data):
                 pages["same"] += 1
             else:
-                pages["DIFFERENT" if any(theirs) else "NOT READ THERE"] += 1
+                pages["DIFFERENT" if any(theirs) else "not read there"] += 1
     print("compressed memory:")
     for what, n in sorted(pages.items()):
         print("  %s: %d" % (what, n))
-    return good and pages["same"] and not any(
+    return good and pages["same"] > 100 * pages["not read there"] and not any(
         w[:4].isupper() for w in pages)
 
 

@@ -134,7 +134,8 @@ FIELDS = {
     "_RTL_BALANCED_NODE": ["Left", "Right", "ParentValue"],
     "_MMVAD_SHORT": ["VadNode", "StartingVpn", "EndingVpn",
                      "StartingVpnHigh", "EndingVpnHigh", "u", "LeftChild",
-                     "RightChild", "u1", "Parent", "NextVad"],
+                     "RightChild", "u1", "Parent", "NextVad",
+                     "CommitCharge", "MemCommit"],
     # A process's memory regions (its VAD tree): the tree root on each
     # version, each region's flags, and for a mapped file the section's
     # control area and its file.

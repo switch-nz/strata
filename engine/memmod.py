@@ -15,9 +15,12 @@ that this does not read (the kernel's symbols do not define its entries):
 its DLL list here holds the 64-bit modules only, and says so.
 """
 
+import re
+
 from . import memproc, memvirt
 
 MAX_MODULES = 1 << 14
+CONTROL = re.compile("[\0-\x1f]")
 
 
 def _string(r, at):
@@ -38,6 +41,14 @@ def _string(r, at):
     return data.decode("utf-16-le", "replace")
 
 
+def not_a_name(text):
+    """Whether what was read as a file's or an object's name cannot be one:
+    it holds control characters, or a code Unicode keeps for no character.
+    (A NUL with text after it does occur in real ones.)"""
+    return bool(text) and (text[0] == "\0" or any(
+        "\0" < c < " " or c in "\ufffe\uffff" for c in text))
+
+
 def _module(r, entry):
     t = "_LDR_DATA_TABLE_ENTRY"
     base = r.value(entry, t, "DllBase")
@@ -49,6 +60,26 @@ def _module(r, entry):
         "name": _string(r, entry + r.offset(t, "BaseDllName")),
         "path": _string(r, entry + r.offset(t, "FullDllName")),
     }
+
+
+def _no_path(text):
+    """Whether what was read as a DLL's path is something else."""
+    return bool(text) and ("\\" not in text or CONTROL.search(text)
+                           is not None)
+
+
+def _drop_other_data(modules):
+    """Takes out names that are not names: the memory they were in held
+    something else by the time it was captured. What was found."""
+    bad = []
+    for m in modules:
+        if _no_path(m["path"]) or CONTROL.search(m["name"] or ""):
+            m.update(name=None, path=None, other_data=True)
+            bad.append(m["base"] or m["entry"])
+    return ["The names of %d DLL(s) are not shown, because the memory where "
+            "they were holds other data now: the ones at %s%s." % (
+                len(bad), ", ".join(bad[:8]),
+                " ..." if len(bad) > 8 else "")] if bad else []
 
 
 def _modules(r, head, what):
@@ -126,6 +157,7 @@ def process_dlls(phys, ident, layout, process):
                 "The process's loader data (0x%X) is not in the captured "
                 "memory." % ldr}
     out, findings = _modules(r, head, "DLLs")
+    findings += _drop_other_data(out)
     if process.get("wow64"):
         findings.append(
             "This is a 32-bit process on 64-bit Windows. Its 32-bit DLLs "

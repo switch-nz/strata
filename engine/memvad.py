@@ -26,7 +26,7 @@ branches left unread is given.
 
 from . import memproc, memvirt
 from .memhandle import _Objects
-from .memmod import _check, _string
+from .memmod import _check, _string, not_a_name
 
 MAX_REGIONS = 1 << 18
 MAX_DEPTH = 256
@@ -108,13 +108,16 @@ class _Tree:
         """VAD addresses in address order, the count of tree links that
         could not be followed (not in the captured memory), and the count
         not followed because no real tree has them (back to a VAD already
-        read, or deeper or more than Windows makes)."""
+        read, to memory that holds something else, to a region of another
+        tree, or deeper or more than Windows makes)."""
         r = self.r
         out, unread, odd, seen = [], 0, 0, set()
-        stack = [(root, 0, False)]
+        # With each: the VAD it was reached from, and the addresses that
+        # leaves for it (lower ones are on the left, higher on the right).
+        stack = [(root, 0, None, 0, 1 << 64)]
         while stack:
-            vad, depth, visited = stack.pop()
-            if visited:
+            vad, depth, above, low, high = stack.pop()
+            if depth is None:
                 out.append(vad)
                 continue
             if not vad:
@@ -125,14 +128,55 @@ class _Tree:
                 odd += 1
                 continue
             seen.add(vad)
+            start, end = self.span(vad)
+            if not self.possible(vad) or (
+                    above and start is not None and
+                    not low <= start <= end < high and
+                    self.elsewhere(vad, above, root)):
+                odd += 1
+                continue
             left, right = self.children(vad)
             if left is None or right is None:
                 unread += 1
                 continue
-            stack.append((right, depth + 1, False))
-            stack.append((vad, depth, True))
-            stack.append((left, depth + 1, False))
+            if start is None:
+                start, end = high, low - 1
+            stack.append((right, depth + 1, vad, max(low, end + 1), high))
+            stack.append((vad, None, None, 0, 0))
+            stack.append((left, depth + 1, vad, low, min(high, start)))
         return out, unread, odd
+
+    def elsewhere(self, vad, above, root):
+        """Whether this VAD, reached from `above`, hangs from the root of
+        another tree. The memory of a freed region may by now hold one of
+        another process, whose tree would then be listed as this one's."""
+        r = self.r
+        if self.node is None or \
+                r.field("_RTL_BALANCED_NODE", "ParentValue") is None:
+            return False
+        for n in range(MAX_DEPTH):
+            up = r.value(vad + self.node, "_RTL_BALANCED_NODE",
+                         "ParentValue")
+            if up is None:
+                return False
+            if not up & ~7:
+                return vad != r.paging.canonical(root)
+            vad = r.paging.canonical(up & ~7)
+            if n == 0 and vad == above:
+                return False
+        return False
+
+    def possible(self, vad):
+        """Whether this can be a region. A link can lead to memory that has
+        been given to something else since: then the mark the kernel put in
+        front of it is not a region's, and the addresses are ones no region
+        has. Either alone is not enough to leave a region out."""
+        tag = self.tag(vad)
+        if tag is None or tag.startswith("Vad"):
+            return True
+        start, end = self.span(vad)
+        return start is None or (0 < start < end and
+                                 not self.r.paging.in_kernel(end))
 
     def flags(self, vad):
         r = self.r
@@ -148,6 +192,9 @@ class _Tree:
             out["CommitCharge"] = r.value(u1, "_MMVAD_FLAGS1",
                                           "CommitCharge")
             out["MemCommit"] = r.value(u1, "_MMVAD_FLAGS1", "MemCommit")
+        for name in ("CommitCharge", "MemCommit"):      # Windows 11 24H2
+            if out[name] is None and r.field("_MMVAD_SHORT", name):
+                out[name] = r.value(vad, "_MMVAD_SHORT", name)
         return out
 
     def protection(self, index):
@@ -211,7 +258,8 @@ class _Tree:
         fo = r.paging.canonical(fo)
         if self.objects.type_name(self.objects.header_of(fo)) != "File":
             return None, None
-        return _string(r, fo + r.offset("_FILE_OBJECT", "FileName")), fo
+        name = _string(r, fo + r.offset("_FILE_OBJECT", "FileName"))
+        return None if not_a_name(name) else name, fo
 
 
 def _mapped_pages(paging, start, end):
@@ -340,8 +388,9 @@ def process_regions(phys, ident, layout, process):
     if odd:
         findings.append(
             "%d link(s) of this process's region tree lead back to a region "
-            "already read, or further than any real tree goes; they were not "
-            "followed, and regions may be missing here. A tree looks like "
+            "already read, to something that is not a region or is one of "
+            "another process, or further than any real tree goes; they were "
+            "not followed, and regions may be missing here. A tree looks like "
             "this when it was changing while the memory was captured, or "
             "when it is damaged or was altered." % odd)
     if unchecked:

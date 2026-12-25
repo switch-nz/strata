@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: knownmemory-${{ github.sha }}
+  group: knownmemory-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -69,12 +69,13 @@ jobs:
         run: |
           python3 -c "import sys; sys.path[:0] = ['tests', '.']; import kernel_table; from engine import ewf, memvirt; import os; kernel_table.fetch(memvirt.identify(ewf.open_image(os.path.expanduser('~/sample/memory.mem')))['kernel']['symbol_key'], os.path.expanduser('~/pdbs'))"
           mkdir ~/out
-          printf '%s\n' processes modules handles hives regions files network |
-            xargs -P 3 -I{} sh -c 'python3 tests/crosscheck_knownmemory.py \
+          printf '%s\n' processes modules handles hives regions files |
+            xargs -P 3 -I{} sh -c 'XDG_CACHE_HOME=~/cache-{} \
+              python3 tests/crosscheck_knownmemory.py \
               --sample ~/sample --vol python3 --pdb-dir ~/pdbs {} \
               > ~/out/{} 2> ~/out/{}.err || echo {} >> ~/out/failed'
           cat ~/out/processes ~/out/modules ~/out/handles ~/out/hives \
-            ~/out/regions ~/out/files ~/out/network
+            ~/out/regions ~/out/files
           for e in ~/out/*.err; do echo "$(basename "$e"): $(tail -1 "$e" | grep -oE '^[A-Za-z_.]+(Error|Exit|_)')"; done
           test ! -e ~/out/failed
       - name: Compare with MemProcFS

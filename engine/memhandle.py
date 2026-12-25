@@ -21,7 +21,7 @@ reason.
 """
 
 from . import memproc, memvirt
-from .memmod import _check, _string
+from .memmod import _check, _string, not_a_name
 
 MAX_HANDLES = 1 << 20
 MAX_KEY_DEPTH = 512
@@ -223,7 +223,11 @@ class _Objects:
                 name = "TID %d in PID %d" % (tid, pid)
         if name is None and kind is not None:
             name = self.name_info(header) or None
-        return {"type": kind, "object": "0x%X" % body, "name": name}
+        out = {"type": kind, "object": "0x%X" % body, "name": name}
+        if kind != "Key" and not_a_name(name):
+            out.update(name=None, note="The memory its name was in holds "
+                                       "other data now.")
+        return out
 
 
 def _entry_header(r, entry):
@@ -330,7 +334,7 @@ def process_handles(phys, ident, layout, process):
     objects = _Objects(r, kernel, layout)
     out = []
     findings = []
-    missing = repeated = 0
+    missing = repeated = other = 0
     for first, page in _bottom_pages(r, code, levels, set()):
         if limit is not None and first * 4 >= limit:
             break
@@ -357,6 +361,9 @@ def process_handles(phys, ident, layout, process):
             header, access = _entry_header(r, page + i * esize)
             if header is None:
                 continue
+            if not r.paging.in_kernel(header):
+                other += 1          # every object is in kernel memory
+                continue
             h = {"handle": value, "access": access,
                  "header": "0x%X" % header}
             if r.raw(header, 8) is None:
@@ -372,6 +379,11 @@ def process_handles(phys, ident, layout, process):
             if len(out) >= MAX_HANDLES:
                 findings.append("Stopped after %d handles." % MAX_HANDLES)
                 return {"handles": out, "findings": findings}
+    if other:
+        findings.append(
+            "%d entries of this process's handle table do not point into "
+            "the kernel's memory, as every handle does; they hold other "
+            "data and are not listed." % other)
     if repeated:
         findings.append(
             "%d entries of this process's handle table name a page the "

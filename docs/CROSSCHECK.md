@@ -541,6 +541,19 @@ tell are affected. How that was measured, before and after, is in
 
 ## Not yet covered
 
+For some things there is little or nothing else to compare with:
+
+- ZFS volumes are compared with OpenZFS, which is also what writes them. No
+  forensic tool here reads ZFS, so deleted files found on it are checked only
+  against a machine of known content.
+- XFS and Btrfs volumes are compared with Linux's own drivers and with
+  Dissect. Deleted files and older versions on Btrfs are checked only against
+  machines of known content.
+- Network connections of Windows 11 24H2 and later are compared with
+  MemProcFS only; Volatility 3 has no layout for them yet.
+- What was read out of a compressed memory store is compared with MemProcFS
+  only.
+
 FileVault is compared on one public volume of each kind (dfVFS's) plus
 synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
@@ -597,8 +610,9 @@ machine reported:
   has none for it.
 - The Windows 11 image (`tests/crosscheck_knownmemory.py`) with Volatility 3,
   by the same comparisons as the public images.
-- The Windows 11 image's processes and compressed memory with MemProcFS, and
-  the Windows 11 hibernation file, every page of it, with LeechCore
+- The Windows 11 image's processes, handles, DLLs, memory regions, network
+  connections and compressed memory with MemProcFS, and the Windows 11
+  hibernation file, every page of it, with LeechCore
   (`tests/crosscheck_memprocfs.py`).
 
 The Windows samples are not public, so only numbers appear in the logs of the

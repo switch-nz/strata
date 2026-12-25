@@ -507,6 +507,10 @@ class Paging:
             return va | 0xFFFF000000000000
         return va
 
+    def in_kernel(self, va):
+        """Whether an address is outside what Windows gives a process."""
+        return va >= 1 << (47 if self.mode in (X64, ARM64) else 31)
+
     # --- translation ----------------------------------------------------------
 
     def translate(self, va):
