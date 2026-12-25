@@ -402,6 +402,31 @@ def run_sparsebundle(data, _dir=[]):
         img.close()
 
 
+def _apple_encrypted_seed():
+    import imagebuild_appleenc as b
+    return b.build(_sparseimage_seed()[:12288], offset=512, rounds=20)
+
+
+def run_apple_encrypted(data):
+    from engine import ewf
+    data = bytearray(data)
+    # A count of rounds is time by design; it has its own limit.
+    data[208:211] = bytes(3)
+    with tempfile.TemporaryDirectory(prefix="strata-fuzz-") as folder:
+        path = os.path.join(folder, "t.dmg")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        try:
+            img = ewf.open_image(path, "secret")
+        except ewf.UnsupportedContainer:
+            return
+        try:
+            for at in range(0, min(img.size, 1 << 20), 5000):
+                img.read_at(at, 4096)
+        finally:
+            img.close()
+
+
 def _dmg_seed():
     import imagebuild_dmg
     rng = random.Random(1)
@@ -1138,6 +1163,7 @@ def targets():
         d, name="t.sparseimage"))
     out["asif"] = (_asif_seed, lambda d: run_ewf(d, name="t.asif"))
     out["sparsebundle"] = (_sparsebundle_seed, run_sparsebundle)
+    out["apple-encrypted"] = (_apple_encrypted_seed, run_apple_encrypted)
     out["android-sparse"] = (_android_seed, lambda d: run_ewf(
         d, name="t.simg"))
     out["pst"] = (lambda: _pst_seed(False, attachment=b"z" * 9000), run_pst)

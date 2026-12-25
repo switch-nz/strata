@@ -22,7 +22,7 @@ OLD_MAGIC = b"cdsaencr"         # version 1, at the end of the file
 HEADER = 76
 MAX_KEYS = 64
 MAX_KEY_RECORD = 1 << 16
-MAX_ITERATIONS = 50000000
+MAX_ITERATIONS = 10000000
 
 ALG_AES = 0x80000001
 MODE_CBC = 5
@@ -79,7 +79,8 @@ class Header:
                 "The disk is encrypted in a way Strata does not read "
                 "(algorithm %#x, mode %d, %d bits)" % (
                     algorithm, mode, self.key_bits))
-        if not 16 <= self.block <= 1 << 24 or self.block % 16:
+        if not 16 <= self.block <= 1 << 24 or self.block % 16 \
+                or max(self.data_offset, self.data_size) >= 1 << 62:
             raise EncryptionError("The encryption header is damaged")
         if not 0 < count <= MAX_KEYS:
             raise EncryptionError("The encryption header holds no key")
@@ -160,6 +161,7 @@ class Decrypted:
         held = max(0, size_of(fh) - offset)
         self.size = held if size is None else size
         self.missing = max(0, self.size - held)
+        self._held = held
         self._group = max(self.GROUP // block, 1) * block
         self._groups = OrderedDict()
         self._lock = threading.Lock()
@@ -172,6 +174,8 @@ class Decrypted:
             self._groups.move_to_end(index)
             return got
         at = index * self._group
+        if at >= self._held:
+            return b""
         self._fh.seek(self._offset + at)
         data = self._fh.read(self._group)
         # The last chunk is whole in the file, also where the disk ends in it.
@@ -216,7 +220,11 @@ class Decrypted:
 
 
 def open_header(fh):
+    end = size_of(fh)
+
     def read(offset, length):
+        if offset >= end:
+            return b""
         fh.seek(offset)
         return fh.read(length)
     return Header(read)
