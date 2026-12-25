@@ -4,10 +4,10 @@ A partition that was deleted, or a table that was wiped, leaves the volumes
 where they were. The space outside the partitions is looked at where volumes
 usually start: at every sector of its first MiB, right after each volume found
 and where DOS and later systems place the next one, at every MiB of its first
-GiB, and at every GiB after that. What starts there counts as a volume only if
-its first record fits the space and, unless it is encrypted or a container of
-other volumes, its root folder can be read. Volumes that start elsewhere are
-not found this way."""
+GiB, and at every GiB after that, up to 16 TiB. What starts there counts as a
+volume only if its first record fits the space and, unless it is encrypted or a
+container of other volumes, its root folder can be read. Volumes that start
+elsewhere are not found this way."""
 
 import struct
 
@@ -15,6 +15,7 @@ from . import lvm
 
 MIB, GIB = 1 << 20, 1 << 30
 LEAST = 16 << 10
+FAR = 16 << 40          # an image can claim to be of any size
 
 NOTE = ("No partition table entry covers this volume. The partition may have "
         "been deleted, or be left from an earlier layout of the disk.")
@@ -136,7 +137,7 @@ def _places(start, end, sector):
     first = -(-start // MIB) * MIB
     for at in range(first, min(end, start + GIB), MIB):
         yield at
-    for at in range(-(-start // GIB) * GIB, end, GIB):
+    for at in range(-(-start // GIB) * GIB, min(end, start + FAR), GIB):
         yield at
         yield at + MIB
 

@@ -175,6 +175,21 @@ class Leftover(unittest.TestCase):
             self.assertEqual([p["slot"] for p in layout["partitions"]],
                              ["Whole image"])
 
+    def test_a_disk_of_any_size(self):
+        """The AFF4 reference image of 9 EB took all memory."""
+        class Huge(BytesImage):
+            def __init__(self):
+                BytesImage.__init__(self, bytes(MIB) + FAT)
+                self.real, self.size = self.size, 9 << 60
+
+            def read_at(self, offset, length):
+                if offset >= self.real:
+                    return bytes(length)
+                return BytesImage.read_at(self, offset, length)
+
+        rows, _over = leftover.find(Huge(), 0, 9 << 60)
+        self.assertEqual(rows, [(MIB, len(FAT), False)])
+
     def test_copies_are_not_volumes(self):
         """The boot sector that NTFS keeps at its end, and the superblocks
         of ext's other block groups."""
