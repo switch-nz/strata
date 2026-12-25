@@ -52,6 +52,42 @@ class ModuleAliasesAreBound(unittest.TestCase):
                     missing.append("%s: %s" % (name, u))
         self.assertEqual(missing, [])
 
+    def test_every_name_taken_from_an_engine_module_is_there(self):
+        """/api/artifacts and /api/triage failed on every image for three
+        releases, as volume.NOT_READ had gone and the server still used it."""
+        missing = []
+        for name in _engine_modules():
+            mod = importlib.import_module(name)
+            with open(mod.__file__, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            package = name if os.path.basename(mod.__file__) == "__init__.py" \
+                else name.rpartition(".")[0]
+            alias = {}
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.ImportFrom) or not n.level:
+                    continue
+                base = package.split(".")
+                base = ".".join(base[:len(base) - n.level + 1])
+                if n.module:
+                    base += "." + n.module
+                for a in n.names:
+                    try:
+                        found = importlib.import_module(base + "." + a.name)
+                    except ImportError:
+                        if not hasattr(importlib.import_module(base), a.name):
+                            missing.append("%s: %s.%s" % (name, base, a.name))
+                        continue
+                    alias.setdefault(a.asname or a.name, set()).add(found)
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Attribute) and \
+                        isinstance(n.value, ast.Name) and \
+                        isinstance(n.ctx, ast.Load) and n.value.id in alias \
+                        and not any(hasattr(m, n.attr)
+                                    for m in alias[n.value.id]):
+                    missing.append("%s:%d: %s.%s" % (
+                        name, n.lineno, n.value.id, n.attr))
+        self.assertEqual(missing, [])
+
 
 if __name__ == "__main__":
     unittest.main()

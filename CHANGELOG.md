@@ -13,6 +13,12 @@ records, not how the code changed.
 
 ### Fixed
 
+- **The Triage view and the list of artefacts failed on every disk image.**
+  Since 0.15.0 both pages gave an error in place of their contents: the
+  summary of what needs attention first (locked volumes, volumes Strata does
+  not read, space outside partitions, files whose type does not match their
+  name), and the list from which artefacts are chosen. Nothing they show was
+  wrong; it was not shown. Each artefact's own page was not affected.
 - **BitLocker To Go drives were shown as plain FAT32.** Windows leaves a small
   readable volume in front of an encrypted USB stick or other removable drive,
   holding only its reader program. Strata listed that volume's files, did not
