@@ -601,6 +601,47 @@
       "exercises": "HFS+ made by macOS (dfVFS's test data): compressed DMG, files compressed with decmpfs (zlib), a symbolic link, a hard link"
     },
     {
+      "id": "dfvfs-bdetogo",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/bdetogo.raw",
+      "sha256": "ed7982a1f9263e4e54889fea1fa74112d12fea0a0aa7cd8f84fc6f03198ae71b",
+      "bytes": 67108864,
+      "exercises": "BitLocker To Go drive made by Windows (dfVFS's test data): encrypted volume behind a plain FAT reader volume, AES-CBC 128 with the Elephant diffuser, password",
+      "unlock": [
+        {
+          "kind": "password",
+          "secret": "bde-TEST"
+        }
+      ]
+    },
+    {
+      "id": "dfvfs-ntfs-dynamic-vhd",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/ntfs-dynamic.vhd",
+      "sha256": "de48673c33e024a6af635cea56c51f47769cb59ea6264d8d6b32c757dc663051",
+      "bytes": 4210688,
+      "exercises": "NTFS in a dynamic VHD made by Windows (dfVFS's test data)"
+    },
+    {
+      "id": "dfvfs-ntfs-dynamic-vhdx",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/ntfs-dynamic.vhdx",
+      "sha256": "e02e32fbacdc0b02e5fe435b9527099627cc2c4d72e68f263d202bc9fa413763",
+      "bytes": 37748736,
+      "exercises": "NTFS in a dynamic VHDX made by Windows (dfVFS's test data)"
+    },
+    {
+      "id": "dfvfs-ext2-vmdk",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/ext2.vmdk",
+      "sha256": "578b5f75af790030113a92c4227c6e53dad53a17e65cb491781dc75b3cef31f8",
+      "bytes": 262144,
+      "exercises": "ext2 in a VMDK made by qemu-img (dfVFS's test data)"
+    },
+    {
+      "id": "dfvfs-ext2-qcow2",
+      "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/ext2.qcow2",
+      "sha256": "130bb8d85ee04deb9cffa1d731ee7348ddb045eaf3762f2141a5ddf9b7f4ecb8",
+      "bytes": 524288,
+      "exercises": "ext2 in a QCOW2 made by qemu-img (dfVFS's test data)"
+    },
+    {
       "id": "dfvfs-vss",
       "url": "https://raw.githubusercontent.com/log2timeline/dfvfs/4699b0cb7b5804e4176530b88b66af2e12b5f07f/test_data/vss.raw",
       "sha256": "e633f0be5fb9ee9a07d44ba5223b786012ce89e9f0024f93d743568e6d052f16",

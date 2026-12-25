@@ -198,5 +198,21 @@
     "key": "unreadable",
     "reference": "pyaff4",
     "reason": "Ranges the map does not cover. The map names aff4:Zero as its mapGapDefaultStream, so Strata reads them as zeroes, as the standard says; pyaff4 returns no bytes for them. The ranges the map covers agree."
+  },
+  {
+    "case": "public:dfvfs-bdetogo",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:InvalidHeaderError",
+    "reference": "Dissect",
+    "reason": "Dissect looks for the BitLocker identifier where a fixed disk's volume has it, not in the boot code of the FAT volume in front of a BitLocker To Go drive. libbde reads the drive, and agrees with Strata on every byte."
+  },
+  {
+    "case": "public:dfvfs-bdetogo",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "dislocker",
+    "reason": "dislocker 0.7.3 takes this BitLocker To Go drive's header for one of an unknown version and stops. libbde reads the drive, and agrees with Strata on every byte."
   }
 ]
