@@ -4,7 +4,7 @@
 from libvshadow's description of the format (no engine imports): the volume
 header at 0x1E00, the catalog, and for each store its header, block list and
 bitmaps. libvshadow opens what it writes and reads the same bytes from it
-(tests/crosscheck_vss.py checks that).
+(tests/crosscheck.py checks that).
 
 ``build_vss_disk()`` is an NTFS volume from :mod:`tests.imagebuild_ntfs` with
 two snapshots; its docstring gives the layout.

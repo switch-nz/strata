@@ -114,6 +114,20 @@
     "reason": "The Sleuth Kit cannot open a directory of the synthetic NTFS image: it finds no $INDEX_ROOT (0x90) attribute where it expects one (tsk_fs_attrlist_get: Attribute 144 not found). Strata and libfsntfs both read the tree. Not yet established whether the builder leaves out something every real NTFS writer writes; the real NTFS images in the public corpus are read by all three."
   },
   {
+    "case": "synthetic:ntfs.vss*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "snapshot *:/$*",
+    "reason": "The same volume seen through its shadow copies: NTFS's own metadata files, which Strata lists in the root and libfsntfs does not (see synthetic:ntfs*)."
+  },
+  {
+    "case": "synthetic:ntfs.vss*",
+    "facet": "fs",
+    "kind": "error",
+    "key": "snapshot *:sleuthkit:OSError",
+    "reason": "The same volume seen through its shadow copies: The Sleuth Kit cannot open a directory of the synthetic NTFS image (see synthetic:ntfs*)."
+  },
+  {
     "case": "synthetic:fat1?",
     "facet": "fs",
     "kind": "only_strata",

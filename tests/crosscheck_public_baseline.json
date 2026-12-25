@@ -9,9 +9,23 @@
   {
     "case": "public:*",
     "facet": "fs",
+    "kind": "differs",
+    "key": "snapshot *:/$BadClus",
+    "reason": "$BadClus:$Bad of a volume seen through its shadow copies: the same difference as on the volume itself (sparse ranges read as zeros by Strata, not at all by the references)."
+  },
+  {
+    "case": "public:*",
+    "facet": "fs",
     "kind": "only_strata",
     "key": "/<1[2-5]>",
     "reason": "MFT records 12-15 are reserved, in use and nameless. Strata lists them under the root, flagged as system files, with placeholder names <12>..<15>, as it lists $MFT and the other metadata files; neither libfsntfs nor The Sleuth Kit lists them. A choice of presentation, not a content difference. (Awaiting confirmation that the placeholders are wanted.)"
+  },
+  {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "snapshot *:/<1[2-5]>",
+    "reason": "MFT records 12-15 of a volume seen through its shadow copies: the same choice of presentation as on the volume itself."
   },
   {
     "case": "public:nps-2009-hfsjtest1",
@@ -125,6 +139,34 @@
     "reason": "dislocker 0.7.3 crashes on this Vista volume (\"Can't prepare the crypt structure\"). Dissect reads it, and agrees with Strata on every byte."
   },
   {
+    "case": "public:bde-vista",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "strata:ValueError",
+    "reason": "This test file keeps only the first 22 MB of a 96 GB Vista volume, so the catalog of its shadow copies is not in it. Strata says the list is cut short; libvshadow looks for the end of the volume and gives up."
+  },
+  {
+    "case": "public:bde-vista",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "libvshadow:refused",
+    "reason": "This test file keeps only the first 22 MB of a 96 GB Vista volume, so the catalog of its shadow copies is not in it. Strata says the list is cut short; libvshadow looks for the end of the volume and gives up."
+  },
+  {
+    "case": "public:bde-win7-partial",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "strata:ValueError",
+    "reason": "This test file keeps only four pieces of the Windows 7 volume and has zeros for the rest, the catalog of its shadow copies among them. Strata says the list is damaged; libvshadow looks for the end of the volume, past the end of the file, and gives up."
+  },
+  {
+    "case": "public:bde-win7-partial",
+    "facet": "snapshots",
+    "kind": "error",
+    "key": "libvshadow:refused",
+    "reason": "This test file keeps only four pieces of the Windows 7 volume and has zeros for the rest, the catalog of its shadow copies among them. Strata says the list is damaged; libvshadow looks for the end of the volume, past the end of the file, and gives up."
+  },
+  {
     "case": "public:bde-win7-partial",
     "facet": "decrypt",
     "kind": "error",
@@ -184,5 +226,21 @@
     "key": "unreadable",
     "reference": "pyaff4",
     "reason": "Ranges the map does not cover. The map names aff4:Zero as its mapGapDefaultStream, so Strata reads them as zeroes, as the standard says; pyaff4 returns no bytes for them. The ranges the map covers agree."
+  },
+  {
+    "case": "public:dfvfs-bdetogo",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:InvalidHeaderError",
+    "reference": "Dissect",
+    "reason": "Dissect looks for the BitLocker identifier where a fixed disk's volume has it, not in the boot code of the FAT volume in front of a BitLocker To Go drive. libbde reads the drive, and agrees with Strata on every byte."
+  },
+  {
+    "case": "public:dfvfs-bdetogo",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "bitlocker@0/*:refused",
+    "reference": "dislocker",
+    "reason": "dislocker 0.7.3 takes this BitLocker To Go drive's header for one of an unknown version and stops. libbde reads the drive, and agrees with Strata on every byte."
   }
 ]

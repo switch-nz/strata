@@ -132,6 +132,53 @@ def _gpt_ntfs():
     return n.wrap_gpt(n.build_ntfs())
 
 
+def _vss_disk():
+    import imagebuild_vss
+    return imagebuild_vss.build_vss_disk()
+
+
+def _vss_layouts(seed):
+    """The NTFS volume with one to four shadow copies whose stores hold
+    random descriptors (saved, moved and overlaid blocks, bitmaps, a catalog
+    out of order) for the space after it, where every sector holds its own
+    offset: a wrong turn in reading them shows."""
+    def build():
+        import struct
+        import imagebuild_ntfs as n
+        import imagebuild_vss as v
+        rng = random.Random(seed)
+        blocks = 256
+        volume = n.build_ntfs()
+        img = bytearray(b"".join(struct.pack("<Q", o) * 64 for o in
+                                 range(0, blocks * v.BLOCK, 512)))
+        img[0:len(volume)] = volume
+        first = -(-len(volume) // v.BLOCK)
+
+        def descriptor():
+            block, to = (rng.randrange(first, first + 24) * v.BLOCK
+                         for _ in range(2))
+            data = rng.randrange(100, blocks) * v.BLOCK
+            kind = rng.random()
+            if kind < .45:
+                return block, to, data, 0, 0
+            if kind < .7:
+                return block, to, 0, v.FORWARDER, 0
+            if kind < .95:
+                return (block, rng.choice([1, to]), data, v.OVERLAY,
+                        rng.getrandbits(32))
+            return block, to, data, v.NOT_USED, 0
+
+        def some(count):
+            return rng.sample(range(first, blocks), count)
+        v.add_stores(img, [
+            v.Store([descriptor() for _ in range(rng.randrange(40))],
+                    some(100), rng.choice([None, some(150)]))
+            for _ in range(rng.randrange(1, 5))], 40 * v.BLOCK,
+            scattered=bool(seed % 2))
+        return bytes(img)
+    return build
+
+
 def _vhd_dynamic():
     import imagebuild_vhd
     return _first(imagebuild_vhd.sparse(
@@ -186,6 +233,9 @@ def synthetic():
     return [
         Case("ntfs", ".img", imagebuild_ntfs.build_ntfs),
         Case("ntfs.gpt", ".img", _gpt_ntfs),
+        Case("ntfs.vss", ".img", _vss_disk),
+        *[Case("ntfs.vss.%02d" % i, ".img", _vss_layouts(i))
+          for i in range(24)],
         Case("fat12", ".img", lambda: imagebuild_fat.build_fat(12)),
         Case("fat16", ".img", lambda: imagebuild_fat.build_fat(16)),
         Case("ext4", ".img", imagebuild_ext4.build_ext4),

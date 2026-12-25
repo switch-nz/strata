@@ -30,6 +30,7 @@ on:
       - 'tests/crosscheck_scalpel.conf'
       - 'engine/carve.py'
       - 'engine/luks.py'
+      - 'engine/vss.py'
       - 'engine/bitlocker.py'
       - 'engine/crypto/**'
       - 'engine/native.py'
@@ -44,6 +45,7 @@ on:
       - 'tests/crosscheck_scalpel.conf'
       - 'engine/carve.py'
       - 'engine/luks.py'
+      - 'engine/vss.py'
       - 'engine/bitlocker.py'
       - 'engine/crypto/**'
       - 'engine/native.py'
@@ -93,7 +95,7 @@ jobs:
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
             pytsk3 libbde-python libluksde-python libfvde-python dissect.fve \
-            machfs libvsapm-python
+            machfs libvsapm-python libvshadow-python
       - name: Build Strata's native sidecar
         # Not on the weekly run, which checks the pure-Python fallback.
         if: github.event_name != 'schedule'
