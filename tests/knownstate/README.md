@@ -246,3 +246,21 @@ The positions in `extents` are in clusters of 512 bytes, counted from the
 start of UDF's own partition: sector 288 of the volume in this sample. There,
 the content of both deleted files is still on the disk. Files without extents
 are empty or kept inside their file entry.
+
+## Hyper-V disks (VHDX)
+
+`vhdx.ps1` makes a chain of a disk and two differencing disks, and five copies
+of another disk taken while files were being written to it. It records the
+SHA-256 of each whole disk, and of each MiB, as Windows reads it. The sample is
+`known-vhdx-win11-26300.zip` on the draft release.
+
+1. In the machine, elevated: `vhdx.ps1 -Out C:\knownvhdx`. It takes about
+   10 minutes and makes shadow copies of drive C:, which it deletes again.
+2. Copy `C:\knownvhdx` out.
+
+In this sample every in-use copy has a change to its block table that is only
+in its log. Without it, 12 to 18 of the 512 MiB read wrongly. A new run may not
+catch the disk at such a moment, so check before using it.
+
+Windows changes the file of an in-use copy even when it attaches it read-only.
+The script only gives it duplicates, and so should you.
