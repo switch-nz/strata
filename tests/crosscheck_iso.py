@@ -63,7 +63,7 @@ def files(root):
     os.symlink("../folder/inside.bin", root + "/many/link")
     os.symlink("/etc/" + "/".join("part%d" % n for n in range(60)),
                root + "/many/long link")
-    os.chmod(root + "/one", 0o755)
+    os.chmod(root + "/one", 0o700)
     for d, _ds, _fs in os.walk(root):
         os.utime(d, (when, when))
 
