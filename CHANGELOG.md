@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **Folders on FAT and exFAT that nothing names any more are listed**, with what
+  is in them, in a folder `$OrphanFiles` at the top of the volume. They are found
+  in the free clusters, after the folder above them was deleted and written over,
+  or after the volume was formatted again. Until now files in them could only be
+  carved, without names or times. The search runs in the background when the
+  volume is opened, and before searches, hashing and timelines; a case keeps its
+  result. The folder's own name is not known, so it is called by its place.
+  **Look again at memory cards and USB sticks that were formatted** where names
+  or times of earlier files matter.
 - **More deleted names on ext2/3/4**: names whose entry has lost its inode number,
   names a file had before it was renamed, and names whose number belongs to
   another file in the same folder now. Only the name is left of these, and that is
