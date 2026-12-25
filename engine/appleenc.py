@@ -30,6 +30,7 @@ KEY_PASSPHRASE = 1
 KEY_KINDS = {1: "passphrase", 2: "certificate", 3: "keybag"}
 KDF_PBKDF2 = 103
 WRAP_3DES = 17
+WRAP_AES = 0x80000001           # what macOS 26 writes
 KEY_SUFFIX = b"CKIE\0"
 HMAC_KEY = 20
 
@@ -122,20 +123,26 @@ class Header:
         iv_len, = struct.unpack_from(">I", record, 48)
         bits, algorithm, _padding, _mode, size = struct.unpack_from(
             ">5I", record, 84)
-        if kdf != KDF_PBKDF2 or algorithm != WRAP_3DES or bits != 192 \
-                or iv_len != 8:
+        # macOS 26 gives AES an IV of 8 bytes too, and zeros after it.
+        if kdf != KDF_PBKDF2 or bits != 192 or iv_len != 8 \
+                or algorithm not in (WRAP_3DES, WRAP_AES):
             raise EncryptionError(
                 "The key is wrapped in a way Strata does not read (%d, %d, "
                 "%d bits)" % (kdf, algorithm, bits))
         blob = record[104:104 + size]
+        unit = 16 if algorithm == WRAP_AES else 8
         if not 0 < rounds <= MAX_ITERATIONS or not 0 < salt_len <= 32 \
-                or not size or size % 8 or len(blob) != size:
+                or not size or size % unit or len(blob) != size:
             raise EncryptionError("The record of the key is damaged")
         kek = hashlib.pbkdf2_hmac("sha1", password, record[16:16 + salt_len],
                                   rounds, 24)
-        plain = des.cbc_decrypt(kek, record[52:60], blob)
+        if algorithm == WRAP_AES:
+            plain = aes_mod.cbc_decrypt(aes_mod.AES(kek),
+                                        record[52:60] + bytes(8), blob)
+        else:
+            plain = des.cbc_decrypt(kek, record[52:60], blob)
         pad = plain[-1]
-        if not 1 <= pad <= 8 or plain[-pad:] != bytes([pad]) * pad:
+        if not 1 <= pad <= unit or plain[-pad:] != bytes([pad]) * pad:
             return None
         plain = plain[:-pad]
         cut = self.key_bits // 8

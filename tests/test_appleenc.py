@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,15 @@ import imagebuild_dmg                                         # noqa: E402
 import imagebuild_sparse                                      # noqa: E402
 from engine import appleenc, ewf, sessions                    # noqa: E402
 from engine.crypto import des                                 # noqa: E402
+
+# The key of an image made by macOS 26 for a test (tests/crosscheck_apple.py).
+MACOS_26 = bytes.fromhex(
+    "00000067000000000007a12000000014057b67011e78c75967dc4227c3dc63f2"
+    "d326fc9e000000000000000000000000000000086d9bb8b2ddebd3a100000000"
+    "0000000000000000000000000000000000000000000000c08000000100000007"
+    "00000006000000408cc5c5662cea43823db170e292843c114164a80d183b6e00"
+    "fa1801e094f371fa53dd2ab601a1055c158237b5034bdae185b37f3b9c6e43a8"
+    "0e17705000e20950")
 
 DISK = b"".join(b"sector %06d " % i + bytes(498) for i in range(300))
 
@@ -54,6 +64,25 @@ class Opening(unittest.TestCase):
             self.check(img)
             self.assertIn("encrypted (AES-%d)" % bits, img.info()["format"])
             self.assertEqual(img.findings, [])
+
+    def test_the_key_as_macos_26_wraps_it(self):
+        for bits in (128, 256):
+            data = b.build(DISK, bits=bits, wrap="aes")
+            self.check(self.open(data))
+            with self.assertRaises(ewf.PasswordNeeded) as cm:
+                self.open(data, "guess")
+            self.assertTrue(cm.exception.wrong)
+
+    def test_a_key_from_macos_26(self):
+        head = b.header(0, "x", b.keys(256))
+        table = head[:76] + struct.pack(">IQQ", 1, 96, len(MACOS_26))
+        header = appleenc.Header(
+            lambda at, n: (table + MACOS_26)[at:at + n])
+        key, mac = header.unlock("Known st\u00e4te")
+        self.assertEqual(key.hex(), "7244a9f193b80f0bb69054760cb598a5"
+                                    "3c4fd297e3981404047e1ed43e022fa6")
+        self.assertEqual(mac.hex(), "7244a9f193b80f0bb69054760cb598a5"
+                                    "3c4fd297")
 
     def test_larger_chunks(self):
         self.check(self.open(b.build(DISK, block=4096)))
