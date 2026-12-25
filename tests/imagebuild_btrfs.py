@@ -216,8 +216,8 @@ class Image(object):
         for start, size, kind, places in self.chunks:
             chunks[256, 228, start] = struct.pack(
                 "<QQQQIIIHH", size, 2, 65536, kind, BLOCK, BLOCK, BLOCK,
-                len(places), 1) + b"".join(
-                struct.pack("<QQ16x", 1, p) for p in places)
+                len(self.stripes(places)), 1) + b"".join(
+                struct.pack("<QQ16x", *s) for s in self.stripes(places))
         top = self.tree(3, chunks, start=SYSTEM[0])
         first = struct.pack("<QBQ", 256, 228, SYSTEM[0]) + \
             chunks[256, 228, SYSTEM[0]]
@@ -234,6 +234,10 @@ class Image(object):
         self.data[0x10000:0x11000] = self.sum(sb)
         return bytes(self.data)
 
+    @staticmethod
+    def stripes(places):
+        return [(1, p) for p in places]
+
     def subvolume_like(self, owner, items):
         at, gen, level = self.tree(owner, items)
         self.roots[owner, 132, 0] = (
@@ -242,8 +246,84 @@ class Image(object):
             + bytes(200))
 
 
-def build(csum=0, devices=1, log=0):
-    img = Image(csum)
+def double(raw):
+    """Each byte times 2 in the field RAID 6 uses."""
+    return bytes(b << 1 & 0xFF ^ (0x1D if b & 0x80 else 0) for b in raw)
+
+
+class Spread(Image):
+    """The same volume over several devices, its data and tree blocks spread
+    as the profile `kind` says (a bit of the chunk's type)."""
+
+    def __init__(self, csum, count, kind):
+        super().__init__(csum)
+        self.count, self.kind = count, kind
+        self.chunks = [(SYSTEM[0], SYSTEM[1], 2 | 0x10, SYSTEM[3])] + [
+            (c[0], c[1], c[2] & 7 | kind, c[3]) for c in (META, DATA)]
+        self.disks = [bytearray(SIZE) for _ in range(count)]
+
+    def lost(self):
+        return {0x80: 1, 0x100: 2}.get(self.kind, 0)
+
+    def put(self, logical, raw):
+        for start, size, kind, places in self.chunks:
+            if not start <= logical < start + size:
+                continue
+            at = logical - start
+            while raw:
+                row, k, inside = 0, 0, at
+                n = 65536 - at % 65536
+                on = range(self.count)          # RAID1
+                if kind & 0x1C8:
+                    copies = 2 if kind & 0x40 else 1
+                    wide = (self.count - self.lost()) // copies
+                    row, k = divmod(at // 65536, wide)
+                    inside = row * 65536 + at % 65536
+                    on = [k * copies + i for i in range(copies)] \
+                        if not self.lost() else [(row + k) % self.count]
+                for i in on:
+                    p = places[0] + inside
+                    self.disks[i][p:p + len(raw[:n])] = raw[:n]
+                at, raw = at + n, raw[n:]
+
+    def parity(self):
+        for start, size, kind, places in self.chunks:
+            wide = self.count - self.lost()
+            if not kind & 0x180:
+                continue
+            for row in range(-(-size // (65536 * wide))):
+                at = places[0] + row * 65536
+                total, q = 0, bytes(65536)
+                for k in reversed(range(wide)):
+                    d = bytes(self.disks[(row + k) % self.count][
+                        at:at + 65536]).ljust(65536, b"\0")
+                    total ^= int.from_bytes(d, "big")
+                    q = (int.from_bytes(double(q), "big")
+                         ^ int.from_bytes(d, "big")).to_bytes(65536, "big")
+                for j, made in enumerate((total.to_bytes(65536, "big"), q)[
+                        :self.lost()]):
+                    self.disks[(row + wide + j) % self.count][
+                        at:at + 65536] = made
+
+    def stripes(self, places):
+        return [(i + 1, places[0]) for i in range(self.count)]
+
+    def finish(self, devices=1, log=0):
+        super().finish(self.count, log)
+        self.parity()
+        out = []
+        for i, disk in enumerate(self.disks):
+            sb = bytearray(self.data[0x10000:0x11000])
+            struct.pack_into("<Q", sb, 201, i + 1)
+            sb[267:283] = bytes([i + 1]) * 16
+            disk[0x10000:0x11000] = self.sum(sb)
+            out.append(bytes(disk))
+        return out
+
+
+def build(csum=0, devices=1, log=0, spread=None):
+    """`spread` is (number of devices, profile): a list of their images."""
+    img = Spread(csum, *spread) if spread else Image(csum)
     c = CONTENT
     top = Tree(GEN)
     top.folder(256)

@@ -60,7 +60,8 @@ class Together(unittest.TestCase):
         r = look(a=two, b=b"\0" * 9999, c=one)
         self.assertEqual(r["notes"],
                          ["b holds no records of a Linux RAID set, "
-                          "of LVM or of Windows dynamic disks."])
+                          "of LVM, of Windows dynamic disks or of a "
+                          "Btrfs volume over several disks."])
         s, = r["sets"]
         self.assertEqual(s["title"], "LVM volume group vg, over 2 disks")
         self.assertEqual(s["definition"]["members"],

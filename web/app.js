@@ -11037,9 +11037,9 @@ const raidBlank = () => ({ path: '', offset: '', missing: false });
 const raidLevel = () => (raidOwnWord($('#raid-level').value)
   ? $('#raid-level').value : +$('#raid-level').value);
 // These say on each disk how they go together, so only the images are asked.
-const raidJoined = level => level === 'lvm' || level === 'ldm';
+const raidJoined = level => ['lvm', 'ldm', 'btrfs'].includes(level);
 const raidOwnWord = level => level === 'zfs' || raidJoined(level);
-const raidMin = level => ({ zfs: 1, lvm: 1, ldm: 1, 5: 3, 6: 4 })[level] || 2;
+const raidMin = level => ({ zfs: 1, lvm: 1, ldm: 1, btrfs: 1, 5: 3, 6: 4 })[level] || 2;
 
 function raidDialog() {
   const dlg = $('#dlg-raid');

@@ -215,6 +215,36 @@ def run_ldm(data):
             _read_lvm(img, volume.scan(img))
 
 
+def run_btrfs_disks(data):
+    """The first of three devices of a Btrfs volume with parity, with the
+    second, and with both others."""
+    from engine import mdraid, raid, volume
+    from engine.fs import ntfs
+    from imagebuild_btrfs import build
+    disks = build(csum=1, spread=(3, 0x80))
+    images = {"a": BytesImage(data), "b": BytesImage(disks[1]),
+              "c": BytesImage(disks[2])}
+
+    def opener(path):
+        return images[os.path.basename(path)]
+
+    for names in ("ab", "abc"):
+        for s in mdraid.look(list(names), opener)["sets"]:
+            img = raid.RaidImage(s["definition"], opener)
+            layout = volume.scan(img)
+            for p in layout["partitions"]:
+                if p.get("detected") == "Btrfs" and not p.get("container"):
+                    try:
+                        _walk_fs(ntfs.open_fs(volume.region(img, layout, p)))
+                    except ValueError:
+                        pass
+
+
+def _btrfs_disks_seed():
+    from imagebuild_btrfs import build
+    return build(csum=1, spread=(3, 0x80))[0]
+
+
 def _ldm_seed():
     from test_ldm import disks
     return disks()[0]
@@ -1224,6 +1254,7 @@ def targets():
     import imagebuild_lvm
     out["lvm"] = (imagebuild_lvm.build, run_lvm)
     out["ldm"] = (_ldm_seed, run_ldm)
+    out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)
     out["aff4"] = (_aff4_seed, run_aff4)

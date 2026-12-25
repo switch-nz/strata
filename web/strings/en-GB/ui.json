@@ -1088,6 +1088,8 @@
   "raid.level_lvm": "LVM disks (volume group)",
   "raid.level_ldm": "Windows dynamic disks",
   "raid.layout_hint_ldm": "Choose the image of each of the dynamic disks you have, in any order. Windows records on each of them how they fit together. If disks are missing, leave them out: mirrored volumes can be read with one copy, and RAID 5 volumes with one disk missing.",
+  "raid.level_btrfs": "Btrfs volume",
+  "raid.layout_hint_btrfs": "Choose the image of each device of the volume that you have, in any order. Btrfs records on each of them how they fit together. If devices are missing, leave them out: what the volume keeps in copies or with parity can still be read.",
   "raid.layout_hint_lvm": "Choose the image of each disk of the volume group you have, in any order. LVM records on each disk how they fit together. If the disks are themselves in RAID sets, as in many NAS boxes, choose every disk's image and use \"Read from the disks\".",
   "raid.member_set": "RAID set {name} ({members})",
   "raid.layout_hint_zfs": "Choose the image of each disk of the pool you have, in any order. ZFS records on each disk how they fit together, and Strata reads that, including RAID-Z. If disks are missing, leave them out.",
