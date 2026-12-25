@@ -122,6 +122,21 @@ class CoreStorageVolume(unittest.TestCase):
         for name, data in build.HFS_FILES:
             self.assertEqual(fs.read_file(files[name]), data)
 
+    def test_a_place_in_the_volume_is_found_on_the_partition(self):
+        v = _cs()[0]
+        v.unlock(build.PASSWORD)
+        v.encrypted = False                     # read what is stored
+        size, at, moved = v.plaintext_size, 0, False
+        while at < size:
+            where, left = v.place(at)
+            if where is not None:
+                moved = moved or where != at
+                self.assertEqual(v.source.read_at(where, min(left, 4096)),
+                                 v.read(at, min(left, 4096)))
+            at += left
+        self.assertTrue(moved)
+        self.assertIsNone(v.place(size))
+
     def test_recovery_key_unlocks(self):
         v, _img, _w, plain = _cs()
         r = v.unlock(build.RECOVERY)

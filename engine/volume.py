@@ -900,7 +900,86 @@ def gpt_usable(source, sector_size=512):
     return None
 
 
+class Layout(dict):
+    """What scan returns: a plain dict to whoever shows it, which also knows
+    what the unlocked volumes are read through."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.vaults = {}        # {offset: what reads it, now unlocked}
+
+
+def _entry(layout, part):
+    return next((p for p in layout["partitions"] if p["offset"] == part), {})
+
+
+def unlocked(layout, part, vault):
+    """Note that a volume is now read through `vault`. One that keeps its
+    bytes elsewhere than they are read at says where, with place()."""
+    if hasattr(vault, "place") and _entry(layout, part):
+        layout.vaults[part] = vault
+        _entry(layout, part)["displaced"] = True
+
+
+def locked(layout, part):
+    layout.vaults.pop(part, None)
+    _entry(layout, part).pop("displaced", None)
+
+
+def _locate(layout, part, offset):
+    """(where a byte of a volume is in the image, how many bytes follow it
+    there), or None if it is past the end. A byte that is stored nowhere has
+    None for its place."""
+    here = layout.vaults[part].place(offset)
+    if here is None or here[0] is None:
+        return here
+    return part + here[0], here[1]
+
+
+def place(layout, part, offset):
+    """Where a byte of a volume is in the image, or None if it is not
+    there."""
+    if part not in layout.vaults:
+        return part + offset
+    here = _locate(layout, part, offset)
+    return here[0] if here else None
+
+
+def place_runs(layout, part, runs):
+    """`runs`, each with where it is in the image ("absolute"), split where
+    the volume goes on elsewhere. A run that has no place has none."""
+    if part not in layout.vaults:
+        return [dict(r, absolute=r["offset"] + part)
+                if r.get("offset") is not None else r for r in runs]
+    out = []
+    for r in runs:
+        at, left = r.get("offset"), r.get("length")
+        if at is None or not left:
+            out.append(dict(r, unplaced=True) if at is not None else r)
+            continue
+        while left > 0:
+            here = _locate(layout, part, at) if len(out) <= MAX_RUNS else None
+            if here is None:                # past the end, or too many
+                out.append(dict(r, offset=at, length=left, unplaced=True))
+                break
+            n = min(left, here[1])
+            run = dict(r, offset=at, length=n, absolute=here[0])
+            if here[0] is None:             # in a hole
+                run["unplaced"] = True
+            out.append(run)
+            at, left = at + n, left - n
+    return out
+
+
+MAX_RUNS = 20000
+
+
 def scan(source):
+    """The partitions of an image and what each holds."""
+    return Layout(_scan(source))
+
+
+def _scan(source):
     ss = getattr(source, "bytes_per_sector", 512) or 512
 
     if getattr(source, "memory", False):

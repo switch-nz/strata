@@ -63,7 +63,9 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     -- What `offset` counts from. 'media' is a place in the image, which is
     -- what every mark was before a file could be scoped to; 'file' is a
     -- file's own byte zero, and then `part` and `node` say which file, so the
-    -- mark can be reopened where it was made. Without this the number in the
+    -- mark can be reopened where it was made; 'volume' is the byte zero of the
+    -- volume `part`, one whose bytes are not in the image where it starts plus
+    -- their offset (unlocked LUKS). Without this the number in the
     -- report names a place on the disk that the examiner never looked at.
     frame TEXT NOT NULL DEFAULT 'media',
     part INTEGER,
@@ -1629,7 +1631,7 @@ class Case:
                      tags=None, source="", category="", colour="",
                      in_report=True, frame="media", part=None, node=None,
                      stream=None, mark_in=None):
-        frame = "file" if frame == "file" else "media"
+        frame = frame if frame in ("file", "volume") else "media"
         cur = self.db.execute(
             "INSERT INTO bookmarks (evidence_id,offset,length,label,note,tags,"
             "source,category,colour,in_report,frame,part,node,stream,"

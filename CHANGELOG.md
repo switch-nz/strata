@@ -11,6 +11,27 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Going to a place in a volume while one of its files was open could show the
+  file instead.** Following a search hit, a carved item or a mark to its bytes
+  then landed at that offset in the open file, or on nothing at all for an image
+  with no partition table. It now always shows the volume. Marks made from the
+  viewer after such a jump named the file, not the volume.
+- **A short symbolic link on ext2, ext3 or ext4 was given a place on the disk
+  it does not have.** Its target is kept in the inode, and the text was also
+  taken for a block number. The target itself was right. It is now shown as
+  kept in the inode.
+- **Places in the image were wrong for files and marks in an unlocked LUKS or
+  FileVault volume.** The data of such a volume does not start where the volume
+  does, and the position given for a file's bytes, and for a mark made in the
+  volume, left that out: usually by 16 MB for LUKS2 and 2 MB for LUKS1. File
+  contents and hashes were right. File positions now point at the encrypted
+  bytes in the image, and a mark is given as an offset in the named volume,
+  in the report too. Marks made earlier in such a volume keep the old number:
+  read it as counting from the start of the volume, not the image, after
+  taking off where the volume starts.
+
 ## [0.18.0] - 2026-12-25
 
 **Look again at five kinds of evidence read with 0.17.0 or earlier:**

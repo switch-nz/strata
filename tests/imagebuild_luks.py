@@ -190,7 +190,7 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
     return bytes(blob), mk
 
 
-def build_luks1(password, payload_sectors=64):
+def build_luks1(password, content=b"STRATA-LUKS1-PLAINTEXT-" * 64):
     """Return (image_bytes, master_key) for a minimal LUKS1 volume."""
     if isinstance(password, str):
         password = password.encode("utf-8")
@@ -209,8 +209,7 @@ def build_luks1(password, payload_sectors=64):
         _xts_encrypt(pk, i // SECTOR, material[i:i + SECTOR])
         for i in range(0, len(material), SECTOR))
     payload_sector = (4096 + len(enc)) // SECTOR
-    payload_plain = (b"STRATA-LUKS1-PLAINTEXT-" * 64)[:payload_sectors
-                                                      * SECTOR]
+    payload_plain = content
     payload = b"".join(
         _xts_encrypt(mk, i // SECTOR, payload_plain[i:i + SECTOR])
         for i in range(0, len(payload_plain), SECTOR))

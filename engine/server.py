@@ -1214,6 +1214,7 @@ class Session:
         ev.vault_cache[offset] = v
         if v is not None and getattr(v, "unlocked", False):
             ev.unlocked[offset] = v
+            volume_mod.unlocked(ev.volumes, offset, v)
             self._note_unlock(offset, v, ev)
         return v
 
@@ -1917,11 +1918,11 @@ class Handler(BaseHTTPRequestHandler):
                     info["stream_unsupported"] = True
             info["partition_offset"] = off
             if "runs" in info:
-                for r in info["runs"]:
-                    if r.get("offset") is not None:
-                        r["absolute"] = r["offset"] + off
+                info["runs"] = volume_mod.place_runs(s.volumes, off,
+                                                     info["runs"])
             if info.get("slack"):
-                info["slack"]["absolute"] = info["slack"]["offset"] + off
+                info["slack"]["absolute"] = volume_mod.place(
+                    s.volumes, off, info["slack"]["offset"])
 
             if (s.case and s.evidence_id is not None
                     and not entry.get("is_dir") and not stream):
@@ -2301,6 +2302,8 @@ class Handler(BaseHTTPRequestHandler):
             info["part"] = part
             # In a ZFS pool there can be more to unlock after the first.
             info["unlocked"] = part in s.unlocked and not info.get("locked")
+            if part in getattr(s.volumes, "vaults", ()):
+                info["volumes"] = s.volumes
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
                 info["memory_keys"] = len(s.memory_keys)
@@ -4729,6 +4732,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "reason": _t("server.unlock.memory_keys_failed")
                                 % len(s.memory_keys)}
                     s.unlocked[part] = v
+                    volume_mod.unlocked(s.volumes, part, v)
                     s.fs_cache.pop(part, None)
                     s.reader_cache.pop(part, None)
                     if REGISTRY is not None and s.current is not None:
@@ -4774,6 +4778,7 @@ class Handler(BaseHTTPRequestHandler):
                 r = v.unlock(secret, progress=progress, **kwargs)
                 if r.get("unlocked"):
                     s.unlocked[part] = v
+                    volume_mod.unlocked(s.volumes, part, v)
                     s.fs_cache.pop(part, None)
                     s.reader_cache.pop(part, None)
                     if REGISTRY is not None and s.current is not None:
@@ -4788,6 +4793,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.case.log("volume.unlock.failed", dict(
                         {"part": part}, **({"method": how} if how else {})))
                 r["part"] = part
+                if part in getattr(s.volumes, "vaults", ()):
+                    r["volumes"] = s.volumes
                 if origin:
                     r["from_system"] = origin
                 return r
@@ -5320,6 +5327,8 @@ class Handler(BaseHTTPRequestHandler):
             s.fs_cache.pop(part, None)
             s.reader_cache.pop(part, None)
             s._structures = None
+            if s.current is not None:
+                volume_mod.locked(s.volumes, part)
             s.case.log("volume.lock", {"part": part})
             return self._send(200, {"locked": True, "part": part})
 

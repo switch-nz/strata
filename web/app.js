@@ -374,7 +374,7 @@ class HexView {
     const sel = this.sel;
     if (sel && off >= sel.start && off < sel.start + sel.length) return 'sel';
     for (const m of marksHere()) {
-      const s = m.offset - (S.scope.file ? 0 : (S.scope.part || 0));
+      const s = m.offset - (S.scope.file || keptApart() ? 0 : (S.scope.part || 0));
       if (off >= s && off < s + Math.max(1, m.length)) {
         const c = markColour(m);
         return c ? { fill: c + '30' } : 'mark';
@@ -733,7 +733,7 @@ class CoreSample {
     }
 
     for (const m of marksHere()) {
-      const rel = m.offset - (S.scope.file ? 0 : (S.scope.part || 0));
+      const rel = m.offset - (S.scope.file || keptApart() ? 0 : (S.scope.part || 0));
       if (rel < 0 || rel > S.scope.size) continue;
       ctx.fillStyle = markColour(m) || col('--good');
       ctx.fillRect(W - 8, (rel / S.scope.size) * H, 6, 2);
@@ -965,7 +965,10 @@ function deviceOffset(fileOff) {
 }
 
 function marksHere() {
-  if (!S.scope.file) return S.marks.filter(m => (m.frame || 'media') !== 'file');
+  if (keptApart()) {
+    return S.marks.filter(m => m.frame === 'volume' && m.part === S.scope.part);
+  }
+  if (!S.scope.file) return S.marks.filter(m => (m.frame || 'media') === 'media');
   const e = S.scope.entry;
   if (!e) return [];
   const node = String(nodeValue(e) ?? e.path ?? '');
@@ -981,7 +984,16 @@ function twoOffsetReadings() {
   if (S.scope.file) {
     return !!(S.scope.extents || []).length;
   }
-  return !!S.scope.part;
+  return !!S.scope.part && !keptApart();
+}
+
+const displaced = p => !!p && !!p.displaced;
+
+// Whether the bytes of the volume in view are not in the image at its start
+// plus their offset: an unlocked one whose data starts after its header.
+function keptApart() {
+  return !S.scope.file && (S.volumes?.partitions || [])
+    .some(p => p.offset === S.scope.part && displaced(p));
 }
 
 function effectiveMode() {
@@ -990,7 +1002,7 @@ function effectiveMode() {
 
 function offsetBase() {
   if (S.scope.file) return 0;
-  return effectiveMode() === 'physical' ? (S.scope.part || 0) : 0;
+  return effectiveMode() === 'physical' && !keptApart() ? (S.scope.part || 0) : 0;
 }
 
 function setTimeDisplay(mode) {
@@ -1040,7 +1052,7 @@ function updateStatus() {
             ? `0x${fmt.hex(dev, 8)} phys · 0x${fmt.hex(S.cursor, 8)} in file`
             : `0x${fmt.hex(S.cursor, 8)} in file · phys 0x${fmt.hex(dev, 8)}`)
         : `0x${fmt.hex(S.cursor, 8)} in file`)
-    : !S.scope.part
+    : !S.scope.part || keptApart()
     ? `0x${fmt.hex(S.cursor, 8)}`
     : (effectiveMode() === 'physical'
         ? `0x${fmt.hex(abs, 8)} phys · 0x${fmt.hex(S.cursor, 8)} in volume`
@@ -2515,11 +2527,13 @@ function showPartition(p) {
 function entryOffset(st) {
   const base = st.partition_offset || 0;
   const first = (st.runs || []).find(r => !r.sparse && r.offset != null);
-  if (first) return first.absolute ?? (first.offset + base);
+  // As counted from the volume's start, which is not always the place on the
+  // disk: the data of an unlocked volume starts after its header.
+  if (first) return first.offset + base;
   for (const k of ['record_offset', 'inode_offset']) {
     if (st[k] != null) return st[k] + base;
   }
-  if (st.slack?.offset != null) return st.slack.absolute ?? (st.slack.offset + base);
+  if (st.slack?.offset != null) return st.slack.offset + base;
   return null;
 }
 
@@ -2534,7 +2548,7 @@ function runExtents(st, part) {
   for (const r of runs) {
     const len = r.length || 0;
     if (!len) continue;
-    const media = (r.sparse || r.offset == null) ? null
+    const media = (r.sparse || r.offset == null || r.unplaced) ? null
       : (r.absolute != null ? r.absolute : r.offset + base);
     out.push({ at, media, length: len });
     at += len;
@@ -2568,7 +2582,7 @@ function gotoEntry(st, part = null, entry = null, stream = null) {
 
   if (abs == null) return false;
   const want = part && part.offset != null ? part.offset : S.scope.part;
-  if (want !== S.scope.part || S.scope.ev !== S.activeId) {
+  if (!viewing(want)) {
     const p = S.volumes?.partitions?.find(x => x.offset === want);
     setScope(want, p ? p.size : S.image.size,
              p ? partLabel(p, S.volumes?.partitions) : txt('ui.whole_image'), null);
@@ -5114,13 +5128,30 @@ function previewNone(msg) {
 // and again when its Unlock button is used.
 const leftLocked = new Set();
 
+// Unlocking a volume can change what the layout says of it.
+function layoutChanged(volumes) {
+  const now = v => JSON.stringify((v?.partitions || []).map(
+    p => [p.offset, !!p.displaced]));
+  if (!volumes || now(volumes) === now(S.volumes)) {
+    return false;
+  }
+  for (const p of volumes.partitions) p.ev_id = S.activeId;
+  S.volumes = volumes;
+  const ev = S.exhibits.find(x => x.evidence_id === S.activeId);
+  if (ev) ev.volumes = volumes;
+  return true;
+}
+
 async function maybeUnlock(part, asked = true) {
   let enc;
   try {
     enc = await api.get('encryption', { part: part.offset });
   } catch { return false; }
   if (!enc || !enc.encrypted) return false;
-  if (enc.unlocked) return false;
+  if (enc.unlocked) {
+    if (layoutChanged(enc.volumes)) renderTree();
+    return false;
+  }
   const leftKey = `${S.evidenceId ?? 0}|${part.offset}`;
   if (enc.optional && !asked && leftLocked.has(leftKey)) return false;
 
@@ -5221,6 +5252,7 @@ async function maybeUnlock(part, asked = true) {
         dirCache.clear();
         walkCache.clear();
         S.encInfo = null;
+        layoutChanged(r.volumes);
         renderTree();
         previewRoot(part);
         return resolve(true);
@@ -5444,7 +5476,7 @@ function rangeMenu({ offset, length, part = null, label = 'range', ext = '',
     { label: txt('ui.show_bytes'), action: () => jumpTo(part, offset, len) },
     { sep: true },
     { label: 'Mark…',
-      action: () => saveMark(offset + (part || 0), len, label, 'result') },
+      action: () => markIn(part, offset, len, label, 'result') },
     { label: txt('ui.export_bytes'), exportOnly: true,
       action: () => exportRange({ offset, length: len, part, ext, fragments }) },
     { label: txt('ui.export_bytes_2'), exportOnly: true,
@@ -6233,7 +6265,7 @@ function showCarveHit(h, part) {
     toast(txt('messages.toast.exported_with_digest', { size: fmt.bytes(r.bytes), digest: r.sha256.slice(0, 16) }), 'action');
   });
   $('#btn-carve-mark').addEventListener('click', () =>
-    saveMark(h.offset + (part || 0), h.length, carveLabel(h),
+    markIn(part, h.offset, h.length, carveLabel(h),
              'carver'));
 }
 
@@ -8720,10 +8752,17 @@ function tabCount(view, n) {
   tab.innerHTML = n == null ? base : `${base} <span class="count">${n}</span>`;
 }
 
+// Whether the viewer already shows this volume itself: not a file in it, whose
+// offsets are its own, and not nothing.
+function viewing(part) {
+  return part === S.scope.part && S.scope.ev === S.activeId
+    && !S.scope.file && !S.scope.empty;
+}
+
 async function jumpTo(part, offset, length, evId) {
   const p = partIn(evId, part);
   if (p && !await useOwner(p)) return;
-  if (part !== S.scope.part || S.scope.ev !== S.activeId) {
+  if (!viewing(part)) {
     setScope(part, p ? p.size : S.image.size,
              p ? partLabel(p, S.volumes?.partitions) : txt('ui.whole_image'), null);
   }
@@ -9681,20 +9720,22 @@ function renderMarks() {
                                                                         
                                                                   ''}
           <span class="off">0x${fmt.hex(m.offset, 8)}${
-            m.frame === 'file' ? ' in file' : ''}</span>
+            m.frame === 'file' ? ' in file'
+              : m.frame === 'volume' ? ` in ${esc(m.mark_in || '')}` : ''}</span>
         </div>
         <div class="sub">${esc(m.note || '')} · ${esc(m.created_at)} · ${
           esc(m.examiner)}</div></div>`;
   }).join('');
   bindResults(box, el => openMark(el.dataset),
     el => rangeMenu({ offset: +el.dataset.off, length: +el.dataset.len,
-                      part: el.dataset.frame === 'file'
+                      part: el.dataset.frame !== 'media'
                         ? (el.dataset.part === '' ? null : +el.dataset.part)
                         : null,
                       label: 'Bookmark' }));
 }
 
 async function openMark(d) {
+  if (d?.frame === 'volume') return jumpTo(+d.part, +d.off, +d.len);
   if (!d || d.frame !== 'file') {
     return jumpTo(null, +d.off, +d.len);
   }
@@ -10269,6 +10310,7 @@ function renderTemplatePreview() {
 $('#btn-tpl-new')?.addEventListener('click', () => tplChoose('new'));
 
 function markFrame() {
+  if (!S.scope.file && keptApart()) return volumeFrame(S.scope.part);
   if (!S.scope.file || !S.scope.entry) return { frame: 'media' };
   const e = S.scope.entry;
   return {
@@ -10278,6 +10320,19 @@ function markFrame() {
     stream: S.scope.stream || null,
     name: e.name || '',
   };
+}
+
+// A mark on bytes of a volume that are not in the image at its start plus
+// their offset counts from the volume, and says which.
+function volumeFrame(part) {
+  const p = partIn(S.activeId, part);
+  return { frame: 'volume', part, name: partName(p) };
+}
+
+function markIn(part, offset, length, label, source) {
+  const apart = displaced(partIn(S.activeId, part));
+  return saveMark(offset + (apart ? 0 : (part || 0)), length, label, source,
+                  '', '', true, apart ? volumeFrame(part) : null);
 }
 
 async function saveMark(absOffset, length, label, source, note = '',
@@ -12398,7 +12453,8 @@ $('#btn-mark').addEventListener('click', async () => {
 $('#dlg-mark').addEventListener('close', () => {
   if ($('#dlg-mark').returnValue !== 'ok') return;
   const sel = JSON.parse($('#dlg-mark').dataset.sel);
-  saveMark(S.scope.file ? sel.start : sel.start + (S.scope.part || 0),
+  saveMark(S.scope.file || keptApart() ? sel.start
+             : sel.start + (S.scope.part || 0),
            sel.length,
            $('#mark-label').value || 'mark', 'manual', $('#mark-note').value,
            markCat, $('#mark-in-report').checked, markFrame());

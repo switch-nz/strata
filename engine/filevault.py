@@ -733,6 +733,19 @@ class CoreStorage:
                 nxt = start
         return None, (nxt - lblock) if nxt is not None else 1
 
+    def place(self, offset):
+        """Where a byte of the logical volume is in the partition, and how
+        many follow it there; None for the place of one in a hole."""
+        if not 0 <= offset < self.plaintext_size:
+            return None
+        lblock, within = divmod(offset, self.block_size)
+        pblock, left = self._extent(lblock)
+        left = min(left * self.block_size - within,
+                   self.plaintext_size - offset)
+        if pblock is None:
+            return None, left
+        return pblock * self.block_size + within, left
+
     def read(self, offset, length):
         if not self.unlocked:
             raise Unsupported(_t("bitlocker.volume_locked"))
