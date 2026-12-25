@@ -167,11 +167,13 @@ class Reading(Tmp):
                            b"another image...")[1], "a.dmgpart")
         for name in names:
             img = ewf.open_image(os.path.join(self.dir, name))
-            self.addCleanup(img.close)
-            self.assertEqual(img.read_at(0, img.size), plain)
-            self.assertEqual([os.path.basename(p)
-                              for p in img.segment_paths], names)
-            self.assertIn("All 1", img.verify()["note"])
+            try:
+                self.assertEqual(img.read_at(0, img.size), plain)
+                self.assertEqual([os.path.basename(p)
+                                  for p in img.segment_paths], names)
+                self.assertIn("All 1", img.verify()["note"])
+            finally:
+                img.close()     # Windows removes no file that is open
         self.write(parts[1], "copy.dmgpart")
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
             ewf.open_image(path)

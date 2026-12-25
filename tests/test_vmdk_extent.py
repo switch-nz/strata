@@ -42,6 +42,7 @@ class Probe:
         self.base = os.path.normcase(os.path.abspath(base))
         self.outside = []
         self._exists = os.path.exists
+        self._isfile = os.path.isfile
         self._getsize = os.path.getsize
         self._islink = os.path.islink
         self._open = builtins.open
@@ -49,12 +50,20 @@ class Probe:
     def _note(self, fn, p):
         full = os.path.normcase(os.path.abspath(str(p))) if not is_network(p) \
             else str(p)
-        if is_network(p) or not full.startswith(self.base + os.sep):
+        # Python 3.8 looks for links in the folders the exhibit is in when it
+        # resolves the exhibit's own path.
+        above = fn == "islink" and (self.base + os.sep).startswith(
+            full.rstrip(os.sep) + os.sep)
+        if is_network(p) or not above and \
+                not full.startswith(self.base + os.sep):
             self.outside.append((fn, str(p)))
         return is_network(p)
 
     def exists(self, p):
         return False if self._note("exists", p) else self._exists(p)
+
+    def isfile(self, p):
+        return False if self._note("isfile", p) else self._isfile(p)
 
     def getsize(self, p):
         if self._note("getsize", p):
@@ -72,6 +81,7 @@ class Probe:
     def __enter__(self):
         self._patches = [
             mock.patch.object(vmdk.os.path, "exists", self.exists),
+            mock.patch.object(vmdk.os.path, "isfile", self.isfile),
             mock.patch.object(vmdk.os.path, "getsize", self.getsize),
             mock.patch.object(vmdk.os.path, "islink", self.islink),
             mock.patch.object(vmdk, "open", self.open, create=True),
