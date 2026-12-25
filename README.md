@@ -20,14 +20,14 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | Format | Notes |
 |---|---|
 | EWF | `.E01` and `.L01` (v1), and `.Ex01` (v2, EnCase 7+), including split segment sets; `.Lx01` (v2 logical evidence) is not read |
-| Raw / dd | single-file images and split sets (`.001`, `.002`, …) |
+| Raw / dd | single-file images and split sets (`.001`, `.002`, …), and disc images that keep whole 2352-byte sectors (`.bin`), whose first data track is read |
 | VMDK | flat, sparse, and stream-optimized |
 | VHDX | fixed and dynamic; a differencing disk is detected and reported, not merged |
 | VHD | fixed, dynamic and differencing; a differencing disk is read through its parent, which must be the exact disk it was made from |
 | VDI | VirtualBox dynamic and fixed disks; a differencing or undo disk is refused, since it holds only a change from another disk |
 | DMG | Apple UDIF images with raw, zero-fill, zlib, bzip2, LZMA and LZFSE chunks; an encrypted or segmented image, or one with ADC chunks, is refused |
 | QCOW2 | versions 2 and 3, including compressed clusters; an encrypted disk, or one with a backing file, external data file, subcluster tables or non-zlib compression, is refused |
-| RAID 0 / 1 / 5, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. A ZFS pool of any layout needs only the images of its devices, in any order |
+| RAID 0 / 1 / 5 / 6 / 10, LVM volume groups, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. For a Linux RAID or LVM disks these are read from the disks themselves. A ZFS pool of any layout needs only the images of its devices, in any order |
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
 
@@ -79,7 +79,7 @@ reachable throughout, and deleted entries where the table says so.
 | **XFS** (versions 4 and 5) | inodes, extent lists and trees, folders of every form, symlinks, extended attributes; deleted files by name for as long as their folder or the volume's log has the name, with the blocks they were in, and as long as the log has them, with their size, owner and times. The log of a volume that lost power is replayed in memory |
 | **Btrfs** (one device) | subvolumes and snapshots, extents, inline files, zlib, LZO and Zstandard compression, symlinks, extended attributes; deleted files, folders and subvolumes from the tree blocks that have been replaced, with whether their space has been used again. The log of a volume that lost power is replayed in memory |
 | **ZFS** (one device, mirrors, stripes, RAID-Z1 to 3 and dRAID) | datasets and snapshots, each at its place in the pool; files of every record size, extended attributes, access lists of the NFSv4 kind (Windows shares on a NAS, FreeBSD), volumes (zvols) as files; LZ4, Zstandard, gzip, LZJB and ZLE compression; blocks checked against the pool's own checksums; deleted files, folders, datasets and snapshots from the pool's last 32 to 128 states, and older deleted files from its free space (the first 2 GB of it, and all of it when asked), with whether their content is still what it was. A RAID-Z or dRAID pool with as many devices missing as it has parity is read. The log of a pool that lost power is replayed in memory. Encrypted datasets are read once unlocked |
-| **APFS** | container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
+| **APFS** | every volume of a container, with what macOS uses it for; container superblock, object map, B-tree walking, volume records, file extents, the allocation map, and transparently compressed files (zlib, LZVN) |
 | **HFS+/HFSX** | catalog and extents-overflow B-trees, both forks, file hard links, listed directory hard links, symbolic links, transparently compressed files (zlib, LZVN, LZFSE, stored), and volumes inside an HFS wrapper |
 | **ISO 9660** (CDs, DVDs and disc images) | plain, Joliet and Rock Ridge names, files in several extents or interleaved, zisofs compression, boot images; what only one of a disc's trees of names lists, and files that a later session replaced or removed, in folders of their own |
 | **UDF** 1.02 to 2.60 (DVDs, Blu-ray, Windows installation discs, some USB sticks) | files of every kind of allocation, folders, symlinks, deleted names with what their entries still say; virtual, sparable and metadata partitions; the files that only the disc's ISO 9660 volume lists |

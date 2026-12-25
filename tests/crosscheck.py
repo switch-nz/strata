@@ -169,20 +169,34 @@ def check_filesystems(run, case, img, prefix=""):
         keys = [u for u in run.unlocks.get(case, [])
                 if u.get("offset", p["offset"]) == p["offset"]] \
             if (p["detected"] or "").upper() == "APFS" else []
+        # The volumes of an APFS container after its first are listed at
+        # places where no container starts: they are opened as the
+        # application opens them, and the references are given the container
+        # and the volume's number.
+        volume = None
+        if p.get("apfs"):
+            reader = ours.volume.region(img, layout, p)
+            others = [q["offset"] for q in layout["partitions"]
+                      if q.get("apfs") and ours.volume.region(
+                          img, layout, q).offset == reader.offset]
+            volume = (reader, others.index(p["offset"]) + 1)
         for how in keys or [None]:
             check_fs(run, case, img, p["offset"], p["size"], p["detected"],
-                     prefix, unlock=how)
+                     prefix, unlock=how, volume=volume)
         if ours.detected_kind(p["detected"]) == "ntfs":
             check_snapshots(run, case, img, p["offset"], p["size"], prefix)
 
 
 def check_fs(run, case, img, offset, size, detected, prefix="",
-             unlock=None):
+             unlock=None, volume=None):
+    """`volume` is (Strata's reader, number in the container) for a volume
+    that shares its container with others and is not the first."""
     label = "%sfs %s@%d" % (prefix, detected, offset)
     if unlock is not None:
         label += "/" + (unlock.get("name") or unlock.get("kind"))
     try:
-        fs = ours.open_partition(img, offset, size)
+        fs = ours.open_fs(volume[0]) if volume else \
+            ours.open_partition(img, offset, size)
         if unlock is not None:
             ours.unlock_fs(fs, unlock)
         kind, mine = ours.fs_kind(fs), None
@@ -201,6 +215,10 @@ def check_fs(run, case, img, offset, size, detected, prefix="",
     if fs is not None:
         mine = guarded(run, case, "fs", "strata",
                        lambda: ours.tree(fs, run.opts.hash_bytes))
+    extra = {"unlock": unlock} if unlock else {}
+    start = offset
+    if volume:
+        start, extra["volume"] = volume[0].offset, volume[1]
     for ref in candidates:
         ok, why = ref.available()
         if not ok:
@@ -209,9 +227,8 @@ def check_fs(run, case, img, offset, size, detected, prefix="",
         found_before = len(run.diffs)
         theirs = guarded(
             run, case, "fs", ref.name,
-            lambda: ref.run(lib.SliceIO(img, offset, size),
-                            run.opts.hash_bytes,
-                            **({"unlock": unlock} if unlock else {})))
+            lambda: ref.run(lib.SliceIO(img, start, size),
+                            run.opts.hash_bytes, **extra))
         if prefix:
             for d in run.diffs[found_before:]:
                 d["key"] = prefix + d["key"]

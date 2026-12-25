@@ -11,6 +11,50 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-25
+
+**Look again at these, if read with 0.19.0 or earlier:**
+
+- **Any APFS disk (Macs since 2017).** Only the first volume of an APFS
+  container was shown, and nothing said that there were others. A Mac's own disk
+  has five or more, and its users' files are on the one named "Data". Open the
+  image again: every volume is now listed. Files carved from the free space of
+  such a disk may have been live files of a volume that was not shown.
+- **Files on APFS that were copied in Finder, or saved by a program that swaps
+  files when it saves.** They could read as empty, or as another file's content,
+  so their contents and hashes may be wrong. Names, sizes and times were right.
+  Hash and export them again.
+- **Creation times of HFS+ files with several names (hard links).** The volume's
+  creation time was shown in place of the file's.
+- **APFS times before 1970.** They were shown as being in the 26th century.
+- **Smaller:** the numbers of files and folders in an APFS volume's details were
+  wrong, and on HFS+ the space of large extended attributes was searched as free
+  space.
+- **Discs and images that showed as unrecognised.** Those that have only UDF, as
+  video DVDs, Blu-ray and Windows installation discs do, and disc images that
+  keep whole sectors (`.bin`), can now be read.
+
+New are UDF, `.bin` disc images, and LVM volumes that lie over several disks,
+read from the images of all of them.
+
+**Known limits:**
+
+- **APFS and HFS+** were compared with macOS 26 itself, on volumes that it made
+  for the purpose: names, contents, times, owners and places agree. That does
+  not cover encrypted volumes, snapshots or a Mac's own system disk. Fusion
+  Drives are not read.
+- **UDF:** earlier versions of a disc that is written once are not read. Virtual
+  and sparable partitions, as on CD-R and CD-RW, were checked only on volumes
+  built for the tests. Where Windows deleted a file, its name and its content are
+  listed apart, since Windows cuts the link between them.
+- **`.bin` disc images:** only a first data track is read; later ones, which only
+  the `.cue` file places, are not. The sectors' own error codes are not checked,
+  and no image from a real CD burner was at hand.
+- **LVM:** volume groups over several disks that are each encrypted are not read,
+  nor are cached volumes and RAID 4, 5, 6 and 10 made by LVM itself.
+- **Hyper-V disks (VHDX) copied while in use, and virtual machine snapshots** are
+  not read yet.
+
 ### Added
 
 - **Examiner validation pack for 0.19.0**
