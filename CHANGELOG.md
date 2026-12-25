@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Examiner validation pack for 0.20.0**
+  ([docs/validation/0.20.0.md](docs/validation/0.20.0.md)). New in it: APFS and
+  HFS+ compared with macOS itself, UDF with Linux and Windows, and LVM volumes
+  over several disks.
+
 ## [0.20.0] - 2026-12-25
 
 **Look again at these, if read with 0.19.0 or earlier:**
