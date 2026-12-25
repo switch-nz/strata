@@ -81,6 +81,16 @@ reading one from the wrong place shows. libvshadow is the only reference, and
 Strata follows its description of the format, so where that is wrong both can
 be.
 
+`tests/crosscheck_knownshadow.py` has Windows itself as the reference: a volume
+on which Windows 11 made five shadow copies and deleted the first, with files
+changed, moved by defragmentation and deleted in between. Every file in the
+other four, with its times, and every block of the volume as it was is compared
+with what Windows read. Left out are 8 blocks of Windows' own storage that it
+read differently a second time and, in the newest copy, blocks that were unused
+when it was made: Strata and libvshadow give zeros, and Windows leaves whatever
+the reader's memory held or gives today's data. The check makes sure that no
+file has any of them.
+
 ## The baseline
 
 `tests/crosscheck_baseline.json` lists the differences that are understood,
