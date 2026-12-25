@@ -159,7 +159,9 @@ class TwoTables(unittest.TestCase):
                                     b"\0\0\0", 1, 63)
         slots, findings = self.slots(disk)
         self.assertEqual([s[:2] for s in slots], [("GPT 1", 6000)])
-        self.assertEqual(findings, [])
+        # The volume that only the MBR lists runs into the GPT's.
+        self.assertEqual(len(findings), 1)
+        self.assertIn("At sector 64, outside the partitions", findings[0])
 
     def test_an_mbr_that_repeats_the_gpt_changes_nothing(self):
         disk, fat = self.scan((6000, 9000))

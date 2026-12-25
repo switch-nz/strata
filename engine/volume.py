@@ -1111,6 +1111,7 @@ def scan(source):
         open_ldm(source, layout)
         open_md(source, layout)
         open_lost(source, layout)
+        open_leftover(source, layout)
         open_apfs(source, layout)
         open_lvm(source, layout)
         open_btrfs(source, layout)
@@ -1127,6 +1128,7 @@ def _joined(source):
     for n, (base, image, name) in enumerate(source.joined, 1):
         one = Layout(_scan(image))
         open_md(image, one)
+        open_leftover(image, one)
         layout["findings"] += ["Disk %d (%s): %s" % (n, name, f)
                                for f in one.get("findings") or []]
         for p in one["partitions"]:
@@ -1286,6 +1288,73 @@ def open_lost(source, layout):
         notes = [got.repaired, _volume_note(got, 0, got.size, detected)]
         p.update(detected=detected, label=volume_label(got, 0, detected),
                  note=" ".join(n for n in notes if n))
+
+
+def open_leftover(source, layout):
+    """List the volumes in the space that no partition table entry covers, or
+    on a disk that has no table and is not a volume itself."""
+    from . import leftover
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    out, found, over = [], 0, []
+    for p in layout["partitions"]:
+        whole = p["slot"] == "Whole image" and not p.get("detected") \
+            and not p.get("container")
+        if not whole and (p.get("allocated") is not False or
+                          p["slot"] != "Gap" or p.get("md") or p.get("ldm")):
+            out.append(p)
+            continue
+        cursor, end = p["offset"], p["offset"] + p["size"]
+        rows, more = leftover.find(source, cursor, end)
+        over += more
+        if not rows:
+            out.append(p)
+            continue
+        kind = "Unpartitioned" if whole else p["type"]
+
+        def gap(lo, hi):
+            if hi - lo > ss:
+                out.append({
+                    "scheme": "-", "slot": "Gap", "type": kind, "label": None,
+                    "type_id": "-", "start_sector": lo // ss,
+                    "sector_count": (hi - lo) // ss, "offset": lo,
+                    "size": hi - lo, "allocated": False})
+
+        for at, size, hidden in rows:
+            gap(max(cursor, ss), at)        # nothing when they overlap
+            found += 1
+            detected = identify_fs(source, at)
+            notes = [leftover.NOTE, _volume_note(source, at, size, detected)]
+            if hidden:
+                notes.insert(1, "It is encrypted and does not say how long "
+                                "it is: the size shown goes up to what comes "
+                                "next.")
+            out.append({
+                "scheme": "-", "slot": "Lost volume %d" % found,
+                "type": "Not in the partition table", "type_id": "-",
+                "detected": detected, "label": volume_label(
+                    source, at, detected),
+                "start_sector": at // ss, "sector_count": size // ss,
+                "offset": at, "size": size, "allocated": True, "lost": True,
+                "note": " ".join(n for n in notes if n)})
+            if at < cursor:
+                out[-1]["note"] += (
+                    " It starts inside the volume listed before it: they are "
+                    "from different times, and at most one of them is whole.")
+            cursor = max(cursor, at + size)
+        gap(cursor, end)
+    layout["partitions"] = out
+    if found:
+        layout.setdefault("findings", []).append(
+            "%d volume%s found that no partition table entry covers. The "
+            "usual places were looked at, not every sector." % (
+                found, "" if found == 1 else "s"))
+    for at, size in over:
+        layout.setdefault("findings", []).append(
+            "At sector %d, outside the partitions, is the first record of a "
+            "volume (%s) of %d bytes, more than there is room for. It is "
+            "probably left from an earlier layout of the disk and is not "
+            "opened." % (at // ss, identify_fs(source, at) or "unknown",
+                         size))
 
 
 def open_apfs(source, layout):

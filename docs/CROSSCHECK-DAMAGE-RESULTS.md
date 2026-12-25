@@ -64,3 +64,20 @@ The ext4 sample is smaller than one block group (128 MB), so it has no copy. The
 copies can be old: a superblock's copy is seldom written again after the volume
 was made. Encrypted volumes, and the parts of volumes made of several, are not
 opened this way.
+
+## The partition table lost
+
+The partition tables (MBR, extended boot records, both copies of a GPT) of 49
+test disks were replaced by zeros. On 47 of them every volume was found again in
+the same place, with nothing added except on one: the real Windows Vista disk also
+has the first record of a FAT32 volume of an earlier layout, which the old GPT on
+that disk names too. Not found: an encrypted volume that starts 3.6 GB into the
+disk, where only every GiB is looked at, and an ext4 volume on a disc image, where
+the ISO 9660 file system at the start is taken for the whole of it.
+
+The same was done with eight disks and TestDisk 7.1 ("search"). Strata found all nine
+volumes that TestDisk found on three of them, with the same places and sizes.
+TestDisk also lists one that is only the copy of a boot sector. On five others it
+found none, and Strata found all seven that are there.
+
+On 309 image files as they are, nothing is found that should not be.

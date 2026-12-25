@@ -2947,10 +2947,14 @@ class Handler(BaseHTTPRequestHandler):
                 found = [{"offset": p.get("offset"), "size": p.get("size"),
                           "slot": p.get("slot"), "fs": p.get("detected")}
                          for p in scan.get("partitions") or []]
+                # With the disks in the wrong order a volume can still seem
+                # to start somewhere, but not where a table says.
+                sure = any(p.get("detected") and not p.get("lost")
+                           for p in scan.get("partitions") or [])
                 return self._send(200, {
                     "definition": defn, "id": img.path, "info": img.info(),
                     "scheme": scan.get("scheme"), "volumes": found,
-                    "recognised": any(p["fs"] for p in found)})
+                    "recognised": sure})
             finally:
                 img.close()
 

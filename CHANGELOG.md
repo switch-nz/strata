@@ -13,6 +13,13 @@ records, not how the code changed.
 
 ### Added
 
+- **Volumes that no partition table entry covers are found and opened**: after a
+  partition was deleted, the table was wiped, or an earlier layout was replaced.
+  They are listed as "Lost volume" with a note that says so. Until now this space
+  could only be carved. The usual places are looked at (every sector of the first
+  MiB, after each volume found, every MiB of the first GiB, every GiB after that),
+  not every sector. What is left of a volume that no longer fits is named in the
+  findings.
 - **A volume whose first sectors are lost is opened by the copy it keeps of
   them.** NTFS, FAT32, exFAT, ext2/3/4, XFS, HFS+, APFS and Btrfs all have such
   copies. Until now nothing was recognised there, and the partition could only be
