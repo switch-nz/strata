@@ -67,7 +67,7 @@ jobs:
       - name: Compare with Volatility
         if: matrix.tool == 'Volatility'
         run: |
-          python3 -c "import sys; sys.path[:0] = ['tests', '.']; import kernel_table; from engine import ewf, memvirt; import os; kernel_table.fetch(memvirt.identify(ewf.open_image(os.path.expanduser('~/sample/memory.mem')))['kernel'], os.path.expanduser('~/pdbs'))"
+          python3 -c "import sys; sys.path[:0] = ['tests', '.']; import kernel_table; from engine import ewf, memvirt; import os; kernel_table.fetch(memvirt.identify(ewf.open_image(os.path.expanduser('~/sample/memory.mem')))['kernel']['symbol_key'], os.path.expanduser('~/pdbs'))"
           mkdir ~/out
           printf '%s\n' processes modules handles hives regions files network |
             xargs -P 3 -I{} sh -c 'python3 tests/crosscheck_knownmemory.py \

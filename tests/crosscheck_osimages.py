@@ -12,7 +12,7 @@ made for it; this checks that nothing on an ordinary disk is read wrongly.
     PYTHON tests/crosscheck_osimages.py dissect RAW OFFSET OUT.json
         what Dissect says of the volume at OFFSET; PYTHON has it
     python tests/crosscheck_osimages.py check IMAGE KIND REF.json [REF.json..]
-        Strata's reading of the one volume of KIND in IMAGE, against each
+        Strata's reading of the largest volume of KIND in IMAGE, against each
 
 For every file, folder and link: type, size, permissions, owner, time of last
 change, the SHA-256 of the content, a link's target and, where the reference
@@ -21,6 +21,7 @@ not."""
 
 import base64
 import collections
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -114,6 +115,19 @@ def from_dissect(raw, offset):
 # -- Strata --------------------------------------------------------------------
 
 def from_strata(path, kind):
+    """Its reading, by as many processes as there are processors: each lists
+    everything and reads its share."""
+    n = os.cpu_count() or 1
+    with concurrent.futures.ProcessPoolExecutor(n) as pool:
+        parts = list(pool.map(share, [path] * n, [kind] * n, range(n),
+                              [n] * n))
+    out = {}
+    for got, deleted, info in parts:
+        out.update(got)
+    return out, deleted, info
+
+
+def share(path, kind, nth, of):
     sys.path.insert(0, os.path.dirname(HERE))
     sys.path.insert(0, HERE)
     import crosscheck_knownlinux as known
@@ -123,16 +137,18 @@ def from_strata(path, kind):
     img = ewf.open_image(path)
     found = [p for p in volume.scan(img)["partitions"]
              if p.get("detected") == kind]
-    if len(found) != 1:
-        raise SystemExit("%d volumes of %s in %s: %s" % (
-            len(found), kind, path, volume.scan(img)["partitions"]))
-    part = found[0]
+    if not found:
+        raise SystemExit("no volume of %s in %s: %s" % (
+            kind, path, volume.scan(img)["partitions"]))
+    part = max(found, key=lambda p: p["size"])
     fs = ntfs.open_fs(ewf.OffsetReader(img, part["offset"], part["size"]))
     out, deleted = {}, 0
     epoch = known.EPOCH
-    for name, e in known.walk(fs, fs.root_node):
+    for i, (name, e) in enumerate(known.walk(fs, fs.root_node)):
         if e["deleted"]:
             deleted += 1
+            continue
+        if i % of != nth:
             continue
         attrs = {a["name"]: base64.b64decode(a["value"])
                  for a in fs.stat(e).get("xattrs") or []}
