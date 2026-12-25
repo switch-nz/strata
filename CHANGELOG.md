@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- New reference disks made by Windows 11, for later checks: an NTFS volume with
+  shadow copies, and UDF volumes. Each comes with a record of what Windows
+  itself reads from it. They change nothing in Strata by themselves.
+
 ## [0.19.0] - 2026-12-25
 
 **Look again at these, if read with 0.18.0 or earlier:**
@@ -109,9 +115,6 @@ Linux RAID, RAID 6 and RAID 10, and CD and DVD images (ISO 9660).
   in it, on a volume Windows made and on 24 built to be hard to read. More real
   images are in the comparison too: a BitLocker To Go drive, and VHD, VHDX,
   VMDK and QCOW2 disks. No unexplained difference (docs/CROSSCHECK.md).
-- New reference disks made by Windows 11, for later checks: an NTFS volume with
-  shadow copies, and UDF volumes. Each comes with a record of what Windows
-  itself reads from it. They change nothing in Strata by themselves.
 
 ### Fixed
 
