@@ -68,8 +68,10 @@ recognised and refused by name today; these entries are about *reading* it.
 - [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA,
       LZFSE and ADC chunks, in one file or several; sparse images, sparse
       bundles and ASIF. The checksums an image stores are compared. Compared with
-      hdiutil and macOS ([how](CROSSCHECK.md)). Encrypted images are refused
-      with a reason.
+      hdiutil and macOS ([how](CROSSCHECK.md)). Encrypted ones
+      (AES-128 and AES-256) are opened with their password. Not read: images
+      encrypted only to a certificate, the encryption used before Mac OS X
+      10.5, and an encrypted image that was split into several files.
 - [x] **Android sparse images**, compared with img2simg and simg2img. The parts
       of an image that was split for flashing are opened one by one.
 - [~] **AFF4** — a Map over one or more ImageStreams, or a bare ImageStream,

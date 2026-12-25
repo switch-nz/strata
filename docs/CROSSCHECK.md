@@ -375,7 +375,8 @@ case-sensitive names, and writes files of every shape to them: cloned,
 exchanged with another, with holes, in many pieces, compressed, hard-linked,
 with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
-what Strata reads from the same bytes.
+what Strata reads from the same bytes. The results are in
+[CROSSCHECK-MACOS-RESULTS.md](CROSSCHECK-MACOS-RESULTS.md).
 
 ## Snapshots of virtual machines
 
@@ -407,7 +408,8 @@ sparse images, sparse bundles and ASIF images, macOS writes to places all over t
 converts a volume to each kind of DMG it can make, one of them also split over
 several files. macOS then attaches every image and reads the whole disk, which
 has to be what Strata reads; the checksums stored in a DMG have to match as
-well. On Linux, Android sparse images made by img2simg, and ones the test
+well. Five kinds are made encrypted too, with AES-128 and with AES-256, and
+must open with their password and with no other. On Linux, Android sparse images made by img2simg, and ones the test
 builds and simg2img reads, are compared in the same way, and two images made on
 a Mac, among the test data of dfVFS, are compared with libmodi. The results are
 in [CROSSCHECK-APPLE-RESULTS.md](CROSSCHECK-APPLE-RESULTS.md).
