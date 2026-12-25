@@ -21,6 +21,10 @@ records, not how the code changed.
   search, or part of a file's content be wrong. Open the image again: damage is
   now shown, and more is read despite it. Results from sound volumes are not
   affected.
+- **Btrfs volumes with damage, or with more disks missing than their RAID can do
+  without.** A file whose records could not be read came out as zeros or empty.
+  Hashes and exports of such files made with an earlier release may be wrong. They
+  are now refused, with the reason.
 - **NTFS volumes where deleted files matter.** Deleted files whose folder is gone
   too were not listed, searched or hashed, or were shown in a folder they were
   never in. They are now in `$OrphanFiles`. Files that are not deleted are not
@@ -44,6 +48,9 @@ below.
 
 - **Deleted files whose folder is gone** are looked for on NTFS only, not yet on
   FAT, exFAT, ext2/3/4, HFS+ or APFS.
+- **A file whose own record is damaged reads as empty on ext2/3/4, XFS and UDF.**
+  It is listed, and the volume says that the record is damaged, but the file is
+  not refused as on Btrfs, so a hash of it is the hash of nothing.
 - **Damage inside a file's own content** can only be noticed where the file system
   keeps checksums of it. NTFS, FAT, exFAT, ext, XFS, HFS+ and APFS have none.
   Use "Verify", which compares an image with the hashes taken when it was made.
