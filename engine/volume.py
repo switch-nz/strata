@@ -1091,6 +1091,8 @@ MAX_RUNS = 20000
 def scan(source):
     """The volumes of an image, those inside Linux RAID mirrors and LVM
     included."""
+    if getattr(source, "joined", None):
+        return _joined(source)
     disc = _raw_sectors(source)
     if disc is not None:
         return disc
@@ -1098,6 +1100,29 @@ def scan(source):
     if not getattr(source, "memory", False):
         open_md(source, layout)
         open_lvm(source, layout)
+    return layout
+
+
+def _joined(source):
+    """The layout of several disks read as one image: each disk's own, one
+    after another, and the LVM volumes over all of them."""
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    layout = Layout({"scheme": "Several disks", "partitions": [],
+                     "findings": []})
+    for n, (base, image, name) in enumerate(source.joined, 1):
+        one = Layout(_scan(image))
+        open_md(image, one)
+        layout["findings"] += ["Disk %d (%s): %s" % (n, name, f)
+                               for f in one.get("findings") or []]
+        for p in one["partitions"]:
+            whole = p["slot"] == "Whole image"
+            p.update(slot="Disk %d" % n if whole else
+                     "Disk %d: %s" % (n, p["slot"]),
+                     offset=p["offset"] + base,
+                     start_sector=(p["offset"] + base) // ss,
+                     sector_count=p["size"] // ss)
+            layout["partitions"].append(p)
+    open_lvm(source, layout)
     return layout
 
 
@@ -1400,6 +1425,10 @@ def open_lvm(source, layout, inside=None, base=0):
                 text += (" %d of the group's %d disks %s not in this image."
                          % (len(g.missing), len(g.missing) + len(g.places),
                             "is" if len(g.missing) == 1 else "are"))
+                if inside is None:
+                    text += (" Its volumes can be read with the images of "
+                             "all its disks: \"LVM disks\" in the RAID "
+                             "dialog.")
             if refused:
                 text += " Not read: %s." % "; ".join(refused)
             _lvm_home(h, inside, " ".join([text] + p.findings))

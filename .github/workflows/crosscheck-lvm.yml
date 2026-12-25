@@ -9,6 +9,7 @@ on:
   push:
     paths:
       - "engine/lvm.py"
+      - "engine/raid.py"
       - "engine/volume.py"
       - "engine/luks.py"
       - "tests/crosscheck_lvm.py"
