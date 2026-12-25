@@ -360,6 +360,26 @@ def run_mdraid(data):
                 r.read_at(at, 4096)
 
 
+def _iso_seed():
+    import imagebuild_iso as b
+    svd = b.descriptor(2, "Long".encode("utf-16-be"),
+                       b.record(b"\0", 22, b.S, 2), 64, escape=b"%/E")
+    sp = b"SP\x07\x01\xbe\xef\x00"
+    rock = (b"PX\x24\x01" + b.both("I", 0o100644) + b.both("I", 1) +
+            b.both("I", 0) + b.both("I", 0) + b"NM\x07\x01\0ab" +
+            b"CE\x1c\x01" + b.both("I", 33) + b.both("I", 0) +
+            b.both("I", 40))
+    root = b.record(b"\0", 20, b.S, 2, use=sp) + \
+        b.record(b"\1", 20, b.S, 2) + b.record(b"A.TXT;1", 30, 5, use=rock) \
+        + b.record(b"SUB", 21, b.S, 2)
+    return b.simple([], {
+        20: root.ljust(b.S, b"\0"), 30: b"hello", 31: b"x" * 3000,
+        21: b.folder(21, 20, [b.record(b"B.;1", 31, 3000, unit=1, gap=1)]),
+        22: b.folder(22, 22, [b.record("n;1".encode("utf-16-be"), 32, 9)]),
+        33: b"SL\x09\x01\0\0\x02xy" + b"TF\x0c\x01\x02" + bytes(7)},
+        svd=svd)
+
+
 def _mdraid_seed():
     import imagebuild_md as b
     return b.member(bytes(range(256)) * 128, 0, 2, 10, layout=0x102,
@@ -886,6 +906,7 @@ def targets():
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
+    out["iso9660"] = (_iso_seed, run_fs)
     out["mdraid"] = (_mdraid_seed, run_mdraid)
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
     out["vdi"] = (_vdi_seed, run_vdi)

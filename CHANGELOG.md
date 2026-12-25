@@ -18,6 +18,17 @@ records, not how the code changed.
   pools made by a NAS, BitLocker keys kept on the system drive, BitLocker To Go,
   kernel modules, open files and sockets from Linux memory, and Volume Shadow
   Copies.
+- **CD and DVD images (ISO 9660) are read.** They showed as unrecognised.
+  Windows (Joliet) and Linux (Rock Ridge) names are used where the disc has
+  them. A disc written to more than once shows its last session, as a drive
+  does, and a folder at the top lists what earlier sessions held and later
+  ones replaced or removed; it is still whole. A file left out of one of the
+  disc's lists of names, which some programs do not show, has a folder too, as
+  have boot images. A disc image that can also start from a USB stick lists the
+  disc itself beside its partitions. Checked against Linux
+  (docs/CROSSCHECK-ISO-RESULTS.md). Not read yet: UDF, which video DVDs,
+  Blu-ray and Windows installation discs use; the volume says so when it has
+  it.
 - **RAID 6 and RAID 10 sets** can be assembled, with disks missing as far as
   the set allows. What is rebuilt is said.
 - **Disks from a Linux RAID are recognised**, as in most NAS boxes. A partition
@@ -51,6 +62,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- **An EFI system partition no longer carries a warning** that its boot record
+  and the partition table disagree. It is always FAT, so they do not.
 - **RAID 0 sets that Linux made over disks of different sizes were cut
   short.** The set was taken to end with its smallest disk, with a note, and
   what Linux keeps on the rest of the larger ones was left out. It is read when

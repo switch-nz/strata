@@ -357,6 +357,17 @@ and the files on them are compared with what mdadm says and Linux read. Each
 disk of a mirror is also read by itself. The results are in
 [CROSSCHECK-MD-RESULTS.md](CROSSCHECK-MD-RESULTS.md).
 
+## Disc images
+
+`tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:
+plain, Joliet and Rock Ridge names, files hidden from one of the trees, two
+sessions on a CD and in a file that was added to, compressed files, and one
+that also starts from a USB stick. Linux mounts every tree of each in a virtual
+machine, and Strata's names, times, owners, modes and contents are compared
+with what it read, and what Strata lists as only in another tree with what
+Linux finds there. The results are in
+[CROSSCHECK-ISO-RESULTS.md](CROSSCHECK-ISO-RESULTS.md).
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty
