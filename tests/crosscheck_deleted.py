@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compare the deleted files Strata lists on NTFS with The Sleuth Kit's.
+"""Compare the deleted files Strata lists with The Sleuth Kit's, on NTFS, FAT,
+exFAT and ext.
 
   python3 tests/crosscheck_deleted.py                 the published images of
                                                       tests/crosscheck_public.json
@@ -14,6 +15,13 @@ Kit takes from the unused parts of a folder's index and whose record is a
 different file now must be listed in that folder too; Strata finds more of
 those, and how many is printed. So is how many files The Sleuth Kit lists
 twice, in their folder and in $OrphanFiles.
+
+On FAT, exFAT and ext every name that The Sleuth Kit finds in a folder must be
+listed there. What it puts in $OrphanFiles on these, found by going through the
+whole volume, Strata does not list yet: how many there are is printed. So is how many are older copies of the
+name of a file that is still there, on ext. Sizes are
+compared on FAT and exFAT; on ext the inode a deleted name points to is often
+another file's by now, which Strata says and The Sleuth Kit marks.
 
 Names are printed only for published images, or with --names. Exits with 1
 when anything differs. Needs The Sleuth Kit's fls (apt install sleuthkit)."""
@@ -74,8 +82,67 @@ def theirs(path, offset):
     return out, reused
 
 
+KINDS = (("NTFS", "ntfs"), ("FAT", "fat"), ("exFAT", "exfat"), ("ext", "ext"))
+OTHER = re.compile(r"\S/(\S) \* \d+(\(realloc\))?:\t(.*)")
+
+
+def compare_names(path, name, show, fs, kind, offset):
+    """How many differences there are in the names in folders."""
+    mine, there = {}, set()
+    for e in filesearch.collect(fs, getattr(fs, "root_node", None)):
+        if e.get("deleted"):
+            size = 0 if e["is_dir"] else e["size"]
+            base = e["path"].strip("/").rpartition("/")[0]
+            for n in {e["name"], e.get("short_name") or e["name"]}:
+                mine.setdefault((base + "/" + n).strip("/"), []).append(size)
+        else:
+            there.add(e["path"].strip("/"))
+    got = subprocess.run(
+        ["fls", "-f", kind, "-o", str(offset // 512), "-r", "-p", "-d", "-l",
+         path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if got.returncode:
+        print("%s: The Sleuth Kit does not read it (%s)" % (
+            name, got.stderr.decode("utf-8", "replace").strip()[:80]))
+        return 0
+    agree, orphans, twice, still, bad = 0, 0, 0, 0, []
+    where = {}
+    for line in got.stdout.decode("utf-8", "replace").splitlines():
+        m = OTHER.match(line)
+        if not m:
+            continue
+        cells = m.group(3).split("\t")
+        size = 0 if m.group(1) == "d" else int(cells[5])
+        if cells[0].startswith("$OrphanFiles/"):
+            orphans += 1
+        elif cells[0].endswith("/^"):
+            continue            # its sign for a control character: no name
+        elif kind == "ext" and cells[0] in there:
+            still += 1          # an older copy of a name in use
+        elif cells[0] not in mine:
+            where.setdefault(cells[0].split("/")[-1], []).append(cells[0])
+        elif kind != "ext" and size and size not in mine[cells[0]] \
+                and any(mine[cells[0]]):
+            bad.append((cells[0], mine[cells[0]], size))
+        else:
+            agree += 1
+    for last, paths in sorted(where.items()):
+        # Two deleted folders can name one place. The place says whose it is,
+        # and Strata lists what is in it there only.
+        if kind == "fat" and any(k.split("/")[-1] == last for k in mine):
+            twice += len(paths)
+        else:
+            bad += [(k, None, None) for k in paths]
+    print("%s at %d (%s): %d deleted names agree, %d differ; %d that The "
+          "Sleuth Kit lists in a second folder too, %d that are older copies of "
+          "names in use, %d in its $OrphanFiles" % (
+              name, offset, fs.name, agree, len(bad), twice, still, orphans))
+    for k, a, b in bad[:SHOWN]:
+        print("    %s here %s, there %s" % (ascii(k) if show else "", a, b))
+    return len(bad)
+
+
 def compare(path, name, show):
-    """How many differences there are in the NTFS volumes of an image."""
+    """How many differences there are in the volumes of an image."""
     try:
         img = ewf.open_image(path)
     except Exception as exc:
@@ -84,10 +151,19 @@ def compare(path, name, show):
     bad = 0
     layout = volume.scan(img)
     for p in layout["partitions"]:
-        if p.get("detected") != "NTFS":
+        kind = next((k for start, k in KINDS
+                     if (p.get("detected") or "").startswith(start)), None)
+        if not kind or p.get("pieces"):
             continue
         source = volume.region(img, layout, p)
-        fs = ntfs.open_fs(source)
+        try:
+            fs = ntfs.open_fs(source)
+        except ValueError as exc:
+            print("%s: not opened (%s)" % (name, str(exc)[:80]))
+            continue
+        if kind != "ntfs":
+            bad += compare_names(path, name, show, fs, kind, p["offset"])
+            continue
         mine, left, every = ours(fs)
         names = {}
         for n, where in mine:

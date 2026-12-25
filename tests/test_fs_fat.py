@@ -481,6 +481,20 @@ class LongNameChecksum(unittest.TestCase):
             build.short_entry(b"B       TXT", 0x20, 0, 0))
         self.assertEqual(got["B.TXT"]["name"], "B.TXT")
 
+    def test_deleted_long_name_without_its_attributes(self):
+        """As in the DFTT keyword search image: part of a name, not a file."""
+        parts = []
+        for part in build.lfn_entries("file5.data", b"FILE5   DAT",
+                                      deleted=True):
+            part = bytearray(part)
+            part[11] = 0
+            parts.append(bytes(part))
+        short = bytearray(build.short_entry(b"FILE5   DAT", 0x20, 0, 0))
+        short[0] = 0xE5
+        got = self.volume_with(*parts, bytes(short))
+        self.assertIn("file5.data", [e["name"] for e in got.values()])
+        self.assertFalse([n for n in got if "\0" in n])
+
     def test_live_long_name_after_orphaned_entries_is_kept(self):
         got = self.volume_with(
             *build.lfn_entries("Old secret plan.txt", b"OLDSEC~1TXT",

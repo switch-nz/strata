@@ -1,6 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from .damage import Damage
+from . import extgone
 from ..vhdx import crc32c
 import base64
 import datetime
@@ -326,7 +327,6 @@ class Ext4FS:
     def gone(self):
         """Deleted files, from the journal's older copies."""
         if self._gone is None:
-            from . import extgone
             self._gone = extgone.Gone(self)
         return self._gone
 
@@ -835,6 +835,10 @@ class Ext4FS:
                 continue
             e = self._entry(child, node, name, ftype, path)
             e["deleted"] = True
+            if node >> 32 == extgone.NAME_ONLY:
+                e["name_only"] = True
+                if child.num > self.inodes_count:
+                    e["number"] = None
             if f is None:
                 e["is_dir"] = ftype == 2
             elif f.dtime:
@@ -959,14 +963,20 @@ class Ext4FS:
 
     def _stat_origin(self, ino, info):
         """How a deleted file that was found by name came to be known."""
-        from . import extgone
         where, seq = ino.origin["where"], ino.origin["sequence"]
         if where == extgone.NAME_ONLY:
             info["mapping"] = "not known"
+            if ino.num > self.inodes_count:
+                info["inode"] = None
+                info["recovery"] = (
+                    "Only the name is left, in the folder. Its entry no "
+                    "longer says which inode the file had.")
+                return
             info["recovery"] = (
                 "Only the name is left. Nothing still says which blocks the "
                 "file was in: the journal has no copy of its inode, and "
-                "inode %d is empty or belongs to another file now." % ino.num)
+                "inode %d is empty now, or belongs to another file or to the "
+                "same one under another name." % ino.num)
             return
         if where == extgone.ON_DISK:
             text = ("The file's inode is still on disk as it was: its "
