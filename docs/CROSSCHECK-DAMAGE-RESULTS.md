@@ -30,8 +30,8 @@ pages are a random choice.
   a checksum of it. NTFS, FAT, exFAT, ext, XFS, HFS+ and APFS have none, so
   there a damaged file looks like any other. Hashes taken when the image was
   made ("Verify") are the check for that.
-- A damaged boot sector, superblock or container header is not covered: the
-  volume is not found then, and Strata does not look for the copies yet.
+- A lost boot sector, superblock or container header was not part of this: see
+  below.
 - When these were measured, a file whose folder's own record is damaged was not
   listed, only that there is damage. On NTFS it is now listed in `$OrphanFiles`.
 
@@ -40,3 +40,45 @@ gave a note: the Windows and Linux known-state volumes (checked on every run of
 `tests/crosscheck_knownfs.py` and `tests/crosscheck_knownlinux.py`), and a real
 Windows Vista disk with 106,785 files and folders. `tests/test_damage.py` does
 the same as above on small built volumes of twelve kinds, on every change.
+
+## The first sectors lost
+
+The first 512 bytes of a volume (2 KB for ext and HFS+), and then its first 4 KB,
+were replaced by zeros; for Btrfs the first 68 KB. The volume was then opened by
+the copy it has elsewhere, and what was listed counted.
+
+| Volume | Listed before | First sector lost | First 4 KB lost |
+|---|---|---|---|
+| NTFS, Windows 11 | 469 | 469 | 469 |
+| exFAT, Windows 11 | 379 | 379 | 379 |
+| FAT32, Windows 11 | 381 | 381 | not opened (its copy is in the first 4 KB) |
+| ext2 | 446 | 446 | 446 |
+| ext3 | 457 | 457 | 457 |
+| ext4, 96 MB | 2,658 | not opened | not opened |
+| XFS | 2,658 | 2,658 | 2,658 |
+| Btrfs | 2,665 | 2,665 | 2,665 (68 KB) |
+| HFS+ | 12 | 12 | 12 |
+| APFS | 10 | 10 | 10 |
+
+The ext4 sample is smaller than one block group (128 MB), so it has no copy. The
+copies can be old: a superblock's copy is seldom written again after the volume
+was made. Encrypted volumes, and the parts of volumes made of several, are not
+opened this way.
+
+## The partition table lost
+
+The partition tables (MBR, extended boot records, both copies of a GPT) of 49
+test disks were replaced by zeros. On 47 of them every volume was found again in
+the same place, with nothing added except on one: the real Windows Vista disk also
+has the first record of a FAT32 volume of an earlier layout, which the old GPT on
+that disk names too. Not found: an encrypted volume that starts 3.6 GB into the
+disk, where only every GiB is looked at, and an ext4 volume on a disc image, where
+the ISO 9660 file system at the start is taken for the whole of it.
+
+The same was done with eight disks and TestDisk 7.1 ("search";
+`tests/crosscheck_lost.py`). Strata found all nine
+volumes that TestDisk found on three of them, with the same places and sizes.
+TestDisk also lists one that is only the copy of a boot sector. On five others it
+found none, and Strata found all seven that are there.
+
+On 309 image files as they are, nothing is found that should not be.

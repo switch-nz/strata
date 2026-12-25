@@ -338,7 +338,7 @@ def build_image(snap_meta_pairs, live_pairs, snap_omap_present=True):
     put(BLK_NX, nxsb(omap_oid=BLK_CONT_OMAP))
     put(BLK_CONT_OMAP_TREE, omap_tree_node(
         0x101, LIVE_XID, [(VOL_OID, BLK_VOL, LIVE_XID)]))
-    put(BLK_CONT_OMAP, omap_superblock(0x100, LIVE_XID, BLK_CONT_OMAP_TREE))
+    put(BLK_CONT_OMAP, omap_superblock(BLK_CONT_OMAP, LIVE_XID, BLK_CONT_OMAP_TREE))
 
     put(BLK_VOL, apsb(VOL_OID, LIVE_XID, BLK_VOL_OMAP, CATALOG_OID,
                       SNAP_META_OID if snap_meta_pairs else 0))

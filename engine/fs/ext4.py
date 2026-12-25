@@ -63,6 +63,8 @@ WRONG_FOLDER = ("A block of a folder's names has a wrong checksum: names in "
                 "it may be missing or wrong.")
 BAD_GROUP = ("The record of where a group's inodes are is damaged: files "
              "whose inodes are in that group cannot be read.")
+COPIED_GROUP = ("The record of where a group's inodes are is damaged. A copy of "
+                "it from elsewhere in the volume was used.")
 BAD_XATTR = ("A block of a file's extended attributes is damaged: some of "
              "its attributes are missing here.")
 
@@ -362,22 +364,53 @@ class Ext4FS:
                 d = raw[i * self.desc_size:(i + 1) * self.desc_size]
                 if len(d) < 12:
                     break
+                copy = None
+                if not self._descriptor_ok(i, d):
+                    copy = self._descriptor_copy(i)
+                    if copy is None:
+                        self.damage.add(BAD_GROUP, "group %d" % i)
+                    else:
+                        self.damage.add(COPIED_GROUP, "group %d" % i)
+                        d = copy
                 bb, ib, it = struct.unpack("<III", d[0:12])
                 if self.desc_size >= 64:
                     bb |= struct.unpack("<I", d[32:36])[0] << 32
                     ib |= struct.unpack("<I", d[36:40])[0] << 32
                     it |= struct.unpack("<I", d[40:44])[0] << 32
-                if not 0 < it < self.blocks_count \
-                        or not self._group_checksum_ok(i, d):
-                    self.damage.add(BAD_GROUP, "group %d" % i)
                 out.append({"block_bitmap": bb, "inode_bitmap": ib,
                             "inode_table": it,
                             # Never set up: the bitmap is not to be read.
-                            "blocks_unused": self.feature_ro & 0x410
+                            "blocks_unused": copy is None
+                            and self.feature_ro & 0x410
                             and len(d) >= 20
                             and bool(struct.unpack("<H", d[18:20])[0] & 2)})
             self._gd = out
         return self._gd
+
+    def _descriptor_ok(self, group, d):
+        places = list(struct.unpack("<III", d[:12]))
+        if self.desc_size >= 64 and len(d) >= 44:
+            for n, high in enumerate(struct.unpack("<III", d[32:44])):
+                places[n] |= high << 32
+        return all(0 < p < self.blocks_count for p in places) \
+            and self._group_checksum_ok(group, d)
+
+    def _descriptor_copy(self, group):
+        """A sound descriptor of `group` from a copy of the table, or None.
+        Where a group's inodes are never changes; the counts in a copy are
+        old, and are not used."""
+        if self.feature_incompat & INCOMPAT_META_BG:
+            return None
+        for g in range(1, min(self.group_count, 50)):
+            if not self._has_super(g):
+                continue
+            d = self.source.read_at(
+                (self.first_data_block + g * self.blocks_per_group + 1)
+                * self.block_size + group * self.desc_size, self.desc_size)
+            if len(d) == self.desc_size and any(d) \
+                    and self._descriptor_ok(group, d):
+                return d
+        return None
 
     def _has_super(self, group):
         """Whether a group begins with a copy of the superblock."""

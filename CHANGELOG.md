@@ -13,6 +13,19 @@ records, not how the code changed.
 
 ### Added
 
+- **Volumes that no partition table entry covers are found and opened**: after a
+  partition was deleted, the table was wiped, or an earlier layout was replaced.
+  They are listed as "Lost volume" with a note that says so. Until now this space
+  could only be carved. The usual places are looked at (every sector of the first
+  MiB, after each volume found, every MiB of the first GiB, every GiB up to 16 TiB),
+  not every sector. What is left of a volume that no longer fits is named in the
+  findings.
+- **A volume whose first sectors are lost is opened by the copy it keeps of
+  them.** NTFS, FAT32, exFAT, ext2/3/4, XFS, HFS+, APFS and Btrfs all have such
+  copies. Until now nothing was recognised there, and the partition could only be
+  carved. The partition's entry says which copy was used, and that a copy can be
+  older than what was lost, or be from a volume that was there before. On
+  ext2/3/4, lost records of where the inodes are come from their copies as well.
 - **Windows dynamic disks are read.** Such a disk has a database of its own that
   says which volumes are on it; the partition table does not. Its volumes are
   now listed by the names and drive letters Windows gave them. Simple volumes,

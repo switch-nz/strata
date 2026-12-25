@@ -1266,7 +1266,8 @@ function partNumber(p, parts) {
   const list = parts || S.volumes?.partitions || [];
   let n = 0;
   for (const x of list) {
-    if (x.allocated === false || x.lvm || x.ldm || x.md || x.apfs) continue;
+    if (x.allocated === false || x.lvm || x.ldm || x.md || x.apfs
+        || x.lost) continue;
     n += 1;
     if (x.offset === p.offset) return n;
   }
@@ -1282,6 +1283,7 @@ function partName(p, parts) {
   if (logicalRegion(p) || p.memory) return p.slot;
   // A logical volume has a name of its own, and no number in any table.
   if (p.lvm || p.ldm || p.md) return p.name;
+  if (p.lost) return p.label ? `${p.slot} “${p.label}”` : p.slot;
   if (p.apfs) return p.name ? `${p.slot} “${p.name}”` : p.slot;
   const n = partNumber(p, parts);
   // The name the partition table gives the partition (as FTK Imager and
@@ -1469,7 +1471,8 @@ function partitionNode(ev, p, parts, depth) {
       ? on => toggleListAll(on, p, null, ev) : null,
     picked: isListScope(p, null),
     pickTitle: txt('ui.tree.list_volume'),
-    tag: p.lvm ? 'LVM' : p.ldm ? 'Dynamic' : p.md ? 'RAID' : p.apfs ? 'APFS' : p.slot,
+    tag: p.lvm ? 'LVM' : p.ldm ? 'Dynamic' : p.md ? 'RAID' : p.apfs ? 'APFS'
+      : p.lost ? 'Not in table' : p.slot,
     cls: p.allocated === false ? 'gap' : '',
     depth,
     data: { part: p.offset, ev: ev.evidence_id ?? '' },

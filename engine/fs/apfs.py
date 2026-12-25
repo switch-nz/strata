@@ -183,9 +183,17 @@ class VolumeReader(OffsetReader):
     """The bytes of a container, opened for one of its volumes. The volumes
     share the container's space, so they are read from the same bytes."""
 
-    def __init__(self, source, offset, size, oid, label=""):
+    def __init__(self, source, offset, size, oid, label="", over=None):
+        """`over` reads the container when that is not plainly the image."""
         super().__init__(source, offset, size, label)
         self.apfs_volume = oid
+        self.over = over
+        self.repaired = getattr(over, "repaired", None)
+
+    def read_at(self, offset, length):
+        if self.over is not None:
+            return self.over.read_at(offset, length)
+        return super().read_at(offset, length)
 
     def place(self, offset):
         if not 0 <= offset < self.size:
