@@ -11,6 +11,62 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-25
+
+**Look again at five kinds of evidence read with 0.17.0 or earlier:**
+
+- **Volume Shadow Copies.** Strata found none on real Windows volumes, and gave
+  no warning. If it said that a volume had none, open the volume again.
+- **USB sticks and other removable drives encrypted with BitLocker To Go.**
+  Strata could show one as a plain FAT32 volume with a few files, and not say
+  that it was encrypted. Look again at any removable drive whose files include
+  `BitLockerToGo.exe`: it can now be unlocked.
+- **Images of a single encrypted volume**, with no partition table (BitLocker
+  or LUKS). Once unlocked, the files were read correctly, but searches,
+  carving, the hex view and exports of a range still read the encrypted bytes.
+  They found nothing and gave no warning. Repeat them on such an image.
+- **Disks that were GPT and were partitioned again as MBR.** Strata could show
+  the old layout and leave out the real partitions. Look again at a disk whose
+  GPT partitions were not recognised.
+- **ZFS files, if who could open them matters.** Strata showed only the plain
+  permissions of a file, and did not say that an access list decides instead.
+  That concerns the Windows shares of a NAS, and pools from FreeBSD.
+
+**The Triage view and the artefact list open again.** From 0.15.0 to 0.17.0
+both gave an error on disk images. Nothing shown was wrong, the pages were not
+shown, and each artefact's own page still worked.
+
+New are BitLocker data drives opened with the key on the system drive, and
+kernel modules, open files and sockets from Linux memory images.
+
+**Known limits:**
+
+- **Shadow copies** kept on another volume are not read, and deleted ones are
+  not looked for. Windows can leave files out of a shadow copy on purpose, and
+  Strata does not say so. In all but the newest one, space that was free when
+  it was made can show later data. The check was on one public volume with two
+  shadow copies, and on made-up layouts.
+- **BitLocker To Go** was checked on one public drive with a readable
+  volume in front, made by Windows. Other encryption methods, sizes and
+  versions of Windows were not compared.
+- **Disks with two partition tables that disagree:** the choice between them was
+  checked on one public disk and on built ones. No real disk with a hybrid MBR
+  was at hand. Strata names the table it did not use, and what it lists.
+- **Results already saved** from an encrypted volume image are not made again by
+  themselves.
+- **BitLocker** keys on the system drive were checked with one Windows 11
+  machine and four data drives, not with earlier versions of Windows. The keys
+  Windows keeps for removable drives are not used: those still need their own
+  password or recovery key.
+- **Linux memory** is read for x86-64 kernels with type information (BTF). The
+  kernels checked are from Debian and Ubuntu. A rootkit that also cleans up
+  the other places Strata looks in would not show, so a list with nothing
+  named as hidden is not proof that nothing is.
+- **ZFS access lists** give users and groups as numbers, not names. One that
+  was changed just before a power loss, and is only in the pool's log, is not
+  shown as changed. Pools from illumos have not been tried, and TrueNAS is the
+  only NAS product that has.
+
 ### Fixed
 
 - **Searches of an unlocked volume image read the encrypted bytes.** This
