@@ -948,14 +948,18 @@ class Session:
 
     def region(self, offset, size=None, ev=None):
         ev = ev or self.current
-        if offset in (None, 0) and size is None:
+        if offset is None and size is None:
             return ev.image
         for p in ev.volumes["partitions"]:
             if p["offset"] == offset:
                 dec = self.reader(offset, p["size"], p["slot"], ev=ev)
                 if dec is not None:
                     return dec
+                if offset == 0 and size is None:
+                    break
                 return OffsetReader(ev.image, p["offset"], p["size"], p["slot"])
+        if offset == 0 and size is None:
+            return ev.image
         return OffsetReader(ev.image, offset, size or (ev.image.size - offset))
 
     def hive(self, offset, entry, ev=None):
@@ -5598,7 +5602,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _write_manifest(out_dir, rows, s))
 
         if path == "/api/export":
-            part = body.get("part", 0)
+            part = body.get("part")
             off = int(body["offset"]) + int(part or 0)
             length = int(body["length"])
             fragments = body.get("fragments")
@@ -5619,7 +5623,7 @@ class Handler(BaseHTTPRequestHandler):
                 dest = os.path.join(out_dir, name)
             _refuse_evidence_write(s, dest)
             os.makedirs(out_dir or ".", exist_ok=True)
-            src = s.region(part) if part else s.image
+            src = s.region(part) if part is not None else s.image
 
             def read_range(rel_offset, rel_length, f):
                 pos = int(rel_offset)

@@ -13,6 +13,14 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Searches of an unlocked volume image read the encrypted bytes.** This
+  concerns an image that is a single BitLocker or LUKS volume, with no
+  partition table. Once unlocked its files were listed and read correctly, but
+  the hex view, searches, carving, exports of a range of bytes, the free-space
+  part of the index and shadow copies still used the volume as it is stored,
+  so they found nothing and gave no warning. It concerns 0.17.0 and earlier:
+  repeat those steps on such an image. Encrypted partitions of a disk with a
+  partition table were read correctly.
 - **The Triage view and the list of artefacts failed on every disk image.**
   Since 0.15.0 both pages gave an error in place of their contents: the
   summary of what needs attention first (locked volumes, volumes Strata does
