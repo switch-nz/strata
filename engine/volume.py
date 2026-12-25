@@ -1091,10 +1091,54 @@ MAX_RUNS = 20000
 def scan(source):
     """The volumes of an image, those inside Linux RAID mirrors and LVM
     included."""
+    disc = _raw_sectors(source)
+    if disc is not None:
+        return disc
     layout = Layout(_scan(source))
     if not getattr(source, "memory", False):
         open_md(source, layout)
         open_lvm(source, layout)
+    return layout
+
+
+def _raw_sectors(source):
+    """The layout of a disc image that keeps whole sectors, or None."""
+    from . import cdsectors
+    if getattr(source, "memory", False) or getattr(source, "logical", False):
+        return None
+    t = cdsectors.track(source)
+    if t is None:
+        return None
+    detected = identify_fs(t, 0)
+    left = source.size - t.count * t.width
+    notes = ["Each sector is kept whole, in %d bytes, of which %d are its "
+             "data. The volume is read from those, and places in the image "
+             "are given sector by sector." % (t.width, cdsectors.DATA)]
+    if t.mode == 2:
+        notes.append("Sectors that hold video or sound in this kind of track "
+                     "have more data than that; it can be seen only in the "
+                     "whole image.")
+    if t.first > 0:
+        notes.append("The image starts at sector %d of the disc, not at its "
+                     "beginning." % t.first)
+    notes += [_volume_note(t, 0, t.size, detected)]
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    layout = Layout({
+        "scheme": "Disc, whole sectors", "findings": [], "partitions": [{
+            "scheme": "-", "slot": "Track 1", "type": "Data track (mode %d)"
+            % t.mode, "detected": detected, "type_id": "-",
+            "label": volume_label(t, 0, detected), "start_sector": 0,
+            "sector_count": t.size // ss, "offset": 0, "size": t.size,
+            "allocated": True, "pieces": t.count,
+            "note": " ".join(n for n in notes if n)}]})
+    layout.regions[0] = t
+    if left >= t.width:
+        at = t.count * t.width
+        layout["partitions"].append({
+            "scheme": "-", "slot": "Rest", "type": "Sound, or not a data "
+            "track", "detected": None, "type_id": "-", "label": None,
+            "start_sector": at // ss, "sector_count": left // ss,
+            "offset": at, "size": left, "allocated": False})
     return layout
 
 

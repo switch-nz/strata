@@ -360,6 +360,24 @@ def run_mdraid(data):
                 r.read_at(at, 4096)
 
 
+def run_layout(data):
+    from engine import volume
+    from engine.fs import ntfs
+    img = BytesImage(data)
+    layout = volume.scan(img)
+    for p in layout["partitions"][:4]:
+        if p.get("detected"):
+            fs = ntfs.open_fs(volume.region(img, layout, p))
+            _walk_fs(fs)
+            for e in fs.listdir(fs.root_node, "/")[:20]:
+                volume.place_runs(layout, p["offset"], fs.runs(e))
+
+
+def _raw_sector_seed():
+    from test_cdsectors import raw
+    return raw(_iso_seed(), 2, 0, 2)
+
+
 def _udf_seed():
     import imagebuild_udf as b
     meta = struct.pack("<BB2x", 2, 64) + b.regid(b"*UDF Metadata Partition") \
@@ -926,6 +944,7 @@ def targets():
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
+    out["cdsectors"] = (_raw_sector_seed, run_layout)
     out["udf"] = (_udf_seed, run_fs)
     out["iso9660"] = (_iso_seed, run_fs)
     out["mdraid"] = (_mdraid_seed, run_mdraid)
