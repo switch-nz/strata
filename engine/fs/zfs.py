@@ -23,6 +23,7 @@ import struct
 import threading
 
 from ..text import t as _t
+from .damage import no_record
 from . import zfsacl, zfskeys, zfslog
 from .streams import UnsupportedStream
 from .zfsfree import Finder
@@ -799,11 +800,14 @@ class ZfsFS(object):
             raise UnsupportedStream("ZFS", stream)
         node = entry["inode"]
         if node is None or node < 0:
+            no_record(entry)
             return None, 0
         d, _ = self._split(node)
         if d is not None and self._open(d) and d.kind == ZVOL:
             return self._volume(d), d.size
         ino = self.inode(node)
+        if ino is None:
+            no_record(entry)
         if ino is None or ino.is_dir:
             return None, 0
         return (ino.link if ino.kind == "symlink" else ino.dnode), ino.size

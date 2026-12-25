@@ -1,6 +1,6 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
-from .damage import Damage, short_read
+from .damage import Damage, no_record, short_read
 from . import apfskeys
 from .. import decmpfs
 from ..ewf import OffsetReader
@@ -883,8 +883,9 @@ class ApfsVolume:
             return comp.read_at(0, comp.size if max_bytes is None
                                 else min(comp.size, max_bytes))
         oid = entry.get("oid")
-        if oid is None:
-            return b""
+        if oid is None or not self.locked \
+                and oid not in self._catalog()["inode"]:
+            return no_record(entry)
         size = entry.get("size") or self._size_of(oid, self._catalog())
         limit = size if max_bytes is None else min(size, max_bytes)
         out = bytearray()
@@ -906,8 +907,9 @@ class ApfsVolume:
         if "_decmpfs" in entry:
             return self._decompressed(entry).read_at(off, length)
         oid = entry.get("oid")
-        if oid is None:
-            return b""
+        if oid is None or not self.locked \
+                and oid not in self._catalog()["inode"]:
+            return no_record(entry)
         size = entry.get("size") or self._size_of(oid, self._catalog())
         return read_runs(self.data, self.runs(oid), off,
                          min(length, max(0, size - off)))

@@ -57,6 +57,16 @@ characters; it now says which it was.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
 
+### Fixed
+
+- **A file whose own record is damaged is refused, with the reason, and no longer
+  read as empty.** The limit named in the notes of 0.21.0 is gone. It was seen on
+  ext2/3/4 and XFS, where a damaged inode left the file listed with a size of 0 and
+  with the hash of an empty file. The same is now refused on NTFS, APFS, UDF and
+  ZFS. Such files are named among those that could not be hashed. **Look again at
+  hashes of files on damaged volumes** where many files share the hash of an empty
+  file (MD5 `d41d8cd98f00b204e9800998ecf8427e`). Sound volumes are not affected.
+
 ## [0.21.0] - 2026-12-26
 
 **Look again at these, if read with 0.20.0 or earlier:**

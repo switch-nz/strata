@@ -41,6 +41,24 @@ gave a note: the Windows and Linux known-state volumes (checked on every run of
 Windows Vista disk with 106,785 files and folders. `tests/test_damage.py` does
 the same as above on small built volumes of twelve kinds, on every change.
 
+## Files whose own record is lost
+
+Up to 150 of the 4 KB pages that hold a volume's own records were replaced in
+turn, by zeros and by noise, and every file was read. Counted are files that were
+listed and gave no content though they have some, over all the pages.
+
+| Volume | Pages | 0.21.0: empty | Now: empty | Now: refused |
+|---|---|---|---|---|
+| ext4 | 80 | 188 | 0 | 190 |
+| XFS | 150 | 174 | 0 | 176 |
+| ext2 | 60 | not measured | 0 | 701 |
+| NTFS, Windows 11 | 40 | not measured | 0 | 194 |
+
+On small HFS+, APFS and UDF volumes a file with a lost record was not listed at
+all, which the volume says. A file whose list of blocks is damaged, and not its
+own record, is still read on ext, with zeros for what is missing and a note on
+the file.
+
 ## The first sectors lost
 
 The first 512 bytes of a volume (2 KB for ext and HFS+), and then its first 4 KB,

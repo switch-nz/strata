@@ -1,5 +1,5 @@
 from .streams import NoSuchStream
-from .damage import Damage
+from .damage import Damage, no_record
 import array
 import collections
 import struct
@@ -914,7 +914,7 @@ class NtfsFS:
             raise ValueError(LEFT_NO_CONTENT)
         rec = self.record(entry["mft"])
         if not rec:
-            return b""
+            return no_record(entry)
         packed = None if stream else self._compact_os(rec)
         if packed is not None:
             return packed.read(0, packed.size if max_bytes is None
@@ -933,7 +933,7 @@ class NtfsFS:
             raise ValueError(LEFT_NO_CONTENT)
         rec = self.record(entry["mft"])
         if not rec:
-            return b""
+            return no_record(entry)
         packed = None if stream else self._compact_os(rec)
         if packed is not None:
             return packed.read(off, length)
