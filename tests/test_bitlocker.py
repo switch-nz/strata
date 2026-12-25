@@ -14,7 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_bitlocker as build                              # noqa: E402
-from engine import bitlocker, registry, server                                      # noqa: E402
+from engine import bitlocker, registry, server, volume           # noqa: E402
+from engine.fs import ntfs                                       # noqa: E402
 
 
 class MemImage:
@@ -114,6 +115,43 @@ class SyntheticVolume(unittest.TestCase):
         self.assertEqual(set(info["accepts"]),
                          {"none", "keyfile", "recovery", "password"})
         self.assertEqual(info["encryption"], "AES-XTS 256")
+
+
+class ToGo(unittest.TestCase):
+    """A removable drive: a FAT volume in front, holding Windows' reader, and
+    the BitLocker identifier in its boot code."""
+
+    @classmethod
+    def setUpClass(cls):
+        plain, _ = build.build_bitlocker_volume()
+        image = bytearray(plain)
+        front = bytearray(512)
+        front[0:11] = b"\xeb\x58\x90MSWIN4.1"
+        front[11:13] = plain[11:13]
+        front[82:90] = b"FAT32   "
+        front[0x1A8:0x1D0] = plain[0xA0:0xC8]
+        front[510:512] = b"\x55\xAA"
+        image[0:512] = front
+        cls.image = bytes(image)
+
+    def test_it_is_an_encrypted_volume_and_not_fat32(self):
+        img = MemImage(self.image)
+        self.assertEqual(volume.identify_fs(img, 0), "BitLocker")
+        with self.assertRaises(ntfs.EncryptedVolume):
+            ntfs.open_fs(img)
+
+    def test_it_unlocks_like_any_other(self):
+        v = bitlocker.BitLocker(MemImage(self.image), size=len(self.image))
+        self.assertTrue(v.valid)
+        self.assertEqual(v.findings, [])
+        self.assertTrue(v.unlock("")["unlocked"])
+
+    def test_an_ordinary_fat32_volume_is_left_alone(self):
+        front = bytearray(self.image[:512])
+        front[0x1A8:0x1D0] = bytes(0x28)
+        self.assertFalse(bitlocker.looks_like_bitlocker(bytes(front)))
+        self.assertEqual(volume.identify_fs(MemImage(bytes(front)), 0),
+                         "FAT32")
 
 
 class Unlock(unittest.TestCase):

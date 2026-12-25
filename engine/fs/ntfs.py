@@ -1079,7 +1079,7 @@ ENCRYPTED_SIGS = (
 def open_fs(source):
     from . import fat, exfat, ext4, xfs, btrfs, zfs, apfs, hfs, hfsplus, \
         ad1fs
-    from .. import ad1 as ad1_mod
+    from .. import ad1 as ad1_mod, bitlocker
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
         return ad1fs.Ad1FS(source)
@@ -1089,6 +1089,8 @@ def open_fs(source):
     for at, sig, kind in ENCRYPTED_SIGS:
         if b[at:at + len(sig)] == sig:
             raise EncryptedVolume(kind)
+    if bitlocker.is_to_go(b):
+        raise EncryptedVolume("BitLocker")
     # And FAT leaves what marks a Btrfs volume or a pool that was here
     # before it, which lie further in.
     if fat.marked(b):
