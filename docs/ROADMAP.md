@@ -170,10 +170,12 @@ recognised and refused by name today; these entries are about *reading* it.
       entries. Not done: deleted inodes with no
       name left for them, names in the log from folders too large to be kept
       in their inode, and files on a real-time device.
-- [~] **Btrfs, what is left** — volumes on one device are read and checked
-      against Linux itself. A log left by lost power is
-      replayed in memory. Not done: volumes striped over several devices,
-      checking file content against the volume's own checksums, which could
+- [~] **Btrfs, what is left** — volumes on one device or several, spread
+      in every way Linux has (mirrors, stripes, RAID 10, 5 and 6), are read
+      and checked against Linux itself (`tests/crosscheck_btrfs.py`), also
+      with devices missing. A log left by lost power is
+      replayed in memory. Not done: devices that are each encrypted, volumes
+      with a raid stripe tree (zoned disks), seed devices, checking file content against the volume's own checksums, which could
       also say whether a deleted file's content is intact, and deleted files
       whose folder is no longer known.
 - [~] **ZFS, what is left** — pools on one device or several, with

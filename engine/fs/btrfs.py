@@ -1,9 +1,9 @@
-"""Btrfs on one device, read from the layout in the kernel's
+"""Btrfs on one device or several, read from the layout in the kernel's
 include/uapi/linux/btrfs_tree.h.
 
 Everything is in trees of (object, type, offset) keys, at addresses of the
-volume's own that the chunk tree turns into places on the device. Each
-subvolume and each snapshot is a tree with its own inode numbers, so a file
+volume's own that the chunk tree turns into places on the devices (which
+btrfsdisks.py puts one after another). Each subvolume and each snapshot is a tree with its own inode numbers, so a file
 is a tree and an inode, packed here into one node number.
 
 Nothing is changed in place: a new copy of a tree block is written elsewhere
@@ -35,11 +35,13 @@ INODE_ITEM, INODE_REF, INODE_EXTREF, XATTR_ITEM = 1, 12, 13, 24
 DIR_ITEM, DIR_INDEX, EXTENT_DATA = 84, 96, 108
 ROOT_ITEM, ROOT_REF, EXTENT_ITEM, CHUNK_ITEM = 132, 156, 168, 228
 DATA, METADATA = 1, 4
+STRIPE = 1 << 16                # of every striped chunk
+RAID10, RAID5, RAID6 = 0x40, 0x80, 0x100
 STRIPED = {8: "RAID0", 0x40: "RAID10", 0x80: "RAID5", 0x100: "RAID6"}
 PROFILES = {0: "single", 0x10: "RAID1", 0x20: "DUP", 0x200: "RAID1C3",
             0x400: "RAID1C4"}
 PROFILES.update(STRIPED)
-METADATA_UUID, EXTENT_TREE_V2 = 0x400, 0x2000
+METADATA_UUID, EXTENT_TREE_V2, STRIPE_TREE = 0x400, 0x2000, 0x4000
 FEATURES = ((0x8, "lzo"), (0x10, "zstd"), (0x4, "mixed block groups"),
             (0x40, "extended refs"), (0x80, "RAID5/6"),
             (0x200, "no holes"), (0x800, "RAID1C3/4"), (0x1000, "zoned"))
@@ -65,6 +67,45 @@ EPOCH = datetime.datetime(1970, 1, 1)
 KEY = struct.Struct("<QBQ")
 ITEM = struct.Struct("<QBQII")
 CHILD = struct.Struct("<QBQQQ")
+
+
+def _rebuild(source, around, length, without=None):
+    """What a device that is missing or damaged held of a row, from the rest
+    of the row, or None. `around` is (the places of its data and then its
+    parity, which of the data is wanted, how many are data). `without` is one
+    that is here and not to be trusted."""
+    from ..raid import _EXP, _over, _times
+    places, want, wide = around
+    got = []
+    for i, place in enumerate(places):
+        raw = source.read_at(place, length) \
+            if place is not None and i not in (want, without) else b""
+        got.append(int.from_bytes(raw, "big") if len(raw) == length else None)
+    lost = [i for i in range(wide) if got[i] is None]
+    p, q = got[wide], got[wide + 1] if len(got) > wide + 1 else None
+    if len(lost) > 2 or p is None and q is None or \
+            len(lost) == 2 and (p is None or q is None):
+        return None
+
+    def by(number, factor):
+        return int.from_bytes(number.to_bytes(length, "big").translate(
+            _times(factor)), "big")
+
+    here = [i for i in range(wide) if got[i] is not None]
+    if p is not None:
+        for i in here:
+            p ^= got[i]
+        if len(lost) == 1:
+            return p.to_bytes(length, "big")
+    for i in here:
+        q ^= by(got[i], _EXP[i])
+    if len(lost) == 2:
+        # Dx + Dy = p, and gx Dx + gy Dy = q.
+        other = lost[0] if lost[1] == want else lost[1]
+        q ^= by(p, _EXP[other])
+        return by(q, _over(1, _EXP[want] ^ _EXP[other])).to_bytes(
+            length, "big")
+    return by(q, _over(1, _EXP[want])).to_bytes(length, "big")
 
 
 def _iso(sec, nsec):
@@ -187,6 +228,10 @@ class BtrfsFS(object):
         self.fsid = sb[571:587] if self.incompat & METADATA_UUID \
             else sb[32:48]
         self.devid, = struct.unpack_from("<Q", sb, 201)
+        # Where each device starts in what is read, and the ones that were
+        # left out when the volume was last written.
+        self.at = dict(getattr(source, "devices", None) or {self.devid: 0})
+        self.stale = frozenset(getattr(source, "stale", ()))
         self.label = sb[299:555].split(b"\0")[0].decode("utf-8", "replace")
         for n in (self.sector, self.node_size):
             if n & n - 1 or not 512 <= n <= 65536:
@@ -196,6 +241,10 @@ class BtrfsFS(object):
         if self.incompat & EXTENT_TREE_V2:
             raise ValueError("This Btrfs volume uses an experimental layout "
                              "(extent tree v2), which Strata does not read.")
+        if self.incompat & STRIPE_TREE:
+            raise ValueError("This Btrfs volume keeps the places of its "
+                             "stripes in a tree of their own (raid stripe "
+                             "tree), which Strata does not read.")
         self.damaged = 0
         self._cache = collections.OrderedDict()
         self._last = (None, b"")
@@ -235,8 +284,13 @@ class BtrfsFS(object):
                              + self._elsewhere())
 
     def _elsewhere(self):
-        return (" The volume is spread over %d devices, and this is one of "
-                "them." % self.devices) if self.devices > 1 else ""
+        if self.devices < 2:
+            return ""
+        if len(self.at) < 2:
+            return (" The volume is spread over %d devices, and this is one "
+                    "of them." % self.devices)
+        return (" The volume is spread over %d devices, and %d of them are "
+                "here." % (self.devices, len(self.at)))
 
     def _superblock(self):
         """The first good copy. The others are the same when the volume was
@@ -280,19 +334,112 @@ class BtrfsFS(object):
             for i in range(count)])
         return end
 
-    def _places(self, logical, length=1):
-        """Where an address is on this device: one place, or two when every
-        block is kept twice, or none."""
+    def _spread(self, logical, length):
+        """Where a range of addresses is: [(bytes, [place of each copy that
+        is here], what a missing one can be worked out from, or None)]. Empty
+        if no chunk has all of it."""
         i = bisect.bisect_right(self._starts, logical) - 1
         if i < 0:
             return []
         start = self._starts[i]
         size, kind, stripes = self._chunks[start]
-        if logical + length > start + size or \
-                len(stripes) > 1 and any(kind & bit for bit in STRIPED):
+        at = logical - start
+        if at + length > size:
             return []
-        return [at + logical - start for dev, at in stripes
-                if dev == self.devid]
+        n = len(stripes)
+        if n < 2 or not any(kind & bit for bit in STRIPED):
+            return [(length, self._here(stripes, at), None)]
+        lost = 1 if kind & RAID5 else 2 if kind & RAID6 else 0
+        copies = 2 if kind & RAID10 else 1
+        wide = n - lost if lost else n // copies
+        if wide < 1:
+            return []
+        out = []
+        while length > 0:
+            number, inside = divmod(at, STRIPE)
+            row, k = divmod(number, wide)
+            m = min(STRIPE - inside, length)
+            down = row * STRIPE + inside
+            if lost:
+                # Data and then parity, one device further on in each row.
+                line = [stripes[(row + j) % n] for j in range(n)]
+                around = ([self.at[d] + p + down if d in self.at else None
+                           for d, p in line], k, wide)
+                out.append((m, self._here(line[k:k + 1], down), around))
+            else:
+                out.append((m, self._here(
+                    stripes[k * copies:(k + 1) * copies], down), None))
+            at += m
+            length -= m
+        return out
+
+    def _here(self, stripes, at):
+        """The places on the devices that are here, the up to date first."""
+        here = [(d in self.stale, i, self.at[d] + p + at)
+                for i, (d, p) in enumerate(stripes) if d in self.at]
+        return [x[2] for x in sorted(here)]
+
+    def _places(self, logical, length=1):
+        """Where each copy of a range is that is in one stretch."""
+        got = self._spread(logical, length)
+        return got[0][1] if len(got) == 1 else []
+
+    def _runs_of(self, logical, length):
+        """[(offset in the range, place or None, bytes)], with what follows
+        on as one."""
+        out, at = [], 0
+        for n, places, _ in self._spread(logical, length) or \
+                [(length, [], None)]:
+            place = places[0] if places else None
+            if out and (out[-1][1] is None if place is None else
+                        out[-1][1] is not None and
+                        out[-1][1] + out[-1][2] == place):
+                out[-1] = out[-1][0], out[-1][1], out[-1][2] + n
+            else:
+                out.append((at, place, n))
+            at += n
+        return out
+
+    def _fetch(self, logical, length):
+        """The bytes of a range, or None if a part of it cannot be had. Where
+        the image is cut short, zeros stand in for what is missing."""
+        out = []
+        for n, places, around in self._spread(logical, length):
+            best = None
+            for place in places:
+                got = self.source.read_at(place, n)
+                if len(got) == n:
+                    best = got
+                    break
+                best = max(best or b"", got, key=len)
+            if best is None or len(best) < n:
+                made = _rebuild(self.source, around, n) if around else None
+                best = made if made is not None else \
+                    best and best.ljust(n, b"\0")
+            if best is None:
+                return None
+            out.append(best)
+        return b"".join(out) if out else None
+
+    def _versions(self, logical, length):
+        """Every copy of a tree block, then what parity says it was."""
+        got = self._spread(logical, length)
+        if len(got) != 1:
+            whole = self._fetch(logical, length)
+            if whole is not None:
+                yield whole
+            return
+        _, places, around = got[0]
+        for place in places:
+            yield self.source.read_at(place, length)
+        if around:
+            # With two of parity, another one of the row can be wrong too.
+            twice = len(around[0]) - around[2] > 1
+            for other in [None] + (list(range(len(around[0])))
+                                   if twice else []):
+                made = _rebuild(self.source, around, length, other)
+                if made is not None:
+                    yield made
 
     # --- trees ------------------------------------------------------------------
 
@@ -301,8 +448,7 @@ class BtrfsFS(object):
         says it is, and whose checksum is right."""
         got = self._cache.get(at)
         if got is None:
-            for place in self._places(at, self.node_size):
-                raw = self.source.read_at(place, self.node_size)
+            for raw in self._versions(at, self.node_size):
                 got = self._parse(raw, at)
                 if got is not None and self._sum_ok(raw):
                     break
@@ -502,15 +648,15 @@ class BtrfsFS(object):
         alive, left = {}, GONE_READ
         for start in self._starts:
             size, kind, _ = self._chunks[start]
-            place = self._places(start, size)
-            if not kind & METADATA or not place:
+            if not kind & METADATA:
                 continue
             for at in range(0, size, 1 << 20):
                 if left <= 0 or g.kept > GONE_KEEP:
                     g.whole = False
                     return
-                piece = self.source.read_at(place[0] + at, min(
-                    1 << 20, size - at))
+                piece = self._fetch(start + at, min(1 << 20, size - at))
+                if piece is None:
+                    continue
                 left -= 1 << 20
                 if self.fsid not in piece:
                     continue
@@ -660,7 +806,7 @@ class BtrfsFS(object):
             if x.disk_length > MAX_PACKED or x.whole > MAX_PACKED:
                 raise ValueError("A compressed extent is of an implausible "
                                  "size.")
-            data = self.source.read_at(self._place(x), x.disk_length)
+            data = self._stored(x, 0, x.disk_length)
         try:
             if x.packed == 1:
                 out = zlib.decompressobj().decompress(data, x.whole)
@@ -691,12 +837,16 @@ class BtrfsFS(object):
             at += 4 + n
         return out
 
-    def _place(self, x):
-        got = self._places(x.disk, x.disk_length)
-        if not got:
+    def _stored(self, x, off, length):
+        """`length` bytes from `off` in an extent, as they are on disk."""
+        got = self._fetch(x.disk + off, length)
+        if got is None:
             raise ValueError("Part of this file (from offset %d) is not on "
-                             "this device.%s" % (x.at, self._elsewhere()))
-        return got[0]
+                             "%s.%s" % (x.at, "this device" if
+                                        len(self.at) < 2 else
+                                        "the devices here",
+                                        self._elsewhere()))
+        return got
 
     def _piece(self, x, off, length):
         """`length` bytes from `off` in an extent's part of the file."""
@@ -716,7 +866,7 @@ class BtrfsFS(object):
             return x.inline[off:off + length]
         if x.unwritten or not x.disk:
             return bytes(length)
-        return self.source.read_at(self._place(x) + x.skip + off, length)
+        return self._stored(x, x.skip + off, length)
 
     def _size(self, ino):
         return 0 if ino.is_dir else ino.size
@@ -764,7 +914,8 @@ class BtrfsFS(object):
 
     def _layout(self, ino):
         """(runs, whether any is compressed, how many are elsewhere)"""
-        out, at, gaps, left = [], 0, 0, ino.size
+        out, at, gaps = [], 0, 0
+        self._made = 0
         packed = False
 
         def hole(start, length):
@@ -777,7 +928,6 @@ class BtrfsFS(object):
             if x.inline is not None:
                 # Kept in the tree. More extents can follow it.
                 at = -(-x.length // self.sector) * self.sector
-                left -= at
                 continue
             if x.at > at:
                 out.append(hole(at, x.at - at))
@@ -785,31 +935,36 @@ class BtrfsFS(object):
             if not x.disk:
                 out.append(hole(x.at, x.length))
                 continue
-            place = self._places(x.disk, x.disk_length)
-            if not place:
-                gaps += 1
-                continue
-            start, length = place[0] + x.skip, x.length
+            first, length = x.disk + x.skip, x.length
             if x.packed:
                 packed = True
-                start, length = place[0], x.disk_length
-            r = {"offset": start, "length": length,
-                 "block": start // self.sector,
-                 "blocks": -(-length // self.sector),
-                 "logical": x.at // self.sector, "sparse": False,
-                 "initialised": not x.unwritten}
-            if x.packed:
-                r["compression"] = PACKED.get(x.packed, str(x.packed))
-                r["unpacked"] = x.length
-            out.append(r)
+                first, length = x.disk, x.disk_length
+            unpacked = x.length
+            for off, start, n in self._runs_of(first, length):
+                if start is None:
+                    # On a device that is not here.
+                    if self._fetch(first + off, min(n, self.sector)) is None:
+                        gaps += 1
+                    else:
+                        self._made += 1
+                    continue
+                r = {"offset": start, "length": n,
+                     "block": start // self.sector,
+                     "blocks": -(-n // self.sector),
+                     "logical": (x.at + (0 if x.packed else off))
+                     // self.sector, "sparse": False,
+                     "initialised": not x.unwritten}
+                if x.packed:
+                    r["compression"] = PACKED.get(x.packed, str(x.packed))
+                    r["unpacked"], unpacked = unpacked, 0
+                out.append(r)
         whole = -(-ino.size // self.sector) * self.sector
-        if whole > at and ino.kind == "file" and not gaps:
+        if whole > at and ino.kind == "file" and not gaps \
+                and not self._made:
             out.append(hole(at, whole - at))
         for r in out:
-            n = r.get("unpacked", r["length"])
-            r["used"] = r["length"] if "unpacked" in r else \
-                max(0, min(n, left))
-            left -= n
+            r["used"] = r["length"] if "unpacked" in r else max(0, min(
+                r["length"], ino.size - r["logical"] * self.sector))
         return out, packed, gaps
 
     # --- folders ----------------------------------------------------------------
@@ -945,7 +1100,13 @@ class BtrfsFS(object):
                              "written. It reads as zeros, and may still hold "
                              "earlier content on disk.")
         if gaps:
-            notes.append("Part of the content is not on this device."
+            notes.append("Part of the content is not on %s." % (
+                "this device" if len(self.at) < 2 else "the devices here")
+                + self._elsewhere())
+        if self._made:
+            notes.append("Part of the content was on a device that is not "
+                         "here. It is worked out from the other devices' "
+                         "data and parity, and has no place in the image."
                          + self._elsewhere())
         if ino.gone:
             info["recovery"] = self._recovery(ino, extents, info)
@@ -1002,6 +1163,7 @@ class BtrfsFS(object):
             "node_size": self.node_size, "size": self.total_bytes,
             "used": self.used_bytes, "generation": self.generation,
             "devices": self.devices, "device": self.devid,
+            "devices_here": len(self.at),
             "profiles": {k: sorted(v) for k, v in sorted(kinds.items())},
             "checksum": {0: "crc32c", 1: "xxhash64", 2: "sha256",
                          3: "blake2b"}.get(self.csum_type, "unknown"),
@@ -1021,13 +1183,22 @@ class BtrfsFS(object):
                 else ():
             if key[1] == EXTENT_ITEM and len(data) >= 24 and \
                     struct.unpack_from("<Q", data, 16)[0] & DATA:
-                out += [(p, p + key[2])
-                        for p in self._places(key[0], key[2])]
+                out += self._taken(key[0], key[2])
         for by in self.changed.values():
             for items in by.values():
                 for key, data in items.items():
                     if key[1] == EXTENT_DATA and data and len(data) >= 53:
                         x = Extent(key[2], data)
-                        out += [(p, p + x.disk_length) for p in self._places(
-                            x.disk, x.disk_length) if x.disk]
+                        if x.disk:
+                            out += self._taken(x.disk, x.disk_length)
+        return out
+
+    def _taken(self, logical, length):
+        """(start, end) of every copy of a range, and of the parity of it."""
+        out = []
+        for n, places, around in self._spread(logical, length):
+            out += [(p, p + n) for p in places]
+            if around:
+                out += [(p, p + n) for p in around[0][around[2]:]
+                        if p is not None]
         return out

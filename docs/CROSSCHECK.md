@@ -446,6 +446,18 @@ of the files on it. Strata's reading is compared with that, with all the disks,
 with each one missing in turn, and with each one alone. The results are in
 [CROSSCHECK-LDM-RESULTS.md](CROSSCHECK-LDM-RESULTS.md).
 
+## Btrfs over several disks
+
+`tests/crosscheck_btrfs.py` boots a distribution's kernel in QEMU, where Linux
+makes eight Btrfs volumes on 25 disks: striped, mirrored, RAID 10, 5 and 6,
+compressed, one with a disk added later, and a mirror that went on without one
+of its disks. The machine writes down the digest of every file as it reads it.
+Strata reads the same disks: all of them, with every choice of missing disks
+that the volume can do without, and with one more missing, where each file has
+to be right or be refused. The places it gives for each file are read from the
+images and have to hold the file. The results are in
+[CROSSCHECK-BTRFS-RESULTS.md](CROSSCHECK-BTRFS-RESULTS.md).
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty

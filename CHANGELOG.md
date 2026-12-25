@@ -25,6 +25,14 @@ records, not how the code changed.
   beginning of the disk was missed, and one that goes on elsewhere was read as if
   it did not. Compared with Linux on 19 disks made by Windows Server
   (docs/CROSSCHECK-LDM-RESULTS.md).
+- **Btrfs volumes over several disks are read**, as on home servers and some
+  NASes: striped, mirrored, RAID 10, RAID 5 and RAID 6. Choose "Btrfs volume" in
+  the RAID dialog with the images of the disks, or "Read from the disks". Until
+  now only what one disk held whole could be read. With disks missing, what the
+  volume keeps in copies or with parity is still read; a file that needs a
+  missing disk is refused, not shown with a hole. A disk that was left out when
+  the volume was last written is named, and the other copy is used. Compared with
+  Linux on eight volumes over 25 disks (docs/CROSSCHECK-BTRFS-RESULTS.md).
 - **Snapshots of virtual machines are read**: VMware (`.vmdk`, ESXi's among
   them), Hyper-V (`.avhdx`), VirtualBox (`.vdi`) and QEMU (`.qcow2` with a
   backing file). Such a file holds only what changed from another disk, and was

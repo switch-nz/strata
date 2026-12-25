@@ -302,25 +302,33 @@ def _btrfs_note(source, offset, size):
     devices, = struct.unpack_from("<Q", sb, 136)
     if devices > 1:
         said.append("This Btrfs volume is spread over %d devices, and this is "
-                    "one of them. Files with a part on another cannot be "
-                    "read." % devices)
-    if struct.unpack_from("<Q", sb, 96)[0]:
-        from .ewf import OffsetReader
-        from .fs.btrfs import BtrfsFS
-        try:
-            did = BtrfsFS(OffsetReader(source, offset, size)).replayed
-        except (ValueError, OSError, struct.error):
-            did = None
-        text = "This Btrfs volume was not unmounted cleanly"
-        if did is None:
-            said.append(text + ": files saved just before are in a log that "
-                        "Strata could not read." + MISSING)
-        else:
-            said.append(text + ": files saved just before are in its log. "
-                        "Strata has replayed the log in memory (%d items), as "
-                        "Linux does when it mounts the volume. The evidence "
-                        "is not changed." % did["items"])
+                    "one of them. Files with a part that only another has "
+                    "cannot be read, and some can be missing from the "
+                    "folders. With the images of all of them, open "
+                    "them as a Btrfs volume in Assemble RAID set." % devices)
+    log = _btrfs_log_note(source, offset, size)
+    if log:
+        said.append(log)
     return " ".join(said) or None
+
+def _btrfs_log_note(source, offset, size):
+    """What to say of changes that are only in the volume's log."""
+    from .ewf import OffsetReader
+    from .fs.btrfs import BtrfsFS
+    if not struct.unpack("<Q", source.read_at(offset + 0x10000 + 96, 8))[0]:
+        return None
+    try:
+        did = BtrfsFS(source if not offset and hasattr(source, "devices")
+                      else OffsetReader(source, offset, size)).replayed
+    except (ValueError, OSError, struct.error):
+        did = None
+    text = "This Btrfs volume was not unmounted cleanly"
+    if did is None:
+        return (text + ": files saved just before are in a log that Strata "
+                "could not read." + MISSING)
+    return (text + ": files saved just before are in its log. Strata has "
+            "replayed the log in memory (%d items), as Linux does when it "
+            "mounts the volume. The evidence is not changed." % did["items"])
 
 def _zfs(source, offset, size):
     from .ewf import OffsetReader
@@ -1104,13 +1112,14 @@ def scan(source):
         open_md(source, layout)
         open_apfs(source, layout)
         open_lvm(source, layout)
+        open_btrfs(source, layout)
     return layout
 
 
 def _joined(source):
     """The layout of several disks read as one image: each disk's own, one
     after another, and the volumes of LVM or of Windows dynamic disks over
-    all of them."""
+    all of them, or a Btrfs volume that they share."""
     ss = getattr(source, "bytes_per_sector", 512) or 512
     layout = Layout({"scheme": "Several disks", "partitions": [],
                      "findings": []})
@@ -1129,6 +1138,7 @@ def _joined(source):
             layout["partitions"].append(p)
     open_ldm(source, layout)
     open_lvm(source, layout)
+    open_btrfs(source, layout)
     return layout
 
 
@@ -1496,6 +1506,67 @@ def _ldm_group(source, layout, g, rows, count):
                     "scheme": "-", "slot": "Gap", "allocated": False,
                     "type": "In no volume of the dynamic disk"})
     return sorted(keep + made, key=lambda p: p["offset"])
+
+
+def open_btrfs(source, layout):
+    """Read a Btrfs volume with several of its devices here from all of them.
+    It is listed where the one written last is; the others are marked as part
+    of it."""
+    from .fs import btrfsdisks
+    found = []
+    for p in layout["partitions"]:
+        if p.get("detected") == "Btrfs" and p.get("allocated") is not False:
+            d = btrfsdisks.device(region(source, layout, p), p)
+            if d is not None:
+                found.append(d)
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    for used, twice in btrfsdisks.groups(found):
+        first = used[0]
+        reader = btrfsdisks.Devices(used, first.title)
+        listed = ", ".join("%s (device %d)" % (d.title, d.devid)
+                           for d in sorted(used, key=lambda d: d.devid))
+        notes = ["This Btrfs volume is spread over %d devices, and is read "
+                 "from the %d here: %s." % (first.count, len(used), listed)]
+        if len(used) < first.count:
+            notes.append(
+                "Files that need a device that is not here cannot be read, "
+                "and some can be missing from the folders without a word, "
+                "unless the volume keeps a copy or parity of them elsewhere.")
+        old = [d for d in used if d.devid in reader.stale]
+        if old:
+            notes.append(
+                "%s %s not written when the volume last was (change %d; the "
+                "volume is at %d), so what only %s can be out of date." % (
+                    ", ".join(d.title for d in old),
+                    "was" if len(old) == 1 else "were",
+                    max(d.generation for d in old), first.generation,
+                    "it has" if len(old) == 1 else "they have"))
+        if twice:
+            notes.append("%s %s of a device that is here already, and %s not "
+                         "used." % (
+                             ", ".join(d.title for d in twice),
+                             "is another copy" if len(twice) == 1 else
+                             "are other copies",
+                             "is" if len(twice) == 1 else "are"))
+        log = _btrfs_log_note(reader, 0, reader.size)
+        if log:
+            notes.append(log)
+        for d in used[1:] + twice:
+            # Not a volume to open or search: that is the one listed first.
+            d.part.update({"container": True, "detected": None, "label": None,
+                           "type": "Part of a Btrfs volume"})
+            d.part["note"] = (
+                "Device %d of the Btrfs volume listed as %s, which is read "
+                "from all of its devices." % (d.devid, first.title)
+                if d not in twice else
+                "Another copy of device %d of the Btrfs volume listed as %s. "
+                "It is not used." % (d.devid, first.title))
+        # Only now, since the reader has the partitions' own regions.
+        layout.regions[first.part["offset"]] = reader
+        first.part.update({
+            "size": reader.size, "sector_count": reader.size // ss,
+            "pieces": len(used), "note": " ".join(notes),
+            "label": volume_label(reader, 0, "Btrfs")})
 
 
 def _less(span, others):

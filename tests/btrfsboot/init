@@ -1,0 +1,101 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_btrfs.py makes: has Linux
+# make Btrfs volumes over several disks, write files to them, and write to the
+# console what it then reads back.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /mnt
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+
+devs() { for d in $(echo $1 | sed 's/./& /g'); do echo -n "/dev/vd$d "; done; }
+fail() { echo "FAILED $*"; cat /tmp/log; }
+
+# fill <folder> <seed>: files of many sizes, some that compress, with holes,
+# written over in part, and some deleted again.
+fill() {
+  mkdir -p $1/deep/er
+  for i in $(seq 1 24); do
+    dd if=/dev/urandom of=$1/r$i bs=1000 count=$(( (i * i * i * $2) % 3001 )) 2>/dev/null
+    seq $i $(( i * i * 97 )) > $1/deep/t$i
+  done
+  dd if=/dev/urandom of=$1/deep/er/big bs=1M count=$(( 20 + $2 )) 2>/dev/null
+  sync
+  dd if=/dev/urandom of=$1/deep/er/big bs=4096 seek=333 count=77 conv=notrunc 2>/dev/null
+  dd if=/dev/urandom of=$1/holes bs=65536 seek=5 count=3 2>/dev/null
+  dd if=/dev/urandom of=$1/holes bs=65536 seek=40 count=2 conv=notrunc 2>/dev/null
+  echo tiny > $1/tiny
+  ln -s ../tiny $1/deep/link
+  rm $1/r5 $1/r6
+}
+
+list() {
+  (cd /mnt; find . -type f | sort | while read f; do
+    echo "FILE $1 $(stat -c %s "$f") $(sha256sum < "$f" | cut -d' ' -f1) ${f#./}"
+  done)
+}
+
+# one <name> <disks> <options of mkfs> -- <options of mount>
+one() {
+  name=$1 disks=$2; shift 2; make=
+  while [ $1 != -- ]; do make="$make $1"; shift; done; shift
+  mkfs.btrfs -q -f -L $name $make $(devs $disks) > /tmp/log 2>&1 || fail mkfs $name
+  btrfs device scan > /dev/null 2>&1
+  mount -t btrfs -o $1 /dev/vd$(echo $disks | cut -c1) /mnt 2> /tmp/log || fail mount $name
+  fill /mnt/one 7
+  sync
+}
+
+done_with() {
+  sync
+  umount /mnt || fail umount $1
+  mount -t btrfs -o ro /dev/vd$2 /mnt 2> /tmp/log || fail mount again $1
+  list $1
+  umount /mnt
+}
+
+echo TRUTH-START
+one stripes abc -d raid0 -m raid1 -- compress=no
+btrfs subvolume snapshot /mnt /mnt/snap > /dev/null 2>&1 || fail snapshot
+fill /mnt/two 11
+done_with stripes a
+
+one packed de -d raid0 -m raid0 -- compress-force=zstd
+done_with packed d
+
+one ten fghi -d raid10 -m raid10 -- compress=no
+done_with ten f
+
+one five jkl -d raid5 -m raid1 -- compress=no
+# Another disk: the chunks made from now on are wider than those before.
+btrfs device add -f /dev/vdm /mnt > /tmp/log 2>&1 || fail add
+fill /mnt/two 13
+btrfs balance start -f -dlimit=1 -musage=100 /mnt > /tmp/log 2>&1 || fail balance
+fill /mnt/three 17
+done_with five j
+
+one six nopqr -d raid6 -m raid6 -- compress=lzo
+fill /mnt/two 5
+done_with six n
+
+one one st -d single -m dup -- compress=no
+fill /mnt/two 13
+fill /mnt/three 17
+done_with one s
+
+one three uvw -d raid1c3 -m raid1c3 -- compress=no
+done_with three u
+
+# A mirror that went on with one of its two disks.
+one mirror xy -d raid1 -m raid1 -- compress=no
+sync; umount /mnt
+btrfs device scan --forget > /tmp/log 2>&1 || fail forget
+mount -t btrfs -o degraded /dev/vdx /mnt 2> /tmp/log || fail degraded
+dd if=/dev/urandom of=/mnt/one/deep/er/big bs=4096 seek=100 count=500 conv=notrunc 2>/dev/null
+echo changed > /mnt/one/tiny
+rm /mnt/one/r9
+sync; list mirror; umount /mnt
+echo TRUTH-END
+poweroff -f
