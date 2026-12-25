@@ -1079,7 +1079,7 @@ ENCRYPTED_SIGS = (
 def open_fs(source):
     from . import fat, exfat, ext4, xfs, btrfs, zfs, apfs, hfs, hfsplus, \
         ad1fs
-    from .. import ad1 as ad1_mod, bitlocker
+    from .. import ad1 as ad1_mod, bitlocker, lvm
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
         return ad1fs.Ad1FS(source)
@@ -1107,6 +1107,9 @@ def open_fs(source):
         return xfs.XfsFS(source)
     if source.read_at(1024 + 56, 2) == b"\x53\xEF":
         return ext4.Ext4FS(source)
+    if lvm.label_at(source) is not None:
+        raise ValueError("This is an LVM2 physical volume. The logical "
+                         "volumes on it are listed on their own.")
     if source.read_at(btrfs.SUPER + 64, 8) == btrfs.MAGIC:
         return btrfs.BtrfsFS(source)
     if hfsplus.detect(source):

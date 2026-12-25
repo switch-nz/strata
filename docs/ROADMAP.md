@@ -98,7 +98,15 @@ recognised and refused by name today; these entries are about *reading* it.
       diagrams; sets written by real controllers and by mdadm still need
       checking. Not done: reading the parameters from mdadm or controller
       metadata, suggesting parameters for an unknown set, RAID 6 / 10 /
-      concatenation, nested sets, and LVM or dynamic disks.
+      concatenation, nested sets, and Windows dynamic disks.
+- [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
+      LUKS partition too (`engine/lvm.py`), checked against Linux itself
+      (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
+      (`engine/lvmcow.py`). Not read: cached volumes, RAID 4, 5, 6 and 10, a
+      group over several images, thin volumes with an origin outside their
+      pool, snapshots whose store has filled up, and volumes
+      that were removed, whose earlier descriptions often stay in the metadata
+      area.
 
 ### Shadow copies
 

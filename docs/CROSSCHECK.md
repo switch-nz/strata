@@ -337,6 +337,17 @@ image is written to the baseline, which refuses entries for anything but
 synthetic cases; and results are saved to `crosscheck-out/`, which git
 ignores. Review what you share from a real image before sharing it.
 
+## Linux LVM
+
+`tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty
+disks. Linux's own LVM makes volumes of each kind on them, snapshots and thin
+volumes among them, inside LUKS too, and the machine writes down the digest of
+every volume and file as it reads them, and where each volume lies. Strata's reading of the disks is then compared with
+that: contents, files, the position on the disk given for each file, that every
+byte of the disk is listed once, and that a volume it cannot read is named with
+the reason. The results are in
+[CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
+
 ## Not yet covered
 
 FileVault is compared on one public volume of each kind (dfVFS's) plus

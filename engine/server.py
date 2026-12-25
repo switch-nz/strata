@@ -15,6 +15,7 @@ import time
 import traceback
 import uuid
 import socketserver
+import struct
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode, quote
 from html import escape as _html_escape
@@ -957,7 +958,7 @@ class Session:
                     return dec
                 if offset == 0 and size is None:
                     break
-                return OffsetReader(ev.image, p["offset"], p["size"], p["slot"])
+                return volume_mod.region(ev.image, ev.volumes, p)
         if offset == 0 and size is None:
             return ev.image
         return OffsetReader(ev.image, offset, size or (ev.image.size - offset))
@@ -1106,8 +1107,9 @@ class Session:
                 return own
             dec = self.reader(offset, size, part["slot"] if part else "?",
                               ev=ev)
-            src = dec if dec is not None else OffsetReader(ev.image, offset,
-                                                           size)
+            src = dec if dec is not None else (
+                volume_mod.region(ev.image, ev.volumes, part) if part else
+                OffsetReader(ev.image, offset, size))
             if REGISTRY is not None:
                 fs = REGISTRY.shared("fs", ev.path, offset,
                                      lambda: ntfs_mod.open_fs(src))
@@ -1192,7 +1194,7 @@ class Session:
         size = part["size"]
 
         def build():
-            src = OffsetReader(ev.image, offset, size)
+            src = volume_mod.region(ev.image, ev.volumes, part)
             head = src.read_at(0, 4096)
             if bitlocker_mod.looks_like_bitlocker(head):
                 return bitlocker_mod.BitLocker(src, size)
@@ -1214,9 +1216,54 @@ class Session:
         ev.vault_cache[offset] = v
         if v is not None and getattr(v, "unlocked", False):
             ev.unlocked[offset] = v
-            volume_mod.unlocked(ev.volumes, offset, v)
             self._note_unlock(offset, v, ev)
+            self.open_lvm(offset, ev)
         return v
+
+    def close_volume(self, offset):
+        """Forget an unlocked volume, and the logical volumes inside it."""
+        ev = self.current
+        inner = [p["offset"] for p in ev.volumes["partitions"]
+                 if p.get("inside") == offset] if ev is not None else []
+        for at in inner:
+            self.close_volume(at)
+            ev.volumes.regions.pop(at, None)
+            if REGISTRY is not None:
+                REGISTRY.drop_shared("fs", ev.path, at)
+                REGISTRY.drop_shared("vault", ev.path, at)
+        was = ev.volumes.locked.pop(offset, None) if ev is not None else None
+        if was is not None:
+            ev.volumes["partitions"] = [
+                was if p["offset"] == offset else p
+                for p in ev.volumes["partitions"]
+                if p.get("inside") != offset]
+        if ev is not None:
+            volume_mod.locked(ev.volumes, offset)
+        for cache in (self.unlocked, self.vault_cache, self.fs_cache,
+                      self.reader_cache):
+            cache.pop(offset, None)
+        self._structures = None
+
+    def open_lvm(self, offset, ev):
+        """List the logical volumes on an LVM2 physical volume inside a
+        partition that has just been unlocked, which is how Linux's
+        installers encrypt a system."""
+        volume_mod.unlocked(ev.volumes, offset, ev.unlocked[offset])
+        part = next((p for p in ev.volumes["partitions"]
+                     if p["offset"] == offset), None)
+        src = part and self.reader(offset, part["size"], part["slot"], ev=ev)
+        if not src or any(p.get("inside") == offset
+                          for p in ev.volumes["partitions"]):
+            return False
+        try:
+            return volume_mod.open_lvm(
+                src, ev.volumes, part,
+                getattr(ev.unlocked[offset], "payload_offset", 0))
+        except (ValueError, OSError, struct.error) as exc:
+            ev.volumes.setdefault("findings", []).append(
+                "The LVM2 volumes inside %s could not be listed: %s" % (
+                    part["slot"], exc))
+            return False
 
     def _note_unlock(self, offset, vault, ev):
         if self.case is None:
@@ -2302,7 +2349,9 @@ class Handler(BaseHTTPRequestHandler):
             info["part"] = part
             # In a ZFS pool there can be more to unlock after the first.
             info["unlocked"] = part in s.unlocked and not info.get("locked")
-            if part in getattr(s.volumes, "vaults", ()):
+            if any(p.get("inside") == part or
+                   p["offset"] == part and p.get("displaced")
+                   for p in s.volumes["partitions"]):
                 info["volumes"] = s.volumes
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
@@ -2633,7 +2682,7 @@ class Handler(BaseHTTPRequestHandler):
                          if p.get("allocated") and p.get("detected")]
                 kinds = {p.get("detected") for p in parts}
                 has_ntfs = "NTFS" in kinds
-                has_fs = bool(kinds)
+                has_fs = bool(kinds - {"LVM2"})
                 for a in artifacts_mod.CATALOGUE:
                     ok, reason = True, None
                     if "NTFS" in a["needs"] and not has_ntfs:
@@ -3413,7 +3462,10 @@ class Handler(BaseHTTPRequestHandler):
                     "error": _t("server.template.offset_past_end") % (
                         at, size)})
             extent = max(f["offset"] + f["size"] for f in tpl["fields"])
-            data = s.image.read_at(at, extent)
+            # A logical volume's bytes are not always next to its start.
+            data = (s.region(base).read_at(off, extent)
+                    if base in getattr(s.volumes, "regions", {})
+                    else s.image.read_at(at, extent))
             got = structure_mod.preview(tpl, data, at)
             got.update(offset=at, image_size=size,
                        read=len(data), short=len(data) < extent)
@@ -4481,12 +4533,18 @@ class Handler(BaseHTTPRequestHandler):
             targets = (list(s.items.values()) if across
                        else ([s.current] if s.current else []))
 
+            def holds_others(ev, p):
+                return p.get("container") or any(
+                    q.get("inside") == p["offset"]
+                    for q in ev.volumes["partitions"])
+
             def run(progress):
                 filesystems, regions, findings = [], [], []
                 covered = 0
                 grand = max(1, sum((p.get("size") or 0)
                                    for ev in targets
-                                   for p in ev.volumes["partitions"]))
+                                   for p in ev.volumes["partitions"]
+                                   if not holds_others(ev, p)))
                 done = 0
 
                 def sub(base, weight):
@@ -4499,6 +4557,10 @@ class Handler(BaseHTTPRequestHandler):
                     for p in ev.volumes["partitions"]:
                         off = p["offset"]
                         sz = p.get("size") or 0
+                        if holds_others(ev, p):
+                            # What it holds is listed after it and swept
+                            # there, its unused space included.
+                            continue
                         label = "%s - %s" % (p.get("slot") or "?",
                                              p.get("detected") or p.get("type")
                                              or "unknown")
@@ -4732,12 +4794,13 @@ class Handler(BaseHTTPRequestHandler):
                                 "reason": _t("server.unlock.memory_keys_failed")
                                 % len(s.memory_keys)}
                     s.unlocked[part] = v
-                    volume_mod.unlocked(s.volumes, part, v)
                     s.fs_cache.pop(part, None)
                     s.reader_cache.pop(part, None)
                     if REGISTRY is not None and s.current is not None:
                         REGISTRY.drop_shared("fs", s.current.path, part)
                     s._structures = None
+                    if s.current is not None:
+                        s.open_lvm(part, s.current)
                     where = "; ".join(
                         "%s at physical 0x%X (key %s)" % (
                             u["source"], u["offset"], u["fingerprint"])
@@ -4752,7 +4815,8 @@ class Handler(BaseHTTPRequestHandler):
                         "encryption": info.get("encryption")
                         or info.get("method"), "verified": True})
                     return {"unlocked": True, "part": part,
-                            "protector": "key found in memory", "from": where}
+                            "protector": "key found in memory", "from": where,
+                            "volumes": s.volumes}
 
                 return self._send(200, s.start_task(
                     "unlock", run_keys, label="Trying keys found in memory",
@@ -4778,12 +4842,13 @@ class Handler(BaseHTTPRequestHandler):
                 r = v.unlock(secret, progress=progress, **kwargs)
                 if r.get("unlocked"):
                     s.unlocked[part] = v
-                    volume_mod.unlocked(s.volumes, part, v)
                     s.fs_cache.pop(part, None)
                     s.reader_cache.pop(part, None)
                     if REGISTRY is not None and s.current is not None:
                         REGISTRY.drop_shared("fs", s.current.path, part)
                     s._structures = None
+                    if s.current is not None:
+                        s.open_lvm(part, s.current)
                     s.case.log("volume.unlock", {
                         "part": part, "method": how or r.get("protector")
                         or ("key slot %s" % r.get("slot")),
@@ -4793,7 +4858,9 @@ class Handler(BaseHTTPRequestHandler):
                     s.case.log("volume.unlock.failed", dict(
                         {"part": part}, **({"method": how} if how else {})))
                 r["part"] = part
-                if part in getattr(s.volumes, "vaults", ()):
+                if any(p.get("inside") == part or
+                       p["offset"] == part and p.get("displaced")
+                       for p in s.volumes["partitions"]):
                     r["volumes"] = s.volumes
                 if origin:
                     r["from_system"] = origin
@@ -5322,13 +5389,7 @@ class Handler(BaseHTTPRequestHandler):
             if s.current is not None:
                 if REGISTRY is not None:
                     REGISTRY.drop_shared("vault", s.current.path, part)
-            s.unlocked.pop(part, None)
-            s.vault_cache.pop(part, None)
-            s.fs_cache.pop(part, None)
-            s.reader_cache.pop(part, None)
-            s._structures = None
-            if s.current is not None:
-                volume_mod.locked(s.volumes, part)
+            s.close_volume(part)
             s.case.log("volume.lock", {"part": part})
             return self._send(200, {"locked": True, "part": part})
 
@@ -5663,6 +5724,10 @@ class Handler(BaseHTTPRequestHandler):
                       "sha256": h.hexdigest()}
             if body.get("partial"):
                 logged["partial"] = True
+            if part and part in getattr(s.volumes, "regions", {}):
+                # The offset above is not always a place on the disk for a
+                # logical volume, so say where in the volume it was.
+                logged.update(part=part, offset_in_volume=int(body["offset"]))
             s.case.log("export.file", logged)
             return self._send(200, {"path": dest, "bytes": written,
                                     "sha256": h.hexdigest()})
@@ -6771,7 +6836,7 @@ def _triage(s):
                             not getattr(getattr(
                                 s.vault(p["offset"], ev=ev), "filesystem",
                                 None), "locked", False)})
-            elif not det:
+            elif not det or det == "LVM2":
                 blind.append({"exhibit": ev.label, "slot": p["slot"],
                               "note": p.get("note"), "size": p.get("size")})
 

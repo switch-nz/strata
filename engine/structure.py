@@ -439,7 +439,10 @@ def map_image(source, volumes):
     out += _mbr(source)
     out += _gpt(source)
     for p in (volumes or {}).get("partitions", []):
-        if p.get("allocated") is False:
+        # What is inside an unlocked volume is not in the image as it reads.
+        # Nor does a snapshot or thin volume start where it is listed.
+        if p.get("allocated") is False or p.get("inside") is not None or \
+                p.get("shared"):
             continue
         try:
             out += _volume_boot(source, p)

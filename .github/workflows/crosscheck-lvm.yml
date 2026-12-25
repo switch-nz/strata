@@ -1,0 +1,67 @@
+name: Linux LVM
+
+# Boots a kernel from Ubuntu's own packages in QEMU, has Linux's LVM make
+# volumes of each kind on empty disks, and compares what Strata reads from
+# the disks with what Linux read. tests/crosscheck_lvm.py. Any difference
+# fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/lvm.py"
+      - "engine/volume.py"
+      - "engine/luks.py"
+      - "tests/crosscheck_lvm.py"
+      - "tests/lvmboot/**"
+      - ".github/workflows/crosscheck-lvm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lvm-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  POOL: http://archive.ubuntu.com/ubuntu/pool/main/l
+  KERNEL: 6.8.0-31
+
+jobs:
+  lvm:
+    name: LVM volumes against Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU, LVM and cryptsetup
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd \
+            lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs
+      - name: Download the kernel
+        # A release version, which stays in the archive.
+        run: |
+          mkdir -p ~/kernel && cd ~/kernel
+          curl -sSfL --retry 3 -o image.deb "$POOL/linux-signed/linux-image-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o modules.deb "$POOL/linux/linux-modules-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o extra.deb "$POOL/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.31_amd64.deb"
+      - name: Make the disks
+        run: |
+          PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_lvm.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --out ~/disks
+      - name: Check
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_lvm.py check ~/disks --results /tmp/results.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0

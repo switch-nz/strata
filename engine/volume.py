@@ -359,7 +359,7 @@ def probe_vbr(source, offset):
     d = source.read_at(offset, 512)
     if len(d) < 512:
         return None
-    from . import bitlocker
+    from . import bitlocker, lvm
     from .fs import zfs
     if zfs.on_top(source, offset):
         return "ZFS"
@@ -397,6 +397,8 @@ def probe_vbr(source, offset):
         got = hfs_mod.detect(OffsetReader(source, offset, size))
         if got:
             return got
+    if lvm.label_at(source, offset) is not None:
+        return "LVM2"
     # Last, as its mark is 64 KB in and can outlive a later format.
     if source.read_at(offset + 0x10040, 8) == b"_BHRfS_M":
         return "Btrfs"
@@ -900,17 +902,99 @@ def gpt_usable(source, sector_size=512):
     return None
 
 
+SECTOR = 512
+
+
 class Layout(dict):
     """What scan returns: a plain dict to whoever shows it, which also knows
-    what the unlocked volumes are read through."""
+    how to read the volumes that are not one stretch of the image."""
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
+        self.regions = {}
+        self.locked = {}        # {offset: the entry before it was unlocked}
         self.vaults = {}        # {offset: what reads it, now unlocked}
+
+
+def region(source, layout, part):
+    """The bytes of a partition or logical volume, as they are stored."""
+    from .ewf import OffsetReader
+    return getattr(layout, "regions", {}).get(part["offset"]) or \
+        OffsetReader(source, part["offset"], part["size"], part["slot"])
+
+
+def placed_plainly(layout, part):
+    """Whether a byte of a volume is in the image at where the volume starts
+    plus its own offset."""
+    p = _entry(layout, part)
+    return not (p.get("pieces") or p.get("displaced"))
 
 
 def _entry(layout, part):
     return next((p for p in layout["partitions"] if p["offset"] == part), {})
+
+
+def _locate(layout, part, offset):
+    """(where a byte of a volume is in the image, how many bytes follow it
+    there), or None if that cannot be said. A byte that is stored nowhere has
+    None for its place."""
+    p = _entry(layout, part)
+    left = max(1, (p.get("size") or 0) - offset)
+    vault = getattr(layout, "vaults", {}).get(part)
+    if vault is not None:
+        # From the decrypted bytes to the encrypted ones.
+        here = vault.place(offset)
+        if here is None or here[0] is None:
+            return here
+        offset, left = here
+    if not p.get("pieces"):
+        return part + offset, left
+    here = layout.regions[part].place(offset)
+    if here is None or here[0] is None:
+        return here
+    at, left = here[0], min(left, here[1])
+    if p.get("inside") is not None:
+        here = _locate(layout, p["inside"], at)
+        if here is None:
+            return None
+        at, left = here[0], min(left, here[1])
+    return at, left
+
+
+def place(layout, part, offset):
+    """Where a byte of a volume is in the image, or None if it is not there,
+    or that cannot be said."""
+    if placed_plainly(layout, part):
+        return part + offset
+    here = _locate(layout, part, offset)
+    return here[0] if here else None
+
+
+def place_runs(layout, part, runs):
+    """`runs`, each with where it is in the image ("absolute"), split where
+    the volume goes on elsewhere. A run whose place cannot be said has
+    none."""
+    if placed_plainly(layout, part):
+        return [dict(r, absolute=r["offset"] + part)
+                if r.get("offset") is not None else r for r in runs]
+    out = []
+    for r in runs:
+        at, left = r.get("offset"), r.get("length")
+        if at is None or not left or len(out) > MAX_RUNS:
+            out.append(dict(r, unplaced=True) if at is not None else r)
+            continue
+        while left > 0:
+            here = _locate(layout, part, at) if len(out) <= MAX_RUNS else None
+            if here is None:                # past the end, or too many
+                out.append(dict(r, offset=at, length=left, unplaced=True))
+                break
+            n = min(left, here[1])
+            run = dict(r, offset=at, length=n, absolute=here[0])
+            if here[0] is None:             # never written, so nowhere
+                run["unplaced"] = True
+            out.append(run)
+            at, left = at + n, left - n
+    return out
 
 
 def unlocked(layout, part, vault):
@@ -926,57 +1010,256 @@ def locked(layout, part):
     _entry(layout, part).pop("displaced", None)
 
 
-def _locate(layout, part, offset):
-    """(where a byte of a volume is in the image, how many bytes follow it
-    there), or None if it is past the end. A byte that is stored nowhere has
-    None for its place."""
-    here = layout.vaults[part].place(offset)
-    if here is None or here[0] is None:
-        return here
-    return part + here[0], here[1]
-
-
-def place(layout, part, offset):
-    """Where a byte of a volume is in the image, or None if it is not
-    there."""
-    if part not in layout.vaults:
-        return part + offset
-    here = _locate(layout, part, offset)
-    return here[0] if here else None
-
-
-def place_runs(layout, part, runs):
-    """`runs`, each with where it is in the image ("absolute"), split where
-    the volume goes on elsewhere. A run that has no place has none."""
-    if part not in layout.vaults:
-        return [dict(r, absolute=r["offset"] + part)
-                if r.get("offset") is not None else r for r in runs]
-    out = []
-    for r in runs:
-        at, left = r.get("offset"), r.get("length")
-        if at is None or not left:
-            out.append(dict(r, unplaced=True) if at is not None else r)
-            continue
-        while left > 0:
-            here = _locate(layout, part, at) if len(out) <= MAX_RUNS else None
-            if here is None:                # past the end, or too many
-                out.append(dict(r, offset=at, length=left, unplaced=True))
-                break
-            n = min(left, here[1])
-            run = dict(r, offset=at, length=n, absolute=here[0])
-            if here[0] is None:             # in a hole
-                run["unplaced"] = True
-            out.append(run)
-            at, left = at + n, left - n
-    return out
-
-
 MAX_RUNS = 20000
 
 
 def scan(source):
-    """The partitions of an image and what each holds."""
-    return Layout(_scan(source))
+    """The volumes of an image, those inside LVM included."""
+    layout = Layout(_scan(source))
+    if not getattr(source, "memory", False):
+        open_lvm(source, layout)
+    return layout
+
+
+def open_lvm(source, layout, inside=None, base=0):
+    """List the logical volumes of the LVM2 physical volumes in `layout`
+    after the one each starts on. With `inside`, a partition that has been
+    unlocked, the physical volume is what `source`, its decrypted bytes,
+    holds, and those start at `base` in the image. True if any were added."""
+    from . import lvm
+    from .ewf import OffsetReader
+
+    if inside is None:
+        homes = {p["offset"]: p for p in layout["partitions"]
+                 if p.get("detected") == "LVM2"}
+        places = [(p["offset"], p["size"]) for p in homes.values()]
+        where = None
+    else:
+        if probe_vbr(source, 0) != "LVM2":
+            return False
+        homes, places = {0: inside}, [(0, source.size)]
+        layout.locked[inside["offset"]] = dict(inside)
+        # A volume that is itself in pieces says where each of its bytes is.
+        outer = layout.regions.get(inside["offset"])
+
+        def where(at):
+            at += base
+            return inside["offset"] + at if outer is None \
+                else outer.position(at)
+    if not places:
+        return False
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    groups, alone = lvm.groups(source, places)
+    added = {at: [] for at in homes}
+    used = {p["offset"] for p in layout["partitions"]}
+
+    def home(at):
+        return max(o for o in homes if o <= at)
+
+    def add(at, size, reader, entry):
+        on_image = at if where is None else where(at)
+        if on_image is None or on_image in used:
+            layout.setdefault("findings", []).append(
+                "The LVM2 metadata places %s where another volume already "
+                "starts (0x%X), so it is not listed." % (
+                    entry["slot"], on_image or at))
+            return
+        used.add(on_image)
+        entry = dict({
+            "scheme": "LVM", "type_id": "-", "label": None, "detected": None,
+            "start_sector": on_image // ss, "sector_count": size // ss,
+            "offset": on_image, "size": size, "allocated": True}, **entry)
+        if inside is not None:
+            entry["inside"] = inside["offset"]
+        if reader is not None:
+            layout.regions[on_image] = reader
+        added[home(at)].append((at, entry))
+
+    for g in groups:
+        covered, refused = [], []
+        snapshots = g.snapshots()
+        put_together = set()            # stores and pools that were read
+        for name in g.volumes:
+            title = "%s/%s" % (g.name, name)
+            origin = None
+            if name in snapshots:
+                name, origin = snapshots[name]
+            elif not g.visible(name):
+                continue
+            segs = set()
+            try:
+                segs = {str(s.get("type")).split("+")[0]
+                        for _, _, s in g.segments(name)}
+                if "snapshot" in segs and origin is None:
+                    continue            # listed by the name it goes by
+                pieces = g.pieces(name)
+                records = g.records(name)
+            except (lvm.Refused, lvm.LvmError) as exc:
+                if "thin-pool" not in segs:     # its volumes are named
+                    refused.append("%s (%s)" % (title, exc))
+                continue
+            reader = lvm.PieceReader(source, pieces, title)
+            if records is None:
+                covered.extend((b, b + n) for _, b, n in pieces)
+            detected = identify_fs(reader, 0)
+            notes = []
+            if origin is not None:
+                notes.append(
+                    "A snapshot of %s/%s: that volume as it was when the "
+                    "snapshot was made, with anything written to the snapshot "
+                    "since. What has not changed is stored once, for both."
+                    % (g.name, origin))
+            elif records is not None:
+                notes.append(_thin_note(g, name, pieces))
+            if records is not None:
+                notes.append("It has no start of its own on the disk; the "
+                             "offset it is listed at is only where the "
+                             "records that say where its parts are begin.")
+            if g.merging(name):
+                notes.append("Linux was putting a snapshot back over this "
+                             "volume. What is read here is what is on the "
+                             "disk, part from before and part from after.")
+            if len(pieces) > 1:
+                notes.append(_pieces_note(pieces, where))
+            if segs & {"mirror", "raid1"}:
+                notes.append("LVM keeps more than one copy of this volume; "
+                             "the first is read, and the others are listed "
+                             "as space Strata does not read.")
+            if not detected:
+                notes.append("Linux swap space." if reader.read_at(
+                    4086, 10) in (b"SWAPSPACE2", b"SWAP-SPACE")
+                    else "No filesystem Strata knows starts here.")
+            for extra in (_short_fat_note(reader, 0, reader.size, detected),
+                          _volume_note(reader, 0, reader.size, detected)):
+                notes.append(extra)
+            entry = {"slot": title, "name": title, "type": "Logical volume",
+                     "detected": detected, "lvm": True,
+                     "label": volume_label(reader, 0, detected),
+                     "note": " ".join(n for n in notes if n) or None}
+            if len(pieces) > 1 or records is not None:
+                entry["pieces"] = len(pieces)
+            at = pieces[0][1]
+            if records is not None:
+                entry["shared"] = True
+                put_together |= g.held_in(name)
+                at = records + SECTOR
+                while (at if where is None else where(at)) in used:
+                    at += SECTOR
+            add(at, reader.size, reader, entry)
+
+        def rest(lo, hi, entry):
+            """The parts of lo to hi that no volume above covers."""
+            for a, b in covered:
+                if a < hi and b > lo:
+                    if a > lo:
+                        rest_at(lo, a, entry)
+                    lo = max(lo, b)
+                if lo >= hi:
+                    return
+            rest_at(lo, hi, entry)
+
+        def rest_at(lo, hi, entry):
+            add(lo, hi - lo, None if inside is None else
+                OffsetReader(source, lo, hi - lo), entry)
+
+        covered = _merged(covered)
+        free = []
+        for p, start, _ in g.places.values():
+            free.append((p.offset, p.offset + p.size))
+        for at, size, name in g.owners():
+            title = "%s/%s" % (g.name, name)
+            note = ("Space LVM gives to %s, which Strata does not put "
+                    "together. Its raw bytes are here." % name)
+            if name in put_together:
+                note = ("Space LVM gives to %s. The volumes kept in it are "
+                        "listed by name; its raw bytes, with any that no "
+                        "volume uses now, are here." % name)
+                if name in snapshots:
+                    note = ("What Linux saved for the snapshot %s, which is "
+                            "listed by name; the raw bytes are here." % title)
+                    title += " (store)"
+            rest(at, at + size, {
+                "slot": title, "type": "LVM space", "lvm": True,
+                "name": title, "note": note})
+            covered = _merged(covered + [(at, at + size)])
+        for lo, hi in free:
+            # The first sector is where the physical volume itself starts.
+            lo += SECTOR
+            rest(lo, hi, {"slot": "Gap", "allocated": False, "scheme": "-",
+                          "type": "Outside the logical volumes (%s)" % g.name,
+                          "lvm": True})
+        for p, _, _ in g.places.values():
+            h = homes[p.offset]
+            text = ("An LVM2 physical volume of the volume group %s. The "
+                    "logical volumes are listed after it." % g.name)
+            if g.missing:
+                text += (" %d of the group's %d disks %s not in this image."
+                         % (len(g.missing), len(g.missing) + len(g.places),
+                            "is" if len(g.missing) == 1 else "are"))
+            if refused:
+                text += " Not read: %s." % "; ".join(refused)
+            _lvm_home(h, inside, " ".join([text] + p.findings))
+    for at, p, why in alone:
+        text = "An LVM2 physical volume. " + why
+        if why != "It belongs to no volume group.":
+            text += " No logical volumes can be listed from it."
+        _lvm_home(homes[at], inside, text, read=False)
+
+    out = []
+    for p in layout["partitions"]:
+        out.append(p)
+        for at, h in homes.items():
+            if h is p:
+                out.extend(e for _, e in sorted(added[at],
+                                                key=lambda x: x[0]))
+    layout["partitions"] = out
+    return any(added.values())
+
+
+def _lvm_home(part, inside, text, read=True):
+    if inside is None and read:
+        part["container"] = True
+    if inside is not None:
+        text = "It holds a" + text[1:]
+    part["note"] = "%s %s" % (part["note"], text) if part.get("note") \
+        else text
+
+
+def _merged(ranges):
+    out = []
+    for a, b in sorted(ranges):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [tuple(r) for r in out]
+
+
+def _pieces_note(pieces, where):
+    text = ("This volume is in %d pieces on the disk, so a position on the "
+            "disk cannot be had by adding to where it starts." % len(pieces))
+    if len(pieces) <= 8:
+        text += " From the start of the volume: %s." % "; ".join(
+            "0x%X %s (0x%X bytes)" % (
+                a, "was never written" if b is None else
+                "is at 0x%X" % (where(b) if where else b), n)
+            for a, b, n in pieces)
+    return text
+
+
+def _thin_note(group, name, pieces):
+    text = "A thin volume: LVM gives it space as it is written to."
+    never = sum(n for _, b, n in pieces if b is None)
+    if never:
+        text += (" %d of its %d bytes were never written and read as zeros; "
+                 "they are stored nowhere." % (
+                     never, pieces[-1][0] + pieces[-1][2]))
+    origin = group.segments(name)[0][2].get("origin")
+    if isinstance(origin, str):
+        text += (" It was made as a snapshot of %s/%s, and what neither has "
+                 "changed since is stored once, for both." % (
+                     group.name, origin))
+    return text
 
 
 def _scan(source):
@@ -1104,7 +1387,8 @@ def _scan(source):
         p["allocated"] = True
         p["label"] = volume_label(source, p["offset"], detected)
         if detected and detected not in p["type"] \
-                and p["type"] not in GENERIC_TYPES:
+                and p["type"] not in GENERIC_TYPES \
+                and (detected, p["type"]) != ("LVM2", "Linux LVM"):
             p["note"] = ("Boot record says %s; the partition table says %s. "
                          "The table is the easier of the two to falsify."
                          % (detected, p["type"]))
@@ -1185,7 +1469,7 @@ def identities(source, layout=None):
         if p.get("logical") and p.get("detected") == "Logical":
             continue
         try:
-            src = OffsetReader(source, p["offset"], p["size"], p["slot"])
+            src = region(source, layout, p)
             info = ntfs.open_fs(src).info()
         except Exception:
             # Encrypted volumes, unsupported filesystems, damaged boot

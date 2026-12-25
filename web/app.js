@@ -374,7 +374,7 @@ class HexView {
     const sel = this.sel;
     if (sel && off >= sel.start && off < sel.start + sel.length) return 'sel';
     for (const m of marksHere()) {
-      const s = m.offset - (S.scope.file || keptApart() ? 0 : (S.scope.part || 0));
+      const s = m.offset - (S.scope.file || inPieces() ? 0 : (S.scope.part || 0));
       if (off >= s && off < s + Math.max(1, m.length)) {
         const c = markColour(m);
         return c ? { fill: c + '30' } : 'mark';
@@ -733,7 +733,7 @@ class CoreSample {
     }
 
     for (const m of marksHere()) {
-      const rel = m.offset - (S.scope.file || keptApart() ? 0 : (S.scope.part || 0));
+      const rel = m.offset - (S.scope.file || inPieces() ? 0 : (S.scope.part || 0));
       if (rel < 0 || rel > S.scope.size) continue;
       ctx.fillStyle = markColour(m) || col('--good');
       ctx.fillRect(W - 8, (rel / S.scope.size) * H, 6, 2);
@@ -965,7 +965,7 @@ function deviceOffset(fileOff) {
 }
 
 function marksHere() {
-  if (keptApart()) {
+  if (inPieces()) {
     return S.marks.filter(m => m.frame === 'volume' && m.part === S.scope.part);
   }
   if (!S.scope.file) return S.marks.filter(m => (m.frame || 'media') === 'media');
@@ -984,14 +984,15 @@ function twoOffsetReadings() {
   if (S.scope.file) {
     return !!(S.scope.extents || []).length;
   }
-  return !!S.scope.part && !keptApart();
+  return !!S.scope.part && !inPieces();
 }
 
-const displaced = p => !!p && !!p.displaced;
+const displaced = p => !!p && (p.pieces > 1 || !!p.shared || !!p.displaced);
 
 // Whether the bytes of the volume in view are not in the image at its start
-// plus their offset: an unlocked one whose data starts after its header.
-function keptApart() {
+// plus their offset: a logical volume in several places, or an unlocked one
+// whose data starts after its header.
+function inPieces() {
   return !S.scope.file && (S.volumes?.partitions || [])
     .some(p => p.offset === S.scope.part && displaced(p));
 }
@@ -1002,7 +1003,7 @@ function effectiveMode() {
 
 function offsetBase() {
   if (S.scope.file) return 0;
-  return effectiveMode() === 'physical' && !keptApart() ? (S.scope.part || 0) : 0;
+  return effectiveMode() === 'physical' && !inPieces() ? (S.scope.part || 0) : 0;
 }
 
 function setTimeDisplay(mode) {
@@ -1052,7 +1053,7 @@ function updateStatus() {
             ? `0x${fmt.hex(dev, 8)} phys · 0x${fmt.hex(S.cursor, 8)} in file`
             : `0x${fmt.hex(S.cursor, 8)} in file · phys 0x${fmt.hex(dev, 8)}`)
         : `0x${fmt.hex(S.cursor, 8)} in file`)
-    : !S.scope.part || keptApart()
+    : !S.scope.part || inPieces()
     ? `0x${fmt.hex(S.cursor, 8)}`
     : (effectiveMode() === 'physical'
         ? `0x${fmt.hex(abs, 8)} phys · 0x${fmt.hex(S.cursor, 8)} in volume`
@@ -1226,7 +1227,7 @@ function partNumber(p, parts) {
   const list = parts || S.volumes?.partitions || [];
   let n = 0;
   for (const x of list) {
-    if (x.allocated === false) continue;
+    if (x.allocated === false || x.lvm) continue;
     n += 1;
     if (x.offset === p.offset) return n;
   }
@@ -1237,8 +1238,10 @@ const logicalRegion = p => !!(p && p.logical);
 
 function partName(p, parts) {
   if (!p) return txt('ui.whole_image');
-  if (p.allocated === false) return txt('ui.unpartitioned_space');
+  if (p.allocated === false) return p.lvm ? p.type : txt('ui.unpartitioned_space');
   if (logicalRegion(p) || p.memory) return p.slot;
+  // A logical volume has a name of its own, and no number in any table.
+  if (p.lvm) return p.name;
   const n = partNumber(p, parts);
   // The name the partition table gives the partition (as FTK Imager and
   // Disk Management show it); a partition with none, as on an MBR disk, is
@@ -1425,7 +1428,7 @@ function partitionNode(ev, p, parts, depth) {
       ? on => toggleListAll(on, p, null, ev) : null,
     picked: isListScope(p, null),
     pickTitle: txt('ui.tree.list_volume'),
-    tag: p.slot,
+    tag: p.lvm ? 'LVM' : p.slot,
     cls: p.allocated === false ? 'gap' : '',
     depth,
     data: { part: p.offset, ev: ev.evidence_id ?? '' },
@@ -2528,7 +2531,7 @@ function entryOffset(st) {
   const base = st.partition_offset || 0;
   const first = (st.runs || []).find(r => !r.sparse && r.offset != null);
   // As counted from the volume's start, which is not always the place on the
-  // disk: the data of an unlocked volume starts after its header.
+  // disk: a logical volume can be in pieces.
   if (first) return first.offset + base;
   for (const k of ['record_offset', 'inode_offset']) {
     if (st[k] != null) return st[k] + base;
@@ -5128,7 +5131,7 @@ function previewNone(msg) {
 // and again when its Unlock button is used.
 const leftLocked = new Set();
 
-// Unlocking a volume can change what the layout says of it.
+// Unlocking a volume can bring the logical volumes inside it into the layout.
 function layoutChanged(volumes) {
   const now = v => JSON.stringify((v?.partitions || []).map(
     p => [p.offset, !!p.displaced]));
@@ -10310,7 +10313,7 @@ function renderTemplatePreview() {
 $('#btn-tpl-new')?.addEventListener('click', () => tplChoose('new'));
 
 function markFrame() {
-  if (!S.scope.file && keptApart()) return volumeFrame(S.scope.part);
+  if (!S.scope.file && inPieces()) return volumeFrame(S.scope.part);
   if (!S.scope.file || !S.scope.entry) return { frame: 'media' };
   const e = S.scope.entry;
   return {
@@ -12453,7 +12456,7 @@ $('#btn-mark').addEventListener('click', async () => {
 $('#dlg-mark').addEventListener('close', () => {
   if ($('#dlg-mark').returnValue !== 'ok') return;
   const sel = JSON.parse($('#dlg-mark').dataset.sel);
-  saveMark(S.scope.file || keptApart() ? sel.start
+  saveMark(S.scope.file || inPieces() ? sel.start
              : sel.start + (S.scope.part || 0),
            sel.length,
            $('#mark-label').value || 'mark', 'manual', $('#mark-note').value,
