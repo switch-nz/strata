@@ -725,10 +725,11 @@ def _libfsfat(fileobj, hash_bytes):
 
 @reference("fs", ("apfs",), "libfsapfs", modules=("pyfsapfs",),
            hint="pip install libfsapfs-python")
-def _libfsapfs(fileobj, hash_bytes, unlock=None):
-    """The container's first volume, which is the one Strata opens by
-    default for a container with no volume chosen; unlocked with the
-    password or recovery key in `unlock` when it is encrypted."""
+def _libfsapfs(fileobj, hash_bytes, unlock=None, volume=0):
+    """One volume of the container, by its number: the first, which is the
+    one Strata shows for the partition itself, unless another is asked for.
+    Unlocked with the password or recovery key in `unlock` when it is
+    encrypted."""
     import pyfsapfs
     container = pyfsapfs.container()
     try:
@@ -736,9 +737,10 @@ def _libfsapfs(fileobj, hash_bytes, unlock=None):
     except OSError as exc:
         raise Rejected(str(exc)[:240])
     try:
-        if not container.number_of_volumes:
-            raise Rejected("the container has no volumes")
-        volume = container.get_volume(0)
+        if container.number_of_volumes <= volume:
+            raise Rejected("the container has %d volumes"
+                           % container.number_of_volumes)
+        volume = container.get_volume(volume)
         if volume.is_locked() and unlock:
             if unlock.get("kind") == "recovery":
                 volume.set_recovery_password(unlock.get("secret", ""))
@@ -749,7 +751,7 @@ def _libfsapfs(fileobj, hash_bytes, unlock=None):
             except OSError as exc:
                 raise Rejected(str(exc).split(". ")[0][:240])
         if volume.is_locked():
-            raise Rejected("the first volume is encrypted")
+            raise Rejected("the volume is encrypted")
 
         def describe(e):
             kind = _posix_kind(e)
