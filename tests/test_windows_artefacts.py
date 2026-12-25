@@ -108,6 +108,37 @@ class Shellbags(unittest.TestCase):
         self.assertEqual([e["path"] for e in shellbags.parse(h)["entries"]],
                          ["F:\\", "F:\\StrataKnown"])
 
+    def times(self, order):
+        """Two folders in a drive, and one in the first, each key with a time
+        of its own."""
+        bag = shellbags.BAG_PATHS[1]
+        h = Hive({bag: {"0": self.DRIVE, "MRUListEx": order(0)},
+                  bag + "\\0": {"0": self.FOLDER, "1": self.FOLDER,
+                               "MRUListEx": order(1, 0)},
+                  bag + "\\0\\0": {"0": self.FOLDER, "MRUListEx": order(0)},
+                  bag + "\\0\\0\\0": {}, bag + "\\0\\1": {}})
+        made = h._key
+        h._key = lambda p: dict(made(p), modified="time of %s" % p[len(bag):])
+        return [(e["depth"], e["last_opened"], e["key_written"])
+                for e in shellbags.parse(h)["entries"]]
+
+    def test_only_the_latest_folder_has_a_time(self):
+        # A folder's own key is written when a folder inside it is opened, so
+        # that time must not be given as its own.
+        got = self.times(lambda *n: struct.pack(
+            "<%dI" % (len(n) + 1), *n, 0xFFFFFFFF))
+        self.assertEqual(got, [
+            (0, "time of ", "time of \\0"),
+            (1, None, "time of \\0\\0"),
+            (2, "time of \\0\\0", "time of \\0\\0\\0"),
+            (1, "time of \\0", "time of \\0\\1")])
+
+    def test_no_order_no_time(self):
+        for raw in (b"", b"\1", b"\xff\xff\xff\xff"):
+            got = self.times(lambda *n: raw)
+            self.assertEqual([g[1] for g in got], [None] * 4)
+            self.assertTrue(all(g[2] for g in got))
+
 
 def link(info, extra=b""):
     head = bytearray(0x4C)

@@ -755,6 +755,21 @@ def check_shellbags(c, t, got, a="opened folders"):
     want += [(x["path"], x) for x in t.did("explorer-folder", "explorer-typed")]
     want += [(x["path"].rsplit("\\", 1)[0], None)
              for x in t.did("explorer-open") if x.get("usb")]
+    # Windows keeps a time for the latest folder in each folder only. "docs"
+    # was opened after the last program was started from "bin" and before the
+    # first document was opened from it, and "bin" and "inner" were not the
+    # latest where they are.
+    m = t["marker"]
+    runs = [x for x in t.did("explorer-run") if not x.get("usb")]
+    e = entries.get((base + "\\docs").lower(), {})
+    c(a, "docs when", when(runs[-1]["to"]) <= (
+        read_time(e.get("last_opened")) or EPOCH) <= when(
+            t.did("explorer-open")[0]["from"]),
+      "Strata %s" % e.get("last_opened"))
+    for name in ("bin", "docs\\inner-" + m):
+        e = entries.get((base + "\\" + name).lower(), {})
+        c(a, name + " has no time of its own", e.get("last_opened", 0) is None,
+          "Strata %s" % e.get("last_opened"))
     for path, x in want:
         share = (x or {}).get("share")
         if share:
@@ -765,11 +780,13 @@ def check_shellbags(c, t, got, a="opened folders"):
             e = entries.get(path.lower())
         if not c(a, path, e is not None, "not in Strata's result"):
             continue
-        if x:
-            opened = read_time(e["last_opened"])
+        if x and leaf(path) != "inner-" + m or share:
+            # Its other hive keeps the share as well, written a little later.
+            opened = read_time(e["last_opened"]) or EPOCH
             c(a, leaf(path) + " when", when(x["from"]) <= opened
-              <= when(t["recorded"]), "Strata %s, opened from %s"
-              % (opened, when(x["from"])))
+              <= when(x["to"]) + datetime.timedelta(seconds=1),
+              "Strata %s, opened from %s to %s"
+              % (opened, when(x["from"]), when(x["to"])))
         f = files.get(path.lower())
         if share:
             f = files.get((base + "\\docs\\" + leaf(path)).lower())

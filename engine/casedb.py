@@ -417,7 +417,7 @@ def index_layout(conn, schema="main"):
 
 ARTEFACT_VERSION = {
     "browser": 7, "recyclebin": 1, "lnk": 3, "appcompat": 2, "prefetch": 1,
-    "shellbags": 2, "mail": 2, "leveldb": 1, "vss": 2, "usn": 1,
+    "shellbags": 3, "mail": 2, "leveldb": 1, "vss": 2, "usn": 1,
     "carve": 1, "timeline": 1, "evtx": 1, "wallets": 1,
     "tasks": 1, "srum": 1, "winsearch": 1,
 }

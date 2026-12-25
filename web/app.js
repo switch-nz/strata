@@ -8603,8 +8603,11 @@ function renderShellbags(r, part) {
           <span class="off">depth ${e.depth}</span></div>
         <div class="name">${esc(e.name || '')}</div>
         <div class="path">${esc(e.path || '')}</div>
-        <div class="meta">${e.last_opened ? 'last opened ' + fmt.time(e.last_opened)
-          : 'no timestamp'}${e.user ? ' · ' + esc(e.user) : ''}</div>
+        <div class="meta">${esc(e.last_opened
+          ? txt('ui.shellbags.last_opened', { when: fmt.time(e.last_opened) })
+          : e.key_written
+            ? txt('ui.shellbags.key_written', { when: fmt.time(e.key_written) })
+            : txt('ui.shellbags.no_time'))}${e.user ? ' · ' + esc(e.user) : ''}</div>
       </div>`).join('');
   tabCount('triage', all.length);
 }
