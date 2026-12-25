@@ -59,6 +59,11 @@ class Overlay(object):
             out[lo:hi] = self.sectors[n][lo - at:hi - at]
         return bytes(out)
 
+    def touches(self, offset, length):
+        """Whether the log changes anything there."""
+        first, last = offset // SECTOR, (offset + length - 1) // SECTOR
+        return any(n in self.sectors for n in range(first, last + 1))
+
     def write(self, offset, data):
         at = 0
         while at < len(data):

@@ -1079,6 +1079,16 @@ class Case:
     def _set(self, k, v):
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (k, str(v)))
 
+    def keep(self, k, v):
+        """Keep a value under a key of the case's own."""
+        self._set(k, v)
+
+    def starting(self, prefix):
+        """[(key, value)] of what is kept under keys that start so."""
+        return [(r["key"], r["value"]) for r in self.db.execute(
+            "SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix))]
+
     def get(self, k, default=None):
         r = self.db.execute("SELECT value FROM meta WHERE key=?", (k,)).fetchone()
         return r["value"] if r else default
@@ -1217,6 +1227,9 @@ class Case:
             self.index_remove("evidence=?", (str(evidence_id),))
         except sqlite3.Error:
             pass
+        prefix = "damage:%d:" % int(evidence_id)
+        self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?",
+                        (len(prefix), prefix))
         self.db.execute("DELETE FROM evidence WHERE id=?", (evidence_id,))
         self.db.commit()
         return {"path": row["path"], "label": row["label"],

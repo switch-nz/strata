@@ -1,7 +1,36 @@
 import struct
 import datetime
 
+from array import array
+import sys
+
+from .damage import Damage, short_read
 from .ranges import read_runs
+
+BROKEN = ("The file allocation table is damaged: what says where a file goes "
+          "on leads nowhere, so the rest of the file, or of a folder's names, "
+          "is missing here.")
+MENDED = ("The first copy of the file allocation table is damaged. What it "
+          "should say was taken from the second copy.")
+NO_FOLDER = ("A folder's first cluster does not hold a folder: its files and "
+             "folders are missing from the listing.")
+AFTER_END = ("A folder holds more after the mark that ends it: a damaged mark, "
+             "or old entries. What comes after it is not listed.")
+BAD_ENTRY = ("A folder holds entries that make no sense, so that part of it "
+             "is damaged: names are wrong or missing in it.")
+LOST = ("%d of the clusters in use belong to no file or folder that is "
+        "listed. A folder may be damaged, or the volume was not closed "
+        "properly, and what was in them is not listed.")
+
+def _garbage(e, clusters):
+    """Whether a live short entry is nothing a FAT driver writes."""
+    start = struct.unpack("<H", e[26:28])[0] \
+        | struct.unpack("<H", e[20:22])[0] << 16
+    return bool(e[11] & 0xC0 or any(b < 0x20 for b in e[1:11])
+                or e[0] < 0x20 and e[0] != 0x05
+                or not e[11] & 0x08 and (
+                    start == 1 or start >= clusters + 2
+                    or not start and struct.unpack("<I", e[28:32])[0]))
 
 def _dos_time(date, time_, tenths=0):
     # FAT records local time and no zone, so no "Z": nothing says it is UTC.
@@ -152,7 +181,14 @@ class FatFS:
         self.data_offset = self.first_data_sector * self.bytes_per_sector
         self.label = b[43:54].decode("latin-1").strip() if self.bits != 32 else \
             b[71:82].decode("latin-1").strip()
-        self._fat = None
+        self._fat = self._fat2 = None
+        self._use_checked = False
+        self.damage = Damage()
+        # FAT32 can have one copy of the table in use and not the other.
+        flags = struct.unpack("<H", b[40:42])[0] if self.bits == 32 else 0
+        self._active_fat, self._mirrored = 0, self.num_fats == 2
+        if flags & 0x80 and flags & 0x0F < self.num_fats:
+            self._active_fat, self._mirrored = flags & 0x0F, False
         # First clusters of the deleted and of the live folders listed so
         # far (a folder is only ever opened after its parent was listed).
         self._deleted_dirs, self._live_dirs = set(), set()
@@ -177,13 +213,44 @@ class FatFS:
 
     def _load_fat(self):
         if self._fat is None:
-            self._fat = self.source.read_at(
-                self.reserved_sectors * self.bytes_per_sector,
-                self.fat_size * self.bytes_per_sector)
+            size = self.fat_size * self.bytes_per_sector
+            at = self.reserved_sectors * self.bytes_per_sector
+            fat = self.source.read_at(at + self._active_fat * size, size)
+            if self._mirrored:
+                other = self.source.read_at(at + size, size)
+                if other != fat:
+                    step = self.bytes_per_sector
+                    bad = [k // step for k in range(0, len(fat), step)
+                           if fat[k:k + step] != other[k:k + step]]
+                    self.damage.add(
+                        "The two copies of the file allocation table differ "
+                        "in %d of %d sectors, first in sector %d of them. "
+                        "The first copy was used wherever it makes sense; if "
+                        "it is the wrong one, files read wrong or short."
+                        % (len(bad), self.fat_size, bad[0]))
+                    self._fat2 = other
+            self._fat = fat
         return self._fat
 
-    def _fat_entry(self, n):
-        fat = self._load_fat()
+    def _next(self, c):
+        """The table's entry for cluster `c` of a file or folder that is
+        there. One that is free or leads outside the volume cannot be right,
+        so the second copy of the table is asked too."""
+        def fits(v):
+            return self._eoc(v) or 2 <= v < self.cluster_count + 2
+        v = self._fat_entry(c)
+        if fits(v):
+            return v
+        if self._fat2 is not None:
+            v = self._fat_entry(c, self._fat2)
+            if fits(v):
+                self.damage.add(MENDED, "cluster %d" % c)
+                return v
+        self.damage.add(BROKEN, "cluster %d" % c)
+        return 0
+
+    def _fat_entry(self, n, fat=None):
+        fat = fat or self._load_fat()
         if self.bits == 12:
             i = n + (n // 2)
             if i + 1 >= len(fat):
@@ -211,7 +278,7 @@ class FatFS:
         while 2 <= c < self.cluster_count + 2 and c not in seen and len(out) < max_clusters:
             seen.add(c)
             out.append(c)
-            nxt = self._fat_entry(c)
+            nxt = self._next(c)
             if self._eoc(nxt) or nxt < 2:
                 break
             c = nxt
@@ -344,11 +411,17 @@ class FatFS:
                 if dot and dot[0] == cluster else b""
         else:
             data, base = self._read_dir_bytes(cluster)
+            where = "folder %s, cluster %d" % (path, cluster)
+            if cluster not in (0, self.root_cluster) and \
+                    data[:11] != b".          ":
+                self.damage.add(NO_FOLDER, where)
         entries, lfn = [], []
         near = cluster or self.root_cluster
         for i in range(0, len(data) - 31, 32):
             e = data[i:i + 32]
             if e[0] == 0x00:
+                if not gone and any(data[i + 32:]):
+                    self.damage.add(AFTER_END, where)
                 break
             attr = e[11]
             if attr == 0x0F:
@@ -364,6 +437,9 @@ class FatFS:
                 lfn.append((seq, part, e[13]))
                 continue
             deleted = e[0] == 0xE5
+            if not deleted and not gone and e[:2] not in (b". ", b"..") \
+                    and _garbage(e, self.cluster_count):
+                self.damage.add(BAD_ENTRY, where)
             # Windows NT and later store a name such as "readme.txt" as
             # README  TXT and set bit 0x08 (base) or 0x10 (extension) of
             # byte 12 to show that part in lower case.  bytes.lower() is
@@ -450,6 +526,7 @@ class FatFS:
                 out += self.source.read_at(self.cluster_offset(c), self.cluster_size)
                 if len(out) >= limit:
                     break
+            short_read(self.damage, entry, len(out), limit)
         return bytes(out[:limit])
 
     def read_range(self, entry, off, length):
@@ -469,7 +546,9 @@ class FatFS:
             if len(self._runs) >= 64:
                 self._runs.clear()
             runs = self._runs[key] = self.runs(*key)
-        return read_runs(self.source, runs, off, length)
+        got = read_runs(self.source, runs, off, length)
+        short_read(self.damage, entry, len(got), length)
+        return got
 
     def slack(self, entry):
         if entry["is_dir"] or not entry["start_cluster"] or not entry["size"]:
@@ -492,6 +571,9 @@ class FatFS:
             info["runs"] = self.runs(entry["start_cluster"], entry["size"],
                                      self._clusters(entry))
             info["slack"] = self.slack(entry)
+            if not entry.get("deleted"):
+                short_read(self.damage, entry, sum(
+                    r["length"] for r in info["runs"]), entry["size"])
             if entry.get("deleted"):
                 info["recovery"] = ("FAT chain released. Content assumed "
                                     "contiguous from the start cluster; "
@@ -518,6 +600,9 @@ class FatFS:
                         "so what is read here is not this file.")
         return info
 
+    def damage_texts(self):
+        return list(self.findings) + self.damage.texts()
+
     def info(self):
         return {
             "type": self.name, "label": self.label,
@@ -530,7 +615,46 @@ class FatFS:
             "root_cluster": self.root_cluster,
             "missing_bytes": self.missing_bytes,
             "findings": list(self.findings),
+            "damage": self.damage_texts(),
         }
+
+    def check_use(self):
+        """Note clusters the table has in use that nothing listed reaches.
+        Asked after the whole volume was walked, as it walks it again."""
+        if self._use_checked:
+            return
+        self._use_checked = True
+        last = self.cluster_count + 2
+        reached = bytearray(last)
+        stack, seen = [(self.root_cluster, "/")], set()
+        while stack:
+            cluster, path = stack.pop()
+            if cluster in seen:
+                continue
+            seen.add(cluster)
+            for c in self.chain(cluster) if cluster else ():
+                reached[c] = 1
+            for e in self.listdir(cluster, path):
+                if e["deleted"] or not e["start_cluster"]:
+                    continue
+                if e["is_dir"]:
+                    stack.append((e["start_cluster"], e["path"]))
+                else:
+                    clusters = self.chain(e["start_cluster"])
+                    for c in clusters:
+                        reached[c] = 1
+                    short_read(self.damage, e,
+                               len(clusters) * self.cluster_size, e["size"])
+        if self.bits == 32 and sys.byteorder == "little":
+            fat = array("I", self._load_fat()[:last * 4])
+        else:
+            fat = [self._fat_entry(c) for c in range(last)]
+        bad = {12: 0xFF7, 16: 0xFFF7, 32: 0x0FFFFFF7}[self.bits]
+        mask = 0x0FFFFFFF if self.bits == 32 else 0xFFFF
+        lost = sum(1 for v, r in zip(fat[2:], reached[2:])
+                   if not r and v and v & mask not in (0, bad))
+        if lost:
+            self.damage.add(LOST % lost)
 
     def allocated_extents(self):
         out = []

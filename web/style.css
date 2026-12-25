@@ -1380,6 +1380,8 @@ em.kind.notable    { color: var(--amber); }
 }
 .notice.bad { border-left-color: var(--alarm);
               background: var(--alarm-wash); color: var(--alarm-text); }
+.notice ul { margin: 6px 0 0; padding-left: 18px; }
+.empty.is-damaged { color: var(--alarm-text); }
 .notice.ok { border-left-color: var(--line); background: none;
              color: var(--dim); }
 .notice button { margin-left: 6px; vertical-align: baseline; }

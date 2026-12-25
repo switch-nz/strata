@@ -257,6 +257,21 @@ class Image(object):
         return head.ljust(72 if self.v5 else 24, b"\0") + b"".join(records)
 
 
+def summed(data):
+    """A version 5 image with the checksums the kernel would have written."""
+    out = bytearray(data)
+    places = {b"XDB3": 4, b"XDD3": 4, b"BMA3": 64, b"XSLM": 12}
+    for at in range(0, len(out), 512):
+        size, where = 512, 100
+        if out[at:at + 2] != b"IN":
+            size, where = BLOCK, places.get(bytes(out[at:at + 4]))
+        if where is not None and (size == 512 or not at % BLOCK):
+            struct.pack_into("<I", out, at + where, 0)
+            struct.pack_into("<I", out, at + where,
+                             crc32c(bytes(out[at:at + size])))
+    return bytes(out)
+
+
 def build(v5=True, clean=True, ftype=True):
     img = Image(v5, clean, ftype)
     img.inode(INO["root"], 0o040755, 1, img.shortform(INO["root"], [

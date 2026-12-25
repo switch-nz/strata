@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 
-VERSION = 5
+VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -70,7 +70,9 @@ def path_for(cache_dir, image_path, offset, snap=None):
     return os.path.join(cache_dir,
                         "%s%s.sqlite" % (prefix_for(image_path), suffix))
 
-def save(path, tree, built_from):
+def save(path, tree, built_from, damage=None):
+    """`damage` is what was found damaged on the way (fs/damage.py): a later
+    opening reads the cache and not the records, and must say it too."""
     if not built_from:
         return False
     nodes, _children = tree
@@ -85,6 +87,9 @@ def save(path, tree, built_from):
             db.executescript(SCHEMA)
             db.execute("INSERT OR REPLACE INTO meta VALUES ('stamp',?)",
                        (built_from,))
+            if damage is not None:
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('damage',?)",
+                           (json.dumps(damage.state()),))
             db.executemany(
                 "INSERT INTO node (%s) VALUES (%s)"
                 % (",".join(_COLS), ",".join("?" * len(_COLS))),
@@ -115,7 +120,7 @@ def _row(n, d):
             json.dumps(streams) if streams else None,
             json.dumps(d["links"]) if d.get("links") else None)
 
-def load(path, want_stamp):
+def load(path, want_stamp, damage=None):
     if not want_stamp or not os.path.isfile(path):
         return None
     try:
@@ -155,6 +160,11 @@ def load(path, want_stamp):
                 children.setdefault(p, []).append(mft)
         if not nodes:
             return None
+        if damage is not None:
+            row = db.execute("SELECT v FROM meta WHERE k='damage'").fetchone()
+            if not row:
+                return None
+            damage.restore(json.loads(row[0]))
         return nodes, children
     except Exception:
         return None

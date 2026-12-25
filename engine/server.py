@@ -641,6 +641,7 @@ class Session:
         # AES keys found in this case's memory images: held here for the
         # session only, never written to the case, its log or an export.
         self.memory_keys = []
+        self.damaged = {}           # see note_damage()
 
     @property
     def current(self):
@@ -753,7 +754,7 @@ class Session:
             except Exception:
                 pass
         _refuse_evidence_write(self, case_path)
-        self.memory_keys = []
+        self.memory_keys, self.damaged = [], {}
         self.case = Case(case_path, name=name, examiner=examiner)
         try:
             self.sweep_cache()
@@ -794,7 +795,7 @@ class Session:
         except Exception:
             pass
         self.case = None
-        self.memory_keys = []
+        self.memory_keys, self.damaged = [], {}
         self._drop_items()
         self.active_id = None
         self.tasks = {}
@@ -1189,8 +1190,9 @@ class Session:
         want = treecache_mod.stamp(
             base or ev.path, offset, snap=snap, parents=parents,
             extra=getattr(ev.image, "stamp_extra", ""))
-        fs.tree_store = (lambda: treecache_mod.load(path, want),
-                         lambda tree: treecache_mod.save(path, tree, want))
+        fs.tree_store = (lambda: treecache_mod.load(path, want, fs.damage),
+                         lambda tree: treecache_mod.save(path, tree, want,
+                                                         fs.damage))
 
     def vault(self, offset, ev=None):
         ev = ev or self.current
@@ -1302,6 +1304,59 @@ class Session:
         except Exception:
             return None
 
+    DAMAGE_KEY = "damage:"
+
+    def note_damage(self):
+        """Keep what the open volumes' readers found damaged with the case,
+        and log what is new. Readers find it as they go, so this is asked
+        after anything that read a volume."""
+        for ev in list(self.items.values()):
+            slots = {p.get("offset"): p.get("slot")
+                     for p in ev.volumes.get("partitions") or []}
+            readers = [(k, fs) for cache in (ev.fs_cache, ev.snapshot_cache)
+                       for k, fs in list(cache.items())]
+            for key, fs in readers:
+                if not hasattr(fs, "damage_texts"):
+                    continue
+                if isinstance(key, tuple):
+                    off, snap = (key[1], key[2]) if key[0] == "snap" else key
+                else:
+                    off, snap = key, None
+                try:
+                    texts = fs.damage_texts()
+                except Exception:
+                    continue
+                if not texts:
+                    continue
+                where = "%s:%s:%s" % (ev.evidence_id, off,
+                                      "" if snap is None else snap)
+                before = self.damaged.get(where, {}).get("texts") or []
+                if before == texts:
+                    continue
+                row = {"evidence": ev.evidence_id, "part": off, "snap": snap,
+                       "volume": slots.get(off), "exhibit": ev.label,
+                       "texts": texts}
+                self.damaged[where] = row
+                if self.case is not None:
+                    self.case.keep(self.DAMAGE_KEY + where, json.dumps(row))
+                    if len(texts) > len(before):    # a new kind of it
+                        self.case.log("volume.damage", row)
+
+    def damage_known(self):
+        """Every volume of the case found damaged so far, those of earlier
+        sittings included."""
+        self.note_damage()
+        known = {}
+        if self.case is not None:
+            for key, value in self.case.starting(self.DAMAGE_KEY):
+                try:
+                    known[key[len(self.DAMAGE_KEY):]] = json.loads(value)
+                except ValueError:
+                    continue
+        known.update(self.damaged)
+        return [known[k] for k in sorted(known)
+                if known[k]["evidence"] in self.items]
+
     def start_task(self, name, fn, label=None, detail=None, keep=None):
         tid = uuid.uuid4().hex[:12]
         task = {"id": tid, "name": name, "label": label or name,
@@ -1335,6 +1390,10 @@ class Session:
                 task["trace"] = traceback.format_exc()
             finally:
                 task["finished_at"] = time.time()
+                try:
+                    self.note_damage()
+                except Exception:
+                    pass        # the work itself is done, and said so
         threading.Thread(target=run, daemon=True).start()
         return task
 
@@ -1841,6 +1900,8 @@ class Handler(BaseHTTPRequestHandler):
                 since = min(self._q("since", 0, int), n)
                 out["found"] = n
                 out["new"] = live[since:min(n, since + 2000)]
+            if out["state"] != "running":
+                out["damage"] = s.damage_known()
             return self._send(200, out)
 
         if path == "/api/tasks":
@@ -1951,7 +2012,10 @@ class Handler(BaseHTTPRequestHandler):
                     e["type_check"] = filetype_mod.examine(
                         data, e.get("name"), size=size)
                     typed += 1
-            return self._send(200, {"entries": entries, "fs": fs.info(),
+            info = fs.info()
+            if info.get("damage"):
+                s.note_damage()
+            return self._send(200, {"entries": entries, "fs": info,
                                     "part": off, "root_node": root,
                                     "locked": locked,
                                     "types_checked": typed,
@@ -1973,6 +2037,10 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     info["stream_unsupported"] = True
             info["partition_offset"] = off
+            if hasattr(fs, "damage_texts"):
+                damage = getattr(fs, "damage", None)
+                info["damage"] = damage.of(entry.get("id")) \
+                    if damage is not None else []
             if "runs" in info:
                 info["runs"] = volume_mod.place_runs(s.volumes, off,
                                                      info["runs"])
@@ -3216,6 +3284,8 @@ class Handler(BaseHTTPRequestHandler):
             if gone is None:
                 return self._send(400, {"error": _t("server.evidence_select.such_evidence_item")})
             s.close(ev_id)
+            s.damaged = {k: v for k, v in s.damaged.items()
+                         if v["evidence"] != int(ev_id)}
             gone["timelines"] = s.drop_timelines(
                 ev_id, tagged=bool(gone.get("removed")))
             state = s.state()
@@ -4765,11 +4835,13 @@ class Handler(BaseHTTPRequestHandler):
             if not terms:
                 return self._send(400, {"error": _t("server.search.enter_least_one_term")})
             part = body.get("part")
-            return self._send(200, textindex_mod.query(
+            got = textindex_mod.query(
                 s.case, terms, part=part,
                 mode=body.get("match", "any"),
                 limit=int(body.get("limit") or 1000),
-                evidence=None if part is None else s.evidence_id))
+                evidence=None if part is None else s.evidence_id)
+            got["damage"] = s.damage_known()
+            return self._send(200, got)
 
         if path == "/api/unlock":
             part = int(body.get("part") or 0)
@@ -6833,6 +6905,7 @@ def _render_report(s):
     detail = [{"label": ev.label,
                "partitions": ev.volumes.get("partitions") or []}
               for ev in s.items.values()]
+    damage = s.damage_known()
 
     applied = s.case.get("timezone_offset")
     tz = json.loads(applied) if applied else None
@@ -6853,7 +6926,7 @@ def _render_report(s):
     except Exception:
         status = None
     return report_mod.render(data, evidence_detail=detail, tz=tz,
-                             index_status=status)
+                             index_status=status, damage=damage)
 
 def _ese_cell(v):
     if isinstance(v, (bytes, bytearray, memoryview)):

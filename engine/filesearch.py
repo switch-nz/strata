@@ -57,12 +57,23 @@ def _walk(fs, root_node, path, out, depth, max_depth, seen, progress=None,
 
 DEFAULT_BUDGET = 5000000
 
+def _walked(fs, root_node):
+    """After a walk from the top: some damage only shows in what is left
+    over once everything listed is accounted for."""
+    top = getattr(fs, "root_node", None)
+    if root_node == top and hasattr(fs, "check_use"):
+        try:
+            fs.check_use()
+        except Exception:
+            pass            # the listing is what was asked for
+
 def collect(fs, root_node, path="/", max_depth=64, budget=DEFAULT_BUDGET,
             state=None, progress=None):
     out = []
     _walk(fs, root_node, path, out, 0, max_depth, {root_node},
           progress=progress, budget=budget,
           state=state if state is not None else {})
+    _walked(fs, root_node)
     return out
 
 class _StreamSink:
@@ -93,6 +104,7 @@ def walk_stream(fs, root_node, on_entry, path="/", max_depth=64,
     sink = _StreamSink(on_entry)
     _walk(fs, root_node, path, sink, 0, max_depth, {root_node},
           budget=budget, state=state if state is not None else {})
+    _walked(fs, root_node)
     return sink.count
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?Z?)?$")

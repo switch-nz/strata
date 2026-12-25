@@ -556,6 +556,8 @@ def check_volume(c, vol, fs):
         if c(name + " listing", t["path"], len(hits) == 1,
              "listed %d times" % len(hits)):
             check_file(c, name, vol, fs, t, hits[0])
+    said = fs.info()["damage"]
+    c(name + " volume", "not called damaged", not said, "%s" % said)
     gone = {}
     for p, es in listed.items():
         for e in es:

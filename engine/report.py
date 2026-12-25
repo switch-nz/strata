@@ -109,7 +109,8 @@ def _table(headers, rows, empty):
     return "<table><thead><tr>%s</tr></thead><tbody>%s</tbody></table>" % (
         head, "".join(body))
 
-def render(data, evidence_detail=None, tz=None, index_status=None):
+def render(data, evidence_detail=None, tz=None, index_status=None,
+           damage=None):
     case = data or {}
     name = case.get("name") or _t("report.untitled_case")
     integ = case.get("audit_integrity") or {}
@@ -215,6 +216,18 @@ def render(data, evidence_detail=None, tz=None, index_status=None):
                  "#" + _t("report.col.offset"), "#" + _t("report.col.size"),
                  _t("report.col.notes")],
                 vrows, _t("report.empty.volumes")))
+
+    if damage:
+        out.append("<h3>%s</h3>" % _t("report.h.damage"))
+        out.append('<p class="note">%s</p>' % _t("report.note.damage"))
+        out.append(_table(
+            [_t("report.col.exhibit"), _t("report.col.slot"),
+             "#" + _t("report.col.offset"), _t("report.col.damage")],
+            [[_e(d.get("exhibit")),
+              _e(d.get("volume")) + ("" if d.get("snap") is None else
+                                     " (%s)" % _e(d["snap"])),
+              "%d" % (d.get("part") or 0),
+              "<br>".join(_e(t) for t in d["texts"])] for d in damage], ""))
 
     out.append("<h2>%s</h2>" % _t("report.h.coverage"))
     if index_status:

@@ -367,6 +367,8 @@ def compare(c, area, img, layout, part, truth, hfs):
     info = fs.info()
     odd = [f for f in info.get("findings", ()) if "case-sensitive" not in f]
     c.add(area, "nothing reported wrong", not odd, "; ".join(odd))
+    c.add(area, "not called damaged", not info["damage"],
+          "; ".join(info["damage"]))
     if not hfs:
         files = sum(not stat.S_ISDIR(r["st"].st_mode)
                     and not stat.S_ISLNK(r["st"].st_mode) for r in

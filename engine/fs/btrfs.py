@@ -25,6 +25,7 @@ from ..lzo import lzo1x_decompress
 from ..vhdx import crc32c
 from ..zstd import zstd_decompress
 from .btrfslog import Replay
+from .damage import Damage
 from .streams import UnsupportedStream
 
 SUPER = 0x10000
@@ -158,6 +159,10 @@ def _names(data):
     return out
 
 
+BAD_BLOCK = ("A block of the volume's records is damaged in every copy there "
+             "is: files, folders or parts of them are missing here.")
+
+
 class Extent(object):
     """A piece of a file: `length` bytes at `at`. Its content is on disk at
     `disk`, or `inline`; `skip` is where in the unpacked extent it starts."""
@@ -245,7 +250,7 @@ class BtrfsFS(object):
             raise ValueError("This Btrfs volume keeps the places of its "
                              "stripes in a tree of their own (raid stripe "
                              "tree), which Strata does not read.")
-        self.damaged = 0
+        self.damaged, self.damage = 0, Damage()
         self._cache = collections.OrderedDict()
         self._last = (None, b"")
         self._gone = None
@@ -454,7 +459,7 @@ class BtrfsFS(object):
                     break
                 got = None
             if got is None:
-                self.damaged += 1
+                self._bad(at)
                 return None
             self._cache[at] = got
             if len(self._cache) > CACHED_BLOCKS:
@@ -463,9 +468,13 @@ class BtrfsFS(object):
             self._cache.move_to_end(at)
         if got.level != level or \
                 generation is not None and got.generation != generation:
-            self.damaged += 1
+            self._bad(at)
             return None
         return got
+
+    def _bad(self, at):
+        self.damaged += 1
+        self.damage.add(BAD_BLOCK, "block at %d" % at)
 
     def _parse(self, raw, at):
         if len(raw) < self.node_size or raw[32:48] != self.fsid:
@@ -1150,6 +1159,9 @@ class BtrfsFS(object):
         themselves are always whole."""
         return not self.log_root
 
+    def damage_texts(self):
+        return self.damage.texts()
+
     def info(self):
         kinds = {}
         for size, kind, stripes in self._chunks.values():
@@ -1172,6 +1184,7 @@ class BtrfsFS(object):
             "features": [n for bit, n in FEATURES if self.incompat & bit],
             "damaged_blocks": self.damaged, "clean": self.clean(),
             "log_replayed": self.replayed,
+            "damage": self.damage_texts(),
         }
 
     def allocated_extents(self):
