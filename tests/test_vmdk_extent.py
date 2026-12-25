@@ -102,7 +102,7 @@ class ExtentPath(unittest.TestCase):
             fh.write(descriptor(extent_name))
 
     def open_image(self):
-        img = vmdk.VmdkImage(self.desc)
+        img = vmdk.VmdkImage(self.desc, open(self.desc, "rb"))
         self.addCleanup(lambda: getattr(img, "_fh", None) and img._fh.close())
         return img
 
@@ -118,7 +118,7 @@ class ExtentPath(unittest.TestCase):
         self.write_descriptor(extent_name)
         with Probe(self.exhibit) as probe:
             with self.assertRaises(vmdk.VmdkError) as caught:
-                img = vmdk.VmdkImage(self.desc)
+                img = vmdk.VmdkImage(self.desc, open(self.desc, "rb"))
                 self.addCleanup(img._fh.close)
         self.assertIn("did not follow", str(caught.exception))
         touched = [c for c in probe.outside
@@ -144,7 +144,7 @@ class ExtentPath(unittest.TestCase):
             fh.write(CONTENT)
         self.write_descriptor("sub/disk-flat.vmdk")
         with self.assertRaises(vmdk.VmdkError) as caught:
-            vmdk.VmdkImage(self.desc)
+            vmdk.VmdkImage(self.desc, open(self.desc, "rb"))
         self.assertIn("did not follow", str(caught.exception))
 
     @unittest.skipUnless(os.name == "nt", "drive-relative names exist on Windows")
@@ -159,7 +159,7 @@ class ExtentPath(unittest.TestCase):
             self.skipTest("cannot create symlinks here")
         self.write_descriptor("disk-flat.vmdk")
         with self.assertRaises(vmdk.VmdkError) as caught:
-            vmdk.VmdkImage(self.desc)
+            vmdk.VmdkImage(self.desc, open(self.desc, "rb"))
         self.assertIn("did not follow", str(caught.exception))
 
 

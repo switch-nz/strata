@@ -25,6 +25,7 @@ import threading
 import zlib
 
 from . import appleenc
+from .chain import beside, names_in
 from . import verdict as verdict_mod
 
 SECTOR = 512
@@ -278,16 +279,16 @@ class SparseImage(_OneFile):
 def bundle_of(path):
     """The sparse bundle that `path` is, or whose Info.plist it is; else
     None. Decided by content, since a copy may have lost its extension."""
-    if not os.path.isdir(path):
-        if os.path.basename(path).lower() not in ("info.plist",
-                                                  "info.bckup"):
-            return None
+    bands = beside(path, "bands")
+    if (bands is None or not os.path.isdir(bands)) and os.path.basename(
+            path).lower() in ("info.plist", "info.bckup"):
         path = os.path.dirname(os.path.abspath(path))
-    if not os.path.isdir(os.path.join(path, "bands")):
+        bands = beside(path, "bands")
+    if bands is None or not os.path.isdir(bands):
         return None
     for name in ("Info.plist", "Info.bckup"):
         try:
-            if _bundle_plist(os.path.join(path, name)):
+            if _bundle_plist(beside(path, name)):
                 return path
         except SparseError:
             continue
@@ -297,8 +298,10 @@ def bundle_of(path):
 
 
 def _regular(path):
-    """The file's size; None if there is none, or if it is a link, which
-    could lead out of the evidence."""
+    """The size of the file at what `beside` gave; None if it gave nothing, a
+    link, or if there is no plain file."""
+    if path is None:
+        return None
     try:
         st = os.lstat(path)
     except OSError:
@@ -343,7 +346,7 @@ class SparseBundle(_Image):
         info, problem = None, "It holds no property list"
         for name in ("Info.plist", "Info.bckup"):
             try:
-                info = _bundle_plist(os.path.join(self.path, name))
+                info = _bundle_plist(beside(self.path, name))
             except SparseError as exc:
                 problem = exc.message
             if info:
@@ -363,7 +366,7 @@ class SparseBundle(_Image):
                 or self.size > MAX_BANDS * self.band:
             raise SparseError("Its property list gives sizes that cannot be "
                               "right")
-        token = os.path.join(self.path, "token")
+        token = beside(self.path, "token")
         if _regular(token):
             with open(token, "rb") as fh:
                 if appleenc.looks_encrypted(fh.read(8)):
@@ -371,10 +374,12 @@ class SparseBundle(_Image):
                     if self._unlock is None:
                         raise SparseError("The image is encrypted")
                     self._keys = self._unlock(self._header)
-        self._folder = os.path.join(self.path, "bands")
+        self._folder = beside(self.path, "bands")
+        if self._folder is None:
+            raise SparseError("Its folder of bands is a link")
         count = (self.size + self.band - 1) // self.band
         self._bands, odd = {}, []
-        for entry in sorted(os.listdir(self._folder)):
+        for entry in names_in(self._folder):
             try:
                 number = int(entry, 16)
             except ValueError:
@@ -382,7 +387,7 @@ class SparseBundle(_Image):
             if number < 0 or "%x" % number != entry.lower():
                 # Not a band: .DS_Store and the like.
                 continue
-            size = _regular(os.path.join(self._folder, entry))
+            size = _regular(beside(self._folder, entry))
             if size is None or number >= count or number in self._bands:
                 odd.append(entry)
                 continue

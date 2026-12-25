@@ -75,6 +75,16 @@ def _has_ewf_signature(path):
     except OSError:
         return False
 
+def matching(directory, pattern):
+    """What `directory` holds under names that `pattern` matches."""
+    found = []
+    for name in os.listdir(directory):
+        if pattern.match(name):
+            found.append(os.path.join(directory, name))
+
+    # In no order: the system gives none.
+    return found
+
 def discover_segments(path):
     base, ext = os.path.splitext(path)
     directory = os.path.dirname(os.path.abspath(path)) or "."
@@ -92,10 +102,7 @@ def _discover_segments_v1(path, ext, directory, prefix):
         + re.escape(stem.upper()) + r"[A-Z]{2}|[A-Z]{3})$",
         re.IGNORECASE,
     )
-    found = []
-    for name in os.listdir(directory):
-        if pattern.match(name):
-            found.append(os.path.join(directory, name))
+    found = matching(directory, pattern)
 
     # Past .E99 segments are lettered (.EAA ... .ZZZ), which a sidecar such
     # as notes.txt also matches. Lettered names only count once .E99 exists,
@@ -126,10 +133,7 @@ def _discover_segments_v2(path, ext, directory, prefix):
     pattern = re.compile(
         r"^" + re.escape(prefix) + r"\." + re.escape(type_letter)
         + r"[a-z]([0-9]{2}|[A-Z]{2})$", re.IGNORECASE)
-    found = []
-    for name in os.listdir(directory):
-        if pattern.match(name):
-            found.append(os.path.join(directory, name))
+    found = matching(directory, pattern)
 
     numbered = [p for p in found if os.path.splitext(p)[1][3:].isdigit()]
     if any(os.path.splitext(p)[1][3:] == "99" for p in numbered):
@@ -1400,8 +1404,9 @@ def open_disk(path, chain):
         if vdi_mod.looks_like_vdi(head) or qcow2_mod.looks_like_qcow(head):
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
                                 head, chain=chain)
-    if vmdk_mod.looks_like_vmdk(head):
-        return vmdk_mod.VmdkImage(path, chain)
+        if vmdk_mod.looks_like_vmdk(head):
+            return vmdk_mod.VmdkImage(
+                path, os.fdopen(os.dup(fh.fileno()), "rb"), chain)
     if head[:8] == vhdx_mod.SIGNATURE:
         return vhdx_mod.VhdxImage(path, chain)
     if vhd_mod.looks_like_vhd(path):
@@ -1439,10 +1444,10 @@ def _encrypted(img, header, keys):
     return img
 
 
-def _open_encrypted(path, password):
+def _open_encrypted(path, fh, password):
     """What an encrypted Apple image holds is another image."""
-    fh = open(path, "rb")
     try:
+        fh.seek(0)
         header = appleenc_mod.open_header(fh)
         keys = _unlock_apple(header, password)
         inner = appleenc_mod.Decrypted(fh, keys, header.block,
@@ -1493,8 +1498,6 @@ def _open_image(path, password=None):
                                        exc.advice)
     with open(path, "rb") as fh:
         head = fh.read(128)
-        if appleenc_mod.looks_encrypted(head):
-            return _open_encrypted(path, password)
         # A DMG has no signature at the start; its koly trailer is the last
         # 512 bytes of the file.
         tail = b""
@@ -1502,6 +1505,9 @@ def _open_image(path, password=None):
         if end >= dmg_mod.TRAILER:
             fh.seek(end - dmg_mod.TRAILER)
             tail = fh.read(dmg_mod.TRAILER)
+        if appleenc_mod.looks_encrypted(head):
+            return _open_encrypted(
+                path, os.fdopen(os.dup(fh.fileno()), "rb"), password)
         if dmg_mod.looks_like_dmg(tail) or vdi_mod.looks_like_vdi(head) \
                 or qcow2_mod.looks_like_qcow(head):
             # These readers take over a duplicate of this handle (and close
@@ -1525,6 +1531,13 @@ def _open_image(path, password=None):
         if tail[-8:] == b"cdsaencr":
             # The older form of encryption names itself at the end.
             raise UnsupportedContainer(*identify_unsupported(tail[-8:]))
+        if vmdk_mod.looks_like_vmdk(head):
+            try:
+                return vmdk_mod.VmdkImage(
+                    path, os.fdopen(os.dup(fh.fileno()), "rb"))
+            except vmdk_mod.VmdkError as exc:
+                raise UnsupportedContainer(
+                    _t("ewf.vmware_vmdk") % exc.message, exc.advice)
         if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head) \
                 or mem_mod.is_hiberfil(path, head):
             try:
@@ -1542,12 +1555,6 @@ def _open_image(path, password=None):
             return ewf2_mod.Ewf2Image(path)
         except ewf2_mod.Ewf2Error as exc:
             raise UnsupportedContainer(_t("ewf.ewf2_ex01") % exc.message,
-                                       exc.advice)
-    if vmdk_mod.looks_like_vmdk(head):
-        try:
-            return vmdk_mod.VmdkImage(path)
-        except vmdk_mod.VmdkError as exc:
-            raise UnsupportedContainer(_t("ewf.vmware_vmdk") % exc.message,
                                        exc.advice)
     if ad1_mod.looks_like_ad1(head):
         try:

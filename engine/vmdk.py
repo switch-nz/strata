@@ -153,6 +153,8 @@ def _extent_beside(descriptor_path, name):
         return None
     base = os.path.dirname(os.path.abspath(descriptor_path))
     target = os.path.normpath(os.path.join(base, name))
+    if not target.startswith(base):
+        return None
     if os.path.normcase(os.path.dirname(target)) != os.path.normcase(base):
         return None
     if os.path.islink(target):
@@ -195,12 +197,21 @@ class _Files:
     def __init__(self):
         self._lock = threading.Lock()
         self._open = {}
+        self._held = {}
+        self._paths = {}
         self.sizes = {}
 
+    def hold(self, path, fh):
+        """The file the disk was opened by, open from then on."""
+        self._held[path] = fh
+        self.sizes[path] = fh.seek(0, os.SEEK_END)
+        return self.sizes[path]
+
     def add(self, path):
+        """One that it names."""
         with open(path, "rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            self.sizes[path] = fh.tell()
+            self.sizes[path] = fh.seek(0, os.SEEK_END)
+        self._paths[path] = path
         return self.sizes[path]
 
     def read(self, path, offset, size):
@@ -213,12 +224,13 @@ class _Files:
             return b"", size > 0
         want = min(size, end - offset)
         with self._lock:
-            fh = self._open.pop(path, None)
+            fh = self._held.get(path) or self._open.pop(path, None)
             if fh is None:
                 while len(self._open) >= self.OPEN:
                     self._open.pop(next(iter(self._open))).close()
-                fh = open(path, "rb")
-            self._open[path] = fh
+                fh = open(self._paths[path], "rb")
+            if path not in self._held:
+                self._open[path] = fh
             fh.seek(offset)
             return fh.read(want), want < size
 
@@ -226,6 +238,8 @@ class _Files:
         with self._lock:
             while self._open:
                 self._open.popitem()[1].close()
+            for fh in self._held.values():
+                fh.close()
 
 # What a grain table says of a grain that holds no data here.
 ABSENT = "absent"        # not in this file: the parent's, or zeros
@@ -559,7 +573,8 @@ class VmdkImage(chain_mod.Child):
     only what changed since; the rest is read from its parent, which must be
     the disk it was made from."""
 
-    def __init__(self, path, _chain=None):
+    def __init__(self, path, fh, _chain=None):
+        """Takes over `fh`, the file at `path`, and closes it."""
         self.path = path
         self.segment_paths = [path]
         self.findings = []
@@ -571,6 +586,7 @@ class VmdkImage(chain_mod.Child):
         self._cache_lock = threading.Lock()
         self._cache = {}
         self.files = _Files()
+        self.file_size = self.files.hold(path, fh)
         self.extents = []
         self._start_chain(path, _chain)
         try:
@@ -580,7 +596,6 @@ class VmdkImage(chain_mod.Child):
             raise
 
     def _load(self):
-        self.file_size = self.files.add(self.path)
         head, _ = self.files.read(self.path, 0, 2048)
         if head[:4] == MAGIC:
             ext = _Hosted(self, self.path)
@@ -695,7 +710,8 @@ class VmdkImage(chain_mod.Child):
         try:
             parent, how = chain_mod.open_parent(
                 "differencing VMDK", "VMDK", self._chain, candidates(),
-                VmdkImage, lambda p: made_from(desc, p.descriptor),
+                lambda p, chain: VmdkImage(p, open(p, "rb"), chain),
+                lambda p: made_from(desc, p.descriptor),
                 desc["parent_name"] or uuid)
         except chain_mod.ChainError as exc:
             raise VmdkError(exc.message, exc.advice)

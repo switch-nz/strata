@@ -10,6 +10,7 @@ import threading
 import zlib
 
 from . import appleenc
+from . import chain as chain_mod
 from . import lzfse
 from . import verdict as verdict_mod
 from .text import t as _t
@@ -274,11 +275,10 @@ class DmgImage:
                                    self._file_size)}
         folder = os.path.dirname(os.path.abspath(self.path))
         own = os.path.basename(self.path)
-        for name in sorted(os.listdir(folder)):
-            path = os.path.join(folder, name)
+        for name in chain_mod.names_in(folder):
             # A link could lead out of the folder, and a pipe never ends.
-            if name == own or os.path.islink(path) \
-                    or not os.path.isfile(path):
+            path = chain_mod.beside(folder, name)
+            if name == own or path is None or not os.path.isfile(path):
                 continue
             try:
                 fh = open(path, "rb")

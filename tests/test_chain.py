@@ -81,6 +81,28 @@ class Names(unittest.TestCase):
             self.assertEqual(qcow2.backing_file_name(text), want, text)
 
 
+class Beside(Case):
+    def test_nothing_outside_the_folder_is_given(self):
+        inner = os.path.join(self.dir, "in")
+        os.mkdir(inner)
+        for folder in (self.dir, inner):
+            with open(os.path.join(folder, "base.img"), "wb") as fh:
+                fh.write(b"x")
+        self.assertEqual(chain.beside(inner, "base.img"), os.path.join(
+            os.path.realpath(inner), "base.img"))
+        self.assertIsNotNone(chain.beside(inner, "not there"))
+        for name in ("", ".", "..", "../base.img", "a/base.img", "a\0b",
+                     os.path.join(self.dir, "base.img")):
+            self.assertIsNone(chain.beside(inner, name), name)
+        try:
+            os.symlink(os.path.join(self.dir, "base.img"),
+                       os.path.join(inner, "link"))
+        except (OSError, NotImplementedError):
+            return                      # Windows may not allow it
+        os.unlink(os.path.join(self.dir, "base.img"))
+        self.assertIsNone(chain.beside(inner, "link"))
+
+
 class Vmdk(Case):
     """A base of 32 sectors in two files, and a delta over it."""
 

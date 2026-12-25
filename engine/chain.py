@@ -12,6 +12,7 @@ lead the reader anywhere else on the examiner's machine.
 """
 
 import os
+import re
 
 from .text import t as _t
 
@@ -43,6 +44,25 @@ def folders(path):
     return out
 
 
+def beside(folder, name):
+    """The path of what is called `name` in `folder`; None if it is a link, or
+    if the name leads anywhere else. What an image leads to, which nobody but
+    the image named, is opened only by a path from here."""
+    folder = os.path.realpath(folder)
+    if not name or "\x00" in name \
+            or os.path.split(os.path.normpath(os.path.join(folder, name))) \
+            != (folder, name):
+        return None
+    real = os.path.realpath(os.path.join(folder, name))
+    if not real.startswith(folder):
+        return None
+    # The case can differ from what was asked for, where that means nothing.
+    if os.path.normcase(os.path.dirname(real)) != os.path.normcase(folder) \
+            or os.path.basename(real).lower() != name.lower():
+        return None
+    return real
+
+
 def last_name(text):
     """The file name at the end of a path written on any system, or ""."""
     name = (text or "").replace("\\", "/").split("/")[-1]
@@ -61,21 +81,28 @@ def by_name(path, names):
         if not name:
             continue
         for folder, where in folders(path):
-            yield "%s, %s" % (how, where), os.path.join(folder, name)
+            yield "%s, %s" % (how, where), folder, name
+
+
+def names_in(folder):
+    """The names in `folder`, in order."""
+    from .ewf import matching
+    return sorted(os.path.basename(p) for p in matching(
+        folder, re.compile("")))
 
 
 def listed(folder, endings):
     """The plain files of `folder` that end in one of `endings`, in order."""
     try:
-        names = sorted(os.listdir(folder))
+        names = names_in(folder)
     except OSError:
         return []
     out = []
     for name in names:
         if not name.lower().endswith(endings):
             continue
-        full = os.path.join(folder, name)
-        if os.path.islink(full) or not os.path.isfile(full):
+        full = beside(folder, name)
+        if full is None or not os.path.isfile(full):
             continue
         out.append(full)
         if len(out) >= MAX_LOOK:
@@ -90,7 +117,8 @@ def by_identifier(path, endings, holds):
     for folder, where in folders(path):
         for full in listed(folder, endings):
             if os.path.realpath(full) != me and holds(full):
-                yield "its identifier, %s" % where, full
+                yield "its identifier, %s" % where, folder, \
+                    os.path.basename(full)
 
 
 def open_parent(what, kind, chain, candidates, opener, check, named):
@@ -106,21 +134,21 @@ def open_parent(what, kind, chain, candidates, opener, check, named):
         raise ChainError(_t("chain.too_long") % (what, MAX_CHAIN))
     tried = set()
     problems = []
-    for how, candidate in candidates:
-        if candidate in tried:
+    for how, folder, name in candidates:
+        if (folder, name) in tried:
             continue
-        tried.add(candidate)
-        name = os.path.basename(candidate)
+        tried.add((folder, name))
         # A symbolic link is not followed: one named like the parent could
         # lead outside this folder.
-        if os.path.islink(candidate):
+        candidate = beside(folder, name)
+        if candidate is None:
             problems.append(_t("chain.symlink") % name)
             continue
         # Only a regular file: a name written by whoever made the image must
         # not lead to a device or a pipe.
         if not os.path.isfile(candidate):
             continue
-        if os.path.realpath(candidate) in chain:
+        if candidate in chain:
             raise ChainError(_t("chain.loop") % (what, candidate))
         try:
             parent = opener(candidate, chain)
@@ -215,9 +243,8 @@ def note_children(img, path, endings, made_from):
     here = os.path.dirname(os.path.realpath(path))
     me = os.path.realpath(path)
     found = []
-    for folder in (here, os.path.join(here, "Snapshots")):
-        if folder != here and (os.path.islink(folder)
-                               or not os.path.isdir(folder)):
+    for folder in (here, beside(here, "Snapshots")):
+        if folder is None:
             continue
         for full in listed(folder, endings):
             if os.path.realpath(full) == me:

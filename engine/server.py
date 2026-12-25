@@ -2910,18 +2910,19 @@ class Handler(BaseHTTPRequestHandler):
             kind = "file" if kind == "zip" else (kind or "image")
             if kind not in ("image", "file", "folder", "logical"):
                 return self._send(400, {"error": _t("server.open.bad_kind") % kind})
-            if not p or not os.path.exists(p):
-                return self._send(400, {"error": _t("server.open.file_found") % p})
-            if kind == "folder" and sparse_mod.bundle_of(p) == p:
+            bundle = sparse_mod.bundle_of(p) \
+                if p and kind in ("image", "folder") else None
+            if bundle and (bundle == p or kind == "image"):
                 # An Apple disk image that happens to be a folder: the disk
                 # is the evidence, not the files it is stored in.
-                kind = "image"
-            if kind in ("image", "file") and os.path.isdir(p) \
-                    and not (kind == "image" and sparse_mod.bundle_of(p)):
+                kind = "bundle"
+            if not p or not os.path.exists(p):
+                return self._send(400, {"error": _t("server.open.file_found") % p})
+            if kind in ("image", "file") and os.path.isdir(p):
                 return self._send(400, {"error": _t("server.open.not_a_file") % p})
             if kind == "folder" and not os.path.isdir(p):
                 return self._send(400, {"error": _t("server.open.not_a_folder") % p})
-            want_logical = kind != "image"
+            want_logical = kind not in ("image", "bundle")
             if not body.get("add") and s.running_tasks():
                 return self._send(409, self._tasks_busy(s, "replace what is open"))
             try:
@@ -3344,9 +3345,11 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         here.append(path)
                     continue
+                if k != "folder" and sparse_mod.bundle_of(path):
+                    here.append(path)
+                    continue
                 there = (os.path.isdir(path) if k == "folder"
-                         else os.path.isfile(path)
-                         or bool(sparse_mod.bundle_of(path)))
+                         else os.path.isfile(path))
                 (here if there else missing).append(path)
 
             if not here:
