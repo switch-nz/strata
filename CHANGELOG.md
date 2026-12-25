@@ -18,7 +18,32 @@ could so be shown as opened at a time when only one inside it was. A note above
 the list said so in recent releases, but each line did not. Now "last opened" is
 given only where Windows keeps it, for the latest folder in each folder. For the
 others the list says that it is not recorded, and gives the time the key was
-written as that. Folder names and their created and modified dates were right.
+written as that. Folders' created and modified dates were right where shown.
+
+**Look again at shellbags also for these**, found by comparing with RegRipper on
+real computers' registries:
+
+- **Windows XP**: Strata read only one of the two places XP keeps opened folders
+  in, and missed the one for the computer's own drives. On one hive it listed 45
+  folders of 721.
+- **Folders opened inside ZIP files, on phones and cameras, and on FTP sites, and
+  searches made in Explorer** had no name, or one or two odd characters for one.
+  They are now named, with the dates Windows kept for them.
+- **Names in Chinese, Japanese and similar scripts** were given as their short
+  form, such as `58CD6~1`.
+- **Dropbox's folder was called "Recent files"**, and Control Panel pages were not
+  told apart. Names now come from what Windows itself records.
+- Folders whose own registry key is gone, but which are still on the list of the
+  folder above them, were left out.
+
+**Look again at the registry report of Windows XP and Vista computers.** It listed
+no programs under UserAssist, the record of what was started from the desktop and
+Start menu, with how often and when last. They are now listed.
+
+Two other things are put right in that report. The hostname was missing where
+Windows spells the value `HostName`, as Windows 10 version 1709 does. A drive
+letter of an opened TrueCrypt or VeraCrypt volume showed its target as odd
+characters; it now says which it was.
 
 ### Added
 
