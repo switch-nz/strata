@@ -13,6 +13,10 @@ SIGNATURE = b"-FVE-FS-"
 GUID_WIN7 = uuid.UUID("{4967d63b-2e29-4ad8-8399-f6a339e3d001}")
 # "Used disk space only" encryption (Encrypt-on-Write, Windows 8 and later).
 # BitLocker To Go uses GUID_WIN7, like a fixed disk (libbde's format notes).
+# On a removable drive it can lie elsewhere: Windows leaves a plain FAT volume
+# to be seen, holding its reader program, with the identifier in the boot code.
+TO_GO_GUID = 0x1A8
+TO_GO_OFFSETS = 0x1B8
 GUID_EOW = uuid.UUID("{92a84d3b-dd80-4d0e-9e4e-b1e3284eaed8}")
 EOW_SIGNATURE = b"FVE-EOW\x00"
 EOW_MAP_SIGNATURE = b"FVE-EOWBM\x00"
@@ -69,8 +73,14 @@ VALUE_OFFSET_SIZE = 0x000F
 class Unsupported(Exception):
     pass
 
+def is_to_go(head):
+    """Whether this is the boot sector of the FAT volume in front of a
+    BitLocker To Go drive."""
+    return (len(head) >= 512 and head[3:11] != SIGNATURE
+            and head[TO_GO_GUID:TO_GO_GUID + 16] == GUID_WIN7.bytes_le)
+
 def looks_like_bitlocker(head):
-    return len(head) >= 11 and head[3:11] == SIGNATURE
+    return head[3:11] == SIGNATURE or is_to_go(head)
 
 def _guid(b):
     return uuid.UUID(bytes_le=b)
@@ -302,6 +312,9 @@ class BitLocker:
         self.sector_size = struct.unpack_from("<H", head, 0x0B)[0] or 512
         self.sectors_per_cluster = head[0x0D] or 1
         self.guid = _guid(head[0xA0:0xB0])
+        self.to_go = is_to_go(head)
+        if self.to_go:
+            self.guid = GUID_WIN7
         if self.guid not in (GUID_WIN7, GUID_EOW):
             # Windows Vista writes no GUID: the volume header is NTFS's with
             # the signature changed and the MFT mirror's cluster number
@@ -324,7 +337,8 @@ class BitLocker:
                                "Windows 8 or later, used disk space only"
                                if self.guid == GUID_EOW
                                else "unknown (%s)" % self.guid)
-            offsets = struct.unpack_from("<3Q", head, 0xB0)
+            offsets = struct.unpack_from(
+                "<3Q", head, TO_GO_OFFSETS if self.to_go else 0xB0)
             if self.guid == GUID_EOW:
                 self._read_eow(struct.unpack_from("<2Q", head, 0xC8))
         self.metadata_offsets = [o for o in offsets if 0 < o < (self.size or 1 << 62)]

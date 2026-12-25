@@ -176,12 +176,11 @@ recognised and refused by name today; these entries are about *reading* it.
       key Windows keeps in the unlocked system drive's `SYSTEM` hive. Checked
       on drives Windows 11 made; not on earlier versions of Windows, nor for
       removable drives, whose keys Windows keeps per user.
-- [~] **BitLocker with the Elephant diffuser** — Vista and Windows 7 volumes
+- [x] **BitLocker with the Elephant diffuser** — Vista and Windows 7 volumes
       (encryption methods 0x8000/0x8001) are decrypted, implemented against
-      Niels Ferguson's "AES-CBC + Elephant diffuser" whitepaper and
-      cross-checked against dislocker's independent implementation; a real
-      diffuser-encrypted volume from actual Windows-run BitLocker still
-      needs to be confirmed before this can be called done.
+      Niels Ferguson's "AES-CBC + Elephant diffuser" whitepaper. Checked
+      against dislocker, and on a BitLocker To Go drive Windows made
+      (128-bit) against libbde.
 - [x] **LUKS2 with Argon2 against real cryptsetup images** — checked on
       volumes cryptsetup 2.7.5 made, against the keys and plaintext it
       reported (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Left: ciphers other

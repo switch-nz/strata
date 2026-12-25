@@ -13,6 +13,20 @@ records, not how the code changed.
 
 ### Fixed
 
+- **The Triage view and the list of artefacts failed on every disk image.**
+  Since 0.15.0 both pages gave an error in place of their contents: the
+  summary of what needs attention first (locked volumes, volumes Strata does
+  not read, space outside partitions, files whose type does not match their
+  name), and the list from which artefacts are chosen. Nothing they show was
+  wrong; it was not shown. Each artefact's own page was not affected.
+- **BitLocker To Go drives were shown as plain FAT32.** Windows leaves a small
+  readable volume in front of an encrypted USB stick or other removable drive,
+  holding only its reader program. Strata listed that volume's files, did not
+  say that the drive was encrypted, and offered no way to unlock it. This
+  concerns 0.17.0 and earlier: look again at any removable drive whose files
+  include `BitLockerToGo.exe`. Checked on a
+  public drive made by Windows (AES-CBC with the Elephant diffuser), which
+  matches libbde byte for byte once unlocked.
 - **Volume Shadow Copies were not found on real Windows volumes.** Strata
   looked for the list of snapshots in the wrong place, showed none, and gave no
   warning. This concerns 0.17.0 and every earlier version that lists shadow

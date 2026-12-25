@@ -359,9 +359,14 @@ def probe_vbr(source, offset):
     d = source.read_at(offset, 512)
     if len(d) < 512:
         return None
+    from . import bitlocker
     from .fs import zfs
     if zfs.on_top(source, offset):
         return "ZFS"
+    # A BitLocker To Go drive starts as a plain FAT volume, which holds only
+    # Windows' reader for it.
+    if bitlocker.is_to_go(d):
+        return "BitLocker"
     for at, sig, name in VBR_SIGS:
         if d[at:at + len(sig)] == sig:
             return name
