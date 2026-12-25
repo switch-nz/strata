@@ -18,7 +18,8 @@ twice, in their folder and in $OrphanFiles.
 
 On FAT, exFAT and ext every name that The Sleuth Kit finds in a folder must be
 listed there. What it puts in $OrphanFiles on these, found by going through the
-whole volume, Strata does not list yet: how many there are is printed. Sizes are
+whole volume, Strata does not list yet: how many there are is printed. So is how many are older copies of the
+name of a file that is still there, on ext. Sizes are
 compared on FAT and exFAT; on ext the inode a deleted name points to is often
 another file's by now, which Strata says and The Sleuth Kit marks.
 
@@ -87,13 +88,15 @@ OTHER = re.compile(r"\S/(\S) \* \d+(\(realloc\))?:\t(.*)")
 
 def compare_names(path, name, show, fs, kind, offset):
     """How many differences there are in the names in folders."""
-    mine = {}
+    mine, there = {}, set()
     for e in filesearch.collect(fs, getattr(fs, "root_node", None)):
         if e.get("deleted"):
             size = 0 if e["is_dir"] else e["size"]
             base = e["path"].strip("/").rpartition("/")[0]
             for n in {e["name"], e.get("short_name") or e["name"]}:
                 mine.setdefault((base + "/" + n).strip("/"), []).append(size)
+        else:
+            there.add(e["path"].strip("/"))
     got = subprocess.run(
         ["fls", "-f", kind, "-o", str(offset // 512), "-r", "-p", "-d", "-l",
          path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -101,7 +104,7 @@ def compare_names(path, name, show, fs, kind, offset):
         print("%s: The Sleuth Kit does not read it (%s)" % (
             name, got.stderr.decode("utf-8", "replace").strip()[:80]))
         return 0
-    agree, orphans, twice, bad = 0, 0, 0, []
+    agree, orphans, twice, still, bad = 0, 0, 0, 0, []
     where = {}
     for line in got.stdout.decode("utf-8", "replace").splitlines():
         m = OTHER.match(line)
@@ -111,6 +114,10 @@ def compare_names(path, name, show, fs, kind, offset):
         size = 0 if m.group(1) == "d" else int(cells[5])
         if cells[0].startswith("$OrphanFiles/"):
             orphans += 1
+        elif cells[0].endswith("/^"):
+            continue            # its sign for a control character: no name
+        elif kind == "ext" and cells[0] in there:
+            still += 1          # an older copy of a name in use
         elif cells[0] not in mine:
             where.setdefault(cells[0].split("/")[-1], []).append(cells[0])
         elif kind != "ext" and size and size not in mine[cells[0]] \
@@ -126,8 +133,9 @@ def compare_names(path, name, show, fs, kind, offset):
         else:
             bad += [(k, None, None) for k in paths]
     print("%s at %d (%s): %d deleted names agree, %d differ; %d that The "
-          "Sleuth Kit lists in a second folder too, %d in its $OrphanFiles"
-          % (name, offset, fs.name, agree, len(bad), twice, orphans))
+          "Sleuth Kit lists in a second folder too, %d that are older copies of "
+          "names in use, %d in its $OrphanFiles" % (
+              name, offset, fs.name, agree, len(bad), twice, still, orphans))
     for k, a, b in bad[:SHOWN]:
         print("    %s here %s, there %s" % (ascii(k) if show else "", a, b))
     return len(bad)

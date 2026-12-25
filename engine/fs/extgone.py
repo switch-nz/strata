@@ -340,6 +340,12 @@ class Gone(object):
                 # One name at a time: the others are what it was called
                 # before it was renamed.
                 last = max(names, key=lambda n: names[n][0])
+                for name in set(names) - {last}:
+                    # Only what is in the folder itself: the journal can have
+                    # a name for every step of replacing a file.
+                    if (num, name) not in live and \
+                            names[name][0] == float("inf"):
+                        bare.setdefault((num, name), names[name][1])
                 names = {last: names[last]}
             now = fs.inode(num)
             for name, (seq, kind, f) in names.items():

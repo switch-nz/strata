@@ -13,6 +13,10 @@ records, not how the code changed.
 
 ### Added
 
+- **More deleted names on ext2/3/4**: names whose entry has lost its inode number,
+  names a file had before it was renamed, and names whose number belongs to
+  another file in the same folder now. Only the name is left of these, and that is
+  said; they are no longer hashed as empty files.
 - **Volumes that no partition table entry covers are found and opened**: after a
   partition was deleted, the table was wiped, or an earlier layout was replaced.
   They are listed as "Lost volume" with a note that says so. Until now this space
@@ -86,6 +90,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- On FAT, a deleted long name whose attributes had been cleared was listed as a
+  file of 4 GB with an unreadable name. The file it belongs to now has that name.
 - **Names of deleted files left in NTFS folder indexes are listed.** A folder's
   index keeps names, with sizes and times, long after the files are deleted and
   their records in the file table are used again. They are shown struck through in
