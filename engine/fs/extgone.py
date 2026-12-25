@@ -14,6 +14,7 @@ number with, above bit 32, the journal block its inode was read from: that
 names one file, and stays the same each time the volume is opened."""
 
 import struct
+import zlib
 
 # In place of a journal block: the inode as it is on disk in a volume whose
 # journal has a newer copy, and a name whose inode is no longer known.
@@ -144,7 +145,10 @@ class Gone(object):
         """The inode a deleted file's node stands for, or None."""
         from .ext4 import Inode
         num, where = split(node)
-        block, slot = self._place(num)
+        if where == NAME_ONLY and num > self.fs.inodes_count:
+            block, slot = 0, 0          # a name without a number
+        else:
+            block, slot = self._place(num)
         if block is None:
             return None
         fs, seq = self.fs, None
@@ -199,8 +203,17 @@ class Gone(object):
 
     # --- names -----------------------------------------------------------------
 
+    def _nameless(self, ino, name):
+        """The node of a name whose entry no longer has an inode number: in
+        place of it a number past those of the volume, made from the name."""
+        first = self.fs.inodes_count + 1
+        left = 0xFFFFFFFF - first
+        key = b"%d/" % ino.num + name.encode("utf-8", "surrogatepass")
+        return first + zlib.crc32(key) % max(left, 1) | NAME_ONLY << 32
+
     def _leftovers(self, data, indexed):
-        """Names left in the unused part of a folder's block."""
+        """Names left in the unused part of a folder's block. The first entry
+        of a block stays when its file is deleted, without its number (0)."""
         fs, out, i = self.fs, [], 0
         while i + 8 <= len(data):
             inum, rec_len, name_len = struct.unpack_from("<IHB", data, i)
@@ -211,15 +224,17 @@ class Gone(object):
                 break                   # the folder's index follows
             if indexed and not inum and rec_len == len(data):
                 break                   # a block of the index
-            at = i + ((8 + (name_len if inum else 0) + 3) & ~3)
+            at = i + ((8 + name_len + 3) & ~3) if inum else i
             while at + 12 <= end:
                 num, rl, nl, kind = struct.unpack_from("<IHBB", data, at)
                 name = data[at + 8:at + 8 + nl]
-                if (fs.first_ino <= num <= fs.inodes_count and nl
+                if ((fs.first_ino <= num <= fs.inodes_count or not num) and nl
                         and rl >= 8 + nl and not rl % 4
                         and at + rl <= len(data) and at + 8 + nl <= end
                         and (kind in TYPES if fs.has_filetype else not kind)
-                        and min(name) >= 32 and b"/" not in name):
+                        and min(name) >= 32 and b"/" not in name
+                        and (num or fs.has_filetype)
+                        and name not in (b".", b"..")):
                     out.append((num, name.decode("utf-8", "replace"), kind))
                     at += (8 + nl + 3) & ~3
                 else:
@@ -271,11 +286,14 @@ class Gone(object):
         fs = self.fs
         found = {}          # (inode, generation) -> {name: (seq, kind, file)}
         bare = {}           # names whose inode is not known
-        here = {num for num, _ in live}
+        blank = {}          # names whose entry has no number any more
         indexed = bool(ino.flags & FL_INDEX)
 
         def left(entries, seq):
             for num, name, kind in entries:
+                if not num:
+                    blank[name] = kind
+                    continue
                 files = [f for f in self._history(num)[1]
                          if not f.live and f.first <= seq]
                 now = fs.inode(num)
@@ -285,7 +303,9 @@ class Gone(object):
                     f = self.file_at(num, seq)[0]
                 if f is not None and (not kind or TYPES[kind] == f.kind):
                     keep(num, name, kind, seq, f)
-                elif num not in here:
+                elif (num, name) not in live:
+                    # The number is another file's by now, or the file was
+                    # only renamed: nothing here says which.
                     bare[num, name] = kind
 
         def keep(num, name, kind, seq, f):
@@ -335,5 +355,9 @@ class Gone(object):
         for (num, name), kind in bare.items():
             if (num, name) not in known:
                 out.append((name, kind, num | NAME_ONLY << 32, None))
+        listed = {e[0] for e in out}.union(name for _n, name in live)
+        for name, kind in blank.items():
+            if name not in listed:      # or it is that file, listed already
+                out.append((name, kind, self._nameless(ino, name), None))
         return [e for e in out if not (e[2] >> 32 == 0
                                        and (e[2], e[0]) in live)]

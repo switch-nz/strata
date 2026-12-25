@@ -83,6 +83,27 @@ class Superblock(Ext4Fixture):
         self.assertEqual(fs.read_file(entries[0]), b"hello from ext2\n")
         self.assertFalse(fs.journal_info()["present"])
 
+    def test_a_name_without_its_inode_number_is_listed(self):
+        """Linux clears only the number when it deletes the first entry of
+        a folder's block, and so do some for the others."""
+        data = bytearray(build.build_ext2_legacy())
+        at = data.index(b"hello.txt") - 8
+        data[at:at + 4] = bytes(4)
+        for left in (False, True):
+            if left:        # in the unused end of the entry before it
+                length, = struct.unpack_from("<H", data, at + 4)
+                before = at - 12
+                struct.pack_into("<H", data, before + 4, 12 + length)
+            fs = mount(bytes(data))
+            (e,) = fs.listdir(2)
+            self.assertEqual(e["name"], "hello.txt")
+            self.assertTrue(e["deleted"] and e["name_only"])
+            self.assertFalse(e["is_dir"])
+            self.assertIsNone(e["number"])
+            self.assertEqual(fs.read_file(e), b"")
+            self.assertIn("no longer says which inode",
+                          fs.stat(e)["recovery"])
+
     def test_through_open_image_on_disk(self):
         tmp = tempfile.mkdtemp(prefix="strata-ext4-test-")
         self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
