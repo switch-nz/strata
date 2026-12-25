@@ -53,7 +53,7 @@ jobs:
           curl -sSfL --retry 3 -o modules.deb "$POOL/main/l/linux/linux-modules-$KERNEL-generic_$KERNEL.31_amd64.deb"
           curl -sSfL --retry 3 -o extra.deb "$POOL/main/l/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.31_amd64.deb"
           curl -sSfL --retry 3 -o libldm.tar.gz "$POOL/universe/libl/libldm/libldm_0.2.5.orig.tar.gz"
-          tar -xzf libldm.tar.gz --strip-components=4 \
+          tar -xzf libldm.tar.gz --strip-components=3 \
             libldm-libldm-0.2.5/test/data/ldm-data.tar.xz
       - name: Put the volumes together on Linux
         run: |
