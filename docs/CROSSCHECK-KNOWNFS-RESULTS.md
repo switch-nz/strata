@@ -6,7 +6,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300.9457, marker `054897ae17ba5
 
 | Area | Agree | Differ | Noted, not counted |
 |---|---|---|---|
-| NTFS volume | 2 | 0 | 0 |
+| NTFS volume | 3 | 0 | 0 |
 | NTFS listing | 426 | 0 | 0 |
 | NTFS sizes | 426 | 0 | 0 |
 | NTFS file numbers | 426 | 0 | 0 |
@@ -19,7 +19,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300.9457, marker `054897ae17ba5
 | NTFS deleted content | 9 | 0 | 0 |
 | NTFS change journal | 3222 | 0 | 0 |
 | NTFS Recycle Bin | 2 | 0 | 0 |
-| exFAT volume | 2 | 0 | 0 |
+| exFAT volume | 3 | 0 | 0 |
 | exFAT listing | 362 | 0 | 0 |
 | exFAT sizes | 362 | 0 | 0 |
 | exFAT attributes | 362 | 0 | 0 |
@@ -28,7 +28,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300.9457, marker `054897ae17ba5
 | exFAT positions | 344 | 0 | 0 |
 | exFAT deleted files | 25 | 0 | 8 |
 | exFAT deleted content | 7 | 0 | 0 |
-| FAT32 volume | 2 | 0 | 0 |
+| FAT32 volume | 3 | 0 | 0 |
 | FAT32 listing | 360 | 0 | 0 |
 | FAT32 sizes | 360 | 0 | 0 |
 | FAT32 attributes | 360 | 0 | 0 |
