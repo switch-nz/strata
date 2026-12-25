@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -114,9 +115,16 @@ def _fetch(sample, cache, log):
     if not os.path.exists(path) or _sha256(path) != sample.sha256:
         log("  fetching %s" % sample.url)
         part = path + ".part"
-        with urllib.request.urlopen(sample.url, timeout=120) as r, \
-                open(part, "wb") as out:
-            shutil.copyfileobj(r, out, 1 << 20)
+        for wait in (2, 8, 30, None):       # the server is busy at times
+            try:
+                with urllib.request.urlopen(sample.url, timeout=120) as r, \
+                        open(part, "wb") as out:
+                    shutil.copyfileobj(r, out, 1 << 20)
+                break
+            except OSError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
         got = _sha256(part)
         if got != sample.sha256:
             os.remove(part)
