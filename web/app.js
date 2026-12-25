@@ -1637,7 +1637,7 @@ async function listInto(holder, part, nodeId, depth, path, dirName) {
             e.filesystem].filter(Boolean).join(' \u00b7 ') || null)
         : (e.locked ? txt('ui.tree.locked') : null),
       tag: e.tree_slot !== undefined ? e.tree_slot
-           : (e.is_dir ? '' : fmt.bytes(e.size)),
+           : (e.is_dir ? '' : fmt.bytes(e.size_was ?? e.size)),
       cls: (e.deleted ? 'deleted ' : '') + (e.system ? 'system' : ''),
       depth,
       data: { node: childId == null ? '' : String(childId) },
@@ -2862,10 +2862,12 @@ async function showEntry(e, part, from = null, stream = null) {
       ? `<div class="notice">${esc(st.recovery || 'Entry is marked deleted.')}</div>`
       : ''}
     ${kv([
-      [txt('ui.kv.size'), fmt.bytes(stream ? stream.size : e.size), true],
+      e.name_only ? !e.is_dir && [txt('ui.kv.size_then'), fmt.bytes(e.size_was)]
+        : [txt('ui.kv.size'), fmt.bytes(stream ? stream.size : e.size), true],
       stream && [txt('ui.kv.file_size'), fmt.bytes(e.size)],
       e.short_name && [txt('ui.kv.short_name'), e.short_name],
-      e.mft !== undefined && [txt('ui.kv.mft_record'), e.mft],
+      e.mft !== undefined && (!e.name_only || e.number != null)
+        && [txt('ui.kv.mft_record'), e.name_only ? e.number : e.mft],
       e.inode !== undefined && [txt('ui.kv.inode'), e.number ?? e.inode],
       e.oid !== undefined && [txt('ui.kv.object_id'), e.oid],
       e.mode && [txt('ui.kv.mode'), e.mode],
@@ -3601,7 +3603,7 @@ const FOLDER_COLS = {
   size: {
     label: () => txt('ui.kv.size'),
     head: th => th('size', txt('ui.kv.size')),
-    cell: e => `<td class="sz">${e.is_dir ? '—' : fmt.bytes(e.size)}</td>`,
+    cell: e => `<td class="sz">${e.is_dir ? '—' : fmt.bytes(e.size_was ?? e.size)}</td>`,
   },
   extension: {
     label: () => txt('ui.render_dir_view.extension'),

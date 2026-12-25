@@ -113,6 +113,8 @@ def scan(fs, listdir, root_node, progress=None):
 
             meta, content = {}, {}
             for e in entries:
+                if e.get("name_only"):
+                    continue
                 nm = e.get("name") or ""
                 if len(nm) > 2 and nm[0] == "$" and nm[1] in "IiRr":
                     key = nm[2:]

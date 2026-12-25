@@ -64,8 +64,8 @@ def hash_many(fs, entries, progress=None, max_bytes=None, failures=None):
     for i, e in enumerate(entries):
         if progress and i % 16 == 0:
             progress(i / total)
-        if e.get("is_dir"):
-            continue
+        if e.get("is_dir") or e.get("name_only"):
+            continue            # of the latter there is no content to hash
         try:
             out.append(hash_entry(fs, e, max_bytes))
         except Exception as exc:

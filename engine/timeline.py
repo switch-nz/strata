@@ -81,7 +81,7 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
             if progress is not None and count % PROGRESS_EVERY == 1:
                 progress(count)
             yield e
-            if e.get("is_dir") and not e.get("deleted"):
+            if e.get("is_dir"):
                 nid = _node_id(e)
                 if nid is None:
                     continue

@@ -73,6 +73,17 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Names of deleted files left in NTFS folder indexes are listed.** A folder's
+  index keeps names, with sizes and times, long after the files are deleted and
+  their records in the file table are used again. They are shown struck through in
+  their folder, with what became of the file: its record belongs to another file
+  now, or the file still exists under another name or in another folder. There is
+  no content to such a name, and it is not hashed.
+- **A file on NTFS whose own record is damaged is listed by name**, with the size
+  and times that its folder has for it.
+- **The timeline has the files in deleted folders.** It listed the folder and
+  left out what was in it, on every file system. The listing, searches and hashes
+  had them.
 - **Deleted files on NTFS whose folder is gone too are listed.** When a folder
   is deleted, Windows sooner or later uses its record in the file table for
   something else. In every release so far, deleted files that had been in such a
