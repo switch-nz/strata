@@ -47,7 +47,10 @@ jobs:
       - name: Install QEMU's tools, VirtualBox and the reading libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-utils virtualbox
+          # Its source package in place of its kernel module, which does not
+          # build for every runner's kernel and is only for running machines.
+          sudo apt-get install -y -q --no-install-recommends qemu-utils \
+            virtualbox virtualbox-source
           pip install "libvhdi-python==20260901" "dissect.hypervisor==3.21"
       - name: Download the disks Windows made
         run: |
