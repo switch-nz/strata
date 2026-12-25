@@ -36,7 +36,11 @@ real computers' registries:
 - Folders whose own registry key is gone, but which are still on the list of the
   folder above them, were left out.
 
-In the registry report, two things are put right. The hostname was missing where
+**Look again at the registry report of Windows XP and Vista computers.** It listed
+no programs under UserAssist, the record of what was started from the desktop and
+Start menu, with how often and when last. They are now listed.
+
+Two other things are put right in that report. The hostname was missing where
 Windows spells the value `HostName`, as Windows 10 version 1709 does. A drive
 letter of an opened TrueCrypt or VeraCrypt volume showed its target as odd
 characters; it now says which it was.

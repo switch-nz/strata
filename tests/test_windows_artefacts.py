@@ -263,6 +263,26 @@ class RegistryReport(unittest.TestCase):
             [("second", FT_ISO, None, None), ("first", None, None, None),
              ("C:\\ui.exe", FT_ISO, 5, 61)])
 
+    def test_what_the_user_ran_on_windows_xp(self):
+        # XP marks each program with UEME_RUN...; the bare marks are totals.
+        def made(runs, when=FT):
+            return struct.pack("<IIQ", 1, runs, when)
+        names = {"UEME_RUNPATH": made(90), "UEME_RUNPATH:C:\\a.exe": made(9),
+                 "UEME_RUNPIDL:%csidl2%\\A.lnk": made(6),
+                 "UEME_RUNCPL:desk.cpl": made(2, 0),
+                 "UEME_UITOOLBAR:0x1,120": made(8),
+                 "UEME_CTLCUACount:ctor": made(2)}
+        got = rows(Hive({
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+            "UserAssist\\{X}\\Count": {regreport._rot13(n): v
+                                      for n, v in names.items()}}),
+            "NTUSER.DAT", "activity")
+        self.assertEqual(
+            [(r["kind"], r["entry"], r["last_time"], r["runs"]) for r in got],
+            [("Program run (UserAssist)", "C:\\a.exe", FT_ISO, 4),
+             ("Shortcut used (UserAssist)", "%csidl2%\\A.lnk", FT_ISO, 1),
+             ("Control Panel opened (UserAssist)", "desk.cpl", None, 0)])
+
     def test_accounts(self):
         f = bytearray(80)
         struct.pack_into("<Q", f, 0x08, FT)

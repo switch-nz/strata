@@ -391,9 +391,17 @@ def _user_assist(raw):
     if raw and len(raw) == 16:              # Windows XP and Vista
         runs, = struct.unpack_from("<I", raw, 4)
         last, = struct.unpack_from("<Q", raw, 8)
-        # the count starts at 5 there
-        return (runs - 5 if runs >= 5 else runs), _filetime(last), None
+        # The count starts at 5 there; less, and without a time, is an entry
+        # that was made but never run.
+        return max(runs - 5, 0), _filetime(last), None
     return None, None, None
+
+USER_ASSIST = {
+    "": "Program run (UserAssist)",
+    "UEME_RUNPATH": "Program run (UserAssist)",
+    "UEME_RUNPIDL": "Shortcut used (UserAssist)",
+    "UEME_RUNCPL": "Control Panel opened (UserAssist)",
+}
 
 def _user_activity(r):
     base = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
@@ -426,19 +434,24 @@ def _user_activity(r):
             if (sub.get("name") or "").lower() != "count":
                 continue
             for name, v in r.values(sub).items():
-                # UEME_ names are Explorer's own totals, not programs.
-                if name == "(default)" or _rot13(name).startswith("UEME_"):
+                entry, kind = _rot13(name), USER_ASSIST[""]
+                if entry.startswith("UEME_"):
+                    # Windows XP and Vista put what was run after a mark. The
+                    # marks without it are Explorer's own totals.
+                    mark, _, entry = entry.partition(":")
+                    kind = USER_ASSIST.get(mark)
+                if name == "(default)" or not kind or not entry:
                     continue
                 runs, last, in_use = _user_assist(
                     r.hive.value_bytes(v["offset"]))
-                row("Program run (UserAssist)", _rot13(name), last, runs,
-                    in_use)
+                row(kind, entry, last, runs, in_use)
     return rows, ("What was typed and what was launched. The Run dialog's "
                   "entries are most recent first; only the first has a time, "
                   "that of the last change to the list. UserAssist counts "
                   "programs started from the desktop, Start menu and "
                   "Explorer: 0 runs means it was seen in use but not started "
-                  "that way."
+                  "that way. On Windows XP one start can be there twice, as "
+                  "the shortcut and as the program."
                   if rows else None)
 
 def _recent_docs(r):
