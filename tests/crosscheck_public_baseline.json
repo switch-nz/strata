@@ -28,6 +28,13 @@
     "reason": "MFT records 12-15 of a volume seen through its shadow copies: the same choice of presentation as on the volume itself."
   },
   {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "/$OrphanFiles",
+    "reason": "A folder that is not on the volume. Strata makes it to list deleted files whose own folder is gone, and says so on it. The Sleuth Kit makes one of the same name, which is left out of its side here; libfsntfs has none. Only the folder itself is explained: a file still in use that was listed in it would be a difference. What is in it is compared by tests/crosscheck_deleted.py."
+  },
+  {
     "case": "public:nps-2009-hfsjtest1",
     "facet": "fs",
     "kind": "only_strata",
