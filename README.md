@@ -21,15 +21,22 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 |---|---|
 | EWF | `.E01` and `.L01` (v1), and `.Ex01` (v2, EnCase 7+), including split segment sets; `.Lx01` (v2 logical evidence) is not read |
 | Raw / dd | single-file images and split sets (`.001`, `.002`, …) |
-| VMDK | flat, sparse, and stream-optimized |
-| VHDX | fixed and dynamic; a differencing disk is detected and reported, not merged |
-| VHD | fixed, dynamic and differencing; a differencing disk is read through its parent, which must be the exact disk it was made from |
-| VDI | VirtualBox dynamic and fixed disks; a differencing or undo disk is refused, since it holds only a change from another disk |
+| VMDK | flat, sparse and stream-optimized, in one file or split into several; snapshots, including those of ESXi (VMFSSPARSE and SESPARSE) |
+| VHDX | fixed, dynamic and differencing (`.avhdx`) |
+| VHD | fixed, dynamic and differencing |
+| VDI | VirtualBox dynamic, fixed and differencing disks |
 | DMG | Apple UDIF images with raw, zero-fill, zlib, bzip2, LZMA and LZFSE chunks; an encrypted or segmented image, or one with ADC chunks, is refused |
-| QCOW2 | versions 2 and 3, including compressed clusters; an encrypted disk, or one with a backing file, external data file, subcluster tables or non-zlib compression, is refused |
+| QCOW2 | versions 2 and 3, including compressed clusters; a backing file may be raw, QCOW2 or any of the four formats above; an encrypted disk, or one with an external data file, subcluster tables or non-zlib compression, is refused |
 | RAID 0 / 1 / 5, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. A ZFS pool of any layout needs only the images of its devices, in any order |
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
+
+A snapshot of a virtual machine is a disk that holds only what changed from
+another, its parent. Open the newest file, with the older ones beside it or, as
+VirtualBox keeps them, in the folder above one called `Snapshots`: Strata reads
+through the whole chain, and refuses a parent that is not the disk the snapshot
+was made from. QCOW2 records only its backing file's name, so there it says that
+this could not be checked. Opening an older disk says that later changes exist.
 
 **Memory images** — physical memory as captured: raw captures (recognised by the interrupt vector table at address 0, or
 a `.mem` / `.vmem` extension), Windows crash dumps (`PAGEDUMP` / `PAGEDU64`,

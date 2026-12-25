@@ -377,6 +377,20 @@ with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
 what Strata reads from the same bytes.
 
+## Snapshots of virtual machines
+
+`tests/crosscheck_chains.py` has QEMU and VirtualBox make chains of virtual
+disks, each holding only what changed from the one before, and write to them:
+QCOW2 over every format QEMU has, VMDK in one file, split and compressed, VDI
+and VHD, whole and with zeroed ranges. Each disk of each chain is read whole by
+the program that made it and by Strata, which has to find the parents itself.
+Snapshots as ESX writes them are built by the test and read by QEMU. The
+differencing VHDX and VHD disks among the test data of dfVFS, which Windows
+made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi
+gives zeros for one sector of one of these that the disk leaves to its parent;
+VirtualBox and Strata give the parent's bytes. The results are in
+[CROSSCHECK-CHAINS-RESULTS.md](CROSSCHECK-CHAINS-RESULTS.md).
+
 ## Disc images
 
 `tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:

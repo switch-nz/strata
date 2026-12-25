@@ -15,7 +15,8 @@ BANNER = b"<<< Oracle VM VirtualBox Disk Image >>>\n"
 
 def build(size, blocks, block_size=4096, kind=DYNAMIC, zero=(),
           map_entries=None, allocated=None, extra=0, version=0x00010001,
-          sector_size=512, comment=b"strata test", parent=bytes(16)):
+          sector_size=512, comment=b"strata test", parent=bytes(16),
+          parent_modified=bytes(16), modified=bytes(16)):
     """blocks: {block index: block bytes}; zero: block indices written as
     ZERO in the map. Returns (file bytes, unique id bytes)."""
     n = (size + block_size - 1) // block_size
@@ -54,7 +55,9 @@ def build(size, blocks, block_size=4096, kind=DYNAMIC, zero=(),
                      got if allocated is None else allocated)
     uid = uuid.uuid4().bytes_le
     hdr[0x188:0x198] = uid
-    hdr[0x1B8:0x1C8] = parent
+    hdr[0x198:0x1A8] = modified
+    hdr[0x1A8:0x1B8] = parent
+    hdr[0x1B8:0x1C8] = parent_modified
     out = bytearray(hdr)
     out += struct.pack("<%dI" % n, *table) + bytes(off_data - off_blocks
                                                     - 4 * n)

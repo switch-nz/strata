@@ -30,12 +30,15 @@ def _with_crc(block, at=4):
     return bytes(block)
 
 
-def _header(seq):
+DATA_GUID = uuid.UUID(int=0xDA7A)
+
+
+def _header(seq, data_guid=DATA_GUID):
     h = bytearray(4096)
     h[:4] = b"head"
     struct.pack_into("<Q", h, 8, seq)
     h[16:32] = uuid.UUID(int=seq + 1).bytes_le       # file write guid
-    h[32:48] = uuid.UUID(int=seq + 2).bytes_le       # data write guid
+    h[32:48] = data_guid.bytes_le
     # The log guid stays zero: no active log.
     struct.pack_into("<HHIQ", h, 64, 0, 1, MIB, 4 * MIB)
     return _with_crc(h)
@@ -52,8 +55,21 @@ def _region_table(regions):
     return _with_crc(t)
 
 
+def parent_locator(entries, kind=vhdx.VHDX_PARENT):
+    head = bytearray(20 + 12 * len(entries))
+    head[:16] = kind.bytes_le
+    struct.pack_into("<H", head, 18, len(entries))
+    text = bytearray()
+    for i, (key, value) in enumerate(entries):
+        k, v = key.encode("utf-16-le"), value.encode("utf-16-le")
+        struct.pack_into("<IIHH", head, 20 + 12 * i, len(head) + len(text),
+                         len(head) + len(text) + len(k), len(k), len(v))
+        text += k + v
+    return bytes(head + text)
+
+
 def metadata_area(size, block_size=MIB, logical=512, physical=4096,
-                  has_parent=False, override=None):
+                  has_parent=False, override=None, locator=None):
     """`override` maps a metadata item GUID to raw bytes that replace its
     value, to build damaged items."""
     items = [
@@ -64,6 +80,8 @@ def metadata_area(size, block_size=MIB, logical=512, physical=4096,
         (vhdx.META_PHYSICAL_SECTOR_SIZE, struct.pack("<I", physical)),
         (vhdx.META_PAGE83, uuid.UUID(int=0x535452415441).bytes_le),
     ]
+    if locator is not None:
+        items.append((vhdx.META_PARENT_LOCATOR, parent_locator(locator)))
     items = [(g, (override or {}).get(g, v)) for g, v in items]
     table = 32 + 32 * len(items)
     m = bytearray(table)
@@ -94,7 +112,7 @@ def bat_area(size, present, block_size=MIB, logical=512, zero=()):
     return bytes(bat)
 
 
-def assemble(metadata, bat, payload):
+def assemble(metadata, bat, payload, data_guid=DATA_GUID):
     """A whole file from a metadata region, a BAT and the payload that
     starts at 1 MiB."""
     if len(metadata) > BAT_AT - METADATA_AT or len(bat) > DATA_AT - BAT_AT:
@@ -103,8 +121,8 @@ def assemble(metadata, bat, payload):
     out[:8] = vhdx.SIGNATURE
     creator = "strata test".encode("utf-16-le")
     out[8:8 + len(creator)] = creator
-    out[0x10000:0x11000] = _header(1)
-    out[0x20000:0x21000] = _header(2)
+    out[0x10000:0x11000] = _header(1, data_guid)
+    out[0x20000:0x21000] = _header(2, data_guid)
     regions = [(vhdx.BAT_REGION, BAT_AT, len(bat), 1),
                (vhdx.METADATA_REGION, METADATA_AT, len(metadata), 1)]
     for off in vhdx.REGION_OFFSETS:
@@ -128,6 +146,44 @@ def build(size, blocks, block_size=MIB, logical=512, physical=4096,
         metadata_area(size, block_size, logical, physical, has_parent),
         bat_area(size, present, block_size, logical, zero),
         bytes(payload))
+
+
+def build_child(size, full, partial, locator, data_guid=uuid.UUID(int=0xC),
+                block_size=MIB, logical=512, zero=(), bitmap=True):
+    """A differencing VHDX. `full`: {block: data}; `partial`: {block: (data,
+    set of the sectors that are its own)}."""
+    ratio = ((1 << 23) * logical) // block_size
+    count = -(-size // block_size)
+    chunks = -(-count // ratio)
+    bat = bytearray(8 * chunks * (ratio + 1))
+    payload = bytearray()
+
+    def put(idx, state, data=None):
+        at = 0
+        if data is not None:
+            at = DATA_AT + len(payload)
+            payload.extend(data.ljust(-(-len(data) // MIB) * MIB, b"\0"))
+        struct.pack_into("<Q", bat, idx * 8, at | state)
+    bitmaps = {}
+    for n in sorted(set(full) | set(partial) | set(zero)):
+        idx = n + n // ratio
+        if n in full:
+            put(idx, vhdx.FULLY_PRESENT, full[n].ljust(block_size, b"\0"))
+        elif n in partial:
+            data, mine = partial[n]
+            put(idx, vhdx.PARTIALLY_PRESENT, data.ljust(block_size, b"\0"))
+            bits = bitmaps.setdefault(n // ratio, bytearray(MIB))
+            for s in mine:
+                s += n % ratio * (block_size // logical)
+                bits[s >> 3] |= 1 << (s & 7)
+        else:
+            put(idx, vhdx.ZERO)
+    for chunk, bits in bitmaps.items():
+        if bitmap:
+            put((chunk + 1) * (ratio + 1) - 1, vhdx.FULLY_PRESENT, bits)
+    return assemble(metadata_area(size, block_size, logical, has_parent=True,
+                                  locator=locator),
+                    bytes(bat), bytes(payload), data_guid)
 
 
 SMALL_BLOCKS = {0: bytes(range(256)) * 16, 2: b"\xA5" * 4096}

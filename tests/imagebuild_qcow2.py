@@ -14,7 +14,7 @@ ZERO_FLAG = 1
 
 def build(size, clusters, cluster_bits=12, version=2, backing=None, crypt=0,
           incompatible=0, compression=0, snapshots=0, l1_entries=None,
-          l1_offset=None, pack=False):
+          l1_offset=None, pack=False, backing_format=None):
     """clusters: {virtual cluster index: data (cluster-size bytes) | "zero"
     (the version 3 zero flag, no data cluster) | ("zero+", data) (zero flag on
     a cluster that still has data behind it) | ("z", data) (stored
@@ -76,5 +76,8 @@ def build(size, clusters, cluster_bits=12, version=2, backing=None, crypt=0,
     if version == 3:
         struct.pack_into(">QQQII", hdr, 72, incompatible, 0, 0, 4, 112)
         hdr[104] = compression
+    if backing_format is not None:
+        hdr += struct.pack(">II", 0xE2792ACA, len(backing_format)) \
+            + backing_format + bytes(-len(backing_format) % 8 + 8)
     out[0:len(hdr)] = hdr
     return bytes(out)

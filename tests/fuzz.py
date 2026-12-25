@@ -932,6 +932,89 @@ def run_zfs_disks(data, whole=None):
     _walk_fs(fs)
 
 
+def run_chain(kind):
+    """A disk that holds only what changed from another one, which lies
+    beside it whole. Any bytes at all in the upper one."""
+    def run(data, _dir=[]):
+        top, files = _chain_files(kind)
+        if not _dir:
+            _dir.append(tempfile.mkdtemp(prefix="strata-fuzz-chain-"))
+            for name, raw in files.items():
+                with open(os.path.join(_dir[0], name), "wb") as fh:
+                    fh.write(raw)
+        if kind == "vhdx-diff":
+            import imagebuild_vhdx
+            cut, payload = _VHDX_CHAIN
+            data = imagebuild_vhdx.assemble(data[:cut], data[cut:], payload)
+        elif kind in ("vmdk-cow", "vmdk-sesparse"):
+            with open(os.path.join(_dir[0], "extent"), "wb") as fh:
+                fh.write(data)
+            data = files[top]
+        run_ewf(data, _dir=_dir, name=top)
+    return run
+
+
+_VHDX_CHAIN = []
+
+
+def _chain_files(kind, _made={}):
+    """(name of the upper disk, {name: content} of all the files)."""
+    if kind in _made:
+        return _made[kind]
+    n = 40 * 4096
+    raw = bytes((i * 7 + i // 256) & 0xFF for i in range(n))
+    if kind == "qcow2-backing":
+        import imagebuild_qcow2 as b
+        got = "top.qcow2", {
+            "base.img": raw, "top.qcow2": b.build(
+                n + 4096, {1: raw[:4096], 2: "zero", 9: ("z", raw[:4096])},
+                version=3, backing=b"base.img", backing_format=b"raw")}
+    elif kind == "vdi-diff":
+        import imagebuild_vdi as b
+        base, uid = b.build(n, {i: raw[:4096] for i in range(0, 40, 3)})
+        got = "top.vdi", {"base.vdi": base, "top.vdi": b.build(
+            n, {1: raw[:4096], 5: raw[:4096]}, zero=(6,), kind=b.DIFF,
+            parent=uid)[0]}
+    elif kind == "vhdx-diff":
+        import imagebuild_vhdx as b
+        whole = b.build_child(
+            4 << 20, {0: raw}, {1: (raw, {0, 3, 200})}, [
+                ("parent_linkage", "{%s}" % b.DATA_GUID),
+                ("relative_path", ".\\base.vhdx")])
+        # As for "vhdx": the metadata and the table of blocks, which are
+        # what the reader goes by; the regions are checksummed.
+        meta = whole[b.METADATA_AT:b.METADATA_AT + 2048]
+        bat = whole[b.BAT_AT:b.BAT_AT + 8 * 4097]
+        _VHDX_CHAIN[:] = [len(meta), whole[b.DATA_AT:]]
+        got = "top.vhdx", {"base.vhdx": b.build(4 << 20, {1: raw}),
+                           "top.vhdx": meta + bat}
+    else:
+        import imagebuild_vmdk as b
+        cow = kind != "vmdk-sesparse"
+        extent = b.build_cow(n // 512, {1: raw[:512], 200: raw[:512]},
+                             zero=(7,)) if cow else \
+            b.build_sesparse(n // 512, {1: raw[:4096], 20: raw[:4096]},
+                             zero=(7,), unmapped=(9,))
+        got = "top.vmdk", {
+            "flat": raw, "extent": extent,
+            "base.vmdk": b.text_descriptor([(n // 512, "FLAT", "flat", 0)],
+                                           "monolithicFlat"),
+            "top.vmdk": b.text_descriptor(
+                [(n // 1024, "VMFSSPARSE", "extent"),
+                 (n // 1024, "FLAT", "flat", 3)],
+                "vmfsSparse", parent="12345678", parent_name="base.vmdk")}
+    _made[kind] = got
+    return got
+
+
+def _chain_seed(kind):
+    def seed():
+        top, files = _chain_files(kind)
+        return files["extent" if kind in ("vmdk-cow", "vmdk-sesparse")
+                     else top]
+    return seed
+
+
 def targets():
     """name -> (seed builder, runner)."""
     import imagebuild_ad1
@@ -981,6 +1064,9 @@ def targets():
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
     out["vdi"] = (_vdi_seed, run_vdi)
     out["qcow2"] = (_qcow2_seed, run_qcow2)
+    for kind in ("qcow2-backing", "vdi-diff", "vhdx-diff", "vmdk-descriptor",
+                 "vmdk-cow", "vmdk-sesparse"):
+        out[kind] = (_chain_seed(kind), run_chain(kind))
     out["vmdk-stream"] = (lambda: imagebuild_vmdk.build_stream_optimized()[0],
                           run_vmdk)
     # A VSS carrier is an NTFS-volume-like input: the store parser reads the

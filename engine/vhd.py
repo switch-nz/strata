@@ -5,6 +5,7 @@ import struct
 import sys
 import threading
 
+from . import chain as chain_mod
 from . import verdict as verdict_mod
 from .text import t as _t
 
@@ -53,6 +54,20 @@ def looks_like_vhd(path):
     except OSError:
         return False
 
+def parent_id_of(path):
+    """The identifier of the disk the VHD `path` was made from, or None."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() < FOOTER_SIZE:
+            return None
+        fh.seek(-FOOTER_SIZE, os.SEEK_END)
+        info = parse_footer(fh.read(FOOTER_SIZE))
+        if info["disk_type"] != DISK_TYPE_DIFFERENCING \
+                or info["data_offset"] >= 1 << 60:
+            return None
+        fh.seek(info["data_offset"])
+        return parse_sparse_header(fh.read(HEADER_SIZE))["parent_id"]
+
 def _checksum(footer):
     # One's complement of the sum of every footer byte, with the stored
     # checksum field itself (bytes 64-67) treated as zero.
@@ -90,7 +105,6 @@ def _guid(b):
 SPARSE_COOKIE = b"cxsparse"
 HEADER_SIZE = 1024
 UNUSED = 0xFFFFFFFF
-MAX_CHAIN = 16
 
 def parse_sparse_header(hdr):
     if len(hdr) < HEADER_SIZE or hdr[:8] != SPARSE_COOKIE:
@@ -129,7 +143,7 @@ def _table(raw):
         a.byteswap()
     return a
 
-class VhdImage:
+class VhdImage(chain_mod.Child):
     """A VHD disk. A fixed VHD is raw disk data followed by a 512-byte
     Conectix footer. A dynamic VHD stores the disk in blocks found through
     a block allocation table; blocks never written read as zeros. A
@@ -143,9 +157,8 @@ class VhdImage:
         self.findings = []
         self._pos = 0
         self._io_lock = threading.Lock()
-        self.parent = None
-        self.parent_how = None
-        self._chain = (_chain or ()) + (os.path.realpath(path),)
+        self.parent_id = None
+        self._start_chain(path, _chain)
 
         file_size = os.path.getsize(path)
         self._file_size = file_size
@@ -226,13 +239,9 @@ class VhdImage:
         if info["disk_type"] == DISK_TYPE_DIFFERENCING:
             self._open_parent(hdr)
 
-    def _parent_candidates(self, hdr):
-        """Where the parent may be, as (how it was found, path) pairs. The
-        locators are written by whoever made the image, so only the file
-        name they give is used, and only in this disk's own folder: a
-        crafted disk must not lead the reader anywhere else on the
-        examiner's machine."""
-        here = os.path.dirname(os.path.realpath(self.path))
+    def _parent_names(self, hdr):
+        """What the disk calls its parent, as (where that is recorded, name)
+        pairs. Only the file name at the end of each is used."""
         names = []
         for code, length, offset in hdr["locators"]:
             data = self._file_read(offset, min(length, 4096))
@@ -244,81 +253,27 @@ class VhdImage:
                 text = data.decode("utf-8", "replace")
             else:
                 continue
-            text = text.split("\x00")[0].strip()
             names.append(("file name in the disk's parent locator",
-                          text.replace("\\", "/").split("/")[-1]))
+                          text.split("\x00")[0].strip()))
         names.append(("parent name in the disk's header",
-                      hdr["parent_name"].replace("\\", "/").split("/")[-1]))
-        seen = []
-        for how, name in names:
-            if not name or name in (".", "..") or "\x00" in name:
-                continue
-            candidate = os.path.normpath(os.path.join(here, name))
-            if not candidate.startswith(os.path.join(here, "")):
-                continue
-            seen.append((how + ", beside this file", candidate))
-        return seen
+                      hdr["parent_name"]))
+        return names
 
     def _open_parent(self, hdr):
-        if len(self._chain) >= MAX_CHAIN:
-            raise VhdError(_t("vhd.parent_chain_too_long") % MAX_CHAIN)
-        tried = set()
-        problems = []
-        for how, candidate in self._parent_candidates(hdr):
-            if candidate in tried:
-                continue
-            tried.add(candidate)
-            name = os.path.basename(candidate)
-            # lstat first: a symlink is not followed, as for a VMDK extent
-            # (a link named like the parent could lead outside this folder).
-            if os.path.islink(candidate):
-                problems.append(_t("vhd.parent_symlink") % name)
-                continue
-            # Only a regular file: a locator is written by whoever made the
-            # image, and must not lead to a device or a pipe.
-            if not os.path.isfile(candidate):
-                continue
-            if os.path.realpath(candidate) in self._chain:
-                raise VhdError(_t("vhd.parent_loop") % candidate)
-            try:
-                parent = VhdImage(candidate, self._chain)
-            except (VhdError, OSError) as exc:
-                # Say which file, and go on: another name the disk records
-                # may be the right one.
-                problems.append(_t("vhd.parent_open_failed") % (
-                    name, getattr(exc, "message", None) or str(exc)))
-                continue
-            if parent.unique_id != hdr["parent_id"]:
-                parent.close()
-                problems.append(_t("vhd.parent_mismatch") % (
-                    name, parent.unique_id, hdr["parent_id"]))
-                continue
-            self.parent, self.parent_how = parent, how
-            self.segment_paths = [self.path] + parent.segment_paths
-            if parent.size != self.size:
-                self.findings.append(
-                    "The parent disk is %d bytes and this one %d; sectors "
-                    "the parent does not hold read as zeros."
-                    % (parent.size, self.size))
-            return
-        if problems:
-            raise VhdError(
-                _t("vhd.parent_unusable") % " ".join(problems),
-                "A differencing disk is only meaningful over the exact "
-                "parent it was made from; reading it over another would "
-                "mix two disks' contents.")
-        raise VhdError(
-            _t("vhd.parent_not_found") % (hdr["parent_name"] or "unnamed"),
-            "Put the parent disk in the same folder as this file, under the "
-            "name it was created with, and open this file again.")
-
-    def parent_paths(self):
-        """The disks this one reads through, nearest first."""
-        out, p = [], self.parent
-        while p is not None:
-            out.append(p.path)
-            p = p.parent
-        return out
+        def check(parent):
+            if parent.unique_id == hdr["parent_id"]:
+                return None
+            return parent.unique_id, hdr["parent_id"]
+        self.parent_id = hdr["parent_id"]
+        try:
+            parent, how = chain_mod.open_parent(
+                "differencing VHD", "VHD", self._chain,
+                chain_mod.by_name(self.path, self._parent_names(hdr)),
+                VhdImage, check, hdr["parent_name"])
+        except chain_mod.ChainError as exc:
+            raise VhdError(exc.message, exc.advice)
+        self._attach(parent, how)
+        self._compare_sizes()
 
     def _file_read(self, offset, length):
         # Offsets come from the image's own headers and tables: one past the
@@ -329,13 +284,6 @@ class VhdImage:
         with self._io_lock:
             self._fh.seek(offset)
             return self._fh.read(length)
-
-    def _below(self, offset, length):
-        """Bytes this disk does not hold: the parent's, or zeros."""
-        if self.parent is None:
-            return bytes(length)
-        got = self.parent.read_at(offset, length)
-        return got + bytes(length - len(got))
 
     def _bitmap(self, blk, entry):
         got = self._bitmaps.get(blk)
@@ -424,8 +372,7 @@ class VhdImage:
         fh = getattr(self, "_fh", None)
         if fh is not None:
             fh.close()
-        if self.parent is not None:
-            self.parent.close()
+        self._close_parent()
 
     def verify(self, progress=None):
         import hashlib
@@ -457,16 +404,10 @@ class VhdImage:
             acquisition["blocks allocated"] = sum(
                 1 for e in self._bat if e != UNUSED)
             acquisition["blocks in table"] = len(self._bat)
+        findings = list(self.findings) + self._parent_info(acquisition)
         if self.parent is not None:
-            acquisition["parent"] = self.parent.path
-            acquisition["parent found by"] = self.parent_how
             acquisition["parent type"] = _DISK_TYPE_NAMES.get(
                 self.parent.disk_type)
-        findings = list(self.findings)
-        if self.parent is not None:
-            findings += ["Parent %s: %s" % (os.path.basename(self.parent.path),
-                                            f)
-                         for f in self.parent.info()["findings"]]
         return {
             "format": "Virtual PC / Hyper-V disk (VHD, %s)" % kind,
             "segments": [os.path.basename(p) for p in self.segment_paths],

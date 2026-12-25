@@ -5,6 +5,7 @@ import re
 import struct
 import threading
 
+from . import chain as chain_mod
 from . import vhdx as vhdx_mod
 from . import vhd as vhd_mod
 from . import ad1 as ad1_mod
@@ -1149,9 +1150,10 @@ class RawImage:
 
     MAX_OPEN = 16
 
-    def __init__(self, path):
+    def __init__(self, path, split=True):
         self.path = path
-        self.segment_paths, self.findings = discover_raw_segments(path)
+        self.segment_paths, self.findings = \
+            discover_raw_segments(path) if split else ([path], [])
         self._starts, self._sizes = [], []
         total = 0
         for p in self.segment_paths:
@@ -1266,8 +1268,19 @@ UNSUPPORTED = (
     (b"EVF2\x0d\x0a\x81\x00", "EWF2 / Ex01",
      "The version 2 container format is not implemented; version 1 (E01) is. "
      "Convert, or re-acquire as E01."),
-    (b"COWD", "VMware COW disk",
-     "An older VMware container with its own indirection. Convert it first."),
+    (b"COWD", "Part of a VMware disk (COWD)",
+     "This file holds the content of a disk that a small text file beside it "
+     "describes. Open that file: it has the same name without \"-delta\"."),
+    (vmdk_mod.SE_MAGIC, "Part of a VMware disk (SESPARSE)",
+     "This file holds the content of a disk that a small text file beside it "
+     "describes. Open that file: it has the same name without "
+     "\"-sesparse\"."),
+    (b"WithoutFreeSpace", "Parallels disk",
+     "Not read. Convert it with qemu-img convert -O raw first."),
+    (b"WithouFreSpacExt", "Parallels disk",
+     "Not read. Convert it with qemu-img convert -O raw first."),
+    (b"QED\x00", "QEMU enhanced disk (QED)",
+     "Not read. Convert it with qemu-img convert -O raw first."),
     (b"conectix", "Virtual PC / Hyper-V disk (VHD)",
      "The file starts with a VHD footer, but no valid footer was found at "
      "its end, where the format keeps the authoritative one. It is most "
@@ -1295,7 +1308,7 @@ def identify_unsupported(head):
             return fmt, advice
     return None
 
-def _open_owning(path, fh, head, tail=b""):
+def _open_owning(path, fh, head, tail=b"", chain=None):
     """VDI, QCOW2 and DMG: the reader takes over `fh` and closes it, also
     when it refuses the file."""
     if dmg_mod.looks_like_dmg(tail):
@@ -1306,12 +1319,12 @@ def _open_owning(path, fh, head, tail=b""):
                                        exc.advice)
     if vdi_mod.looks_like_vdi(head):
         try:
-            return vdi_mod.VdiImage(path, fh)
+            return vdi_mod.VdiImage(path, fh, chain)
         except vdi_mod.VdiError as exc:
             raise UnsupportedContainer(_t("ewf.virtualbox_vdi") % exc.message,
                                        exc.advice)
     try:
-        return qcow2_mod.Qcow2Image(path, fh)
+        return qcow2_mod.Qcow2Image(path, fh, chain)
     except qcow2_mod.QcowError as exc:
         raise UnsupportedContainer(_t("ewf.qemu_qcow2") % exc.message,
                                    exc.advice)
@@ -1326,7 +1339,59 @@ def open_image(path):
         except BaseException:
             img.close()
             raise
+    _note_later_changes(img, path)
     return img
+
+
+def _note_later_changes(img, path):
+    """A virtual disk with snapshots is several files, and the one with the
+    familiar name is the oldest. Say so when others were made from it."""
+    if isinstance(img, vmdk_mod.VmdkImage):
+        def made(other):
+            desc = vmdk_mod.read_descriptor(other)
+            return vmdk_mod.has_parent(desc) \
+                and vmdk_mod.made_from(desc, img.descriptor) is None
+        endings = (".vmdk",)
+    elif isinstance(img, vdi_mod.VdiImage):
+        def made(other):
+            fields = vdi_mod.read_fields(other)
+            return fields is not None and fields["type"] == vdi_mod.TYPE_DIFF \
+                and fields["parent_uuid"] == img.info_fields["uuid"]
+        endings = (".vdi",)
+    elif isinstance(img, vhdx_mod.VhdxImage):
+        def made(other):
+            return img.data_guid in vhdx_mod.parent_ids_of(other)
+        endings = (".vhdx", ".avhdx")
+    elif isinstance(img, vhd_mod.VhdImage):
+        def made(other):
+            return vhd_mod.parent_id_of(other) == img.unique_id
+        endings = (".vhd", ".avhd")
+    elif isinstance(img, qcow2_mod.Qcow2Image):
+        def made(other):
+            return qcow2_mod.read_backing_name(other) \
+                == os.path.basename(path)
+        # Backing files are often named after the snapshot made over them.
+        endings = ("",)
+    else:
+        return
+    chain_mod.note_children(img, path, endings, made)
+
+
+def open_disk(path, chain):
+    """A file that another disk reads through: a virtual disk, or a raw one.
+    `chain` holds the disks above it."""
+    with open(path, "rb") as fh:
+        head = fh.read(128)
+        if vdi_mod.looks_like_vdi(head) or qcow2_mod.looks_like_qcow(head):
+            return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
+                                head, chain=chain)
+    if vmdk_mod.looks_like_vmdk(head):
+        return vmdk_mod.VmdkImage(path, chain)
+    if head[:8] == vhdx_mod.SIGNATURE:
+        return vhdx_mod.VhdxImage(path, chain)
+    if vhd_mod.looks_like_vhd(path):
+        return vhd_mod.VhdImage(path, chain)
+    return RawImage(path, split=False)
 
 
 def _open_image(path):

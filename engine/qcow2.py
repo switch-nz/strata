@@ -1,5 +1,6 @@
 import array
 import io
+import json
 import os
 import struct
 import sys
@@ -7,6 +8,7 @@ import threading
 import zlib
 
 from .inflate import inflate_ended
+from . import chain as chain_mod
 from . import verdict as verdict_mod
 from .text import t as _t
 
@@ -25,6 +27,12 @@ _F_CORRUPT = 1 << 1
 _F_EXTERNAL_DATA = 1 << 2
 _F_COMPRESSION_TYPE = 1 << 3
 _F_EXTENDED_L2 = 1 << 4
+
+# A header extension: the format of the backing file.
+BACKING_FORMAT = 0xE2792ACA
+
+# A cluster, or a range, that reads as zeros whatever the backing file holds.
+_ZEROS = object()
 
 _L2_CACHE = 64
 _CLUSTER_CACHE = 16
@@ -62,27 +70,80 @@ def parse_header(raw):
         "backing_len": backing_len, "cluster_bits": cluster_bits,
         "size": size, "crypt": crypt, "l1_size": l1_size, "l1_off": l1_off,
         "snapshots": nb_snaps, "incompatible": 0, "compression": 0,
+        "header_len": 72,
     }
     if version == 3:
         if len(raw) < 104:
             raise QcowError(_t("qcow2.header_short"))
         out["incompatible"], = struct.unpack_from(">Q", raw, 72)
         header_len, = struct.unpack_from(">I", raw, 100)
+        out["header_len"] = max(104, header_len)
         if header_len >= 105 and len(raw) >= 105:
             out["compression"] = raw[104]
     return out
 
 
-class Qcow2Image:
+def backing_file_name(name):
+    """The file name in what QEMU records as the backing file: a path, a
+    path with "file:" in front, or a "json:" description."""
+    if name.startswith("json:"):
+        try:
+            node = json.loads(name[5:])
+        except (ValueError, RecursionError):
+            return ""
+        for _ in range(8):
+            if not isinstance(node, dict):
+                return node if isinstance(node, str) else ""
+            node = node.get("filename") or node.get("file.filename") \
+                or node.get("file") or ""
+        return ""
+    if name.startswith("file:"):
+        name = name[5:]
+    return name
+
+
+def read_backing_name(path):
+    """The file name a QCOW2 records for its backing file, or None."""
+    with open(path, "rb") as fh:
+        try:
+            info = parse_header(fh.read(112))
+        except QcowError:
+            return None
+        if not 0 < info["backing_off"] < 1 << 40 or not info["backing_len"]:
+            return None
+        fh.seek(info["backing_off"])
+        name = fh.read(min(info["backing_len"], 1023))
+    return chain_mod.last_name(
+        backing_file_name(name.decode("utf-8", "replace")))
+
+
+def open_backing(path, fmt, chain):
+    """A backing file, read as the format the disk above it says it has.
+    QEMU does the same: a raw disk may hold bytes that look like another
+    format, put there by whoever could write to it."""
+    from . import ewf
+    if fmt == "raw":
+        return ewf.RawImage(path, split=False)
+    if fmt is not None and fmt not in ("qcow2", "vmdk", "vdi", "vpc", "vhdx"):
+        raise QcowError(_t("qcow2.backing_format") % fmt)
+    img = ewf.open_disk(path, chain)
+    got = {"Qcow2Image": "qcow2", "VmdkImage": "vmdk", "VdiImage": "vdi",
+           "VhdImage": "vpc", "VhdxImage": "vhdx"}.get(type(img).__name__)
+    if fmt is not None and got != fmt:
+        img.close()
+        raise QcowError(_t("qcow2.backing_not_format") % fmt)
+    return img
+
+
+class Qcow2Image(chain_mod.Child):
     """A QCOW2 disk. Clusters never allocated, or marked as zero, read as
     zeros; compressed clusters are inflated as they are read. A disk with a
-    backing file holds only what changed from that file and is refused
-    rather than shown as though it were the whole disk, as are disks that
-    are encrypted, keep their data in an external file, or use compression
-    or table layouts Strata cannot read. Only the disk is exposed: header,
+    backing file holds only what changed from that file; the rest is read
+    from it. Disks that are encrypted, keep their data in an external file,
+    or use compression or table layouts Strata cannot read are refused. Only the disk is exposed: header,
     tables and reference counts are container metadata."""
 
-    def __init__(self, path, fh):
+    def __init__(self, path, fh, _chain=None):
         # The caller opens the file once, and this reader takes over the
         # handle (closing it in close()); `path` is only its name.
         self.path = path
@@ -91,6 +152,7 @@ class Qcow2Image:
         self._pos = 0
         self._io_lock = threading.Lock()
         self._fh = fh
+        self._start_chain(path, _chain)
         try:
             self._open()
         except BaseException:
@@ -102,17 +164,6 @@ class Qcow2Image:
         self._file_size = file_size
         info = parse_header(self._file_read(0, 112))
         self.header = info
-        if info["backing_off"] and info["backing_len"]:
-            name = self._file_read(info["backing_off"],
-                                   min(info["backing_len"], 1023))
-            name = name.decode("utf-8", "replace").replace("\\", "/") \
-                .split("/")[-1] or "unnamed"
-            raise QcowError(
-                _t("qcow2.backing_refused") % name,
-                "A disk with a backing file holds only what changed from "
-                "that file, and reading it alone would show a mixture of "
-                "zeros and changes. Flatten the chain with qemu-img "
-                "convert -O raw and open the result.")
         if info["crypt"]:
             raise QcowError(
                 _t("qcow2.encrypted") % info["crypt"],
@@ -176,6 +227,56 @@ class Qcow2Image:
                 "state of the disk is read, not the snapshots."
                 % info["snapshots"])
         self.bytes_per_sector = 512
+        self.backing_format = None
+        if info["backing_off"] and info["backing_len"]:
+            self._open_backing(info)
+
+    def _open_backing(self, info):
+        name = self._file_read(info["backing_off"],
+                               min(info["backing_len"], 1023))
+        self.backing_name = name = name.decode("utf-8", "replace")
+        self.backing_format = self._extension(BACKING_FORMAT)
+        named = backing_file_name(name)
+
+        def opener(path, chain):
+            return open_backing(path, self.backing_format, chain)
+        try:
+            parent, how = chain_mod.open_parent(
+                "QCOW2 with a backing file", self.backing_format or "disk",
+                self._chain, chain_mod.by_name(
+                    self.path, [("backing file name in the disk's header",
+                                 named)]),
+                opener, lambda parent: None, named)
+        except chain_mod.ChainError as exc:
+            raise QcowError(exc.message, exc.advice)
+        self._attach(parent, how)
+        self._compare_sizes()
+        self.findings.append(
+            "The backing file %s was found by its name. This format holds "
+            "nothing that shows whether it is the same file, or in the same "
+            "state, as when this disk was made from it."
+            % os.path.basename(parent.path))
+        if self.backing_format is None:
+            self.findings.append(
+                "The disk does not say what format its backing file has; it "
+                "was recognised from its content as %s."
+                % parent.info()["format"])
+
+    def _extension(self, wanted):
+        """The text of one of the header's extensions, or None."""
+        at = self.header["header_len"]
+        for _ in range(64):
+            head = self._file_read(at, 8)
+            if len(head) < 8 or at >= self._cluster:
+                return None
+            kind, length = struct.unpack(">II", head)
+            if kind == 0:
+                return None
+            if kind == wanted:
+                return self._file_read(at + 8, min(length, 255)).decode(
+                    "ascii", "replace").strip("\x00").lower() or None
+            at += 8 + (length + 7) // 8 * 8
+        return None
 
     def _note_once(self, key, text):
         if key not in self._noted:
@@ -204,7 +305,7 @@ class Qcow2Image:
                 "The L1 entry %d points at an L2 table at file offset %d, "
                 "which is not a whole cluster inside the file; the range "
                 "it covers reads as zeros." % (index, off))
-            table = None
+            table = _ZEROS
         else:
             raw = self._file_read(off, self._cluster)
             table = array.array("Q")
@@ -217,14 +318,25 @@ class Qcow2Image:
         return table
 
     def _cluster_bytes(self, vindex):
-        """The whole content of virtual cluster `vindex`."""
+        """The whole content of virtual cluster `vindex`; None when this
+        file does not hold it, _ZEROS when it reads as zeros."""
         l1, l2 = divmod(vindex, self._l2_entries)
         table = self._l2_table(l1)
+        if table is _ZEROS:
+            return _ZEROS
         entry = table[l2] if table is not None else 0
         if entry & _COMPRESSED:
             return self._compressed(vindex, entry)
         off = entry & _OFFSET_MASK
-        if not off or entry & _ZERO_FLAG:
+        if entry & _ZERO_FLAG:
+            if self.header["version"] < 3:
+                self._note_once(
+                    "zero flag",
+                    "A cluster is marked as zeros, which this version of the "
+                    "format does not have; the image may be damaged. Such "
+                    "clusters read as zeros.")
+            return _ZEROS
+        if not off:
             return None
         if off + self._cluster > self._file_size:
             self._note_once(
@@ -269,7 +381,10 @@ class Qcow2Image:
             vindex, within = divmod(offset, self._cluster)
             n = min(length, self._cluster - within)
             data = self._cluster_bytes(vindex)
-            out += bytes(n) if data is None else data[within:within + n]
+            if data is None:
+                out += self._below(offset, n)
+            else:
+                out += bytes(n) if data is _ZEROS else data[within:within + n]
             offset += n
             length -= n
         return bytes(out)
@@ -292,6 +407,7 @@ class Qcow2Image:
         fh = getattr(self, "_fh", None)
         if fh is not None:
             fh.close()
+        self._close_parent()
 
     def verify(self, progress=None):
         import hashlib
@@ -320,12 +436,17 @@ class Qcow2Image:
             "cluster size": self._cluster,
             "internal snapshots": h["snapshots"],
         }
+        if self.parent is not None:
+            acquisition["backing file name"] = self.backing_name
+            acquisition["backing file format"] = self.backing_format \
+                or "not recorded"
+        extra = self._parent_info(acquisition)
         return {
             "format": "QEMU disk (QCOW2, version %d)" % h["version"],
-            "segments": [os.path.basename(self.path)],
+            "segments": [os.path.basename(p) for p in self.segment_paths],
             "size": self.size,
             "bytes_per_sector": self.bytes_per_sector,
             "chunk_size": self._cluster,
             "acquisition": acquisition,
-            "findings": list(self.findings),
+            "findings": list(self.findings) + extra,
         }

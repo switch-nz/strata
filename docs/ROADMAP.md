@@ -52,21 +52,17 @@ recognised and refused by name today; these entries are about *reading* it.
       Verified against genuine `split` and `dd` output; FTK Imager and
       Guymager naming was reconstructed from their documentation and source,
       so sets written by those tools themselves still need checking.
-- [~] **VHD** (the older `conectix` format, not VHDX) — fixed, dynamic and
-      differencing disks are read. A differencing disk reads through its
-      parent, looked for only beside it under the file name the disk
-      records (locator paths are never followed elsewhere), and is refused
-      if the parent's identifier is not the one it was made from. Verified only against synthetic images built from the published
-      specification; disks written by Virtual PC, Hyper-V and Disk2vhd still
-      need checking.
-- [~] **QCOW2** (versions 2 and 3, including zlib-compressed clusters) and
-      **VDI** (dynamic and fixed) — read, and verified only against synthetic
-      images built from the published layouts; disks written by QEMU and
-      VirtualBox themselves still need checking. A disk that holds only a
-      change from another (a QCOW2 with a backing file, a differencing or
-      undo VDI) is refused rather than shown alone, as are encrypted
-      QCOW2, external data files, subcluster (extended L2) tables and
-      zstd-compressed clusters. Reading through a backing chain is not done.
+- [x] **Virtual disks**: VMDK, VHD, VHDX, VDI and QCOW2, with their snapshots.
+      A disk that holds only what changed is read through its parents, which
+      are looked for only beside it under the file name it records (or by
+      identifier, for VirtualBox), never where its paths lead; the parent must
+      have the identifier the disk was made from. Compared with QEMU,
+      VirtualBox and disks that Windows made
+      ([results](CROSSCHECK-CHAINS-RESULTS.md)). ESX snapshots
+      (VMFSSPARSE, SESPARSE) were built by the test and read by QEMU, not
+      taken from an ESXi host. Not read: a VHDX or SESPARSE that was not
+      closed cleanly, snapshots kept inside a QCOW2, encrypted QCOW2,
+      external data files, subcluster (extended L2) tables and zstd.
 - [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA
       and LZFSE chunks. Verified only against synthetic images built from the
       published layout (plus a real LZFSE stream from Apple's encoder);

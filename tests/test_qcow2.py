@@ -158,11 +158,11 @@ class Compressed(QcowCase):
 
 
 class Refusals(QcowCase):
-    def test_a_backing_file_is_refused_by_name(self):
+    def test_a_disk_without_its_backing_file_is_refused(self):
         exc = self.refused(build.build(2 * CS, {0: pattern(CS, 1)},
                                        backing=b"/somewhere/base.qcow2"),
                            "base.qcow2")
-        self.assertIn("qemu-img", exc.advice)
+        self.assertIn("same folder", exc.advice)
 
     def test_an_encrypted_disk_is_refused(self):
         self.refused(build.build(2 * CS, {}, crypt=1), "encrypted")

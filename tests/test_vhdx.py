@@ -60,7 +60,7 @@ class Basics(TempDir):
         self.assertEqual(img.bytes_per_sector, 4096)
         self.assertEqual(img.read_at(MIB, 8192), b"\x42" * 8192)
 
-    def test_differencing_disk_refused(self):
+    def test_a_differencing_disk_that_names_no_parent_is_refused(self):
         with self.assertRaises(vhdx.VhdxError):
             self.open(build.build(MIB, {}, has_parent=True))
 
