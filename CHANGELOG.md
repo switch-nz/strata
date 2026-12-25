@@ -11,6 +11,21 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Linux LVM disks.** The logical volumes of an LVM2 disk are listed by name
+  after the partition they are on, and open like any partition: before, the
+  disk showed as unrecognised. This includes LVM inside a LUKS partition, as
+  most encrypted Linux systems are set up; its volumes appear once it is
+  unlocked. Linear, striped, mirrored and RAID 1 volumes are read, in one piece
+  or many, and a file's position on the disk is given for each piece. Snapshots
+  open as the volume was when they were made, and thin volumes with the parts
+  that were never written said to be stored nowhere. Cached volumes, other RAID
+  levels, and volumes partly on a disk that is not in the image are named with
+  the reason they are not read, and their raw bytes can still be searched and
+  carved. Checked against Linux itself: every volume and file it wrote matches
+  (docs/CROSSCHECK-LVM-RESULTS.md).
+
 ### Fixed
 
 - **Going to a place in a volume while one of its files was open could show the

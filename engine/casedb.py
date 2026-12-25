@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     -- file's own byte zero, and then `part` and `node` say which file, so the
     -- mark can be reopened where it was made; 'volume' is the byte zero of the
     -- volume `part`, one whose bytes are not in the image where it starts plus
-    -- their offset (unlocked LUKS). Without this the number in the
+    -- their offset (unlocked LUKS, a logical volume in pieces). Without this the number in the
     -- report names a place on the disk that the examiner never looked at.
     frame TEXT NOT NULL DEFAULT 'media',
     part INTEGER,

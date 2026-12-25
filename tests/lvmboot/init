@@ -1,0 +1,147 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_lvm.py makes: makes logical
+# volumes of each kind with Linux's own LVM, puts files on them, and writes to
+# the console what Linux then reads from each.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+export DM_DISABLE_UDEV=1
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /run /mnt /etc/lvm
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+q() { "$@" > /tmp/log 2>&1 || { echo "FAILED $*"; cat /tmp/log; }; }
+
+# A small ext4 with files whose digests are written down.
+fill() {   # volume, count
+  q /usr/sbin/mke2fs -q -t ext4 -L "$(echo $1 | tr / - | cut -c1-16)" /dev/$1
+  q mount -t ext4 /dev/$1 /mnt
+  mkdir /mnt/folder
+  i=0
+  while [ $i -lt $2 ]; do
+    dd if=/dev/urandom of=/mnt/folder/file$i bs=4k count=$((i * 37 % 200 + 1)) 2>/dev/null
+    echo "FILE $1 folder/file$i $(sha256sum < /mnt/folder/file$i | cut -d' ' -f1)"
+    i=$((i + 1))
+  done
+  umount /mnt
+}
+
+# The files a volume has by now.
+now() {   # volume
+  q mount -t ext4 -o ro,noload /dev/$1 /mnt
+  (cd /mnt; for f in folder/*; do
+    echo "FILE $1 $f $(sha256sum < $f | cut -d' ' -f1)"
+  done)
+  umount /mnt
+}
+
+echo TRUTH-START
+
+# vg0: both partitions of one disk.
+q pvcreate -y /dev/vda1 /dev/vda2
+q vgcreate -y vg0 /dev/vda1 /dev/vda2
+q lvcreate -y -n home -l 8 vg0 /dev/vda1
+q lvcreate -y -n root -l 8 vg0 /dev/vda1
+q lvextend -l +4 vg0/home /dev/vda1
+q lvextend -l +3 vg0/home /dev/vda2
+q lvcreate -y -n gone -l 3 vg0 /dev/vda1
+q lvcreate -y -n striped -i 2 -I 16k -l 10 vg0
+q lvcreate -y --type raid1 -m1 --nosync -n raid1 -l 4 vg0
+q lvcreate -y --type mirror -m1 --nosync --mirrorlog core -n mirror -l 4 vg0
+fill vg0/home 40; fill vg0/root 10; fill vg0/striped 30; fill vg0/raid1 5; fill vg0/mirror 5
+fill vg0/gone 3
+q lvremove -y vg0/gone
+
+# vg1: a whole disk, with a snapshot and a thin volume.
+q pvcreate -y /dev/vdb
+q vgcreate -y vg1 /dev/vdb
+q lvcreate -y -n origin -l 8 vg1
+fill vg1/origin 8
+q lvcreate -y -s -n before -l 6 vg1/origin
+q mount -t ext4 /dev/vg1/origin /mnt; echo later > /mnt/later.txt; rm /mnt/folder/file3; umount /mnt
+echo "REMOVED vg1/origin folder/file3"
+q lvcreate -y --type thin-pool -n pool -l 10 --poolmetadatasize 4m vg1
+q lvcreate -y -V 200m --thinpool vg1/pool -n thin
+fill vg1/thin 10
+q lvcreate -y -n plain -l 4 vg1
+fill vg1/plain 4
+
+# vg2: inside LUKS, as installers set up an encrypted system.
+printf known-lvm > /tmp/key
+q cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /tmp/key /dev/vdc
+q cryptsetup open --key-file /tmp/key /dev/vdc crypt
+q pvcreate -y /dev/mapper/crypt
+q vgcreate -y vg2 /dev/mapper/crypt
+q lvcreate -y -n root -l 8 vg2
+q lvcreate -y -n swap -l 2 vg2
+q mkswap /dev/vg2/swap
+q lvextend -l +4 vg2/root
+fill vg2/root 20
+
+# vg3: across two disks, each an exhibit of its own.
+q pvcreate -y /dev/vdd /dev/vde
+q vgcreate -y vg3 /dev/vdd /dev/vde
+q lvcreate -y -n here -l 5 vg3 /dev/vdd
+q lvcreate -y -n across -l 5 vg3 /dev/vdd
+q lvextend -l +5 vg3/across /dev/vde
+q lvcreate -y -n there -l 5 vg3 /dev/vde
+fill vg3/here 5; fill vg3/across 10; fill vg3/there 5
+
+# vg4: snapshots of one volume, made at different times, with chunks of
+# different sizes, one written to and one whose store has filled up; and thin
+# volumes written to in turn, one a snapshot of another.
+q pvcreate -y /dev/vdf
+q vgcreate -y vg4 /dev/vdf
+q lvcreate -y -n data -l 5 vg4
+fill vg4/data 6
+q lvcreate -y -s -c 64k -n first -l 5 vg4/data
+q mount -t ext4 /dev/vg4/data /mnt
+dd if=/dev/urandom of=/mnt/folder/file1 bs=4k count=200 conv=notrunc 2>/dev/null
+rm /mnt/folder/file2; umount /mnt
+q lvcreate -y -s -c 4k -n second -l 4 vg4/data
+q mount -t ext4 /dev/vg4/second /mnt
+dd if=/dev/urandom of=/mnt/folder/in-second bs=4k count=300 2>/dev/null; umount /mnt
+q lvcreate -y -s -n full -l 1 vg4/data
+q mount -t ext4 /dev/vg4/data /mnt
+dd if=/dev/urandom of=/mnt/folder/later bs=64k count=110 2>/dev/null; umount /mnt
+
+q lvcreate -y --type thin-pool -n pool -l 25 -c 64k --poolmetadatasize 4m vg4
+q lvcreate -y -V 300m --thinpool vg4/pool -n one
+q lvcreate -y -V 80m --thinpool vg4/pool -n two
+q lvcreate -y -V 40m --thinpool vg4/pool -n gone
+fill vg4/one 6; fill vg4/two 6; fill vg4/gone 6
+mkdir /two
+q mount -t ext4 /dev/vg4/one /mnt; q mount -t ext4 /dev/vg4/two /two
+i=0
+while [ $i -lt 160 ]; do
+  dd if=/dev/urandom bs=64k count=1 2>/dev/null >> /mnt/folder/long$((i % 2)); sync
+  dd if=/dev/urandom bs=64k count=1 2>/dev/null >> /two/folder/long; sync
+  i=$((i + 1))
+done
+dd if=/dev/urandom of=/mnt/folder/big bs=64k count=300 2>/dev/null
+umount /mnt; umount /two
+q lvremove -y vg4/gone
+q lvcreate -y -s -kn -n one-then vg4/one
+q lvchange -ay vg4/one-then
+q mount -t ext4 /dev/vg4/one /mnt
+dd if=/dev/urandom of=/mnt/folder/big bs=64k seek=100 count=50 conv=notrunc 2>/dev/null
+rm /mnt/folder/file1; umount /mnt
+q mount -t ext4 /dev/vg4/one-then /mnt
+echo mine > /mnt/folder/in-the-snapshot; umount /mnt
+echo "REMOVED vg4/data folder/file2"; echo "REMOVED vg4/one folder/file1"
+for v in data first second one two one-then; do now vg4/$v; done
+
+sync
+echo 3 > /proc/sys/vm/drop_caches
+for v in $(lvm lvs --noheadings -o lv_full_name 2>/dev/null); do
+  [ -b /dev/$v ] && [ $v != vg1/pool ] && [ $v != vg4/pool ] || continue
+  [ $v != vg4/full ] || continue          # nothing can be read from it
+  echo "VOLUME $v $(blockdev --getsize64 /dev/$v) $(sha256sum < /dev/$v | cut -d' ' -f1)"
+done
+lvm lvs -a --noheadings --separator '|' -o lv_full_name,segtype,seg_start_pe,seg_size_pe,seg_pe_ranges 2>/dev/null | sed 's/^ */SEGMENT /'
+q vgchange -an vg2
+q cryptsetup close crypt
+q vgchange -an
+sync
+echo TRUTH-END
+poweroff -f

@@ -146,6 +146,46 @@ def run_vss(data):
             read += 1
 
 
+def run_lvm(data):
+    """LVM's metadata, with its checksums put right again, so that what was
+    changed is read and not refused."""
+    import imagebuild_lvm as b
+    from engine import volume
+    from engine.ewf import OffsetReader
+    out = bytearray(data)
+    if len(out) > b.AREA + b.AREA_SIZE:
+        start = b.AREA + b.SECTOR
+        at, size = struct.unpack_from("<2Q", out, b.AREA + 40)
+        if at == b.SECTOR and size < b.AREA_SIZE:
+            struct.pack_into("<I", out, b.AREA + 56,
+                             b.crc(bytes(out[start:start + size])))
+        for lo, hi, crc_at in ((532, 1024, 528),
+                               (b.AREA + 4, start, b.AREA)):
+            struct.pack_into("<I", out, crc_at, b.crc(bytes(out[lo:hi])))
+    img = BytesImage(bytes(out))
+    layout = volume.scan(img)
+    for p in layout["partitions"]:
+        reader = volume.region(img, layout, p)
+        for off in (0, max(0, p["size"] - 700)):
+            reader.read_at(off, 4096)
+        volume.place_runs(layout, p["offset"],
+                          [{"offset": 0, "length": p["size"]}])
+
+
+def run_lvm_kept(data):
+    """The records of a snapshot and a thin pool, the pool's checksums put
+    right again."""
+    import imagebuild_lvm as b
+    out = bytearray(data)
+    first = b.PE_START * b.SECTOR + 10 * b.EXTENT
+    for i in range(8):
+        at = first + i * 4096
+        if len(out) >= at + 4096 and any(out[at:at + 4096]):
+            out[at:at + 4096] = b.thin_sum(bytes(out[at + 4:at + 4096]),
+                                           121107 if i else 160774)
+    run_lvm(bytes(out))
+
+
 def run_volume(data):
     from engine import volume
     volume.scan(BytesImage(data))
@@ -830,6 +870,9 @@ def targets():
         out["vss"] = (imagebuild_vss.build_vss_disk, run_vss)
     except ImportError:
         pass
+    import imagebuild_lvm
+    out["lvm"] = (imagebuild_lvm.build, run_lvm)
+    out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)
     out["aff4"] = (_aff4_seed, run_aff4)
     out["ex01"] = (_ex01_seed, run_ex01)
     out["vhdx"] = (_vhdx_seed, run_vhdx)
