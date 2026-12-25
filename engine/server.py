@@ -4157,7 +4157,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
-                notes = []
+                notes, unread = [], []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4168,6 +4168,9 @@ class Handler(BaseHTTPRequestHandler):
                     if browsercache_mod.classify(e):
                         continue                  # read by collect() below
                     nm = (e.get("name") or "").lower()
+                    if browser_mod.is_internet_explorer(e.get("path")):
+                        unread.append(e.get("path"))
+                        continue
                     if not (nm in ("history", "places.sqlite", "cookies",
                                    "web data", "login data", "downloads.sqlite")
                             or nm.endswith(".sqlite")):
@@ -4219,6 +4222,14 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 cookies.sort(key=lambda c: (c.get("host") or "",
                                             c.get("name") or ""))
+                if unread:
+                    notes.insert(0, "Strata does not read the history of "
+                                 "Internet Explorer, or of Edge before 2020. "
+                                 "This volume has %d file%s of it, the first "
+                                 "at %s. Read %s with another tool." % (
+                                     len(unread), "s"[:len(unread) > 1],
+                                     unread[0],
+                                     "them" if len(unread) > 1 else "it"))
                 cache_findings = notes + got["findings"]
                 for what, n in (("history", len(history)),
                                 ("cookie", len(cookies))):

@@ -240,9 +240,29 @@ they write values their own way, the comparison follows them:
 - A dirty hive (Amcache, SYSTEM) is read with its transaction logs, which
   are fetched beside it, on both sides.
 - ShellBags Explorer (SBECmd) is not open source, so shellbags have no
-  reference among these tools. They are checked, with the other Windows
-  records, against a machine that wrote down what was done on it:
-  [`CROSSCHECK-KNOWNARTEFACTS-RESULTS.md`](CROSSCHECK-KNOWNARTEFACTS-RESULTS.md).
+  reference among these tools. RegRipper and Dissect read them; see the next
+  section.
+
+### What people did
+
+`tests/crosscheck_activity.py` compares the registry report, scheduled tasks,
+shellbags, SRUM and browser history with RECmd, RegRipper, Dissect and SQLite,
+on the public hives above and on three disks of Digital Corpora: Lone Wolf
+(Windows 10), nps-2008-jean and nps-2009-domexusers (Windows XP). Only the files
+needed are copied out of the disks, over HTTP. Results, with the reason for each
+difference, are in
+[`CROSSCHECK-ACTIVITY-RESULTS.md`](CROSSCHECK-ACTIVITY-RESULTS.md).
+
+Two things to know about it:
+
+- The hives are read without their transaction logs. Lone Wolf's disk was
+  copied while in use, and its logs begin after a gap, across which Strata does
+  not replay; RECmd does. Here the reading of the hive is compared.
+- The search index of Lone Wolf is Windows 10's (`Windows.edb`), and its history
+  of Internet Explorer is in `WebCacheV01.dat`. Strata reads neither, and says so.
+
+The same records are also checked against a machine that wrote down what was done
+on it: [`CROSSCHECK-KNOWNARTEFACTS-RESULTS.md`](CROSSCHECK-KNOWNARTEFACTS-RESULTS.md).
 
  Differences
 that are understood are kept, with reasons, in
@@ -514,8 +534,8 @@ FileVault is compared on one public volume of each kind (dfVFS's) plus
 synthetic ones; a FileVault system volume whose key material sits on the
 Recovery HD, and Core Storage over several disks (Fusion Drive), have no
 public image. LUKS with ciphers other than AES has no public test image
-here. Of the artefact parsers, browser
-history other than Edge's, and shellbags older than Windows 11 have none yet. Six mail stores are compared,
+here. Windows 11's search index has been compared only with a
+machine of known content. Six mail stores are compared,
 the largest 16 MB; none is a multi-gigabyte mailbox.
 APFS is compared with libfsapfs only, exFAT with The Sleuth Kit only. The
 synthetic ext4 and APFS fixtures are refused by some references (see their

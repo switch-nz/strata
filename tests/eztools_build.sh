@@ -48,4 +48,29 @@ RBCmd                RBCmd                404cd319d7d8760c5601be6873551b2aa4bbd6
 AppCompatCacheParser AppCompatCacheParser 71f5b15ea90ef396f61410894b0cc2a7cfaf6508 AppCompatCacheParser/AppCompatCacheParser.csproj
 AmcacheParser        AmcacheParser        3906001e500c80f7b33e2592d0054746dd34f4c1 AmcacheParser/AmcacheParser.csproj
 MFTECmd              MFTECmd              b6b90ae1c613ac71842549d44fd09c678bad48f5 MFTECmd/MFTECmd.csproj
+RECmd                RECmd                f44327c464c6e07bd40e345243197d3d1dbae782 RECmd/RECmd.csproj
 EOF
+
+# The plugins of RECmd that tests/crosscheck_activity.py needs.
+commit=76393bbefee571b2368f0a96f3134d9aebfca240
+stamp="$OUT/RECmd/Plugins/.commit"
+if [ "$(cat "$stamp" 2>/dev/null)" != "$commit" ]; then
+  dir="$SRC/RegistryPlugins"
+  if [ ! -d "$dir/.git" ]; then
+    git init -q "$dir"
+    git -C "$dir" remote add origin https://github.com/EricZimmerman/RegistryPlugins.git
+  fi
+  git -C "$dir" fetch -q --depth 1 origin "$commit"
+  git -C "$dir" checkout -q --force FETCH_HEAD
+  mkdir -p "$OUT/RECmd/Plugins"
+  for plugin in KnownNetworks RecentDocs RunMRU SAM TaskCache \
+      TimeZoneInformation TypedURLs Uninstall USBSTOR UserAssist MountedDevices; do
+    project=RegistryPlugin.$plugin
+    [ -d "$dir/$project" ] || project=RegistryExplorer.$plugin
+    echo "RECmd plugin $plugin: building at $commit"
+    dotnet build "$dir/$project" -c Release -o "$SRC/plugins/$plugin" \
+      --nologo -v quiet
+    cp "$SRC/plugins/$plugin"/Registry*."$plugin".dll "$OUT/RECmd/Plugins/"
+  done
+  echo "$commit" > "$stamp"
+fi

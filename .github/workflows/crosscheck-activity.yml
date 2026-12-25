@@ -1,0 +1,99 @@
+name: What people did on Windows
+
+# Reads public registry hives and the records on three published Windows disks
+# with Strata and with RECmd, RegRipper, Dissect and SQLite, and compares the
+# registry report, scheduled tasks, shellbags, SRUM and browser history. See
+# tests/crosscheck_activity.py. The evidence never changes, so the results
+# must be exactly docs/CROSSCHECK-ACTIVITY-RESULTS.md.
+
+on:
+  push:
+    paths:
+      - "engine/browser.py"
+      - "engine/regreport.py"
+      - "engine/registry.py"
+      - "engine/schedtasks.py"
+      - "engine/shellbags.py"
+      - "engine/shellfolders.py"
+      - "engine/srum.py"
+      - "engine/ese.py"
+      - "tests/crosscheck_activity*.py"
+      - "tests/eztools_build.sh"
+      - "docs/CROSSCHECK-ACTIVITY-RESULTS.md"
+      - ".github/workflows/crosscheck-activity.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crosscheck-activity-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CORPORA: https://digitalcorpora.s3.amazonaws.com/corpora
+
+jobs:
+  activity:
+    name: User activity against other tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore Eric Zimmerman's tools
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache/eztools
+          key: eztools-${{ hashFiles('tests/eztools_build.sh') }}
+      - name: Build Eric Zimmerman's tools (pinned commits)
+        run: sh tests/eztools_build.sh
+      - name: Install RegRipper and Dissect
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libparse-win32registry-perl
+          git init -q ~/regripper
+          git -C ~/regripper fetch -q --depth 1 \
+            https://github.com/keydet89/RegRipper3.0.git \
+            4739f3106af0c35cf46bd3df20ee15a5b7841330
+          git -C ~/regripper checkout -q FETCH_HEAD
+          python3 -m venv ~/dissect
+          ~/dissect/bin/pip install -q dissect.target==3.25.1 \
+            dissect.evidence==3.13 dissect.ntfs==3.16 dissect.volume==3.18 \
+            dissect.regf==3.14 dissect.esedb==3.18 dissect.database==1.1 \
+            dissect.cstruct==4.7
+      - name: Restore the published files
+        uses: actions/cache@v6
+        with:
+          path: |
+            crosscheck-cache/artefacts
+            crosscheck-cache/activity
+          key: crosscheck-activity-${{ hashFiles('tests/crosscheck_activity_fetch.py', 'tests/crosscheck_artefacts.json') }}
+      - name: Copy the files needed out of the published disks
+        run: |
+          get() {
+            [ -d "crosscheck-cache/activity/$1" ] && return
+            ~/dissect/bin/python -I tests/crosscheck_activity_fetch.py \
+              "crosscheck-cache/part-$1" "${@:2}"
+            mkdir -p crosscheck-cache/activity
+            mv "crosscheck-cache/part-$1" "crosscheck-cache/activity/$1"
+          }
+          get jean "$CORPORA"/drives/nps-2008-m57-jean/nps-2008-jean.E0{1,2}
+          get domexusers "$CORPORA/drives/nps-2009-domexusers/nps-2009-domexusers.E01"
+          get lonewolf "$CORPORA"/scenarios/2018-lonewolf/LoneWolf_Image_Files/LoneWolf.E0{1..9}
+      - name: Compare
+        run: |
+          python3 tests/crosscheck_activity.py \
+            --disks crosscheck-cache/activity \
+            --recmd crosscheck-cache/eztools/RECmd/RECmd.dll \
+            --regripper ~/regripper --dissect ~/dissect/bin \
+            --results docs/CROSSCHECK-ACTIVITY-RESULTS.md
+          cat docs/CROSSCHECK-ACTIVITY-RESULTS.md >> "$GITHUB_STEP_SUMMARY"
+          git diff --exit-code docs/CROSSCHECK-ACTIVITY-RESULTS.md

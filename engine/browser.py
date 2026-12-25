@@ -295,6 +295,12 @@ PROFILE_HINTS = [
     ("microsoftteams", "Teams"), ("\\dropbox\\", "Dropbox"),
 ]
 
+def is_internet_explorer(path):
+    """Whether this is a history database of Internet Explorer (index.dat up
+    to version 9, WebCacheV*.dat after) or of Edge before 2020."""
+    return bool(re.search(r"[\\/]History\.IE5[\\/](.*[\\/])?index\.dat$"
+                          r"|[\\/]WebCacheV\d+\.dat$", path or "", re.I))
+
 def product_from_path(path):
     low = (path or "").lower().replace("/", "\\")
     for needle, name in PROFILE_HINTS:
