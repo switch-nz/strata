@@ -17,6 +17,7 @@ import hashlib
 import os
 import plistlib
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -147,12 +148,20 @@ class Attached:
     """An image attached by macOS, without mounting what is on it."""
 
     def __init__(self, path, *how, said=None):
-        got = plistlib.loads(run("hdiutil", "attach", "-nomount", "-plist",
-                                 *how, *(("-stdinpass",) if said else ()),
-                                 path, said=said))
-        names = sorted((e["dev-entry"] for e in got["system-entities"]),
-                       key=len)
-        self.whole = names[0]
+        if path.endswith(".asif"):
+            # hdiutil does not know this format; diskutil does.
+            only = ("--readOnly",) if "-readonly" in how else ()
+            got = run("diskutil", "image", "attach", "--noMount", *only,
+                      path).decode()
+            names = re.findall(r"/dev/disk\d+", got)
+            if not names:
+                raise RuntimeError("attached as what? %r" % got)
+        else:
+            got = plistlib.loads(run(
+                "hdiutil", "attach", "-nomount", "-plist", *how,
+                *(("-stdinpass",) if said else ()), path, said=said))
+            names = [e["dev-entry"] for e in got["system-entities"]]
+        self.whole = min(names, key=len)
         self.raw = self.whole.replace("/dev/disk", "/dev/rdisk")
 
     def __enter__(self):
@@ -414,10 +423,15 @@ def main():
                 os.makedirs(args.keep, exist_ok=True)
             versions = ["macOS " + run("sw_vers", "-productVersion")
                         .decode().strip()]
-            growing(c, tmp, args.keep)
-            newest(c, tmp, args.keep)
-            fixed(c, tmp, args.keep)
-            encrypted(c, tmp, args.keep)
+            for part in (growing, newest, fixed, encrypted):
+                try:
+                    part(c, tmp, args.keep)
+                except (OSError, RuntimeError) as exc:
+                    c.add("The run", part.__name__, False, str(exc))
+                    print(subprocess.run(
+                        ["diskutil", "image", "attach", "--help"],
+                        capture_output=True).stdout.decode()
+                        if part is newest else "")
         else:
             versions = []
             if args.samples:
