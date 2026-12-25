@@ -13,6 +13,11 @@ records, not how the code changed.
 
 ### Added
 
+- **Examiner validation pack for 0.18.0**
+  ([docs/validation/0.18.0.md](docs/validation/0.18.0.md)). New in it: ZFS
+  pools made by a NAS, BitLocker keys kept on the system drive, BitLocker To Go,
+  kernel modules, open files and sockets from Linux memory, and Volume Shadow
+  Copies.
 - **Linux LVM disks.** The logical volumes of an LVM2 disk are listed by name
   after the partition they are on, and open like any partition: before, the
   disk showed as unrecognised. This includes LVM inside a LUKS partition, as
