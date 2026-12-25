@@ -18,6 +18,7 @@ on:
       - "engine/srum.py"
       - "engine/ese.py"
       - "tests/crosscheck_activity*.py"
+      - "tests/crosscheck_artefacts.*"
       - "tests/eztools_build.sh"
       - "docs/CROSSCHECK-ACTIVITY-RESULTS.md"
       - ".github/workflows/crosscheck-activity.yml"
