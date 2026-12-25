@@ -237,7 +237,7 @@ def inode_value(oid, parent, size, is_dir=False, mode=None, bsd_flags=0):
     xfields = struct.pack("<HH", xnum, 4 + 16)       # num entries, bytes used
     entry = struct.pack("<BBH", 8, 0, 16)            # type 8 = size, 16 bytes
     data = struct.pack("<QQ", size, size + BLOCK_SIZE)
-    head = struct.pack("<QQ", parent, parent)        # parent, private_id
+    head = struct.pack("<QQ", parent, oid)           # parent, private_id
     head += struct.pack("<QQQQ", SNAP_TIME_NS, SNAP_TIME_NS,
                         SNAP_TIME_NS, SNAP_TIME_NS)
     head += struct.pack("<Q", 0)                     # flags
@@ -396,3 +396,51 @@ def build_apfs_dataless():
     """Snapshot flagged dataless (0x1): metadata only, no file contents."""
     return build_image(snap_meta_kv(flags=SNAP_META_DATALESS),
                        LIVE_OMAP_PAIRS)
+
+SECOND_OID = VOL_OID + 1
+SECOND_LABEL = b"Users - Data"
+SECOND_UUID = bytes(range(16, 32))
+CLONE_TXT = b"what the clone holds\n"
+
+
+def build_two_volumes():
+    """A container with a second volume, as on a Mac's own disk: its role is
+    Data. On it is a file whose content is filed under another number than
+    its own (3 under 9), while its own number names something else."""
+    out = bytearray(build_apfs_no_snapshots())
+    first = len(out) // BLOCK_SIZE
+    out += bytes(6 * BLOCK_SIZE)
+
+    def put(blk, data):
+        out[blk * BLOCK_SIZE:blk * BLOCK_SIZE + len(data)] = data
+
+    nx = bytearray(nxsb(omap_oid=BLK_CONT_OMAP,
+                        fs_oids=(VOL_OID, SECOND_OID)))
+    struct.pack_into("<Q", nx, 40, len(out) // BLOCK_SIZE)
+    struct.pack_into("<I", nx, 180, 100)             # max_file_systems
+    put(BLK_NX, seal(bytes(8) + bytes(nx[8:])))
+    put(BLK_CONT_OMAP_TREE, omap_tree_node(
+        0x101, LIVE_XID, [(VOL_OID, BLK_VOL, LIVE_XID),
+                          (SECOND_OID, first, LIVE_XID)]))
+    vol = bytearray(apsb(SECOND_OID, LIVE_XID, first + 1, CATALOG_OID, 0,
+                         label=SECOND_LABEL))
+    struct.pack_into("<QQQ", vol, 176, 10, 1, 0)
+    vol[240:256] = SECOND_UUID
+    struct.pack_into("<H", vol, 964, 0x40)
+    put(first, seal(bytes(8) + bytes(vol[8:])))
+    put(first + 1, omap_superblock(0x104, LIVE_XID, first + 2))
+    put(first + 2, omap_tree_node(0x104, LIVE_XID,
+                                  [(CATALOG_OID, first + 3, LIVE_XID)]))
+    inode = bytearray(inode_value(3, 2, len(CLONE_TXT)))
+    struct.pack_into("<Q", inode, 8, 9)              # private_id
+    put(first + 3, btree_leaf(CATALOG_OID, LIVE_XID, OBJ_FSTREE, [
+        (struct.pack("<Q", (TYPE_INODE << 60) | 2),
+         inode_value(2, 0, 0, is_dir=True)),
+        (struct.pack("<Q", (TYPE_INODE << 60) | 3), bytes(inode)),
+        (drec_key("clone.txt"), drec_value(3)),
+        (struct.pack("<QQ", (TYPE_FILE_EXTENT << 60) | 3, 0),
+         extent_value(BLOCK_SIZE, BLK_LIVE_FILE)),
+        (struct.pack("<QQ", (TYPE_FILE_EXTENT << 60) | 9, 0),
+         extent_value(BLOCK_SIZE, first + 4))], root=True))
+    put(first + 4, CLONE_TXT)
+    return bytes(out)

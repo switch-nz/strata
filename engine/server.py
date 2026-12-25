@@ -4646,7 +4646,10 @@ class Handler(BaseHTTPRequestHandler):
                             filesystems.append(r)
                             covered += sz
 
-                            free = textindex_mod.free_regions(opened, 0, sz)
+                            # The volumes of an APFS container share its free
+                            # space, which is swept with the first of them.
+                            free = [] if p.get("apfs") else \
+                                textindex_mod.free_regions(opened, 0, sz)
                             if free is None:
                                 findings.append(
                                     "%s: this filesystem cannot report its "

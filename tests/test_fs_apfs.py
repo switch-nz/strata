@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_apfs as build                               # noqa: E402
+from engine import volume                                     # noqa: E402
 from engine.ewf import OffsetReader                           # noqa: E402
 from engine.fs import apfs                                    # noqa: E402
 from engine.fs.ntfs import open_fs                            # noqa: E402
@@ -62,6 +63,70 @@ class Detection(ApfsFixture):
         entries = self.fs.listdir(2, "/")
         self.assertEqual([e["name"] for e in entries], ["live.txt"])
         self.assertEqual(self.fs.read_file(entries[0]), build.LIVE_TXT)
+
+
+class Volumes(unittest.TestCase):
+    """The volumes of a container are read each by itself. Up to 0.19.0 only
+    the first was, and nothing said that there were more."""
+
+    BASE = 1 << 20
+
+    def setUp(self):
+        self.img = MemImage(bytes(self.BASE) + build.build_two_volumes())
+        self.layout = volume.Layout({"partitions": [{
+            "scheme": "GPT", "slot": "0", "type": "Apple APFS",
+            "detected": "APFS", "label": None, "offset": self.BASE,
+            "size": self.img.size - self.BASE, "allocated": True}]})
+        volume.open_apfs(self.img, self.layout)
+        self.first, self.second = self.layout["partitions"]
+
+    def fs(self, part):
+        return open_fs(volume.region(self.img, self.layout, part))
+
+    def test_each_is_listed_and_read(self):
+        self.assertEqual(self.first["label"], build.LABEL.decode())
+        self.assertIn("holds 2 volumes", self.first["note"])
+        self.assertEqual(self.second["name"], build.SECOND_LABEL.decode())
+        self.assertIn("as its Data volume", self.second["note"])
+        self.assertEqual(self.second["offset"],
+                         self.BASE + build.NEXT_FREE * build.BLOCK_SIZE)
+        self.assertEqual([e["name"] for e in self.fs(self.first).listdir()],
+                         ["live.txt"])
+        fs = self.fs(self.second)
+        self.assertEqual(fs.info()["uuid"], build.SECOND_UUID.hex())
+        self.assertEqual(fs.info()["role"], "Data")
+        self.assertEqual(fs.info()["files"], 1)
+        self.assertEqual([e["name"] for e in fs.listdir()], ["clone.txt"])
+
+    def test_content_filed_under_another_number(self):
+        fs = self.fs(self.second)
+        e = fs.listdir()[0]
+        self.assertEqual(fs.read_file(e), build.CLONE_TXT)
+        self.assertEqual(fs.read_range(e, 5, 3), build.CLONE_TXT[5:8])
+        run = fs.stat(e)["runs"][0]
+        self.assertEqual(self.img.read_at(self.BASE + run["offset"], 4),
+                         build.CLONE_TXT[:4])
+        # The same place, as the app works it out.
+        at = self.second["offset"]
+        self.assertFalse(volume.placed_plainly(self.layout, at))
+        self.assertEqual(volume.place(self.layout, at, run["offset"]),
+                         self.BASE + run["offset"])
+
+    def test_space_another_volume_uses_is_not_free(self):
+        for part in (self.first, self.second):
+            used = self.fs(part).allocated_extents()
+            for block in (build.BLK_LIVE_FILE, build.NEXT_FREE + 4):
+                at = block * build.BLOCK_SIZE
+                self.assertTrue(any(a <= at < b for a, b in used))
+
+    def test_a_scan_lists_them(self):
+        img = MemImage(build.build_two_volumes())
+        got = volume.scan(img)["partitions"]
+        self.assertEqual([p["detected"] for p in got], ["APFS", "APFS"])
+        self.assertEqual(got[1]["slot"], "Whole image, volume 2")
+        self.assertEqual({i["key"] for i in volume.identities(img)},
+                         {"apfs:" + build.UUID.hex(),
+                          "apfs:" + build.SECOND_UUID.hex()})
 
 
 class Snapshots(ApfsFixture):

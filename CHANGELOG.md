@@ -38,6 +38,23 @@ records, not how the code changed.
   Linux itself (docs/CROSSCHECK-LVM-RESULTS.md,
   docs/CROSSCHECK-MD-RESULTS.md).
 
+### Fixed
+
+**Look again at any Mac disk (APFS) read with 0.19.0 or earlier:**
+
+- **Only the first volume of an APFS container was shown, and nothing said that
+  there were others.** A Mac's own disk has five or more, and its users' files
+  are on the one named "Data", which need not be the first. Every volume is now
+  listed and read, with what macOS uses it for. They share the container's
+  space, so carving now leaves out what any of them uses.
+- **Copies made by cloning could read as empty, or as another file's content.**
+  Finder clones a file when it is copied within a volume, and many programs
+  exchange files when they save. Strata looked for the content under the file's
+  own number, where such a file keeps it under another. Names, sizes and times
+  were right; contents and hashes were not.
+- The numbers of files and folders in an APFS volume's details were those of
+  folders and links.
+
 ### Validation
 
 - New reference disks made by Windows 11, for later checks: an NTFS volume with

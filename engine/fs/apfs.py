@@ -2,6 +2,7 @@ from .streams import UnsupportedStream
 from .ranges import read_runs
 from . import apfskeys
 from .. import decmpfs
+from ..ewf import OffsetReader
 from .. import native
 from .. import xattr as xattr_mod
 from ..text import t as _t
@@ -154,6 +155,40 @@ class BTreeNode:
                                          self.toc_start + 8])[0]
         return abs(a - b) or 16
 
+def volume_name(superblock):
+    return superblock[704:960].split(b"\x00")[0].decode("utf-8", "replace") \
+        if len(superblock) >= 960 else ""
+
+
+# What macOS uses a volume for (apfs_role).
+ROLES = {0x001: "System", 0x002: "User", 0x004: "Recovery", 0x008: "VM",
+         0x010: "Preboot", 0x020: "Installer", 0x040: "Data",
+         0x080: "Baseband", 0x0C0: "Update", 0x100: "XART",
+         0x140: "Hardware", 0x180: "Backup", 0x240: "Enterprise",
+         0x2C0: "Prelogin"}
+
+
+def volume_role(superblock):
+    if len(superblock) < 966:
+        return None
+    role = struct.unpack_from("<H", superblock, 964)[0]
+    return ROLES.get(role, "0x%X" % role) if role else None
+
+
+class VolumeReader(OffsetReader):
+    """The bytes of a container, opened for one of its volumes. The volumes
+    share the container's space, so they are read from the same bytes."""
+
+    def __init__(self, source, offset, size, oid, label=""):
+        super().__init__(source, offset, size, label)
+        self.apfs_volume = oid
+
+    def place(self, offset):
+        if not 0 <= offset < self.size:
+            return None
+        return self.offset + offset, self.size - offset
+
+
 class ApfsContainer:
     def __init__(self, source):
         self.source = source
@@ -285,8 +320,9 @@ class ApfsContainer:
         hit = self.omap.get(oid)
         return hit[0] if hit else None
 
-    def volumes(self):
-        out = []
+    def superblocks(self):
+        """(object number, block, superblock) of each volume that can be
+        read, in the container's order."""
         for oid in self.nx["fs_oids"]:
             blk = self.resolve(oid)
             if blk is None:
@@ -302,14 +338,20 @@ class ApfsContainer:
                 self.findings.append("Volume superblock %d at block %d is "
                                      "truncated; skipped." % (oid, blk))
                 continue
-            out.append(ApfsVolume(self, buf, blk, oid))
-        return out
+            yield oid, blk, buf
+
+    def volumes(self):
+        return [ApfsVolume(self, buf, blk, oid)
+                for oid, blk, buf in self.superblocks()]
 
     def default_volume(self):
-        vols = self.volumes()
-        if not vols:
-            raise ValueError("APFS container holds no readable volumes.")
-        return vols[0]
+        """The volume the source was opened for (see VolumeReader), else the
+        first."""
+        want = getattr(self.source, "apfs_volume", None)
+        for oid, blk, buf in self.superblocks():
+            if want in (None, oid):
+                return ApfsVolume(self, buf, blk, oid)
+        raise ValueError("APFS container holds no readable volumes.")
 
     def info(self):
         return {
@@ -352,16 +394,12 @@ class ApfsVolume:
         self.root_tree_oid = struct.unpack("<Q", buf[136:144])[0]
         self.extentref_oid = struct.unpack("<Q", buf[144:152])[0]
         self.snap_meta_oid = struct.unpack("<Q", buf[152:160])[0]
-        self.next_obj_id = struct.unpack("<Q", buf[184:192])[0] \
-            if len(buf) >= 192 else 0
-        self.num_files = struct.unpack("<Q", buf[192:200])[0] \
-            if len(buf) >= 200 else 0
-        self.num_dirs = struct.unpack("<Q", buf[200:208])[0] \
-            if len(buf) >= 208 else 0
+        self.next_obj_id, self.num_files, self.num_dirs = \
+            struct.unpack_from("<QQQ", buf, 176) if len(buf) >= 200 \
+            else (0, 0, 0)
         self.uuid = buf[240:256].hex() if len(buf) >= 256 else ""
-        self.label = ""
-        if len(buf) >= 960:
-            self.label = buf[704:960].split(b"\x00")[0].decode("utf-8", "replace")
+        self.label = volume_name(buf)
+        self.role = volume_role(buf)
         # APFS_FS_UNENCRYPTED in apfs_fs_flags: clear means the volume's
         # metadata and files are encrypted with its volume key.
         self.fs_flags = struct.unpack("<Q", buf[264:272])[0] \
@@ -644,11 +682,20 @@ class ApfsVolume:
                     "<QQ", val, 4)
         return out
 
+    @staticmethod
+    def _stream_id(oid, recs):
+        """What the extents of an inode's content are filed under. It is the
+        inode's own number only until the file is cloned, or changes its
+        content with another (as programs do that save safely): then the
+        inode names another one."""
+        ino = recs["inode"].get(oid)
+        return (ino or {}).get("private_id") or oid
+
     def _size_of(self, oid, recs):
         ino = recs["inode"].get(oid)
         if ino and ino.get("size") is not None:
             return ino["size"]
-        ext = recs["extent"].get(oid) or []
+        ext = recs["extent"].get(self._stream_id(oid, recs)) or []
         return sum(e["length"] for e in ext)
 
     def _compression(self, oid, ino, recs, entry):
@@ -741,10 +788,13 @@ class ApfsVolume:
         return out
 
     def runs(self, oid, size=None):
+        """The extents of a file; with `size`, those of a stream, which has
+        no inode, by its own number."""
         recs = self._catalog()
-        ext = sorted(recs["extent"].get(oid, []), key=lambda e: e["logical"])
         if size is None:
             size = self._size_of(oid, recs)
+            oid = self._stream_id(oid, recs)
+        ext = sorted(recs["extent"].get(oid, []), key=lambda e: e["logical"])
         out = []
         remaining = size
         for e in ext:
@@ -823,14 +873,14 @@ class ApfsVolume:
                         "length": self.block_size - tail}
             else:
                 info["note"] = ("No file extents. The content may be stored in "
-                                "an extended attribute (small files and "
-                                "compressed files often are) or the file may "
-                                "be a clone sharing another file's extents.")
+                                "an extended attribute, as that of compressed "
+                                "files often is.")
         if self.locked:
             info["note"] = _t("apfs.locked_note")
         if recs["xattr"].get(oid):
             info["xattrs"] = xattr_mod.for_client(recs["xattr"][oid])
-        if ino and ino.get("size") is None and recs["extent"].get(oid):
+        if ino and ino.get("size") is None \
+                and recs["extent"].get(self._stream_id(oid, recs)):
             info["note"] = ("No data stream field on this inode, so the size "
                             "shown is the total of its extents and is rounded "
                             "up to the block size.")
@@ -868,19 +918,22 @@ class ApfsVolume:
             "last_unmount": self.unmount_time,
             "encrypted": self.encrypted,
             "locked": self.locked,
+            "role": self.role,
             "catalog_root": self.root_tree_oid,
             "objects_mapped": len(self.omap),
             "findings": list(self.c.findings) + list(self.findings),
         }
 
     def allocated_extents(self):
-        recs = self._catalog()
+        """What the files of every volume of the container use: the volumes
+        share one space, so what this one does not use may be another's."""
         out = []
-        for oid, ext in recs["extent"].items():
-            for e in ext:
-                if e["phys"]:
-                    out.append((e["phys"] * self.block_size,
-                                e["phys"] * self.block_size + e["length"]))
+        for v in [self] + [v for v in self.c.volumes() if v.oid != self.oid]:
+            for ext in v._catalog()["extent"].values():
+                for e in ext:
+                    if e["phys"]:
+                        at = e["phys"] * self.block_size
+                        out.append((at, at + e["length"]))
         return out
 
     def snapshots(self):

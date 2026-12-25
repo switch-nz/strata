@@ -1,0 +1,41 @@
+name: macOS volumes
+
+# macOS writes files of every shape to APFS and HFS+ volumes, and what it then
+# reads from them is compared with what Strata reads from the same bytes.
+# tests/crosscheck_macos.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/apfs.py"
+      - "engine/fs/hfsplus.py"
+      - "engine/decmpfs.py"
+      - "tests/crosscheck_macos.py"
+      - ".github/workflows/crosscheck-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macosfs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  volumes:
+    name: APFS and HFS+ against macOS
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check
+        run: |
+          sudo "$(which python3)" -X utf8 tests/crosscheck_macos.py --results /tmp/results.md
+      - name: Result
+        if: always()
+        run: cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
