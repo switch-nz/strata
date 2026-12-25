@@ -65,12 +65,13 @@ recognised and refused by name today; these entries are about *reading* it.
       so still needs checking. Not read: a SESPARSE that was not closed
       cleanly, snapshots kept inside a QCOW2, encrypted QCOW2,
       external data files, subcluster (extended L2) tables and zstd.
-- [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA
-      and LZFSE chunks. Verified only against synthetic images built from the
-      published layout (plus a real LZFSE stream from Apple's encoder);
-      images written by Apple's tools still need checking. Encrypted,
-      segmented and sparse images, and images with ADC chunks, are refused
-      with a reason; reading a sparse bundle (a folder) is not done.
+- [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA,
+      LZFSE and ADC chunks, in one file or several; sparse images, sparse
+      bundles and ASIF. The checksums an image stores are compared. Compared with
+      hdiutil and macOS ([how](CROSSCHECK.md)). Encrypted images are refused
+      with a reason.
+- [x] **Android sparse images**, compared with img2simg and simg2img. The parts
+      of an image that was split for flashing are opened one by one.
 - [~] **AFF4** — a Map over one or more ImageStreams, or a bare ImageStream,
       is read; stored, zlib/Deflate, Snappy or LZ4 chunks, a damaged chunk or
       bevy index reading as zeros and reported rather than failing the

@@ -338,6 +338,70 @@ def run_dmg(data):
     run_ewf(data, name="disk.dmg")
 
 
+def _adc_seed():
+    import imagebuild_dmg
+    return imagebuild_dmg.adc_stream(b"some text, some more text. " * 60
+                                     + bytes(range(256)) + bytes(3000))
+
+
+def run_adc(data):
+    from engine import dmg
+    try:
+        dmg.adc_decode(data, 1 << 16)
+    except ValueError:
+        pass
+
+
+def _sparseimage_seed():
+    import imagebuild_sparse as b
+    return b.sparseimage(1100 * 512, {i: b"%4d" % i * 128 for i in
+                                      range(1100) if i % 9}, 512)
+
+
+def _asif_seed():
+    import imagebuild_sparse as b
+    n = 32768
+    return b.asif(2060 * n, {
+        0: (b.WHOLE, b"a" * n, None), 2: (b.DISCARDED, b"", None),
+        1: (b.PARTLY, b"b" * n, [1, 0, 2, 1] * (n // 2048)),
+        2055: (b.WHOLE, b"c" * n, None)}, n, most=1 << 28)
+
+
+def _android_seed():
+    import imagebuild_sparse as b
+    return b.android([(b.RAW, 2, b"abcd" * 512), (b.FILL, 3, b"wxyz"),
+                      (b.DONT_CARE, 2, b""), (b.RAW, 1, b"efgh" * 256),
+                      (b.CRC, 0, b"")], 1024)[0]
+
+
+def _sparsebundle_seed():
+    import imagebuild_sparse as b
+    with tempfile.TemporaryDirectory(prefix="strata-fuzz-") as folder:
+        b.bundle(os.path.join(folder, "b"), 5 * 4096 + 512, {}, 4096)
+        with open(os.path.join(folder, "b", "Info.plist"), "rb") as fh:
+            return fh.read()
+
+
+def run_sparsebundle(data, _dir=[]):
+    """Any property list, over bands that stay as they are."""
+    import imagebuild_sparse as b
+    from engine import ewf
+    if not _dir:
+        _dir.append(tempfile.mkdtemp(prefix="strata-fuzz-"))
+        b.bundle(os.path.join(_dir[0], "t.sparsebundle"), 5 * 4096,
+                 {0: b"a" * 4096, 3: b"b" * 900}, 4096)
+        os.unlink(os.path.join(_dir[0], "t.sparsebundle", "Info.bckup"))
+    folder = os.path.join(_dir[0], "t.sparsebundle")
+    with open(os.path.join(folder, "Info.plist"), "wb") as fh:
+        fh.write(data)
+    img = ewf.open_image(folder)
+    try:
+        for at in range(0, min(img.size, 1 << 20), 5000):
+            img.read_at(at, 4096)
+    finally:
+        img.close()
+
+
 def _dmg_seed():
     import imagebuild_dmg
     rng = random.Random(1)
@@ -1069,6 +1133,13 @@ def targets():
     out["logfile"] = (_logfile_seed, run_logfile)
     out["lzfse"] = (_lzfse_seed, run_lzfse)
     out["dmg"] = (_dmg_seed, run_dmg)
+    out["dmg-adc"] = (_adc_seed, run_adc)
+    out["sparseimage"] = (_sparseimage_seed, lambda d: run_ewf(
+        d, name="t.sparseimage"))
+    out["asif"] = (_asif_seed, lambda d: run_ewf(d, name="t.asif"))
+    out["sparsebundle"] = (_sparsebundle_seed, run_sparsebundle)
+    out["android-sparse"] = (_android_seed, lambda d: run_ewf(
+        d, name="t.simg"))
     out["pst"] = (lambda: _pst_seed(False, attachment=b"z" * 9000), run_pst)
     out["pst-ansi"] = (lambda: _pst_seed(True, attachment=b"z" * 9000),
                        run_pst)

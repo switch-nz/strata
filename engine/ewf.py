@@ -13,6 +13,7 @@ from . import vmdk as vmdk_mod
 from . import vdi as vdi_mod
 from . import qcow2 as qcow2_mod
 from . import dmg as dmg_mod
+from . import sparse as sparse_mod
 from . import aff4 as aff4_mod
 from . import ewf2 as ewf2_mod
 from . import memimage as mem_mod
@@ -1260,9 +1261,9 @@ class RawImage:
                 "findings": list(self.findings)}
 
 UNSUPPORTED = (
-    (b"sprs", "Apple sparse image",
-     "A growable Apple image (.sparseimage), a different format from DMG. "
-     "Convert it with hdiutil convert -format UDRW first."),
+    (b"encrcdsa", "Encrypted Apple disk image",
+     "Its content cannot be read without the password. Attach it with "
+     "hdiutil on a Mac, read-only, and image the disk that appears."),
     (b"AFF\x00", "Advanced Forensic Format (AFF)",
      "Not implemented. Convert to E01 or raw first."),
     (b"EVF2\x0d\x0a\x81\x00", "EWF2 / Ex01",
@@ -1395,6 +1396,13 @@ def open_disk(path, chain):
 
 
 def _open_image(path):
+    bundle = sparse_mod.bundle_of(path)
+    if bundle:
+        try:
+            return sparse_mod.SparseBundle(bundle)
+        except sparse_mod.SparseError as exc:
+            raise UnsupportedContainer(
+                "Apple sparse bundle: " + exc.message, exc.advice)
     if aff4_mod.looks_like_aff4(path):
         # AFF4 is a Zip64 container with no magic bytes of its own, so it is
         # matched by extension only; Aff4Image's own parsing then requires
@@ -1420,6 +1428,22 @@ def _open_image(path):
             # path again; each seeks before every read.
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
                                 head, tail)
+        for looks, reader, name in (
+                (sparse_mod.looks_like_sparseimage, sparse_mod.SparseImage,
+                 "Apple sparse image"),
+                (sparse_mod.looks_like_asif, sparse_mod.AsifImage,
+                 "Apple sparse image (ASIF)"),
+                (sparse_mod.looks_like_android, sparse_mod.AndroidSparse,
+                 "Android sparse image")):
+            if looks(head):
+                try:
+                    return reader(path, os.fdopen(os.dup(fh.fileno()), "rb"))
+                except sparse_mod.SparseError as exc:
+                    raise UnsupportedContainer(
+                        "%s: %s" % (name, exc.message), exc.advice)
+        if tail[-8:] == b"cdsaencr":
+            # The older form of encryption names itself at the end.
+            raise UnsupportedContainer(*identify_unsupported(b"encrcdsa"))
         if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head) \
                 or mem_mod.is_hiberfil(path, head):
             try:

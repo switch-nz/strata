@@ -6125,7 +6125,10 @@ async function runVerify() {
   } else if (verdict === 'mismatch') {
     toast(txt('messages.acquisition_hash_mismatch', { md5: r.computed_md5 }));
   } else {
-    toast(txt('messages.no_stored_hash_computed', { md5: r.computed_md5 }));
+    // Some formats keep checksums in place of a hash; the note says how
+    // those came out.
+    toast(txt('messages.no_stored_hash_computed', { md5: r.computed_md5 })
+          + (r.note ? ' ' + r.note : ''));
   }
   showPartition(S.image);
 }
@@ -10973,7 +10976,7 @@ async function browse(path, { into = '#browser', target = '#open-path',
          i.case ? ' is-case' : ''}"
        data-path="${esc(i.path)}" data-dir="${i.dir ? 1 : 0}">
        ${i.dir ? '▸' : (i.case ? '▣' : ' ')} ${esc(i.name)}
-       <span class="sz">${i.dir || i.case ? '' : fmt.bytes(i.size)}</span></div>`).join('')}`;
+       <span class="sz">${i.dir || i.case || i.size == null ? '' : fmt.bytes(i.size)}</span></div>`).join('')}`;
   $$(into + ' .item').forEach(el => el.addEventListener('click', () => {
     if (el.dataset.dir === '1') {
       browse(el.dataset.path, { into, target, kind, onPick, onDir });

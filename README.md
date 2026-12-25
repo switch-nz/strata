@@ -25,7 +25,9 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | VHDX | fixed, dynamic and differencing (`.avhdx`); the log of one that was copied while in use is applied in memory |
 | VHD | fixed, dynamic and differencing |
 | VDI | VirtualBox dynamic, fixed and differencing disks |
-| DMG | Apple UDIF images with raw, zero-fill, zlib, bzip2, LZMA and LZFSE chunks; an encrypted or segmented image, or one with ADC chunks, is refused |
+| DMG | Apple UDIF images with raw, zero-fill, zlib, bzip2, LZMA, LZFSE and ADC chunks, in one file or several; an encrypted image is refused |
+| Apple sparse images | `.sparseimage` and `.asif` files, and `.sparsebundle` folders; encrypted ones are refused |
+| Android sparse images | `.simg` |
 | QCOW2 | versions 2 and 3, including compressed clusters; a backing file may be raw, QCOW2 or any of the four formats above; an encrypted disk, or one with an external data file, subcluster tables or non-zlib compression, is refused |
 | RAID 0 / 1 / 5, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. A ZFS pool of any layout needs only the images of its devices, in any order |
 | AD1 | AccessData logical images |

@@ -400,6 +400,18 @@ differencing disks, and five copies of a disk taken while it was written to,
 all made by Windows 11 (`tests/knownstate/vhdx.ps1`). Every MiB of each is what
 Windows read. Without the log, 12 to 18 MiB of each copy would not be.
 
+## Disk images of Apple and Android
+
+`tests/crosscheck_apple.py` runs in two places. On a Mac, hdiutil and diskutil make
+sparse images, sparse bundles and ASIF images, macOS writes to places all over them, and hdiutil
+converts a volume to each kind of DMG it can make, one of them also split over
+several files. macOS then attaches every image and reads the whole disk, which
+has to be what Strata reads; the checksums stored in a DMG have to match as
+well. On Linux, Android sparse images made by img2simg, and ones the test
+builds and simg2img reads, are compared in the same way, and two images made on
+a Mac, among the test data of dfVFS, are compared with libmodi. The results are
+in [CROSSCHECK-APPLE-RESULTS.md](CROSSCHECK-APPLE-RESULTS.md).
+
 ## Disc images
 
 `tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:

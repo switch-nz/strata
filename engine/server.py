@@ -76,6 +76,7 @@ from . import pluginlock as pluginlock_mod
 from . import plugins as plugins_mod
 from . import casepref as casepref_mod
 from . import raid as raid_mod
+from . import sparse as sparse_mod
 from . import mdraid as mdraid_mod
 from . import structure as structure_mod
 from . import volume as volume_mod
@@ -811,6 +812,10 @@ class Session:
             # trailing separator would also put the default case folder and
             # exports inside the evidence folder.
             path = os.path.abspath(path)
+        if path and raid is None and not logical:
+            # Chosen by the property list inside it, a sparse bundle is
+            # still the folder.
+            path = sparse_mod.bundle_of(path) or path
         if raid is not None:
             # A RAID set is assembled from its members for this exhibit
             # alone, so it is not shared between sessions as a file is; its
@@ -2904,7 +2909,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": _t("server.open.bad_kind") % kind})
             if not p or not os.path.exists(p):
                 return self._send(400, {"error": _t("server.open.file_found") % p})
-            if kind in ("image", "file") and os.path.isdir(p):
+            if kind == "folder" and sparse_mod.bundle_of(p) == p:
+                # An Apple disk image that happens to be a folder: the disk
+                # is the evidence, not the files it is stored in.
+                kind = "image"
+            if kind in ("image", "file") and os.path.isdir(p) \
+                    and not (kind == "image" and sparse_mod.bundle_of(p)):
                 return self._send(400, {"error": _t("server.open.not_a_file") % p})
             if kind == "folder" and not os.path.isdir(p):
                 return self._send(400, {"error": _t("server.open.not_a_folder") % p})
@@ -3324,7 +3334,8 @@ class Handler(BaseHTTPRequestHandler):
                         here.append(path)
                     continue
                 there = (os.path.isdir(path) if k == "folder"
-                         else os.path.isfile(path))
+                         else os.path.isfile(path)
+                         or bool(sparse_mod.bundle_of(path)))
                 (here if there else missing).append(path)
 
             if not here:
@@ -6679,7 +6690,8 @@ IMAGE_EXTS = (
     ".dd", ".raw", ".img", ".001", ".bin", ".iso",
     ".vhdx", ".avhdx",
     ".vmdk",
-    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",
+    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".sparseimage",
+    ".asif", ".ad1", ".aff", ".aff4", ".af4", ".simg",
     ".dmp", ".lime", ".mem", ".vmem",
 )
 CASE_EXTS = (".strata",)
@@ -6700,7 +6712,12 @@ def _browse(root, exts=IMAGE_EXTS):
             if name.startswith("."):
                 continue
             case = is_dir and casedb_mod.is_case(full)
-            if is_dir or exts is None \
+            bundle = is_dir and exts is IMAGE_EXTS \
+                and sparse_mod.bundle_of(full)
+            if bundle:
+                is_dir = False            # one disk image, kept as a folder
+                size = None
+            if is_dir or bundle or exts is None \
                     or os.path.splitext(name)[1].lower() in exts:
                 items.append({"name": name, "path": full,
                               "dir": is_dir and not case, "case": case,
