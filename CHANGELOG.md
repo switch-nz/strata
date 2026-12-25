@@ -71,6 +71,10 @@ records, not how the code changed.
   copies, with every file, its times and content, and every block. All agree but
   for blocks that no file uses, for which Windows gives no fixed answer
   (docs/CROSSCHECK.md).
+- **Examiner validation pack for 0.20.0**
+  ([docs/validation/0.20.0.md](docs/validation/0.20.0.md)). New in it: APFS and
+  HFS+ compared with macOS itself, UDF with Linux and Windows, and LVM volumes
+  over several disks.
 
 ## [0.20.0] - 2026-12-25
 
