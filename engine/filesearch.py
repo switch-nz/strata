@@ -57,6 +57,14 @@ def _walk(fs, root_node, path, out, depth, max_depth, seen, progress=None,
 
 DEFAULT_BUDGET = 5000000
 
+def look(fs, root_node, progress=None):
+    """Before a walk from the top: have the folders found that no other
+    folder names, so that they are walked too."""
+    if hasattr(fs, "find_lost") and root_node in (
+            None, 0, getattr(fs, "root_node", None)):
+        fs.find_lost(None if progress is None else lambda _part: progress(0))
+
+
 def _walked(fs, root_node):
     """After a walk from the top: some damage only shows in what is left
     over once everything listed is accounted for."""
@@ -70,6 +78,7 @@ def _walked(fs, root_node):
 def collect(fs, root_node, path="/", max_depth=64, budget=DEFAULT_BUDGET,
             state=None, progress=None):
     out = []
+    look(fs, root_node, progress)
     _walk(fs, root_node, path, out, 0, max_depth, {root_node},
           progress=progress, budget=budget,
           state=state if state is not None else {})
@@ -102,6 +111,7 @@ def walk_stream(fs, root_node, on_entry, path="/", max_depth=64,
     so the cost of walking a large tree is not paid twice: once to build
     the list, once to use it. Returns the number of entries walked."""
     sink = _StreamSink(on_entry)
+    look(fs, root_node)
     _walk(fs, root_node, path, sink, 0, max_depth, {root_node},
           budget=budget, state=state if state is not None else {})
     _walked(fs, root_node)

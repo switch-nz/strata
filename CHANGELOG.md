@@ -11,6 +11,18 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Folders on FAT and exFAT that nothing names any more are listed**, with what
+  is in them, in a folder `$OrphanFiles` at the top of the volume. They are found
+  in the free clusters, after the folder above them was deleted and written over,
+  or after the volume was formatted again. Until now files in them could only be
+  carved, without names or times. The search runs in the background when the
+  volume is opened, and before searches, hashing and timelines; a case keeps its
+  result. The folder's own name is not known, so it is called by its place.
+  **Look again at memory cards and USB sticks that were formatted** where names
+  or times of earlier files matter.
+
 ## [0.21.0] - 2026-12-26
 
 **Look again at these, if read with 0.20.0 or earlier:**
