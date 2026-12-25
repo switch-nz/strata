@@ -1,0 +1,34 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_ldm.py makes: has libldm put
+# the volumes of Windows dynamic disks together on Linux's device mapper, and
+# writes to the console what Linux then reads from each.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+export DM_DISABLE_UDEV=1
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /run /mnt /etc/lvm
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+
+echo TRUTH-START
+# One group of disks after another, in the order crosscheck_ldm.py adds them.
+for disks in abcdefghij klmnopqrs; do
+  args=
+  for d in $(echo $disks | sed 's/./& /g'); do args="$args -d /dev/vd$d"; done
+  ldmtool $args create all > /tmp/made 2> /tmp/log || { echo "FAILED create $disks"; cat /tmp/log; }
+done
+for v in /dev/mapper/ldm_vol_*; do
+  name=${v##*/}
+  echo "VOLUME $name $(blockdev --getsize64 $v) $(sha256sum < $v | cut -d' ' -f1)"
+  if mount -t ntfs3 -o ro $v /mnt; then
+    (cd /mnt; find . -type f | while read f; do
+      echo "NTFSFILE $name $(sha256sum < "$f" | cut -d' ' -f1) ${f#./}"
+    done)
+    umount /mnt
+  else
+    echo "FAILED mount $name"
+  fi
+done
+echo TRUTH-END
+poweroff -f

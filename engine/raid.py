@@ -1,5 +1,5 @@
-"""RAID 0, 1, 5, 6 and 10 sets reassembled from member images, and ZFS pools and
-LVM volume groups of several devices.
+"""RAID 0, 1, 5, 6 and 10 sets reassembled from member images, and ZFS pools,
+LVM volume groups and Windows dynamic disks of several devices.
 
 A set is defined by an examiner (name, level, chunk size, layout, and
 the members in slot order, each with the offset where the array's data starts
@@ -25,7 +25,8 @@ A ZFS pool says itself on each device how it is put together, so its
 definition is only the images, in any order (fs/zfsdisks.py). So do the disks
 of an LVM volume group: they are read one after another, as one image, and
 volume.scan lists the volumes over all of them. A member of one can itself be
-a RAID set, as in a NAS with disks of different sizes."""
+a RAID set, as in a NAS with disks of different sizes. Windows dynamic disks,
+whose own database says what is on them, are read the same way."""
 
 import hashlib
 import io
@@ -40,8 +41,10 @@ from .text import t as _t
 
 ZFS = "zfs"
 LVM = "lvm"
-OWN_WORD = (ZFS, LVM)           # these say themselves how they go together
-LEVELS = (0, 1, 5, 6, 10, ZFS, LVM)
+LDM = "ldm"
+JOINED = (LVM, LDM)             # read one after another, as one image
+OWN_WORD = (ZFS,) + JOINED           # these say themselves how they go together
+LEVELS = (0, 1, 5, 6, 10, ZFS, LVM, LDM)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
 DEFAULT_LAYOUT = "left-symmetric"
@@ -133,12 +136,14 @@ def clean_definition(d, inner=False):
         # Which device is missing is for the pool to say, not the examiner.
         raw = [m for m in raw if not isinstance(m, dict) or
                m.get("path") not in (None, "") or m.get("set") is not None]
-    least = {0: 2, 1: 2, 5: 3, 6: 4, 10: 2, ZFS: 1, LVM: 1}[level]
+    least = {0: 2, 1: 2, 5: 3, 6: 4, 10: 2, ZFS: 1, LVM: 1, LDM: 1}[level]
     if not least <= len(raw) <= MAX_MEMBERS:
         if level == ZFS:
             _bad("raid.zfs_member_count", MAX_MEMBERS)
         if level == LVM:
             _bad("raid.lvm_member_count", MAX_MEMBERS)
+        if level == LDM:
+            _bad("raid.ldm_member_count", MAX_MEMBERS)
         _bad("raid.member_count", level, least, MAX_MEMBERS)
     members, seen = [], set()
     for i, m in enumerate(raw, 1):
@@ -160,7 +165,7 @@ def clean_definition(d, inner=False):
             off = _whole(0 if off is None else off, "offset (member %d)" % i)
         if off is not None and not 0 <= off <= MAX_OFFSET:
             _bad("raid.offset_range", i, MAX_OFFSET)
-        if level == LVM:
+        if level in JOINED:
             off = 0                     # the whole disk is read
         if path in (None, ""):
             path = None
@@ -432,7 +437,7 @@ class RaidImage:
     def _geometry(self):
         if self.level == ZFS:
             return self._pool()
-        if self.level == LVM:
+        if self.level in JOINED:
             return self._join()
         d = self.definition
         n = len(self._members)
@@ -666,7 +671,7 @@ class RaidImage:
         length = min(length, self.size - offset)
         if self.level == ZFS:
             return self.zfs_disks.read_at(offset, length)
-        if self.level == LVM:
+        if self.level in JOINED:
             return self._read_joined(offset, length)
         out = bytearray()
         while length > 0:
@@ -725,7 +730,7 @@ class RaidImage:
         else:
             r = {"kind": None, "summary": _t(
                 "raid.zfs_checked" if self.level == ZFS else
-                "raid.lvm_checked" if self.level == LVM else
+                "raid.lvm_checked" if self.level in JOINED else
                 "raid.nothing_to_compare")}
         self.consistency = r
         return r
@@ -880,8 +885,9 @@ class RaidImage:
         if self.level == ZFS:
             return "ZFS pool %s (%s)" % (
                 self.zfs_disks.name, "; ".join(self.zfs_disks.describe()))
-        if self.level == LVM:
-            return "LVM disks (%d, read one after another)" % n
+        if self.level in JOINED:
+            return "%s disks (%d, read one after another)" % (
+                "LVM" if self.level == LVM else "Windows dynamic", n)
         if self.level == 0:
             return "RAID 0 (%d members, %s chunk)" % (n, _human(self.chunk))
         if self.level == 1:
@@ -893,6 +899,7 @@ class RaidImage:
         d = self.definition
         acq = {"set name": d["name"], "level": "ZFS pool"
                if self.level == ZFS else "LVM disks" if self.level == LVM
+               else "Windows dynamic disks" if self.level == LDM
                else "RAID %d" % self.level,
                "members": len(d["members"]),
                "members present": sum(1 for m in d["members"]
@@ -905,14 +912,14 @@ class RaidImage:
             acq["read from"] = "member %d" % (d["primary"] + 1)
         if self.level == ZFS:
             acq["layout"] = "; ".join(self.zfs_disks.describe())
-        elif self.level != LVM:
+        elif self.level not in JOINED:
             acq["size per member used"] = self._per
         for i, m in enumerate(d["members"], 1):
             if self.level == ZFS:
                 acq["member %d" % i] = "%s (data starts at %d)" % (
                     m["path"], self._starts[i - 1])
                 continue
-            if self.level == LVM:
+            if self.level in JOINED:
                 acq["member %d" % i] = "%s (starts at 0x%X here)" % (
                     m["path"] or "%s: %s" % (
                         self._members[i - 1]._title(),

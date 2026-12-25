@@ -173,7 +173,7 @@ def _sum(d, order):
 
 def look(paths, opener=None):
     """The sets the images at `paths` belong to, and what was not found."""
-    from . import lvm, volume
+    from . import ldm, lvm, volume
     if opener is None:
         from .ewf import open_image as opener
     found, without = [], []
@@ -199,9 +199,11 @@ def look(paths, opener=None):
     made = sets(found)
     groups, on = lvm.across(paths, [s["definition"] for s in made
                                     if s["definition"]], opener)
-    notes = ["%s holds no records of a Linux RAID set or of LVM." % short
-             for short in without if short not in on]
-    return {"sets": groups + made, "notes": notes}
+    windows, dynamic = ldm.across(paths, opener)
+    notes = ["%s holds no records of a Linux RAID set, of LVM or of Windows "
+             "dynamic disks." % short
+             for short in without if short not in on | dynamic]
+    return {"sets": groups + windows + made, "notes": notes}
 
 
 def sets(found):

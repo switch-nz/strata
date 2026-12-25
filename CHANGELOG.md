@@ -13,6 +13,18 @@ records, not how the code changed.
 
 ### Added
 
+- **Windows dynamic disks are read.** Such a disk has a database of its own that
+  says which volumes are on it; the partition table does not. Its volumes are
+  now listed by the names and drive letters Windows gave them. Simple volumes,
+  and one copy of a mirrored volume, open from a single disk. For volumes over
+  several disks (spanned, striped, RAID 5), choose "Read from the disks" in the
+  RAID dialog with the images of all of them. RAID 5 volumes are read with one
+  disk missing. A volume that needs a disk that is not there is named, with the
+  disk's name. **Look again at dynamic disks opened in earlier releases**: they
+  showed the partition table's entry, so a volume that did not start at the
+  beginning of the disk was missed, and one that goes on elsewhere was read as if
+  it did not. Compared with Linux on 19 disks made by Windows Server
+  (docs/CROSSCHECK-LDM-RESULTS.md).
 - **Snapshots of virtual machines are read**: VMware (`.vmdk`, ESXi's among
   them), Hyper-V (`.avhdx`), VirtualBox (`.vdi`) and QEMU (`.qcow2` with a
   backing file). Such a file holds only what changed from another disk, and was

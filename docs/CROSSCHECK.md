@@ -436,6 +436,16 @@ medium, and reads a DVD image that genisoimage wrote. The results are in
 UDF 2.01 and 2.50, with what Windows read from them: names, times, contents,
 named streams, places on the disk, and what two deleted files held.
 
+## Windows dynamic disks
+
+`tests/crosscheck_ldm.py` takes 19 disks that Windows Server 2003 R2 and 2008
+R2 made, from the tests of libldm: two groups with simple, spanned, striped,
+mirrored and RAID 5 volumes. A distribution's kernel is booted in QEMU, where
+libldm puts the volumes together and Linux writes down the digest of each and
+of the files on it. Strata's reading is compared with that, with all the disks,
+with each one missing in turn, and with each one alone. The results are in
+[CROSSCHECK-LDM-RESULTS.md](CROSSCHECK-LDM-RESULTS.md).
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty

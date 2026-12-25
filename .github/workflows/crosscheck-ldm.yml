@@ -1,0 +1,72 @@
+name: Windows dynamic disks
+
+# Takes disks that Windows Server made (from libldm's own tests), boots a kernel
+# from Ubuntu's own packages in QEMU where libldm puts their volumes together,
+# and compares what Strata reads from the disks with what Linux read.
+# tests/crosscheck_ldm.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/ldm.py"
+      - "engine/raid.py"
+      - "engine/volume.py"
+      - "tests/crosscheck_ldm.py"
+      - "tests/crosscheck_lvm.py"
+      - "tests/ldmboot/**"
+      - ".github/workflows/crosscheck-ldm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ldm-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  POOL: http://archive.ubuntu.com/ubuntu/pool
+  KERNEL: 6.8.0-31
+
+jobs:
+  ldm:
+    name: Dynamic disks against Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU and libldm
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd \
+            ldmtool lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs
+      - name: Download the kernel and the disks
+        # Release versions, which stay in the archive.
+        run: |
+          mkdir -p ~/kernel && cd ~/kernel
+          curl -sSfL --retry 3 -o image.deb "$POOL/main/l/linux-signed/linux-image-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o modules.deb "$POOL/main/l/linux/linux-modules-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o extra.deb "$POOL/main/l/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o libldm.tar.gz "$POOL/universe/libl/libldm/libldm_0.2.5.orig.tar.gz"
+          tar -xzf libldm.tar.gz --strip-components=4 \
+            libldm-libldm-0.2.5/test/data/ldm-data.tar.xz
+      - name: Put the volumes together on Linux
+        run: |
+          PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_ldm.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --samples ~/kernel/ldm-data.tar.xz \
+            --out ~/disks
+      - name: Check
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_ldm.py check ~/disks --results /tmp/results.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0

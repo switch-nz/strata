@@ -1227,7 +1227,7 @@ function partNumber(p, parts) {
   const list = parts || S.volumes?.partitions || [];
   let n = 0;
   for (const x of list) {
-    if (x.allocated === false || x.lvm || x.md || x.apfs) continue;
+    if (x.allocated === false || x.lvm || x.ldm || x.md || x.apfs) continue;
     n += 1;
     if (x.offset === p.offset) return n;
   }
@@ -1238,11 +1238,11 @@ const logicalRegion = p => !!(p && p.logical);
 
 function partName(p, parts) {
   if (!p) return txt('ui.whole_image');
-  if (p.allocated === false) return p.lvm || p.md ? p.type
+  if (p.allocated === false) return p.lvm || p.ldm || p.md ? p.type
     : txt('ui.unpartitioned_space');
   if (logicalRegion(p) || p.memory) return p.slot;
   // A logical volume has a name of its own, and no number in any table.
-  if (p.lvm || p.md) return p.name;
+  if (p.lvm || p.ldm || p.md) return p.name;
   if (p.apfs) return p.name ? `${p.slot} “${p.name}”` : p.slot;
   const n = partNumber(p, parts);
   // The name the partition table gives the partition (as FTK Imager and
@@ -1430,7 +1430,7 @@ function partitionNode(ev, p, parts, depth) {
       ? on => toggleListAll(on, p, null, ev) : null,
     picked: isListScope(p, null),
     pickTitle: txt('ui.tree.list_volume'),
-    tag: p.lvm ? 'LVM' : p.md ? 'RAID' : p.apfs ? 'APFS' : p.slot,
+    tag: p.lvm ? 'LVM' : p.ldm ? 'Dynamic' : p.md ? 'RAID' : p.apfs ? 'APFS' : p.slot,
     cls: p.allocated === false ? 'gap' : '',
     depth,
     data: { part: p.offset, ev: ev.evidence_id ?? '' },
@@ -11037,8 +11037,9 @@ const raidBlank = () => ({ path: '', offset: '', missing: false });
 const raidLevel = () => (raidOwnWord($('#raid-level').value)
   ? $('#raid-level').value : +$('#raid-level').value);
 // These say on each disk how they go together, so only the images are asked.
-const raidOwnWord = level => level === 'zfs' || level === 'lvm';
-const raidMin = level => ({ zfs: 1, lvm: 1, 5: 3, 6: 4 })[level] || 2;
+const raidJoined = level => level === 'lvm' || level === 'ldm';
+const raidOwnWord = level => level === 'zfs' || raidJoined(level);
+const raidMin = level => ({ zfs: 1, lvm: 1, ldm: 1, 5: 3, 6: 4 })[level] || 2;
 
 function raidDialog() {
   const dlg = $('#dlg-raid');
@@ -11123,7 +11124,7 @@ function renderRaidMembers() {
         aria-label="${esc(txt('ui.raid.member_path'))}"
         ${m.missing || m.set ? 'disabled' : ''}>
       <input type="text" data-k="offset" size="9" value="${esc(m.offset)}"
-        ${level === 'lvm' ? 'hidden' : ''}
+        ${raidJoined(level) ? 'hidden' : ''}
         placeholder="${level === 'zfs' ? esc(txt('ui.raid.offset_found')) : 0}" title="${esc(txt('ui.raid.member_offset_title'))}"
         aria-label="${esc(txt('ui.raid.member_offset'))}">
       ${level !== 0 && !raidOwnWord(level) ? `<label class="check" title="${
@@ -11205,7 +11206,7 @@ function raidDefinition() {
     if (!m.missing && !path) {
       return { error: txt('ui.raid.member_no_path', { n: i + 1 }) };
     }
-    const off = level === 'lvm' ? 0 : m.offset.trim() ? tplNumber(m.offset)
+    const off = raidJoined(level) ? 0 : m.offset.trim() ? tplNumber(m.offset)
       : level === 'zfs' ? null : 0;
     members.push({ path: path || null, offset: off,
                    ...(path && m.length ? { length: m.length } : {}) });

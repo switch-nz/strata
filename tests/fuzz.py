@@ -197,6 +197,29 @@ def run_lvm_disks(data):
             _read_lvm(img, volume.scan(img))
 
 
+def run_ldm(data):
+    """The first of three dynamic disks: by itself, and with the others."""
+    from engine import mdraid, raid, volume
+    from test_ldm import disks
+    img = BytesImage(data)
+    _read_lvm(img, volume.scan(img))
+    images = {"a": img}
+    images.update(zip("bc", (BytesImage(d) for d in disks()[1:])))
+
+    def opener(path):
+        return images[os.path.basename(path)]
+
+    for s in mdraid.look(["a", "b", "c"], opener)["sets"]:
+        if s["definition"]:
+            img = raid.RaidImage(s["definition"], opener)
+            _read_lvm(img, volume.scan(img))
+
+
+def _ldm_seed():
+    from test_ldm import disks
+    return disks()[0]
+
+
 def _lvm_disks_seed():
     from test_lvm_disks import disks
     return disks()[0]
@@ -1200,6 +1223,7 @@ def targets():
         pass
     import imagebuild_lvm
     out["lvm"] = (imagebuild_lvm.build, run_lvm)
+    out["ldm"] = (_ldm_seed, run_ldm)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)
     out["aff4"] = (_aff4_seed, run_aff4)

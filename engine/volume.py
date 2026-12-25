@@ -7,8 +7,8 @@ MBR_TYPES = {
     0x00: "Empty", 0x01: "FAT12", 0x04: "FAT16 <32M", 0x05: "Extended",
     0x06: "FAT16", 0x07: "NTFS / exFAT / HPFS", 0x0B: "FAT32 CHS",
     0x0C: "FAT32 LBA", 0x0E: "FAT16 LBA", 0x0F: "Extended LBA",
-    0x11: "Hidden FAT12", 0x82: "Linux swap", 0x83: "Linux",
-    0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA8: "Apple UFS",
+    0x11: "Hidden FAT12", 0x42: "Windows dynamic disk",
+    0x82: "Linux swap", 0x83: "Linux", 0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA8: "Apple UFS",
     0xAF: "Apple HFS/HFS+", 0xEE: "GPT protective", 0xEF: "EFI System",
     0xFD: "Linux RAID",
 }
@@ -17,6 +17,8 @@ GPT_GUIDS = {
     "c12a7328-f81f-11d2-ba4b-00a0c93ec93b": "EFI System",
     "e3c9e316-0b5c-4db8-817d-f92df00215ae": "Microsoft Reserved",
     "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7": "Microsoft Basic Data",
+    "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3": "Windows dynamic disk database",
+    "af9b60a0-1431-4f62-bc68-3311714a69ad": "Windows dynamic disk",
     "de94bba4-06d1-4d40-a16a-bfd50179d6ac": "Windows Recovery",
     "0fc63daf-8483-4772-8e79-3d69d8477de4": "Linux filesystem",
     "e6d6d379-f507-44c2-a23c-238f2a3df928": "Linux LVM",
@@ -1098,6 +1100,7 @@ def scan(source):
         return disc
     layout = Layout(_scan(source))
     if not getattr(source, "memory", False):
+        open_ldm(source, layout)
         open_md(source, layout)
         open_apfs(source, layout)
         open_lvm(source, layout)
@@ -1106,7 +1109,8 @@ def scan(source):
 
 def _joined(source):
     """The layout of several disks read as one image: each disk's own, one
-    after another, and the LVM volumes over all of them."""
+    after another, and the volumes of LVM or of Windows dynamic disks over
+    all of them."""
     ss = getattr(source, "bytes_per_sector", 512) or 512
     layout = Layout({"scheme": "Several disks", "partitions": [],
                      "findings": []})
@@ -1123,6 +1127,7 @@ def _joined(source):
                      start_sector=(p["offset"] + base) // ss,
                      sector_count=p["size"] // ss)
             layout["partitions"].append(p)
+    open_ldm(source, layout)
     open_lvm(source, layout)
     return layout
 
@@ -1309,6 +1314,241 @@ def open_apfs(source, layout):
                         "superblock, with the size of the container.%s"
                         % (i + 1, len(found), p["slot"], about(buf))})
     layout["partitions"] = out
+
+
+def open_ldm(source, layout):
+    """List the volumes of Windows dynamic disks in place of the partitions
+    that mark them. The partition table does not say what is on such a disk;
+    a database of its own does."""
+    from . import ldm
+    joined = getattr(source, "joined", None)
+    bases = [(base, image.size, name) for base, image, name in joined] \
+        if joined else [(0, source.size, None)]
+    disks, rows = [], layout["partitions"]
+    findings = layout.setdefault("findings", [])
+    for base, size, _ in bases:
+        here = [p for p in rows if base <= p["offset"] < base + size]
+        d, why = ldm.on(source, here, base, size)
+        if d is not None:
+            disks.append(d)
+        elif why is not None:
+            for p in here:
+                if ldm.is_dynamic(p) == "data":
+                    text = ("This is a Windows dynamic disk, but %s, so its "
+                            "volumes cannot be listed." % why)
+                    p["note"] = " ".join(
+                        n for n in (p.get("note"), text) if n)
+    if not disks:
+        return False
+    groups, alone = ldm.groups(disks)
+    for d in alone:
+        findings.append(
+            "The disk%s is a Windows dynamic disk, but %s, so its volumes "
+            "cannot be listed." % (
+                " at 0x%X" % d.base if len(bases) > 1 else "", d.why))
+    for g in groups:
+        rows = _ldm_group(source, layout, g, rows, len(bases))
+    layout["partitions"] = rows
+    return bool(groups)
+
+
+def _ldm_group(source, layout, g, rows, count):
+    """`rows` with the volumes of one group of dynamic disks put in."""
+    from . import ldm
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    findings = layout["findings"]
+    findings.extend(g.findings)
+    used = sorted((d for d in g.disks if d in g.here.values()),
+                  key=lambda d: d.base)
+    for d in g.disks:
+        where = "" if count < 2 else " (%s, at 0x%X)" % (
+            g.disk_name(d) or "a disk", d.base)
+        findings.extend(f + where for f in d.findings)
+        if d.why:
+            findings.append("This dynamic disk's own database cannot be read%s"
+                            ": %s. That of another disk is used." % (
+                                where, d.why))
+        elif d.sequence < g.database.sequence:
+            findings.append(
+                "The dynamic disk%s has an older description of its group "
+                "(change %d) than another disk here (change %d). It was not "
+                "attached when the group was last changed." % (
+                    where, d.sequence, g.database.sequence))
+    text = "Windows dynamic disk%s of the group %s (%s)." % (
+        "" if len(used) == 1 else "s", g.name,
+        ", ".join(g.known[i].name for i in sorted(g.here)) or
+        "not listed in it")
+    if g.missing:
+        text += " %d of the group's %d disks %s not in this image: %s." % (
+            len(g.missing), len(g.known),
+            "is" if len(g.missing) == 1 else "are",
+            ", ".join(r.name for r in g.missing))
+        if count < 2:
+            text += (" Volumes over more than one disk can be read with the "
+                     "images of all of them: \"Windows dynamic disks\" in the "
+                     "RAID dialog.")
+    findings.append(text)
+
+    spaces = [(d.start, min(d.start + d.length, d.base + d.size))
+              for d in used]
+
+    def within(at):
+        return any(a <= at < b for a, b in spaces)
+
+    # What the partition table marks as dynamic goes, and so does what was
+    # worked out from it to be free; the rest of the table stays.
+    keep, taken = [], []
+    for p in rows:
+        if ldm.is_dynamic(p) == "data" and within(p["offset"]):
+            continue
+        if p.get("allocated") is False:
+            for a, b in _less((p["offset"], p["offset"] + p["size"]), spaces):
+                keep.append(dict(p, offset=a, size=b - a, start_sector=a // ss,
+                                 sector_count=(b - a) // ss))
+            continue
+        if ldm.is_dynamic(p) == "metadata":
+            p["note"] = "Where Windows keeps the database of the dynamic disk."
+        keep.append(p)
+        taken.append((p["offset"], p["offset"] + p["size"]))
+    starts = {p["offset"] for p in keep}
+    made = []
+
+    def add(at, size, entry, reader=None):
+        if at in starts:
+            findings.append(
+                "The dynamic disk's database places %s where the partition "
+                "table has a partition (0x%X), so it is not listed." % (
+                    entry["slot"], at))
+            return
+        starts.add(at)
+        made.append(dict({
+            "scheme": "Dynamic disk", "type_id": "-", "label": None,
+            "detected": None, "start_sector": at // ss,
+            "sector_count": size // ss, "offset": at, "size": size,
+            "allocated": True, "ldm": True}, **entry))
+        if reader is not None:
+            layout.regions[at] = reader
+
+    for v in g.volumes:
+        kind = g.describe(v)
+        title = "%s (%s)" % (v.name, v.hint) if v.hint else v.name
+        places, broken = [], False
+        for c in g.components(v):
+            for part in g.parts(c):
+                try:
+                    got = g.extent(part)
+                except ldm.Refused:
+                    broken = True
+                    continue
+                if got:
+                    places.append(got + (g.known[part.disk].name,))
+        try:
+            reader = g.reader(source, v)
+        except ldm.Refused as exc:
+            if not places:
+                findings.append("%s %s, of %d bytes, is not read: %s." % (
+                    kind, title, v.size * ldm.SECTOR, exc))
+            for i, (at, n, name) in enumerate(places):
+                taken.append((at, at + n))
+                add(at, n, {
+                    "slot": title if len(places) == 1 else
+                    "%s, part %d" % (title, i + 1), "name": title,
+                    "type": "Part of a " + kind[0].lower() + kind[1:]
+                    if not kind.startswith("RAID") else "Part of a " + kind,
+                    "note": "The part of %s that is on %s. The volume cannot "
+                            "be read: %s. The raw bytes of this part are "
+                            "here." % (title, name, exc)})
+            if broken and places:
+                findings.append("The dynamic disks' database gives %s a part "
+                                "outside its disk." % title)
+            continue
+        taken.extend((at, at + n) for at, n, _ in places)
+        detected = identify_fs(reader, 0)
+        notes = [_ldm_note(g, v, reader, places)]
+        if not detected:
+            notes.append("No filesystem Strata knows starts here.")
+        notes += [_short_fat_note(reader, 0, reader.size, detected),
+                  _volume_note(reader, 0, reader.size, detected)]
+        entry = {"slot": title, "name": title, "type": kind,
+                 "detected": detected,
+                 "label": volume_label(reader, 0, detected),
+                 "note": " ".join(n for n in notes if n) or None}
+        first = reader.position(0)
+        pieces = len(getattr(reader, "pieces", None) or reader.columns)
+        if first is None:               # its first chunk is on a missing disk
+            first = min(places)[0]
+            entry["shared"] = True
+        if pieces > 1:
+            entry["pieces"] = pieces
+        add(first, reader.size, entry, reader)
+        for i, (at, n, name) in enumerate(places):
+            if at == first or reader.copies < 2:
+                continue
+            add(at, n, {
+                "slot": "%s, copy on %s" % (title, name), "name": title,
+                "type": "Other copy of a mirrored volume",
+                "note": "The raw bytes of another copy of %s. It is not read "
+                        "as a volume here." % title})
+    for a, b in spaces:
+        for lo, hi in _less((a, b), taken):
+            if hi - lo > ss:
+                add(lo, hi - lo, {
+                    "scheme": "-", "slot": "Gap", "allocated": False,
+                    "type": "In no volume of the dynamic disk"})
+    return sorted(keep + made, key=lambda p: p["offset"])
+
+
+def _less(span, others):
+    """The parts of `span` that none of `others` covers."""
+    out, (lo, hi) = [], span
+    for a, b in _merged(others):
+        if b <= lo or a >= hi:
+            continue
+        if a > lo:
+            out.append((lo, a))
+        lo = max(lo, b)
+    if lo < hi:
+        out.append((lo, hi))
+    return out
+
+
+def _ldm_note(g, v, reader, places):
+    comp = reader.used
+    out = []
+    if v.hint:
+        out.append("Windows last gave it the drive letter %s" % v.hint
+                   if v.hint.endswith(":") and len(v.hint) == 2 else
+                   "Windows last had it at %s" % v.hint)
+        out[-1] += "."
+    disks = []
+    for p in g.parts(comp):
+        name = g.known[p.disk].name if p.disk in g.known else "unknown"
+        if name not in disks:
+            disks.append(name)
+    if len(disks) > 1:
+        out.append("It lies over %s, in that order%s." % (
+            ", ".join(disks), ", in chunks of %d KB" % (comp.chunk // 2)
+            if comp.chunk else ""))
+    if reader.copies > 1:
+        out.append("Windows keeps %d copies of this volume. The one on %s is "
+                   "read." % (reader.copies, ", ".join(disks)))
+        gone = [n for c in g.components(v) for n in g.lacks(c)]
+        if gone:
+            out.append("That on %s is not here." % ", ".join(gone))
+        if reader.stale:
+            out.append("The other is on a disk with an older description of "
+                       "the group, so it can be out of date.")
+    if reader.rebuilt:
+        out.append("%s is not here. What it held is worked out from the "
+                   "other disks' data and parity, and has no place in the "
+                   "image." % ", ".join(reader.rebuilt))
+    pieces = getattr(reader, "pieces", None)
+    if pieces and len(pieces) > 1:
+        out.append(_pieces_note(pieces, None))
+    elif not pieces:
+        out.append("A position on the disk cannot be had by adding to where "
+                   "it starts.")
+    return " ".join(out)
 
 
 def open_lvm(source, layout, inside=None, base=0):
