@@ -24,6 +24,7 @@ on:
     branches: [main]
     paths:
       - 'tests/crosscheck.py'
+      - 'tests/crosscheck_deleted.py'
       - 'tests/crosscheck_public.json'
       - 'tests/crosscheck_public_baseline.json'
       - 'tests/crosscheck_carve*'
@@ -39,6 +40,7 @@ on:
   pull_request:
     paths:
       - 'tests/crosscheck.py'
+      - 'tests/crosscheck_deleted.py'
       - 'tests/crosscheck_public.json'
       - 'tests/crosscheck_public_baseline.json'
       - 'tests/crosscheck_carve*'
@@ -90,7 +92,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-utils dislocker testdisk foremost scalpel \
-            hfsutils
+            hfsutils sleuthkit
           python3 -m pip install libewf-python libvhdi-python libqcow-python \
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
@@ -109,6 +111,9 @@ jobs:
           key: crosscheck-public-${{ hashFiles('tests/crosscheck_public.json', 'tests/crosscheck_carve.json') }}
       - name: Compare
         run: python3 tests/crosscheck.py --public --strict
+      - name: Deleted files on NTFS
+        if: always()
+        run: python3 tests/crosscheck_deleted.py
       - name: Carve
         if: always()
         run: python3 tests/crosscheck.py --carve --strict

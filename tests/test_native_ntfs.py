@@ -94,6 +94,7 @@ def gen_record(rng, number):
     for _ in range(rng.choice((0, 1, 1, 1, 2, 2))):
         attrs.append(build.resident_attr(0x30, build.file_name_body(
             rng.choice(NAMES), rng.randrange(64), size=rng.randrange(9999),
+            parent_seq=rng.choice((None, None, 0, rng.randrange(66))),
             times=_times(rng), namespace=rng.choice((0, 1, 2, 3, 3, 7)))))
     attrs += [_data(rng) for _ in range(rng.choice((0, 1, 1, 2, 3)))]
     while sum(map(len, attrs)) > REC - 100:

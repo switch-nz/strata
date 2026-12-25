@@ -15,7 +15,9 @@
 //! record: `0` (not a file: an empty or extension record), `null` (read it
 //! in Python), or `[name or null, flags, size, parent, created, modified,
 //! accessed, mft_modified, fn_created, fn_modified, [[stream, size], ...]]`
-//! with each time an index into `t`.
+//! with each time an index into `t`. `flags` has the record's sequence number
+//! above the flags, and `parent` is the whole reference: the folder's record
+//! number with, in its top 16 bits, the sequence number that record had.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -215,7 +217,7 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
             FILE_NAME if !non_resident && body.len() >= 66 => {
                 let namespace = body[65];
                 names.push(Name {
-                    parent: u64_at(body, 0)? & REF_MASK,
+                    parent: u64_at(body, 0)?,
                     text: utf16_replace(slice(body, 66, body[64] as usize * 2)),
                     namespace,
                     created: u64_at(body, 8)?,
@@ -245,7 +247,8 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
         return Ok(None);
     }
 
-    let mut flags = 0;
+    // The record's sequence number goes above the flags.
+    let mut flags = (u16_at(b, 16)? as u32) << 16;
     for (on, bit) in [
         (record_flags & 2 != 0, F_DIR),
         (record_flags & 1 == 0, F_DELETED),
