@@ -7690,7 +7690,7 @@ async function loadDiffSnaps(sel) {
   const r = await api.get('vss', { part: v.part, ev: v.ev ?? undefined });
   const snaps = (r && r.snapshots) || [];
   snaps.forEach((s, i) => {
-    if (!s.block_list_offset) return;
+    if (s.unsupported) return;
     const o = document.createElement('option');
     o.value = String(i);
     o.textContent = `#${i} · ${s.created_at || s.id}`;
@@ -7941,7 +7941,7 @@ function renderVss(r, part) {
         <span class="off">${fmt.bytes(s.volume_size)}</span>
       </div>
       <div class="name">${fmt.time(s.created_at)}</div>
-      <div class="path">${esc(s.id || '')}</div>
+      <div class="path">${esc(s.copy_id || s.id || '')}</div>
       ${s.unsupported ? `<div class="meta">${esc(s.unsupported)}</div>` : ''}
     </div>`).join('');
   [...box.querySelectorAll('.result')].forEach((el, i) => {

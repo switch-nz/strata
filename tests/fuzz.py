@@ -131,12 +131,9 @@ def run_vss(data):
     from engine.fs import ntfs
     img = OffsetReader(BytesImage(data), 0, len(data))
     report = vss.snapshots(img)
-    for snap in report["snapshots"]:
-        if snap.get("unsupported"):
-            continue
-        ov = vss.VssOverlay(img, snap, [])
+    for index in range(min(len(report["snapshots"]), 4)):
         try:
-            fs = ntfs.open_fs(ov)
+            fs = ntfs.open_fs(vss.open_snapshot(img, index))
         except ValueError:
             continue
         entries = filesearch.collect(fs, _root_handle(fs), budget=500,

@@ -13,6 +13,16 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Volume Shadow Copies were not found on real Windows volumes.** Strata
+  looked for the list of snapshots in the wrong place, showed none, and gave no
+  warning. This concerns 0.17.0 and every earlier version that lists shadow
+  copies: if one of them said that a volume had none, look again. Snapshots are
+  now listed with the identifier Windows itself shows, their time, and why they
+  were made, and an older snapshot is read through the newer ones, as it has to
+  be. Both snapshots of a public volume made by Windows match what libvshadow
+  reads, byte for byte. A snapshot whose records are damaged is refused, and so
+  is any older one that depends on it, since later data could otherwise be
+  shown as old.
 - **Linux memory images with a damaged symbol table** could make the process
   list fail with an error. The processes that can still be read are now
   listed.

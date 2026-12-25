@@ -71,7 +71,6 @@ from . import registry as registry_mod
 from . import reglog as reglog_mod
 from . import vss as vss_mod
 from . import listingdiff as listingdiff_mod
-from . import vssstore as vssstore_mod
 from . import pluginlock as pluginlock_mod
 from . import plugins as plugins_mod
 from . import casepref as casepref_mod
@@ -586,6 +585,7 @@ class Evidence:
         self.label = getattr(self.image, "label", None) or os.path.basename(path)
         self.fs_cache = {}
         self.snapshot_cache = {}
+        self.vss_stores = {}
         self._structures = None
         self.index_tasks = {}
         self.hive_cache = {}
@@ -1114,7 +1114,7 @@ class Session:
             return fs
 
     def snapshot_fs(self, offset, snap_index, ev=None):
-        """Filesystem over a shadow copy: an NtfsFS reading a VssOverlay
+        """Filesystem over a shadow copy: an NtfsFS reading a SnapshotReader
         wrapped around the base region. Cached per (offset, snap_index)."""
         ev = ev or self.current
         if ev is None:
@@ -1128,18 +1128,9 @@ class Session:
             if hit is not None:
                 return hit
             region = self.region(offset, ev=ev)
-            report = vss_mod.snapshots(region)
-            if not report.get("present"):
-                raise ValueError("No shadow copies on this volume.")
-            snaps = report.get("snapshots") or []
-            if snap_index < 0 or snap_index >= len(snaps):
-                raise ValueError("No such shadow copy (index %d)." % snap_index)
-            snap = snaps[snap_index]
-            if snap.get("unsupported"):
-                raise ValueError(snap["unsupported"])
-            overlay = vss_mod.VssOverlay(region, snap,
-                                         findings=list(report.get("findings")
-                                                       or []))
+            overlay = vss_mod.open_snapshot(
+                region, snap_index,
+                cache=ev.vss_stores.setdefault(offset, {}))
             fs = ntfs_mod.open_fs(overlay)
             # Snapshot trees must not reuse the base volume's persisted tree
             # cache: pass snap_index through as its own filename component
@@ -2723,15 +2714,7 @@ class Handler(BaseHTTPRequestHandler):
             return sess.image
         if snap is not None:
             region = sess.region(part)
-            report = vss_mod.snapshots(region)
-            if not report.get("present"):
-                raise ValueError("No shadow copies on this volume.")
-            snaps = report.get("snapshots") or []
-            if snap < 0 or snap >= len(snaps):
-                raise ValueError("No such shadow copy (index %d)." % snap)
-            return vss_mod.VssOverlay(region, snaps[snap],
-                                      findings=list(report.get("findings")
-                                                    or []))
+            return vss_mod.open_snapshot(region, snap)
         return sess.region(part)
 
     def _readonly_refusal(self, s, path):
@@ -3054,17 +3037,14 @@ class Handler(BaseHTTPRequestHandler):
                 if snap in (None, ""):
                     return s.fs(part, ev=ev), ev, part, None
                 snap = int(snap)
-                snaps = vss_mod.snapshots(region)["snapshots"]
-                if snap < 0 or snap >= len(snaps) \
-                        or not snaps[snap].get("block_list_offset"):
-                    raise _DiffSideError(_t("server.diff.no_snapshot"))
-                chain = [x["block_list_offset"] for x in snaps[:snap + 1]
-                         if x.get("block_list_offset")]
                 # Not s.fs(): Session.fs caches by int offset only and a
                 # snapshot fs instance would poison that cache; the
                 # snapshot fs stays local to the task.
-                fs = ntfs_mod.open_fs(vssstore_mod.SnapshotReader(region,
-                                                                  chain))
+                try:
+                    reader = vss_mod.open_snapshot(region, snap)
+                except ValueError as exc:
+                    raise _DiffSideError(str(exc))
+                fs = ntfs_mod.open_fs(reader)
                 return fs, ev, part, snap
 
             try:

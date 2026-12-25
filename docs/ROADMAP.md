@@ -102,10 +102,13 @@ recognised and refused by name today; these entries are about *reading* it.
 
 ### Shadow copies
 
-- [~] **Read a Volume Shadow Copy.** Snapshots are found and listed, and a
-      snapshot can now be opened: a block-redirect overlay over the volume plus
-      the differential-area store types let Strata browse a snapshot's tree as a
-      filesystem in its own right. Tested on synthetic images only so far.
+- [~] **Read a Volume Shadow Copy.** Snapshots are listed, and each opens as
+      the volume was when it was made, read through every newer snapshot.
+      Checked byte for byte against libvshadow on a public volume that Windows
+      made, with two snapshots. Not done: snapshots kept on another volume,
+      deleted snapshots, and saying so when Windows left files out of a
+      snapshot on purpose. In all but the newest snapshot, space that was free
+      when it was made can show later data; libvshadow does the same.
 
 ### Filesystems
 
