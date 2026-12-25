@@ -97,22 +97,30 @@ def contents(path, wrote):
                 (inside, e["name"], e["short_name"],
                  e.get("name_cut")))
     placed = named = short = 0
-    bad = []
-    for p, data in sorted(wrote.items()):
-        there = left.get((len(data), data), [])
-        name = p.split("/")[-1]
+    bad = sorted(wrote)
+
+    def same(name, h):
+        return h[1] == name
+
+    def cut(name, h):
         # The end of a long name can be before a cluster's end, and lost.
-        hit = next((h for h in there if h[1] == name), None) \
-            or next((h for h in there if h[1] == h[2]
-                     and h[1][:4] == name.upper().replace(" ", "")[:4]
-                     or name.startswith(h[1]) and h[3]), None)
-        if hit is None:
-            bad.append(p)
-            continue
-        there.remove(hit)
-        named += hit[1] == name
-        short += hit[1] != name
-        placed += hit[0] == p.partition("/")[2]
+        return h[3] and h[1] != h[2] and name.startswith(h[1])
+
+    def only_short(name, h):
+        return h[1] == h[2] and \
+            h[1][:4] == name.upper().replace(" ", "")[:4]
+
+    # The surest first: empty files are told apart by their names alone.
+    for fits in same, cut, only_short:
+        for p in list(bad):
+            there = left.get((len(wrote[p]), wrote[p]), [])
+            hits = [h for h in there if fits(p.split("/")[-1], h)]
+            if hits:
+                there.remove(hits[0])
+                bad.remove(p)
+                named += fits is same
+                short += fits is not same
+                placed += hits[0][0] == p.partition("/")[2]
     more = sum(map(len, left.values()))
     print("    %d files were written before: %d are there with their name and "
           "contents, %d with a part of their name or the short one, %d not, and %d "
@@ -130,11 +138,12 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keep", metavar="DIR",
                     help="make the volumes in this new folder and leave them")
+    ap.add_argument("--seed", type=int, default=20)
     a = ap.parse_args()
     folder = a.keep or tempfile.mkdtemp(prefix="strata-lost-")
     if a.keep:
         os.makedirs(folder)
-    bad, rng = 0, random.Random(20)
+    bad, rng = 0, random.Random(a.seed)
     try:
         for bits, megabytes, sectors, folders in VOLUMES:
             for how in ("deleted", "formatted"):
