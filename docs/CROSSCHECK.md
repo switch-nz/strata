@@ -395,6 +395,11 @@ own tests, are read as they are and compared with a copy that `qemu-img check`
 repaired. The results are in
 [CROSSCHECK-CHAINS-RESULTS.md](CROSSCHECK-CHAINS-RESULTS.md).
 
+`tests/crosscheck_knownvhdx.py` compares with Windows itself: a disk with two
+differencing disks, and five copies of a disk taken while it was written to,
+all made by Windows 11 (`tests/knownstate/vhdx.ps1`). Every MiB of each is what
+Windows read. Without the log, 12 to 18 MiB of each copy would not be.
+
 ## Disc images
 
 `tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:

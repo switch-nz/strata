@@ -1,0 +1,53 @@
+name: Known-state Hyper-V disks
+
+# Compares what Strata reads from VHDX disks with what
+# Windows read from them: the sample tests/knownstate/vhdx.ps1 made,
+# once, on a throwaway Windows 11 VM. It is an asset of a draft release, not
+# public. See tests/knownstate/README.md.
+
+on:
+  push:
+    paths:
+      - "engine/vhdx.py"
+      - "engine/chain.py"
+      - "tests/crosscheck_knownvhdx.py"
+      - ".github/workflows/crosscheck-knownvhdx.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownvhdx-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownvhdx:
+    name: Known-state Hyper-V disks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: known-vhdx-win11-26300.zip
+          SHA256: 56f7466c77fa12a8cf223312db619d23fb03df2049c5c502e6968b8d3703316d
+        run: |
+          mkdir -p ~/sample && cd ~/sample
+          asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq "[.[].assets[] | select(.name == \"$ASSET\")][0].id")
+          test -n "$asset" && test "$asset" != null
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" -o sample.zip \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+          echo "$SHA256  sample.zip" | sha256sum -c
+          unzip -q -o sample.zip && rm sample.zip
+      - name: Check against what Windows read
+        run: python3 tests/crosscheck_knownvhdx.py --sample ~/sample
