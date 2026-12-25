@@ -299,10 +299,11 @@ class HfsPlus:
                     for key in ("size", "resource_size", "_data_extents",
                                 "_data_blocks", "_rsrc_extents",
                                 "_rsrc_blocks", "_owner_flags", "modified",
-                                "accessed", "attr_modified"):
+                                "accessed", "attr_modified", "created"):
                         rec[key] = node[key]
                     # The link record's own mode and owner are placeholders
-                    # macOS writes; the file's are the node's.
+                    # macOS writes, and its creation time is the volume's;
+                    # the file's are the node's.
                     for key in ("mode", "uid", "gid", "type"):
                         rec.pop(key, None)
                         if key in node:

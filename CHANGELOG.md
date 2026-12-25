@@ -52,6 +52,9 @@ records, not how the code changed.
   exchange files when they save. Strata looked for the content under the file's
   own number, where such a file keeps it under another. Names, sizes and times
   were right; contents and hashes were not.
+- HFS+: a file with several names (hard links) showed the volume's creation
+  time as its own. It now shows when the file was created.
+- APFS: times before 1970 were shown as being in the 26th century.
 - HFS+: an extended attribute too large to be kept in the volume's own records
   is listed with its size, and the space that it takes is no longer searched as
   free space. Folders show their owner.

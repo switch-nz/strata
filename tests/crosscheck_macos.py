@@ -402,6 +402,12 @@ def one(c, area, img, layout, at, fs, path, e, row, hfs):
         near = key == "created" and not hfs and e.get(key) in (
             moment(ns - 1000, hfs), moment(ns + 1000, hfs),
             want[:-1] + ".000000Z")
+        if want.startswith("1970-01-01T00:00:00") and (
+                e.get(key) is None or hfs and e[key] < want):
+            # A time of zero is none to Strata. On HFS+, macOS gives any time
+            # before 1970 as 1970; Strata, what the volume holds.
+            c.add(area, "times that macOS gives as 1970", True)
+            continue
         c.add(area, "times", e.get(key) == want or near,
               "%s, %s: %s, not %s" % (name, key, e.get(key), want))
     if stat.S_ISLNK(st.st_mode):
@@ -465,11 +471,12 @@ def content(c, area, img, layout, at, fs, name, e, info, row, st):
 # -- the run -----------------------------------------------------------------
 
 def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
-    """`more`: further volumes in the container, as (name, kind)."""
+    """`more`: further volumes in the container, as (name, kind). It takes
+    512 MB for each."""
     hfs = "HFS" in kind
-    image = os.path.join(tmp, title.replace(" ", "-") + ".dmg")
-    run("hdiutil", "create", "-size", "160m", "-fs", kind, "-volname", title,
-        "-layout", layout_name, "-type", "UDIF", image)
+    image = os.path.join(tmp, title.replace(" ", "-") + ".sparseimage")
+    run("hdiutil", "create", "-size", "2g" if more else "160m", "-fs", kind,
+        "-volname", title, "-layout", layout_name, "-type", "SPARSE", image)
     disk = Attached(image)
     try:
         roots = [(title, next(iter(disk.mounts)))]

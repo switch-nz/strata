@@ -60,8 +60,11 @@ def _fletcher64_py(data):
     return (c2 << 32) | c1
 
 def apfs_time(ns):
+    """A time in nanoseconds from 1970, signed: files can be older."""
     if not ns:
         return None
+    if ns >> 63:
+        ns -= 1 << 64
     try:
         return (datetime.datetime(1970, 1, 1)
                 + datetime.timedelta(microseconds=ns // 1000)).isoformat() + "Z"

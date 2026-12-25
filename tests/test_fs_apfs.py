@@ -65,6 +65,12 @@ class Detection(ApfsFixture):
         self.assertEqual(self.fs.read_file(entries[0]), build.LIVE_TXT)
 
 
+class Times(unittest.TestCase):
+    def test_a_time_before_1970(self):
+        self.assertEqual(apfs.apfs_time((1 << 64) - 315619200 * 10 ** 9),
+                         "1960-01-01T00:00:00Z")
+
+
 class Volumes(unittest.TestCase):
     """The volumes of a container are read each by itself. Up to 0.19.0 only
     the first was, and nothing said that there were more."""
