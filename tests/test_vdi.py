@@ -100,6 +100,19 @@ class Fixed(VdiCase):
         self.assertEqual(img.read_at(0, BS), bytes(BS))
 
 
+    def test_a_disk_another_program_wrote_is_recognised(self):
+        data, _ = build.build(2 * BS, {0: pattern(BS, 1)})
+        for banner in (b"<<< QEMU VM Virtual Disk Image >>>\n",
+                       b"<<< Sun VirtualBox Disk Image >>>\n",
+                       b"<<< innotek VirtualBox Disk Image >>>\n"):
+            raw = bytearray(banner.ljust(64, b"\0") + data[64:])
+            if b"QEMU" in banner:
+                struct.pack_into("<I", raw, 0x48, 0x180)
+            img = self.open(raw)
+            self.assertEqual(img.size, 2 * BS)
+            self.assertEqual(img.read_at(0, BS), pattern(BS, 1))
+
+
 class Refused(VdiCase):
     def refused(self, data, text):
         with self.assertRaises(ewf.UnsupportedContainer) as cm:
@@ -108,10 +121,16 @@ class Refused(VdiCase):
         return cm.exception
 
     def test_a_differencing_disk_is_refused_not_shown_alone(self):
-        for kind in (build.DIFF, build.UNDO):
-            data, _ = build.build(2 * BS, {0: pattern(BS, 1)}, kind=kind)
-            exc = self.refused(data, "only what changed")
-            self.assertIn("VBoxManage", exc.advice)
+        data, _ = build.build(2 * BS, {0: pattern(BS, 1)}, kind=build.DIFF,
+                              parent=b"\x11" * 16)
+        exc = self.refused(data, "its parent (11111111-1111-1111-1111-"
+                                 "111111111111) was not found")
+        self.assertIn("same folder", exc.advice)
+
+    def test_an_undo_disk_is_refused(self):
+        data, _ = build.build(2 * BS, {0: pattern(BS, 1)}, kind=build.UNDO)
+        exc = self.refused(data, "only what changed")
+        self.assertIn("VBoxManage", exc.advice)
 
     def test_an_unknown_type_is_refused(self):
         data, _ = build.build(BS, {}, kind=9)

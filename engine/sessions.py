@@ -123,7 +123,7 @@ class Registry:
         real = os.path.realpath(path)
         return ("logical\0" + real) if logical else real
 
-    def image(self, path, logical=False):
+    def image(self, path, logical=False, password=None):
         key = self._image_key(path, logical)
         with self._lock:
             img = self._images.get(key)
@@ -131,7 +131,11 @@ class Registry:
                 opener = self._logical_opener if logical else self._opener
                 if opener is None:
                     raise ValueError("No opener for %s" % path)
-                img = self._images[key] = opener(path)
+                img = self._images[key] = opener(path) if password is None \
+                    else opener(path, password)
+            elif hasattr(img, "require_password"):
+                # Opened by someone else; that does not open it for all.
+                img.require_password(password)
             self._inflight[key] = self._inflight.get(key, 0) + 1
             return img
 

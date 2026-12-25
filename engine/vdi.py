@@ -5,6 +5,7 @@ import struct
 import sys
 import threading
 
+from . import chain as chain_mod
 from . import verdict as verdict_mod
 from .text import t as _t
 
@@ -27,9 +28,10 @@ _TYPE_NAMES = {TYPE_DYNAMIC: "dynamic", TYPE_FIXED: "fixed",
 FREE = 0xFFFFFFFF          # never written: reads as zeros
 ZERO = 0xFFFFFFFE          # written as all zeros and discarded: same
 
-# A header is at least this long for version 1.1 (bytes from the header
-# size field, offset 0x48, to the end of the parent UUID).
-_HEADER_MIN = 0x190
+# A header is at least this long for version 1.1: the bytes from the header
+# size field, offset 0x48, to the end of the last UUID. QEMU writes this
+# many; VirtualBox adds the disk's geometry and writes 0x190.
+_HEADER_MIN = 0x180
 
 _TABLE_CODE = next(c for c in "IL" if array.array(c).itemsize == 4)
 
@@ -43,13 +45,13 @@ class VdiError(Exception):
 
 
 def looks_like_vdi(head):
-    """Whether the first bytes carry a VirtualBox banner and signature.
-    Both are checked: the banner is only text, and the signature alone is
-    four bytes."""
+    """Whether the first bytes carry the format's banner and signature. The
+    text of the banner names the program: it has been "innotek", "Sun" and
+    "Oracle VM VirtualBox Disk Image", and QEMU writes its own. Only how it
+    begins is the same, and with the signature that is eight bytes."""
     if len(head) < _SIG_AT + 4 or not head.startswith(BANNER):
         return False
-    return struct.unpack_from("<I", head, _SIG_AT)[0] == SIGNATURE \
-        and b"VirtualBox" in head[:_SIG_AT]
+    return struct.unpack_from("<I", head, _SIG_AT)[0] == SIGNATURE
 
 
 def _uuid(b):
@@ -87,19 +89,30 @@ def parse_header(raw):
         "block_size": block_size, "block_extra": block_extra,
         "blocks": blocks, "allocated": allocated,
         "uuid": _uuid(raw[0x188:0x198]),
-        "parent_uuid": _uuid(raw[0x1B8:0x1C8]) if len(raw) >= 0x1C8 else None,
-        "link_uuid": _uuid(raw[0x1A8:0x1B8]),
+        "modified": _uuid(raw[0x198:0x1A8]),
+        # The disk this one was made from, and the state it was in then.
+        "parent_uuid": _uuid(raw[0x1A8:0x1B8]),
+        "parent_modified": _uuid(raw[0x1B8:0x1C8]),
     }
 
 
-class VdiImage:
-    """A VirtualBox VDI disk. Blocks are found through a block map; blocks
-    never written, or discarded, read as zeros. A differencing or undo disk
-    holds only what changed from another disk and is refused rather than
-    shown as though it were the whole disk. Only the disk is exposed: the
-    banner, header and map are container metadata."""
+def read_fields(path):
+    """parse_header for a file, or None when it is not a VDI."""
+    with open(path, "rb") as fh:
+        try:
+            return parse_header(fh.read(512))
+        except VdiError:
+            return None
 
-    def __init__(self, path, fh):
+
+class VdiImage(chain_mod.Child):
+    """A VirtualBox VDI disk. Blocks are found through a block map; blocks
+    never written, or discarded, read as zeros. A differencing disk, which
+    VirtualBox makes for a snapshot, holds only the blocks that changed; the
+    rest is read from the disk it was made from. Only the disk is exposed:
+    the banner, header and map are container metadata."""
+
+    def __init__(self, path, fh, _chain=None):
         # The caller opens the file once, and this reader takes over the
         # handle (closing it in close()); `path` is only its name.
         self.path = path
@@ -108,6 +121,7 @@ class VdiImage:
         self._pos = 0
         self._io_lock = threading.Lock()
         self._fh = fh
+        self._start_chain(path, _chain)
         try:
             self._open()
         except BaseException:
@@ -120,7 +134,7 @@ class VdiImage:
         info = parse_header(self._file_read(0, 512))
         self.info_fields = info
         self.image_type = info["type"]
-        if self.image_type in (TYPE_DIFF, TYPE_UNDO):
+        if self.image_type == TYPE_UNDO:
             raise VdiError(
                 _t("vdi.differencing_refused")
                 % _TYPE_NAMES[self.image_type],
@@ -128,7 +142,7 @@ class VdiImage:
                 "disk, and reading it alone would show a mixture of zeros "
                 "and changes. Convert the chain to one disk with VBoxManage "
                 "clonehd and open that.")
-        if self.image_type not in (TYPE_DYNAMIC, TYPE_FIXED):
+        if self.image_type not in (TYPE_DYNAMIC, TYPE_FIXED, TYPE_DIFF):
             raise VdiError(_t("vdi.type_unrecognised") % self.image_type)
         bs = info["block_size"]
         if bs < 512 or bs & (bs - 1) or bs > (1 << 28):
@@ -184,6 +198,40 @@ class VdiImage:
                 "points at %d; the map is what is read."
                 % (info["allocated"], counted))
         self.bytes_per_sector = self._sector
+        if self.image_type == TYPE_DIFF:
+            self._open_parent()
+
+    def _open_parent(self):
+        """A VDI names its parent only by its identifier."""
+        want = self.info_fields["parent_uuid"]
+
+        def opener(path, chain):
+            return VdiImage(path, open(path, "rb"), chain)
+
+        def check(parent):
+            has = parent.info_fields["uuid"]
+            return None if has == want else (has, want)
+
+        def holds(path):
+            fields = read_fields(path)
+            return fields is not None and fields["uuid"] == want
+        try:
+            parent, how = chain_mod.open_parent(
+                "differencing VDI", "VDI", self._chain,
+                chain_mod.by_identifier(self.path, (".vdi",), holds),
+                opener, check, want)
+        except chain_mod.ChainError as exc:
+            raise VdiError(exc.message, exc.advice)
+        self._attach(parent, how)
+        self._compare_sizes()
+        was = self.info_fields["parent_modified"]
+        now = parent.info_fields["modified"]
+        if was.strip("0-") and was != now:
+            self.findings.append(
+                "The parent disk was written to after this disk was made from "
+                "it: this disk records its state as %s, and it is now %s. "
+                "What is read through it may not be what the machine saw."
+                % (was, now))
 
     def _file_read(self, offset, length):
         if offset < 0 or length <= 0 or offset >= self._file_size:
@@ -195,7 +243,9 @@ class VdiImage:
 
     def _block_read(self, blk, within, n):
         entry = self._map[blk] if blk < len(self._map) else FREE
-        if entry in (FREE, ZERO):
+        if entry == FREE:
+            return self._below(blk * self._block + within, n)
+        if entry == ZERO:
             return bytes(n)
         base = self._data + entry * self._block
         if base + self._block > self._file_size \
@@ -239,6 +289,7 @@ class VdiImage:
         fh = getattr(self, "_fh", None)
         if fh is not None:
             fh.close()
+        self._close_parent()
 
     def verify(self, progress=None):
         import hashlib
@@ -273,13 +324,14 @@ class VdiImage:
         }
         if f["comment"]:
             acquisition["comment"] = f["comment"]
+        extra = self._parent_info(acquisition)
         return {
             "format": "VirtualBox disk (VDI, %s)"
                       % _TYPE_NAMES.get(self.image_type, "unknown"),
-            "segments": [os.path.basename(self.path)],
+            "segments": [os.path.basename(p) for p in self.segment_paths],
             "size": self.size,
             "bytes_per_sector": self.bytes_per_sector,
             "chunk_size": self._block,
             "acquisition": acquisition,
-            "findings": list(self.findings),
+            "findings": list(self.findings) + extra,
         }

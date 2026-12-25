@@ -5,6 +5,8 @@ import re
 import struct
 import threading
 
+from . import appleenc as appleenc_mod
+from . import chain as chain_mod
 from . import vhdx as vhdx_mod
 from . import vhd as vhd_mod
 from . import ad1 as ad1_mod
@@ -12,6 +14,7 @@ from . import vmdk as vmdk_mod
 from . import vdi as vdi_mod
 from . import qcow2 as qcow2_mod
 from . import dmg as dmg_mod
+from . import sparse as sparse_mod
 from . import aff4 as aff4_mod
 from . import ewf2 as ewf2_mod
 from . import memimage as mem_mod
@@ -89,11 +92,19 @@ def _discover_segments_v1(path, ext, directory, prefix):
         + re.escape(stem.upper()) + r"[A-Z]{2}|[A-Z]{3})$",
         re.IGNORECASE,
     )
+    return _ordered_v1(path, matching(directory, pattern))
+
+def matching(directory, pattern):
+    """What `directory` holds under names that `pattern` matches."""
     found = []
     for name in os.listdir(directory):
         if pattern.match(name):
             found.append(os.path.join(directory, name))
 
+    # In no order: the system gives none.
+    return found
+
+def _ordered_v1(path, found):
     # Past .E99 segments are lettered (.EAA ... .ZZZ), which a sidecar such
     # as notes.txt also matches. Lettered names only count once .E99 exists,
     # and only when they carry the EWF signature.
@@ -123,10 +134,7 @@ def _discover_segments_v2(path, ext, directory, prefix):
     pattern = re.compile(
         r"^" + re.escape(prefix) + r"\." + re.escape(type_letter)
         + r"[a-z]([0-9]{2}|[A-Z]{2})$", re.IGNORECASE)
-    found = []
-    for name in os.listdir(directory):
-        if pattern.match(name):
-            found.append(os.path.join(directory, name))
+    found = matching(directory, pattern)
 
     numbered = [p for p in found if os.path.splitext(p)[1][3:].isdigit()]
     if any(os.path.splitext(p)[1][3:] == "99" for p in numbered):
@@ -1149,9 +1157,10 @@ class RawImage:
 
     MAX_OPEN = 16
 
-    def __init__(self, path):
+    def __init__(self, path, split=True):
         self.path = path
-        self.segment_paths, self.findings = discover_raw_segments(path)
+        self.segment_paths, self.findings = \
+            discover_raw_segments(path) if split else ([path], [])
         self._starts, self._sizes = [], []
         total = 0
         for p in self.segment_paths:
@@ -1258,16 +1267,28 @@ class RawImage:
                 "findings": list(self.findings)}
 
 UNSUPPORTED = (
-    (b"sprs", "Apple sparse image",
-     "A growable Apple image (.sparseimage), a different format from DMG. "
-     "Convert it with hdiutil convert -format UDRW first."),
+    (b"cdsaencr", "Encrypted Apple disk image of the kind made before Mac OS "
+     "X 10.5",
+     "This older encryption is not read. Attach it with hdiutil on a Mac, "
+     "read-only, and image the disk that appears."),
     (b"AFF\x00", "Advanced Forensic Format (AFF)",
      "Not implemented. Convert to E01 or raw first."),
     (b"EVF2\x0d\x0a\x81\x00", "EWF2 / Ex01",
      "The version 2 container format is not implemented; version 1 (E01) is. "
      "Convert, or re-acquire as E01."),
-    (b"COWD", "VMware COW disk",
-     "An older VMware container with its own indirection. Convert it first."),
+    (b"COWD", "Part of a VMware disk (COWD)",
+     "This file holds the content of a disk that a small text file beside it "
+     "describes. Open that file: it has the same name without \"-delta\"."),
+    (vmdk_mod.SE_MAGIC, "Part of a VMware disk (SESPARSE)",
+     "This file holds the content of a disk that a small text file beside it "
+     "describes. Open that file: it has the same name without "
+     "\"-sesparse\"."),
+    (b"WithoutFreeSpace", "Parallels disk",
+     "Not read. Convert it with qemu-img convert -O raw first."),
+    (b"WithouFreSpacExt", "Parallels disk",
+     "Not read. Convert it with qemu-img convert -O raw first."),
+    (b"QED\x00", "QEMU enhanced disk (QED)",
+     "Not read. Convert it with qemu-img convert -O raw first."),
     (b"conectix", "Virtual PC / Hyper-V disk (VHD)",
      "The file starts with a VHD footer, but no valid footer was found at "
      "its end, where the format keeps the authoritative one. It is most "
@@ -1289,13 +1310,25 @@ class UnsupportedContainer(Exception):
         self.format = fmt
         self.advice = advice
 
+class PasswordNeeded(UnsupportedContainer):
+    """An encrypted image, opened without its password or with a wrong one."""
+
+    def __init__(self, wrong=False):
+        super().__init__(ENCRYPTED_IMAGE, _t("ewf.password_wrong") if wrong
+                         else _t("ewf.password_needed"))
+        self.wrong = wrong
+
+
+ENCRYPTED_IMAGE = "Encrypted Apple disk image"
+
+
 def identify_unsupported(head):
     for magic, fmt, advice in UNSUPPORTED:
         if head.startswith(magic):
             return fmt, advice
     return None
 
-def _open_owning(path, fh, head, tail=b""):
+def _open_owning(path, fh, head, tail=b"", chain=None):
     """VDI, QCOW2 and DMG: the reader takes over `fh` and closes it, also
     when it refuses the file."""
     if dmg_mod.looks_like_dmg(tail):
@@ -1306,18 +1339,18 @@ def _open_owning(path, fh, head, tail=b""):
                                        exc.advice)
     if vdi_mod.looks_like_vdi(head):
         try:
-            return vdi_mod.VdiImage(path, fh)
+            return vdi_mod.VdiImage(path, fh, chain)
         except vdi_mod.VdiError as exc:
             raise UnsupportedContainer(_t("ewf.virtualbox_vdi") % exc.message,
                                        exc.advice)
     try:
-        return qcow2_mod.Qcow2Image(path, fh)
+        return qcow2_mod.Qcow2Image(path, fh, chain)
     except qcow2_mod.QcowError as exc:
         raise UnsupportedContainer(_t("ewf.qemu_qcow2") % exc.message,
                                    exc.advice)
 
-def open_image(path):
-    img = _open_image(path)
+def open_image(path, password=None):
+    img = _open_image(path, password)
     if isinstance(img, aff4_mod.Aff4Image) and img.memory:
         # An AFF4 volume a memory imager wrote holds physical memory, not a
         # disk.
@@ -1326,10 +1359,135 @@ def open_image(path):
         except BaseException:
             img.close()
             raise
+    _note_later_changes(img, path)
     return img
 
 
-def _open_image(path):
+def _note_later_changes(img, path):
+    """A virtual disk with snapshots is several files, and the one with the
+    familiar name is the oldest. Say so when others were made from it."""
+    if isinstance(img, vmdk_mod.VmdkImage):
+        def made(other):
+            desc = vmdk_mod.read_descriptor(other)
+            return vmdk_mod.has_parent(desc) \
+                and vmdk_mod.made_from(desc, img.descriptor) is None
+        endings = (".vmdk",)
+    elif isinstance(img, vdi_mod.VdiImage):
+        def made(other):
+            fields = vdi_mod.read_fields(other)
+            return fields is not None and fields["type"] == vdi_mod.TYPE_DIFF \
+                and fields["parent_uuid"] == img.info_fields["uuid"]
+        endings = (".vdi",)
+    elif isinstance(img, vhdx_mod.VhdxImage):
+        def made(other):
+            return img.data_guid in vhdx_mod.parent_ids_of(other)
+        endings = (".vhdx", ".avhdx")
+    elif isinstance(img, vhd_mod.VhdImage):
+        def made(other):
+            return vhd_mod.parent_id_of(other) == img.unique_id
+        endings = (".vhd", ".avhd")
+    elif isinstance(img, qcow2_mod.Qcow2Image):
+        def made(other):
+            return qcow2_mod.read_backing_name(other) \
+                == os.path.basename(path)
+        # Backing files are often named after the snapshot made over them.
+        endings = ("",)
+    else:
+        return
+    chain_mod.note_children(img, path, endings, made)
+
+
+def open_disk(path, chain):
+    """A file that another disk reads through: a virtual disk, or a raw one.
+    `chain` holds the disks above it."""
+    with open(path, "rb") as fh:
+        head = fh.read(128)
+        if vdi_mod.looks_like_vdi(head) or qcow2_mod.looks_like_qcow(head):
+            return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
+                                head, chain=chain)
+        if vmdk_mod.looks_like_vmdk(head):
+            return vmdk_mod.VmdkImage(
+                path, os.fdopen(os.dup(fh.fileno()), "rb"), chain)
+    if head[:8] == vhdx_mod.SIGNATURE:
+        return vhdx_mod.VhdxImage(path, chain)
+    if vhd_mod.looks_like_vhd(path):
+        return vhd_mod.VhdImage(path, chain)
+    return RawImage(path, split=False)
+
+
+def _unlock_apple(header, password):
+    """The keys of an encrypted Apple image."""
+    if password is None:
+        raise PasswordNeeded()
+    try:
+        return header.unlock(password)
+    except appleenc_mod.WrongPassword:
+        raise PasswordNeeded(wrong=True)
+
+
+def _encrypted(img, header, keys):
+    """Have an image that was decrypted say so, and ask again for the password
+    when it is shared (sessions.Registry)."""
+    plain = img.info
+
+    def info():
+        got = plain()
+        got["format"] += ", encrypted (%s)" % header.describe()
+        got["encryption"] = header.describe()
+        return got
+
+    def require_password(password):
+        if _unlock_apple(header, password) != keys:
+            raise PasswordNeeded(wrong=True)
+
+    img.info = info
+    img.require_password = require_password
+    return img
+
+
+def _open_encrypted(path, fh, password):
+    """What an encrypted Apple image holds is another image."""
+    try:
+        fh.seek(0)
+        header = appleenc_mod.open_header(fh)
+        keys = _unlock_apple(header, password)
+        inner = appleenc_mod.Decrypted(fh, keys, header.block,
+                                       header.data_offset,
+                                       header.data_size or None)
+        inner.seek(0)
+        head = inner.read(128)
+        inner.seek(max(0, inner.size - dmg_mod.TRAILER))
+        tail = inner.read(dmg_mod.TRAILER)
+        if dmg_mod.looks_like_dmg(tail):
+            img = _open_owning(path, inner, head, tail)
+        elif sparse_mod.looks_like_sparseimage(head):
+            img = sparse_mod.SparseImage(path, inner)
+        elif sparse_mod.looks_like_asif(head):
+            img = sparse_mod.AsifImage(path, inner)
+        else:
+            img = sparse_mod.PlainImage(path, inner)
+        if inner.missing:
+            img.findings.append(_t("ewf.encrypted_short") % inner.missing)
+        return _encrypted(img, header, keys)
+    except (appleenc_mod.EncryptionError, sparse_mod.SparseError) as exc:
+        fh.close()
+        raise UnsupportedContainer("%s: %s" % (ENCRYPTED_IMAGE, exc.message),
+                                   exc.advice)
+    except BaseException:
+        fh.close()
+        raise
+
+
+def _open_image(path, password=None):
+    bundle = sparse_mod.bundle_of(path)
+    if bundle:
+        try:
+            img = sparse_mod.SparseBundle(
+                bundle, lambda header: _unlock_apple(header, password))
+        except (appleenc_mod.EncryptionError, sparse_mod.SparseError) as exc:
+            raise UnsupportedContainer(
+                "Apple sparse bundle: " + exc.message, exc.advice)
+        return _encrypted(img, img._header, img._keys) if img._keys else img
     if aff4_mod.looks_like_aff4(path):
         # AFF4 is a Zip64 container with no magic bytes of its own, so it is
         # matched by extension only; Aff4Image's own parsing then requires
@@ -1348,6 +1506,9 @@ def _open_image(path):
         if end >= dmg_mod.TRAILER:
             fh.seek(end - dmg_mod.TRAILER)
             tail = fh.read(dmg_mod.TRAILER)
+        if appleenc_mod.looks_encrypted(head):
+            return _open_encrypted(
+                path, os.fdopen(os.dup(fh.fileno()), "rb"), password)
         if dmg_mod.looks_like_dmg(tail) or vdi_mod.looks_like_vdi(head) \
                 or qcow2_mod.looks_like_qcow(head):
             # These readers take over a duplicate of this handle (and close
@@ -1355,6 +1516,29 @@ def _open_image(path):
             # path again; each seeks before every read.
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
                                 head, tail)
+        for looks, reader, name in (
+                (sparse_mod.looks_like_sparseimage, sparse_mod.SparseImage,
+                 "Apple sparse image"),
+                (sparse_mod.looks_like_asif, sparse_mod.AsifImage,
+                 "Apple sparse image (ASIF)"),
+                (sparse_mod.looks_like_android, sparse_mod.AndroidSparse,
+                 "Android sparse image")):
+            if looks(head):
+                try:
+                    return reader(path, os.fdopen(os.dup(fh.fileno()), "rb"))
+                except sparse_mod.SparseError as exc:
+                    raise UnsupportedContainer(
+                        "%s: %s" % (name, exc.message), exc.advice)
+        if tail[-8:] == b"cdsaencr":
+            # The older form of encryption names itself at the end.
+            raise UnsupportedContainer(*identify_unsupported(tail[-8:]))
+        if vmdk_mod.looks_like_vmdk(head):
+            try:
+                return vmdk_mod.VmdkImage(
+                    path, os.fdopen(os.dup(fh.fileno()), "rb"))
+            except vmdk_mod.VmdkError as exc:
+                raise UnsupportedContainer(
+                    _t("ewf.vmware_vmdk") % exc.message, exc.advice)
         if mem_mod.is_crash_dump(head) or mem_mod.is_lime(head) \
                 or mem_mod.is_hiberfil(path, head):
             try:
@@ -1372,12 +1556,6 @@ def _open_image(path):
             return ewf2_mod.Ewf2Image(path)
         except ewf2_mod.Ewf2Error as exc:
             raise UnsupportedContainer(_t("ewf.ewf2_ex01") % exc.message,
-                                       exc.advice)
-    if vmdk_mod.looks_like_vmdk(head):
-        try:
-            return vmdk_mod.VmdkImage(path)
-        except vmdk_mod.VmdkError as exc:
-            raise UnsupportedContainer(_t("ewf.vmware_vmdk") % exc.message,
                                        exc.advice)
     if ad1_mod.looks_like_ad1(head):
         try:

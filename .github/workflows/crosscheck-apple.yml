@@ -1,0 +1,82 @@
+name: Apple and Android disk images
+
+# On a Mac, hdiutil makes disk images of each kind and macOS writes to them and
+# reads them back; on Linux, Android's own tools make and read sparse images.
+# Strata must read the same bytes. tests/crosscheck_apple.py. Any difference
+# fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/dmg.py"
+      - "engine/sparse.py"
+      - "engine/appleenc.py"
+      - "tests/crosscheck_apple.py"
+      - "tests/imagebuild_sparse.py"
+      - ".github/workflows/crosscheck-apple.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DFVFS: https://raw.githubusercontent.com/log2timeline/dfvfs/20240505/test_data
+
+jobs:
+  android:
+    name: Android images against Android's tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends android-sdk-libsparse-utils
+          pip install "libmodi-python==20260902"
+      - name: Download two images made on a Mac
+        run: |
+          mkdir -p ~/samples && cd ~/samples
+          for name in hfsplus.sparseimage hfsplus_zlib.dmg; do
+            curl -sSfL --retry 3 -O "$DFVFS/$name"
+          done
+          sha256sum -c "$GITHUB_WORKSPACE/tests/apple-samples.sha256"
+      - name: Check
+        run: |
+          python3 tests/crosscheck_apple.py --samples ~/samples --results /tmp/results.md
+      - name: Result
+        if: always()
+        run: cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+  apple:
+    name: Apple images against macOS
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check
+        run: |
+          python3 tests/crosscheck_apple.py --hdiutil --keep ~/kept --results /tmp/results.md
+      - name: Result
+        if: always()
+        run: cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the smaller images
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apple-images
+          path: ~/kept
+          retention-days: 5

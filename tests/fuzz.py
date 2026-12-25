@@ -338,6 +338,95 @@ def run_dmg(data):
     run_ewf(data, name="disk.dmg")
 
 
+def _adc_seed():
+    import imagebuild_dmg
+    return imagebuild_dmg.adc_stream(b"some text, some more text. " * 60
+                                     + bytes(range(256)) + bytes(3000))
+
+
+def run_adc(data):
+    from engine import dmg
+    try:
+        dmg.adc_decode(data, 1 << 16)
+    except ValueError:
+        pass
+
+
+def _sparseimage_seed():
+    import imagebuild_sparse as b
+    return b.sparseimage(1100 * 512, {i: b"%4d" % i * 128 for i in
+                                      range(1100) if i % 9}, 512)
+
+
+def _asif_seed():
+    import imagebuild_sparse as b
+    n = 32768
+    return b.asif(2060 * n, {
+        0: (b.WHOLE, b"a" * n, None), 2: (b.DISCARDED, b"", None),
+        1: (b.PARTLY, b"b" * n, [1, 0, 2, 1] * (n // 2048)),
+        2055: (b.WHOLE, b"c" * n, None)}, n, most=1 << 28)
+
+
+def _android_seed():
+    import imagebuild_sparse as b
+    return b.android([(b.RAW, 2, b"abcd" * 512), (b.FILL, 3, b"wxyz"),
+                      (b.DONT_CARE, 2, b""), (b.RAW, 1, b"efgh" * 256),
+                      (b.CRC, 0, b"")], 1024)[0]
+
+
+def _sparsebundle_seed():
+    import imagebuild_sparse as b
+    with tempfile.TemporaryDirectory(prefix="strata-fuzz-") as folder:
+        b.bundle(os.path.join(folder, "b"), 5 * 4096 + 512, {}, 4096)
+        with open(os.path.join(folder, "b", "Info.plist"), "rb") as fh:
+            return fh.read()
+
+
+def run_sparsebundle(data, _dir=[]):
+    """Any property list, over bands that stay as they are."""
+    import imagebuild_sparse as b
+    from engine import ewf
+    if not _dir:
+        _dir.append(tempfile.mkdtemp(prefix="strata-fuzz-"))
+        b.bundle(os.path.join(_dir[0], "t.sparsebundle"), 5 * 4096,
+                 {0: b"a" * 4096, 3: b"b" * 900}, 4096)
+        os.unlink(os.path.join(_dir[0], "t.sparsebundle", "Info.bckup"))
+    folder = os.path.join(_dir[0], "t.sparsebundle")
+    with open(os.path.join(folder, "Info.plist"), "wb") as fh:
+        fh.write(data)
+    img = ewf.open_image(folder)
+    try:
+        for at in range(0, min(img.size, 1 << 20), 5000):
+            img.read_at(at, 4096)
+    finally:
+        img.close()
+
+
+def _apple_encrypted_seed():
+    import imagebuild_appleenc as b
+    return b.build(_sparseimage_seed()[:12288], offset=512, rounds=20)
+
+
+def run_apple_encrypted(data):
+    from engine import ewf
+    data = bytearray(data)
+    # A count of rounds is time by design; it has its own limit.
+    data[208:211] = bytes(3)
+    with tempfile.TemporaryDirectory(prefix="strata-fuzz-") as folder:
+        path = os.path.join(folder, "t.dmg")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        try:
+            img = ewf.open_image(path, "secret")
+        except ewf.UnsupportedContainer:
+            return
+        try:
+            for at in range(0, min(img.size, 1 << 20), 5000):
+                img.read_at(at, 4096)
+        finally:
+            img.close()
+
+
 def _dmg_seed():
     import imagebuild_dmg
     rng = random.Random(1)
@@ -659,6 +748,31 @@ def _hfsplus_seed():
         private_dirs=[hb.Dir("dir_101", [hb.File("in", b"x")], cnid=101)])
 
 
+def _vhdx_log_seed():
+    import imagebuild_vhdx as b
+    whole = b.build(3 << 20, {0: b"a" * 4096, 1: b"b" * 4096})
+    page = whole[b.BAT_AT:b.BAT_AT + 4096]
+    return b"".join((b.log_entry(7, 0, [(b.BAT_AT, page)]),
+                     b.log_entry(8, 0, [(b.BAT_AT, 4096)]),
+                     b.log_entry(9, 8192, [(b.BAT_AT, page),
+                                           (b.METADATA_AT, 4096)])))
+
+
+def run_vhdx_log(data, _dir=[]):
+    """Any log at all, its entries' checksums made right."""
+    import imagebuild_vhdx as b
+    ring = bytearray(data[:1 << 20])
+    at = 0
+    while at + 64 <= len(ring):
+        n = struct.unpack_from("<I", ring, at + 8)[0]
+        if ring[at:at + 4] == b"loge" and 0 < n <= len(ring) - at:
+            ring[at:at + n] = b._with_crc(ring[at:at + n])
+        at += 4096
+    whole = b.build(3 << 20, {0: b"a" * 4096, 1: b"b" * 4096})
+    run_ewf(b.with_log(whole, [(0, bytes(ring))]), _dir=_dir,
+            name="log.vhdx")
+
+
 def run_aff4(data):
     run_ewf(data, name="image.aff4")
 
@@ -932,6 +1046,89 @@ def run_zfs_disks(data, whole=None):
     _walk_fs(fs)
 
 
+def run_chain(kind):
+    """A disk that holds only what changed from another one, which lies
+    beside it whole. Any bytes at all in the upper one."""
+    def run(data, _dir=[]):
+        top, files = _chain_files(kind)
+        if not _dir:
+            _dir.append(tempfile.mkdtemp(prefix="strata-fuzz-chain-"))
+            for name, raw in files.items():
+                with open(os.path.join(_dir[0], name), "wb") as fh:
+                    fh.write(raw)
+        if kind == "vhdx-diff":
+            import imagebuild_vhdx
+            cut, payload = _VHDX_CHAIN
+            data = imagebuild_vhdx.assemble(data[:cut], data[cut:], payload)
+        elif kind in ("vmdk-cow", "vmdk-sesparse"):
+            with open(os.path.join(_dir[0], "extent"), "wb") as fh:
+                fh.write(data)
+            data = files[top]
+        run_ewf(data, _dir=_dir, name=top)
+    return run
+
+
+_VHDX_CHAIN = []
+
+
+def _chain_files(kind, _made={}):
+    """(name of the upper disk, {name: content} of all the files)."""
+    if kind in _made:
+        return _made[kind]
+    n = 40 * 4096
+    raw = bytes((i * 7 + i // 256) & 0xFF for i in range(n))
+    if kind == "qcow2-backing":
+        import imagebuild_qcow2 as b
+        got = "top.qcow2", {
+            "base.img": raw, "top.qcow2": b.build(
+                n + 4096, {1: raw[:4096], 2: "zero", 9: ("z", raw[:4096])},
+                version=3, backing=b"base.img", backing_format=b"raw")}
+    elif kind == "vdi-diff":
+        import imagebuild_vdi as b
+        base, uid = b.build(n, {i: raw[:4096] for i in range(0, 40, 3)})
+        got = "top.vdi", {"base.vdi": base, "top.vdi": b.build(
+            n, {1: raw[:4096], 5: raw[:4096]}, zero=(6,), kind=b.DIFF,
+            parent=uid)[0]}
+    elif kind == "vhdx-diff":
+        import imagebuild_vhdx as b
+        whole = b.build_child(
+            4 << 20, {0: raw}, {1: (raw, {0, 3, 200})}, [
+                ("parent_linkage", "{%s}" % b.DATA_GUID),
+                ("relative_path", ".\\base.vhdx")])
+        # As for "vhdx": the metadata and the table of blocks, which are
+        # what the reader goes by; the regions are checksummed.
+        meta = whole[b.METADATA_AT:b.METADATA_AT + 2048]
+        bat = whole[b.BAT_AT:b.BAT_AT + 8 * 4097]
+        _VHDX_CHAIN[:] = [len(meta), whole[b.DATA_AT:]]
+        got = "top.vhdx", {"base.vhdx": b.build(4 << 20, {1: raw}),
+                           "top.vhdx": meta + bat}
+    else:
+        import imagebuild_vmdk as b
+        cow = kind != "vmdk-sesparse"
+        extent = b.build_cow(n // 512, {1: raw[:512], 200: raw[:512]},
+                             zero=(7,)) if cow else \
+            b.build_sesparse(n // 512, {1: raw[:4096], 20: raw[:4096]},
+                             zero=(7,), unmapped=(9,))
+        got = "top.vmdk", {
+            "flat": raw, "extent": extent,
+            "base.vmdk": b.text_descriptor([(n // 512, "FLAT", "flat", 0)],
+                                           "monolithicFlat"),
+            "top.vmdk": b.text_descriptor(
+                [(n // 1024, "VMFSSPARSE", "extent"),
+                 (n // 1024, "FLAT", "flat", 3)],
+                "vmfsSparse", parent="12345678", parent_name="base.vmdk")}
+    _made[kind] = got
+    return got
+
+
+def _chain_seed(kind):
+    def seed():
+        top, files = _chain_files(kind)
+        return files["extent" if kind in ("vmdk-cow", "vmdk-sesparse")
+                     else top]
+    return seed
+
+
 def targets():
     """name -> (seed builder, runner)."""
     import imagebuild_ad1
@@ -961,6 +1158,14 @@ def targets():
     out["logfile"] = (_logfile_seed, run_logfile)
     out["lzfse"] = (_lzfse_seed, run_lzfse)
     out["dmg"] = (_dmg_seed, run_dmg)
+    out["dmg-adc"] = (_adc_seed, run_adc)
+    out["sparseimage"] = (_sparseimage_seed, lambda d: run_ewf(
+        d, name="t.sparseimage"))
+    out["asif"] = (_asif_seed, lambda d: run_ewf(d, name="t.asif"))
+    out["sparsebundle"] = (_sparsebundle_seed, run_sparsebundle)
+    out["apple-encrypted"] = (_apple_encrypted_seed, run_apple_encrypted)
+    out["android-sparse"] = (_android_seed, lambda d: run_ewf(
+        d, name="t.simg"))
     out["pst"] = (lambda: _pst_seed(False, attachment=b"z" * 9000), run_pst)
     out["pst-ansi"] = (lambda: _pst_seed(True, attachment=b"z" * 9000),
                        run_pst)
@@ -981,6 +1186,9 @@ def targets():
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
     out["vdi"] = (_vdi_seed, run_vdi)
     out["qcow2"] = (_qcow2_seed, run_qcow2)
+    for kind in ("qcow2-backing", "vdi-diff", "vhdx-diff", "vmdk-descriptor",
+                 "vmdk-cow", "vmdk-sesparse"):
+        out[kind] = (_chain_seed(kind), run_chain(kind))
     out["vmdk-stream"] = (lambda: imagebuild_vmdk.build_stream_optimized()[0],
                           run_vmdk)
     # A VSS carrier is an NTFS-volume-like input: the store parser reads the
@@ -997,6 +1205,7 @@ def targets():
     out["aff4"] = (_aff4_seed, run_aff4)
     out["ex01"] = (_ex01_seed, run_ex01)
     out["vhdx"] = (_vhdx_seed, run_vhdx)
+    out["vhdx-log"] = (_vhdx_log_seed, run_vhdx_log)
     out["luks1"] = (lambda: _luks_seed(1), lambda d: run_luks(d, 1))
     out["luks2"] = (lambda: _luks_seed(2), lambda d: run_luks(d, 2))
     out["bitlocker"] = (_bitlocker_seed, run_bitlocker)

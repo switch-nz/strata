@@ -13,6 +13,65 @@ records, not how the code changed.
 
 ### Added
 
+- **Snapshots of virtual machines are read**: VMware (`.vmdk`, ESXi's among
+  them), Hyper-V (`.avhdx`), VirtualBox (`.vdi`) and QEMU (`.qcow2` with a
+  backing file). Such a file holds only what changed from another disk, and was
+  refused; now it is read through the disks it was made from. Keep them in one
+  folder and open the newest. A parent that has changed since, or is another
+  disk, is refused by name. QEMU's format records only the name of the backing
+  file, so there Strata says that this could not be checked. Compared with what
+  QEMU and VirtualBox read, and on disks that Windows made
+  (docs/CROSSCHECK-CHAINS-RESULTS.md).
+- **Opening the first disk of a machine that has snapshots says so.** The file
+  with the familiar name is the oldest state. It opened without a word before.
+- **VMDK disks split into several files** (`-s001`, `-f001`) are read as one
+  disk. One part opened by itself says that it is a part.
+- **Hyper-V disks (VHDX) copied while the machine was running are read.** They
+  were refused, because the newest changes to the disk's tables are only in its
+  log. The log is now applied in memory, as Windows does when it opens the disk,
+  and a note says so. The evidence file is not changed. The result is what
+  Windows 11 itself read from five such copies, and what QEMU reads after it
+  repairs one.
+- **Apple's growing disk images are read**: `.sparseimage` files, `.asif` files
+  (from macOS 26), and `.sparsebundle` folders, which Time Machine keeps on
+  network disks. Where an `.asif` image says that parts were discarded, they read
+  as zeros, and a note says that the file may still hold the old content. A sparse
+  bundle is opened as one disk image: choose the folder in Strata's own file
+  list, or the `Info.plist` inside it.
+- **Encrypted Apple disk images are opened with their password**: `.dmg`,
+  `.sparseimage` and `.sparsebundle`, with AES-128 or AES-256. Strata asks for the
+  password each time and does not keep it. The case log says that the image was
+  opened with one. Compared with what macOS 26 reads from images it encrypted
+  (docs/CROSSCHECK-APPLE-RESULTS.md).
+- **Android sparse images (`.simg`) are read.** Space that the image leaves out
+  is shown as zeros, with a note, since nothing says what the device held there.
+- **Apple disk images (`.dmg`) in several files, and ones with ADC compression,
+  are read.** Both were refused.
+- **"Verify" compares the checksums that a DMG or Android sparse image stores**
+  with what is read, and says which partition does not match. Until now such an
+  image was reported as storing nothing to compare.
+
+### Fixed
+
+- **VDI disks that QEMU wrote were opened as raw data**, with the format's own
+  header taken for the start of the disk, so no volume was found. The same goes
+  for the content files of ESXi snapshots (`-sesparse.vmdk`), and for Parallels
+  and QED disks, which are now named and refused.
+- **Encrypted Apple disk images opened as raw data** if they were not of the
+  usual kind (a `.sparseimage`, or one that can be written to), with nothing
+  recognised. The same goes for Android sparse images. Both are now read.
+- **A DMG can leave out space that was not in use when it was made.** Those parts
+  read as zeros without a word. A note now says how much was left out, because
+  zeros there do not show that the original disk held zeros.
+- **When a case is opened, an exhibit in it that cannot be opened is named**, with
+  the reason. It was left out without a word.
+
+### Validation
+
+- **Shadow copies are also compared with what Windows 11 reads from them**: four
+  copies, with every file, its times and content, and every block. All agree but
+  for blocks that no file uses, for which Windows gives no fixed answer
+  (docs/CROSSCHECK.md).
 - **Examiner validation pack for 0.20.0**
   ([docs/validation/0.20.0.md](docs/validation/0.20.0.md)). New in it: APFS and
   HFS+ compared with macOS itself, UDF with Linux and Windows, and LVM volumes

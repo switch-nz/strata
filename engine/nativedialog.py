@@ -8,10 +8,12 @@ TIMEOUT = 300
 
 IMAGE_TYPES = [
     ("Evidence images", "*.E01 *.Ex01 *.L01 *.dd *.raw *.img *.001 *.bin "
-                        "*.vhdx *.avhdx *.vmdk *.vhd *.vdi *.qcow2 *.ad1 *.aff "
+                        "*.vhdx *.avhdx *.vmdk *.vhd *.vdi *.qcow2 *.dmg "
+                        "*.sparseimage *.asif *.simg *.ad1 *.aff "
                         "*.aff4 *.dmp *.lime *.mem *.vmem"),
     ("EnCase / EWF", "*.E01 *.Ex01 *.L01"),
     ("Raw", "*.dd *.raw *.img *.001 *.bin"),
+    ("Apple disk images", "*.dmg *.sparseimage *.asif Info.plist"),
     ("Virtual disks", "*.vhdx *.avhdx *.vmdk *.vhd *.vdi *.qcow2"),
     ("Memory images", "*.dmp *.lime *.mem *.vmem *.raw *.bin"),
     ("All files", "*"),

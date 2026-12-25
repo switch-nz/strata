@@ -113,6 +113,95 @@ class Reading(Tmp):
         got = img.verify()
         self.assertEqual(got["computed_md5"], hashlib.md5(plain).hexdigest())
         self.assertEqual(got["computed_sha1"], hashlib.sha1(plain).hexdigest())
+        self.assertIn("All 1 checksums", got["note"])
+        self.assertEqual(got["findings"], [])
+
+    def test_the_checksums_in_the_image_are_compared(self):
+        parts = [("first", 0, disk(24)), ("second", 40, disk(16, 2))]
+        data = b.build(parts, kinds=(b.RAW, b.ZLIB), chunk_sectors=8)
+        got = self.open(data).verify()
+        self.assertIn("All 2 checksums", got["note"])
+        damaged = bytearray(data)
+        damaged[100] ^= 1                     # in a chunk stored as it is
+        img = self.open(bytes(damaged))
+        got = img.verify()
+        self.assertIn("1 of the 2 checksums", got["note"])
+        bad = [f for f in got["findings"] if "checksum" in f]
+        self.assertEqual(len(bad), 1)
+        self.assertIn('"first"', bad[0])
+        # An image that stores none is told apart from one that matches.
+        table = bytearray(b.mish(0, 8, [(b.RAW, 0, 8, 0, 4096)]))
+        table[64:68] = bytes(4)
+        got = self.open(self.dmg_from(disk(8), [bytes(table)], 8)).verify()
+        self.assertIn("no acquisition hash", got["note"])
+
+    def test_space_that_was_not_copied_is_said(self):
+        plain = disk(24)
+        img = self.open(b.build([("d", 0, plain)], kinds=(b.ZLIB, b.IGNORE)))
+        self.assertEqual(img.read_at(0, img.size),
+                         plain[:4096] + bytes(4096) + plain[8192:])
+        self.assertIn("4096 of the disk's 12288 bytes as unused",
+                      img.findings[0])
+        # Its checksum does not cover that space.
+        self.assertIn("All 1", img.verify()["note"])
+
+    def test_adc_chunks(self):
+        for plain in (disk(8), bytes(range(256)) * 16, b"ab" * 2048,
+                      disk(3) * 3, disk(400) + b"x" * 512):
+            blob = b.adc_stream(plain)
+            self.assertEqual(dmg.adc_decode(blob, len(plain)), plain)
+        plain = disk(20)
+        img = self.open(b.build([("d", 0, plain)], kinds=(b.ADC,)))
+        self.assertEqual(img.read_at(0, img.size), plain)
+        for bad in (b"\x00\x05", b"\x80a\x40\x00", b"\x80a\x40\x00\x01"):
+            with self.assertRaises(ValueError):
+                dmg.adc_decode(bad, 100)
+
+    def test_an_image_in_several_files(self):
+        plain = disk(64)
+        parts = b.split(b.build([("d", 0, plain)], chunk_sectors=16), 3)
+        names = ["t.dmg", "t.002.dmgpart", "t.003.dmgpart"]
+        for name, data in zip(names, parts):
+            path = self.write(data, name)
+        self.write(b.split(b.build([("d", 0, disk(9))]), 3,
+                           b"another image...")[1], "a.dmgpart")
+        for name in names:
+            img = ewf.open_image(os.path.join(self.dir, name))
+            try:
+                self.assertEqual(img.read_at(0, img.size), plain)
+                self.assertEqual([os.path.basename(p)
+                                  for p in img.segment_paths], names)
+                self.assertIn("All 1", img.verify()["note"])
+            finally:
+                img.close()     # Windows removes no file that is open
+        self.write(parts[1], "copy.dmgpart")
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(path)
+        self.assertIn("Two files here are part 2", str(cm.exception))
+        os.unlink(os.path.join(self.dir, "copy.dmgpart"))
+        os.unlink(os.path.join(self.dir, names[1]))
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(path)
+        self.assertIn("missing here: 2", str(cm.exception))
+        # A link to the part, which could lead anywhere, is not followed.
+        away = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, away)
+        with open(os.path.join(away, "part"), "wb") as fh:
+            fh.write(parts[1])
+        try:
+            os.symlink(os.path.join(away, "part"),
+                       os.path.join(self.dir, names[1]))
+        except (OSError, NotImplementedError):
+            pass                        # Windows may not allow it
+        else:
+            with self.assertRaises(ewf.UnsupportedContainer) as cm:
+                ewf.open_image(path)
+            self.assertIn("missing here: 2", str(cm.exception))
+            os.unlink(os.path.join(self.dir, names[1]))
+        self.write(parts[1][:-600] + parts[1][-512:], names[1])
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(path)
+        self.assertIn("Part 2 of the image", str(cm.exception))
 
     def test_a_filesystem_inside_is_found_and_listed(self):
         fat = imagebuild_fat.build_fat(16)
@@ -161,14 +250,10 @@ class Refusals(Tmp):
 
     def test_encrypted(self):
         data = b.build([("d", 0, disk(8))], prefix=b"encrcdsa" + bytes(100))
-        self.refused(data, "encrypted")
+        self.refused(data, "Encrypted")
 
     def test_segmented(self):
         self.refused(b.build([("d", 0, disk(8))], segments=3), "3 segments")
-
-    def test_adc_chunks(self):
-        e = self.refused(b.build([("d", 0, disk(8))], kinds=(b.ADC,)), "ADC")
-        self.assertIn("hdiutil", e.advice)
 
     def test_an_unknown_chunk_type(self):
         self.refused(b.build([("d", 0, disk(8))], kinds=(0x80000063,)),
@@ -210,9 +295,6 @@ class Refusals(Tmp):
             plist["resource-fork"]["blkx"][0]["Data"] = b"mish" + bytes(10)
         self.refused(b.build([("d", 0, disk(8))], plist_fixups=damage),
                      "block table")
-
-    def test_sparse_image_is_named_and_refused(self):
-        self.refused(b"sprs" + bytes(600), "Apple sparse image")
 
 
 class Detection(Tmp):

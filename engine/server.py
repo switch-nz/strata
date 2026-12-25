@@ -76,6 +76,7 @@ from . import pluginlock as pluginlock_mod
 from . import plugins as plugins_mod
 from . import casepref as casepref_mod
 from . import raid as raid_mod
+from . import sparse as sparse_mod
 from . import mdraid as mdraid_mod
 from . import structure as structure_mod
 from . import volume as volume_mod
@@ -805,12 +806,16 @@ class Session:
         return out
 
     def open(self, path, case_path=None, examiner=None, add=False,
-             logical=False, raid=None):
+             logical=False, raid=None, password=None):
         if path:
             # "/evidence/folder/" and "/evidence/folder" are one exhibit; a
             # trailing separator would also put the default case folder and
             # exports inside the evidence folder.
             path = os.path.abspath(path)
+        if path and raid is None and not logical:
+            # Chosen by the property list inside it, a sparse bundle is
+            # still the folder.
+            path = sparse_mod.bundle_of(path) or path
         if raid is not None:
             # A RAID set is assembled from its members for this exhibit
             # alone, so it is not shared between sessions as a file is; its
@@ -823,9 +828,10 @@ class Session:
                 img.close()
                 raise
         if REGISTRY is not None:
-            img = REGISTRY.image(path, logical=logical)
+            img = REGISTRY.image(path, logical=logical, password=password)
         else:
-            img = logical_mod.open_logical(path) if logical else open_image(path)
+            img = logical_mod.open_logical(path) if logical \
+                else open_image(path, password)
         try:
             return self._open(path, img, case_path, examiner, add)
         finally:
@@ -870,6 +876,8 @@ class Session:
         self.case.log("evidence.open", {"path": path, "evidence_id": ev_id,
                                         "alongside": len(self.items) - 1,
                                         "parents": parents or None,
+                                        "decrypted": img.info().get(
+                                            "encryption"),
                                         "tool": version_mod.label()})
         if self.case is not None:
             try:
@@ -2902,22 +2910,36 @@ class Handler(BaseHTTPRequestHandler):
             kind = "file" if kind == "zip" else (kind or "image")
             if kind not in ("image", "file", "folder", "logical"):
                 return self._send(400, {"error": _t("server.open.bad_kind") % kind})
+            bundle = sparse_mod.bundle_of(p) \
+                if p and kind in ("image", "folder") else None
+            if bundle and (bundle == p or kind == "image"):
+                # An Apple disk image that happens to be a folder: the disk
+                # is the evidence, not the files it is stored in.
+                kind = "bundle"
             if not p or not os.path.exists(p):
                 return self._send(400, {"error": _t("server.open.file_found") % p})
             if kind in ("image", "file") and os.path.isdir(p):
                 return self._send(400, {"error": _t("server.open.not_a_file") % p})
             if kind == "folder" and not os.path.isdir(p):
                 return self._send(400, {"error": _t("server.open.not_a_folder") % p})
-            want_logical = kind != "image"
+            want_logical = kind not in ("image", "bundle")
             if not body.get("add") and s.running_tasks():
                 return self._send(409, self._tasks_busy(s, "replace what is open"))
             try:
                 return self._send(200, s.open(p, body.get("case"),
                                               self._claim(s, body),
                                               add=bool(body.get("add")),
-                                              logical=want_logical))
+                                              logical=want_logical,
+                                              password=body.get("password")
+                                              or None))
             except casedb_mod.NotACase as exc:
                 return self._send(400, {"error": str(exc)})
+            except ewf_mod.PasswordNeeded as exc:
+                if exc.wrong and s.case is not None:
+                    s.case.log("evidence.unlock.failed", {"path": p})
+                return self._send(400, {"error": exc.advice,
+                                        "needs_password": True,
+                                        "wrong": exc.wrong})
             except ewf_mod.UnsupportedContainer as exc:
                 return self._send(400, {
                     "error": _t("server.open.read_by_strata") % exc.format,
@@ -3323,6 +3345,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         here.append(path)
                     continue
+                if k != "folder" and sparse_mod.bundle_of(path):
+                    here.append(path)
+                    continue
                 there = (os.path.isdir(path) if k == "folder"
                          else os.path.isfile(path))
                 (here if there else missing).append(path)
@@ -3341,8 +3366,14 @@ class Handler(BaseHTTPRequestHandler):
                                    logical=(kinds.get(path) or "image")
                                    not in ("image", "raid"),
                                    raid=defs.get(path))
+                except ewf_mod.PasswordNeeded as exc:
+                    failed.append({"path": path, "error": exc.advice,
+                                   "needs_password": True})
                 except Exception as exc:
                     failed.append({"path": path, "error": str(exc)})
+            if state is None and any(f.get("needs_password") for f in failed):
+                # The case opens without it, and it is opened from there.
+                state = s.open_case(cp, who)
             if state is None:
                 return self._send(400, {
                     "error": _t("server.case_open.none_case_evidence_could"),
@@ -6679,7 +6710,8 @@ IMAGE_EXTS = (
     ".dd", ".raw", ".img", ".001", ".bin", ".iso",
     ".vhdx", ".avhdx",
     ".vmdk",
-    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",
+    ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".sparseimage",
+    ".asif", ".ad1", ".aff", ".aff4", ".af4", ".simg",
     ".dmp", ".lime", ".mem", ".vmem",
 )
 CASE_EXTS = (".strata",)
@@ -6700,7 +6732,12 @@ def _browse(root, exts=IMAGE_EXTS):
             if name.startswith("."):
                 continue
             case = is_dir and casedb_mod.is_case(full)
-            if is_dir or exts is None \
+            bundle = is_dir and exts is IMAGE_EXTS \
+                and sparse_mod.bundle_of(full)
+            if bundle:
+                is_dir = False            # one disk image, kept as a folder
+                size = None
+            if is_dir or bundle or exts is None \
                     or os.path.splitext(name)[1].lower() in exts:
                 items.append({"name": name, "path": full,
                               "dir": is_dir and not case, "case": case,

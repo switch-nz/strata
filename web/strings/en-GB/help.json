@@ -82,6 +82,7 @@
   "open.kind_file": "A single file, or a zip opened as the collection inside it. Nothing is carved and nothing is marked deleted: these are files that were handed over, not a copy of media.",
   "open.kind_folder": "A folder and everything below it. There is no image to hash — each file is hashed on its own — and no unallocated space or slack.",
   "open.point_strata_at_e01_ex01_raw": "Point Strata at an E01, Ex01, raw, VHDX or VMDK image.\n      The file is opened read-only and never written to.",
+  "password_not_kept": "The password is not kept, in the case or anywhere else. It is asked for each time the image is opened. The image itself is not changed.",
   "palette.move_enter_run_esc_close": "↑↓ to move · Enter to run · Esc to close",
   "picker.everything_here_runs_background_cheapest_first": "Everything here runs in the background, cheapest first, so\n      the fast answers arrive while a long one is still going. Each one\n      appears in the task tray with its progress and can be cancelled on its\n      own — nothing you start here commits you to waiting for it.",
   "preview.select_file_preview": "Select a file to preview it.",

@@ -1,0 +1,74 @@
+name: Virtual machine snapshots
+
+# Has QEMU and VirtualBox make and write to chains of virtual disks, and
+# compares what Strata reads from each with what they read. Also reads the
+# differencing disks among dfVFS's test data, which Windows made.
+# tests/crosscheck_chains.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/chain.py"
+      - "engine/ewf.py"
+      - "engine/qcow2.py"
+      - "engine/vdi.py"
+      - "engine/vhd.py"
+      - "engine/vhdx.py"
+      - "engine/vmdk.py"
+      - "tests/crosscheck_chains.py"
+      - "tests/imagebuild_vhdx.py"
+      - "tests/imagebuild_vmdk.py"
+      - ".github/workflows/crosscheck-chains.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chains-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DFVFS: https://raw.githubusercontent.com/log2timeline/dfvfs/20240505/test_data
+  QEMU: https://raw.githubusercontent.com/qemu/qemu/v8.2.2/tests/qemu-iotests/sample_images
+
+jobs:
+  chains:
+    name: Snapshots against QEMU and VirtualBox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU's tools, VirtualBox and the reading libraries
+        run: |
+          sudo apt-get update -q
+          # Its source package in place of its kernel module, which does not
+          # build for every runner's kernel and is only for running machines.
+          sudo apt-get install -y -q --no-install-recommends qemu-utils \
+            virtualbox virtualbox-source
+          pip install "libvhdi-python==20260901" "dissect.hypervisor==3.21"
+      - name: Download the disks Windows made
+        run: |
+          mkdir -p ~/samples && cd ~/samples
+          for name in ntfs fat; do for end in vhd vhdx; do
+            curl -sSfL --retry 3 -O "$DFVFS/$name-parent.$end"
+            curl -sSfL --retry 3 -O "$DFVFS/$name-differential.$end"
+          done; done
+          curl -sSfL --retry 3 -o log.bz2 "$QEMU/iotest-dirtylog-10G-4M.vhdx.bz2"
+          bunzip2 -c log.bz2 > iotest-dirtylog-10G-4M.vhdx
+          sha256sum -c "$GITHUB_WORKSPACE/tests/chains-samples.sha256"
+      - name: Check
+        id: compare
+        run: |
+          set +e
+          python3 tests/crosscheck_chains.py --virtualbox --samples ~/samples \
+            --results /tmp/results.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Result
+        run: test "${{ steps.compare.outputs.rc }}" = 0

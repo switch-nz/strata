@@ -81,6 +81,16 @@ reading one from the wrong place shows. libvshadow is the only reference, and
 Strata follows its description of the format, so where that is wrong both can
 be.
 
+`tests/crosscheck_knownshadow.py` has Windows itself as the reference: a volume
+on which Windows 11 made five shadow copies and deleted the first, with files
+changed, moved by defragmentation and deleted in between. Every file in the
+other four, with its times, and every block of the volume as it was is compared
+with what Windows read. Left out are 8 blocks of Windows' own storage that it
+read differently a second time and, in the newest copy, blocks that were unused
+when it was made: Strata and libvshadow give zeros, and Windows leaves whatever
+the reader's memory held or gives today's data. The check makes sure that no
+file has any of them.
+
 ## The baseline
 
 `tests/crosscheck_baseline.json` lists the differences that are understood,
@@ -365,7 +375,46 @@ case-sensitive names, and writes files of every shape to them: cloned,
 exchanged with another, with holes, in many pieces, compressed, hard-linked,
 with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
-what Strata reads from the same bytes.
+what Strata reads from the same bytes. The results are in
+[CROSSCHECK-MACOS-RESULTS.md](CROSSCHECK-MACOS-RESULTS.md).
+
+## Snapshots of virtual machines
+
+`tests/crosscheck_chains.py` has QEMU and VirtualBox make chains of virtual
+disks, each holding only what changed from the one before, and write to them:
+QCOW2 over every format QEMU has, VMDK in one file, split and compressed, VDI
+and VHD, whole and with zeroed ranges. Each disk of each chain is read whole by
+the program that made it and by Strata, which has to find the parents itself.
+Snapshots as ESX writes them are built by the test and read by QEMU. The
+differencing VHDX and VHD disks among the test data of dfVFS, which Windows
+made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi
+gives zeros for one sector of one of these that the disk leaves to its parent;
+VirtualBox and Strata give the parent's bytes.
+
+VHDX disks whose newest changes are only in their log, one of them from QEMU's
+own tests, are read as they are and compared with a copy that `qemu-img check`
+repaired. The results are in
+[CROSSCHECK-CHAINS-RESULTS.md](CROSSCHECK-CHAINS-RESULTS.md).
+
+`tests/crosscheck_knownvhdx.py` compares with Windows itself: a disk with two
+differencing disks, and five copies of a disk taken while it was written to,
+all made by Windows 11 (`tests/knownstate/vhdx.ps1`). Every MiB of each is what
+Windows read. Without the log, 12 to 18 MiB of each copy would not be.
+
+## Disk images of Apple and Android
+
+`tests/crosscheck_apple.py` runs in two places. On a Mac, hdiutil and diskutil make
+sparse images, sparse bundles and ASIF images, macOS writes to places all over them, and hdiutil
+converts a volume to each kind of DMG it can make, one of them also split over
+several files. macOS then attaches every image and reads the whole disk, which
+has to be what Strata reads; the checksums stored in a DMG have to match as
+well. Five kinds are made encrypted too, with AES-128 and with AES-256, and
+must open with their password and with no other. In the bands of an encrypted
+sparse bundle, sectors that were never written show as noise, and macOS reads the
+same bytes there. On Linux, Android sparse images made by img2simg, and ones the test
+builds and simg2img reads, are compared in the same way, and two images made on
+a Mac, among the test data of dfVFS, are compared with libmodi. The results are
+in [CROSSCHECK-APPLE-RESULTS.md](CROSSCHECK-APPLE-RESULTS.md).
 
 ## Disc images
 
