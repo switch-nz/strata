@@ -28,6 +28,12 @@ Checked:
   the helper's own file and sockets. The module that made the capture loaded
   after Linux was asked, and is noted.
 
+- against Volatility 3, where STRATA_VOL_PYTHON names a Python that has it:
+  the processes, by its three ways of finding them, with their command lines,
+  environments and start times, and the modules, open files and sockets. Its
+  symbols for this kernel are made from the type information and symbol list
+  the machine saved (tests/btf2isf.py).
+
     python tests/crosscheck_knownlinuxmem.py --sample DIR \\
         [--results docs/CROSSCHECK-KNOWNLINUXMEM-RESULTS.md]
 """
@@ -38,6 +44,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +57,8 @@ from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check, sha256  # noqa: E402
 from crosscheck_knownlinux import Plain, walk  # noqa: E402
 from crosscheck_linuxboot import (as_proc_modules, as_proc_net,  # noqa: E402
-                                  from_proc_net, same_name)
+                                  check_volatility, from_proc_net, same_name)
+import btf2isf  # noqa: E402
 
 PAGE = 4096
 
@@ -196,6 +204,17 @@ def check_helper(c, img, truth):
       "%s" % mine)
 
 
+def against_volatility(c, folder, img, truth):
+    with tempfile.TemporaryDirectory() as work:
+        os.symlink(os.path.abspath(os.path.join(folder, "memory.lime")),
+                   os.path.join(work, "memory.mem"))
+        os.makedirs(os.path.join(work, "isf", "linux"))
+        btf2isf.write(os.path.join(folder, "vmlinux.btf"),
+                      os.path.join(folder, "kallsyms.txt"), truth["version"],
+                      os.path.join(work, "isf", "linux", "kernel.json"))
+        check_volatility(c, work, img, linuxproc.processes(img))
+
+
 def check_sample(folder):
     with open(os.path.join(folder, "ground-truth.json"),
               encoding="utf-8") as fh:
@@ -239,6 +258,8 @@ def check_sample(folder):
         check_processes(c, img, truth)
         check_modules(c, img, truth)
         check_helper(c, img, truth)
+        if os.environ.get("STRATA_VOL_PYTHON"):
+            against_volatility(c, folder, img, truth)
 
     keys = memkeys.find_keys(img)
     for v in truth["volumes"]:

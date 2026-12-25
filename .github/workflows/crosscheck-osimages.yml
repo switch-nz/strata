@@ -1,0 +1,48 @@
+name: Operating system disks
+
+# Reads published virtual machine disks of Rocky Linux (XFS), Fedora and
+# openSUSE (Btrfs) and FreeBSD (ZFS) with Strata, with the file system drivers
+# of Linux and with Dissect, and compares every file. See
+# tests/crosscheck_osimages.py. Any difference from Linux fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/xfs.py"
+      - "engine/fs/btrfs*.py"
+      - "engine/fs/zfs*.py"
+      - "tests/crosscheck_osimages.py"
+      - ".github/workflows/crosscheck-osimages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crosscheck-osimages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: What is there
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set +e
+          for u in \
+            https://dl.rockylinux.org/pub/rocky/9/images/x86_64/ \
+            https://dl.rockylinux.org/vault/rocky/9.4/images/x86_64/ \
+            https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/40/Cloud/x86_64/images/ \
+            https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Cloud/x86_64/images/ \
+            https://download.opensuse.org/distribution/leap/15.6/appliances/ \
+            https://download.freebsd.org/releases/VM-IMAGES/ \
+            https://archive.freebsd.org/old-releases/VM-IMAGES/ \
+            https://download.freebsd.org/releases/VM-IMAGES/14.3-RELEASE/amd64/Latest/ \
+            https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/; do
+            echo "== $u"; curl -sSL -m 30 "$u" | grep -oE 'href="[^"?]+"' | sort -u | head -60
+          done
+          for u in "https://software-static.download.prss.microsoft.com/dbazure/988969d5-f34g-4e03-ac9d-1f9786c66750/26100.1742.240906-0331.ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso" \
+                   "https://go.microsoft.com/fwlink/?linkid=2289981"; do
+            curl -sIL -m 30 "$u" | grep -iE "^HTTP|length|location"
+          done
+          sudo apt-get install -y -q zfsutils-linux >/dev/null; sudo modprobe zfs; sudo modprobe btrfs; sudo modprobe xfs; sudo modprobe udf; lsmod | grep -E "^(zfs|btrfs|xfs|udf)"; df -h /; uname -r

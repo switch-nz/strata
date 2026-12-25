@@ -502,6 +502,7 @@ def details(phys, task):
     a0, a1, e0, e1 = (k.value(mm, "mm_struct", f) for f in (
         "arg_start", "arg_end", "env_start", "env_end"))
     args, lost = _area(user, a0, a1)
+    over = 0            # bytes of the environment the title was written over
     if lost:
         out["findings"].append(
             "%d bytes of the command line are not in the captured memory "
@@ -513,6 +514,7 @@ def details(phys, task):
         if out["renamed_itself"] and e0 == a1 and e1:
             args, lost = _area(user, a0, e1)
             args = args.split(b"\0", 1)[0]
+            over = max(len(args) - (a1 - a0), 0)
         else:
             args = args[:-1] if args[-1:] == b"\0" else args
         out["arguments"] = [_text(a) for a in args.split(b"\0")]
@@ -522,7 +524,15 @@ def details(phys, task):
             "%d bytes of the environment are not in the captured memory "
             "(swapped out, or never read in); it is not shown." % lost)
     elif env:
+        if over:
+            # What follows the title is the rest of a variable it cut short,
+            # and a program that wiped more can leave an "=" with no name.
+            env = env[over + 1:].partition(b"\0")[2]
+            out["findings"].append(
+                "The title this process gave itself was written over the "
+                "start of its environment; only the variables after it are "
+                "shown.")
         out["environment"] = [
             [_text(v) for v in e.partition(b"=")[::2]]
-            for e in env.split(b"\0") if e]
+            for e in env.split(b"\0") if e and not (over and e[:1] == b"=")]
     return out
