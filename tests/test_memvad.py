@@ -77,7 +77,8 @@ class Regions(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def build(self, lost_branch=False, loop=False, big=False,
-              reused=False, newer=False, other=None):
+              reused=False, newer=False, other=None,
+              commit=1):
         p, kbase, _ = build.windows_like("x64")
         for va in (EP, VADS, FILES, TYPES):
             p.map(va)
@@ -160,7 +161,7 @@ class Regions(unittest.TestCase):
             p.write_virtual(f + 8, struct.pack("<Q", g))
             p.map(BIG + (6 << 30))
             p.write_virtual(BIG + (6 << 30), b"\xe9\x00\x00")
-        c = vad(3, empty, 1, 6, 1, 1, b"VadS",
+        c = vad(3, empty, 1, 6, 1, commit, b"VadS",
                 right=0xFFFF800000990000 if lost_branch else d)
         b = vad(2, code, 2, 6, 1, 2, b"VadS", left=a, right=c)
         p.write_virtual(EP + 0x7D8, struct.pack("<Q", b))
@@ -243,6 +244,11 @@ class Regions(unittest.TestCase):
         self.assertEqual([g["commit"] for g in
                           self.build(newer=True)["regions"]],
                          [0, 2, 1, 1, 1, 1])
+
+    def test_commit_charge_that_is_a_mark(self):
+        for newer, mark in ((True, 0xFFFFFFFD), (False, 0x7FFFFFFF)):
+            r = self.build(newer=newer, commit=mark)
+            self.assertIsNone(r["regions"][2]["commit"])
 
     def test_content_deep_in_a_large_region_is_found(self):
         r = self.build(big=True)

@@ -110,6 +110,7 @@ def compare_regions(ours, theirs, explained):
         for g in r.get("regions", []):
             s[(pid, int(g["start"], 16))] = g
     private_files = []
+    marks = 0
     for key in sorted(set(s) | set(v), key=lambda k: (k[0] or 0, k[1] or 0)):
         pid, start = key
         a, b = s.get(key), v.get(key)
@@ -146,9 +147,17 @@ def compare_regions(ours, theirs, explained):
              else _file(b.get("File"))),
         )
         for what, mine, its in checks:
-            if mine != its:
+            if what == "commit charge" and mine is None and its and \
+                    its > (int(a["end"], 16) + 1 - start) >> 12:
+                marks += 1
+            elif mine != its:
                 diffs.append("%s: %s Strata %r / Volatility %r"
                              % (label, what, mine, its))
+    if marks:
+        explained.append(
+            "%d regions whose commit charge is more than all their pages, a "
+            "mark of the kernel's own: Volatility gives the number, Strata "
+            "gives none" % marks)
     if private_files:
         explained.append(
             "%d private regions where Volatility shows a file name (%s): "

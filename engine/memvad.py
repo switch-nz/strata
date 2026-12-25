@@ -346,6 +346,9 @@ def process_regions(phys, ident, layout, process):
         fl = tree.flags(vad)
         value = tree.protection(fl["Protection"])
         private = fl["PrivateMemory"]
+        commit = fl["CommitCharge"]
+        if commit is not None and commit > (end + 1 - start) // PAGE:
+            commit = None       # a mark of the kernel's own, not a number
         reg = {
             "vad": "0x%X" % vad,
             "start": "0x%X" % start,
@@ -355,7 +358,7 @@ def process_regions(phys, ident, layout, process):
             "protection_index": fl["Protection"],
             "private": None if private is None else bool(private),
             "vad_type": fl["VadType"],
-            "commit": fl["CommitCharge"],
+            "commit": commit,
         }
         name, fo = (None, None) if private else tree.file(vad)
         reg["file"] = name

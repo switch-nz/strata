@@ -158,7 +158,7 @@ def of_each_process(img, ident, layout, procs, vmm):
             foreign.add(pid)
         for g in got["regions"]:
             regions[0][pid, int(g["start"], 16)] = (
-                int(g["end"], 16), bool(g["private"]), g["commit"])
+                int(g["end"], 16), bool(g["private"]), g["commit"] or 0)
         try:
             for g in q.maps.vad():
                 regions[1][pid, g["start"]] = (
