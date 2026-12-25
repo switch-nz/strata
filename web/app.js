@@ -1146,10 +1146,12 @@ async function fetchDir(part, nodeId, path, ev, snap = null) {
                                  ev: ev ?? undefined,
                                  snap: snap ?? undefined });
   if (r.building) {
-    const done = await awaitTask(r.task, 'Indexing MFT', {
+    const mft = r.task.name === 'mft-index';
+    const done = await awaitTask(r.task, mft ? 'Indexing MFT' : r.task.label, {
       modal: {
-        title: txt('ui.indexing_master_file_table'),
-        detail: txt('help.strata_reads_directory_tree_file_name_parent'),
+        title: mft ? txt('ui.indexing_master_file_table') : r.task.label,
+        detail: mft ? txt('help.strata_reads_directory_tree_file_name_parent')
+          : r.task.detail,
       },
     });
     if (!done) return { error: txt('messages.indexing_interrupted') };

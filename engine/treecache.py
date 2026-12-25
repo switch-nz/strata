@@ -70,6 +70,30 @@ def path_for(cache_dir, image_path, offset, snap=None):
     return os.path.join(cache_dir,
                         "%s%s.sqlite" % (prefix_for(image_path), suffix))
 
+def save_lost(path, found, built_from):
+    """Keep where the folders were that nothing names (fs/fatlost.py)."""
+    if not built_from:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".part", "w") as f:
+            json.dump({"stamp": built_from, "found": found}, f)
+        os.replace(path + ".part", path)
+    except OSError:
+        pass
+
+
+def load_lost(path, want_stamp):
+    try:
+        with open(path) as f:
+            kept = json.load(f)
+        if want_stamp and kept["stamp"] == want_stamp:
+            return [(int(c), int(n)) for c, n in kept["found"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def save(path, tree, built_from, damage=None):
     """`damage` is what was found damaged on the way (fs/damage.py): a later
     opening reads the cache and not the records, and must say it too."""

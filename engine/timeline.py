@@ -45,6 +45,8 @@ def _parse(ts):
         return None
     return t if t.tzinfo else t.replace(tzinfo=_UTC)
 
+from .filesearch import look
+from .fs import fatlost
 from .nodes import node_of as _node_id
 
 def root_of(fs):
@@ -58,6 +60,7 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
          progress=None):
     if root is None:
         root = root_of(fs)
+    look(fs, root)
     stack = [(root, path, 0)]
     seen = set()
     count = 0
@@ -824,6 +827,8 @@ def resolve(fs, path, node=None, cache=None):
     names = [p for p in (path or "").split("/") if p]
     if not names:
         return None, "not_found"
+    if names[0] == fatlost.NAME:
+        look(fs, root_of(fs))
     cache = {} if cache is None else cache
     handle, cur = root_of(fs), "/"
     want = None if node in (None, "", "None", "null") else str(node)
