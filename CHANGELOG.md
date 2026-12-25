@@ -11,6 +11,56 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-25
+
+**Look again at these, if read with 0.18.0 or earlier:**
+
+- **Positions in the image, in an unlocked LUKS or FileVault volume.** The
+  position given for a file's bytes, and for a mark in the report, left out the
+  volume's own header, usually 16 MB for LUKS2 and 2 MB for LUKS1. Contents and
+  hashes were right. File positions are now right when the volume is opened
+  again. Marks already made keep the old number: make them again if a report
+  cites them.
+- **RAID 0 sets made by Linux over disks of different sizes.** The end of the
+  set was left out, with a note. Put the set together again with "Read from the
+  disks".
+- **Marks made after following a search hit or a carved item** while a file from
+  the same volume was open. The viewer could show that file's bytes in place of
+  the volume's. Check that such a mark names what you meant.
+- **Positions of short symbolic links on ext2, ext3 and ext4.** They were made
+  up: the target is kept in the inode. The target shown was right.
+- **Disks and images that showed as unrecognised.** Linux LVM and RAID disks,
+  and CD and DVD images, can now be read.
+
+The three known faults named in the notes for 0.18.0 are the first, third and
+fourth of these. A warning on EFI system partitions, that their boot record and
+the partition table disagree, was false and is gone.
+
+New are Linux LVM disks with snapshots and thin volumes, disks and sets of
+Linux RAID, RAID 6 and RAID 10, and CD and DVD images (ISO 9660).
+
+**Known limits:**
+
+- **LVM** volumes that lie partly on a disk in another image are not read, nor
+  are cached volumes, RAID 4, 5, 6 and 10 made by LVM itself, and snapshots
+  whose store has filled up. Each is named with the reason. Volumes that were
+  removed are not looked for.
+- **RAID** sets are recognised only if Linux made them, as most NAS boxes do.
+  Sets of a hardware controller must still be described by hand, and none was at
+  hand to check. RAID 4, disks joined end to end, sets inside sets and Windows
+  dynamic disks are not read. A RAID 0 set over disks of different sizes that is
+  described by hand still ends with its smallest disk.
+- **Disc images:** UDF, which video DVDs, Blu-ray and Windows installation discs
+  use, is not read, and a disc that has only UDF shows as unrecognised. Images
+  that keep the raw 2,352-byte sectors (`.bin`) and audio tracks are not read
+  either.
+- **LVM, RAID and discs** were checked against sets, volumes and discs made for
+  the purpose with Linux's own tools, and three published Ubuntu discs, not
+  against a real NAS or an old disc.
+- **Positions in FileVault volumes** were checked on made-up volumes only.
+- **Shadow copies:** the only other reader they are compared with is one whose
+  description of the format Strata follows, so where that is wrong both can be.
+
 ### Added
 
 - **Examiner validation pack for 0.18.0**
