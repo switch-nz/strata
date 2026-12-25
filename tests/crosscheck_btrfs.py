@@ -27,7 +27,7 @@ sys.path.insert(0, HERE)
 
 import crosscheck_lvm as lvmcheck                              # noqa: E402
 from engine import mdraid, raid, volume                        # noqa: E402
-from engine.fs import ntfs                                     # noqa: E402
+from engine.fs import btrfs, ntfs                              # noqa: E402
 
 MODULES = ("libcrc32c", "raid6_pq", "xor", "blake2b_generic", "btrfs")
 DISK = 400 << 20
@@ -80,7 +80,8 @@ def read(folder, name, disks):
 
 
 def compare(c, area, name, img, layout, part, want, refused=False):
-    """With `refused`, a file may also not be read, if that is said."""
+    """With `refused`, a file may also not be read or listed, if that is
+    said: a part of the folders can be on the disks that are missing."""
     try:
         fs = ntfs.open_fs(volume.region(img, layout, part))
     except ValueError as exc:
@@ -117,7 +118,13 @@ def compare(c, area, name, img, layout, part, want, refused=False):
             at += n
         if runs and at != len(data):
             moved.append(path + " (%d of %d bytes)" % (at, len(data)))
-    c.eq(area, name, "files listed", sorted(got), sorted(want))
+    if refused and set(got) < set(want):
+        c.add(area, name, "says that blocks of its trees cannot be read",
+              any(btrfs.BAD_BLOCK in x for x in fs.damage_texts()),
+              "%d of %d files listed" % (len(got), len(want)))
+        no += len(want) - len(got)
+    else:
+        c.eq(area, name, "files listed", sorted(got), sorted(want))
     c.eq(area, name, "files with other content", wrong, [])
     c.eq(area, name, "files whose places hold something else", moved, [])
     if not refused:

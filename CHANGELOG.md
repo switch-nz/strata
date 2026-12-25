@@ -90,6 +90,11 @@ records, not how the code changed.
 
 ### Fixed
 
+- **On a damaged Btrfs volume, or one with too many disks missing, a file could be
+  read as zeros or as empty** when the block that says where its content is, or
+  the block with the file's own record, could not be read. Only the volume's own
+  notice told of it. Such files are now refused with the reason, and hashes of
+  them are not made. Sound volumes are not affected.
 - On FAT, a deleted long name whose attributes had been cleared was listed as a
   file of 4 GB with an unreadable name. The file it belongs to now has that name.
 - **Names of deleted files left in NTFS folder indexes are listed.** A folder's

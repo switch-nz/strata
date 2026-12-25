@@ -246,6 +246,50 @@ class Damaged(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 fs.read_file(named(fs)[name])
 
+    def test_unreadable_blocks_are_never_empty_files(self):
+        """Each block of the trees in turn, and the items of a file in two
+        blocks, which these small trees do not have."""
+        image = build.build()
+        fs, asked = mount(image), set()
+        real = fs._versions
+        fs._versions = lambda at, n: asked.add(at) or real(at, n)
+        good = {e["name"]: fs.read_file(e) for e in fs.listdir()
+                if not e["is_dir"] and not e["deleted"]}
+        for bad in sorted(asked):
+            fs = mount(image)
+            real = fs._versions
+            fs._cache.clear()
+            fs._versions = lambda at, n: () if at == bad else real(at, n)
+            for e in fs.listdir():
+                if e["is_dir"] or e["deleted"]:
+                    continue
+                fs.stat(e)
+                try:
+                    self.assertEqual(fs.read_file(e), good[e["name"]])
+                except ValueError:
+                    pass
+        fs = mount(image)
+        stored = fs.stored
+
+        def half(tree, num, first, last=None, unread=None):
+            got = list(stored(tree, num, first, last, unread))
+            if first == btrfs.EXTENT_DATA and unread is not None:
+                unread.append(1)
+                return got[:-1]
+            return got
+        fs.stored = half
+        plain = named(fs)["plain.bin"]
+        with self.assertRaisesRegex(ValueError, "cannot be told"):
+            fs.read_file(plain)
+        self.assertIn("cannot be read", fs.stat(plain)["note"])
+
+    def test_a_name_without_a_record_is_refused(self):
+        fs = mount(build.build())
+        with self.assertRaisesRegex(ValueError, "record of the file"):
+            fs.read_file({"inode": -300, "is_dir": False, "deleted": False})
+        self.assertEqual(fs.read_file(
+            {"inode": -300, "is_dir": False, "deleted": True}), b"")
+
     def test_every_truncation_answers(self):
         whole = build.build()
         for size in range(0, len(whole), 30011):
