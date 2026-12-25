@@ -29,7 +29,7 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | Apple sparse images | `.sparseimage` and `.asif` files, and `.sparsebundle` folders; encrypted ones are opened with their password |
 | Android sparse images | `.simg` |
 | QCOW2 | versions 2 and 3, including compressed clusters; a backing file may be raw, QCOW2 or any of the four formats above; an encrypted disk, or one with an external data file, subcluster tables or non-zlib compression, is refused |
-| RAID 0 / 1 / 5 / 6 / 10, LVM volume groups, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. For a Linux RAID or LVM disks these are read from the disks themselves. A ZFS pool of any layout needs only the images of its devices, in any order |
+| RAID 0 / 1 / 5 / 6 / 10, LVM volume groups, Windows dynamic disks, ZFS pools | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. For a Linux RAID, LVM disks and Windows dynamic disks these are read from the disks themselves. A ZFS pool of any layout needs only the images of its devices, in any order |
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
 
