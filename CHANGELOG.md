@@ -64,6 +64,9 @@ and Volatility:
   names are now left out, and Strata says why.
 - 207 of about 42,000 open handles were not handles, and 9 memory regions were not
   regions. One of those was listed as possible injected code.
+- Page tables of 5 processes held other data by then. A page table says where the
+  memory of a process is, so what Strata showed at some of their addresses was
+  other memory. Those addresses are now given as not known.
 - 3 processes also listed memory regions of another process as theirs, 39 in all.
 
 These are no longer listed, and a note on the process says that some were left out.

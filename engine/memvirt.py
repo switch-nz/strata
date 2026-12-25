@@ -59,6 +59,8 @@ KERNEL_MACHINE = {X64: 0x8664, ARM64: 0xAA64, PAE: 0x14C, X86: 0x14C}
 # ARM64 descriptor: bit 1 set = table (levels 0-2) or page (level 3).
 ARM_TABLE = 1 << 1
 
+LOW_BITS = bytes(i & 15 for i in range(256))
+
 KERNEL_PDBS = (b"ntkrnlmp.pdb", b"ntoskrnl.pdb", b"ntkrnlpa.pdb",
                b"ntkrpamp.pdb")
 
@@ -335,6 +337,17 @@ def attach_pagefiles(phys, pagefiles):
     phys.strata_pagefiles = pagefiles
 
 
+def _reused(table):
+    """Whether a page that should be a page table (x64 or PAE) holds
+    something else, given to it while the memory was captured. In entries for pages in memory
+    bits 48 to 51 are the top of an address no machine has that much memory
+    for: zero, or on some the same mark on all."""
+    if not any(table[6::8].translate(LOW_BITS)):
+        return False
+    return len({high & 15 for low, high in zip(table[::8], table[6::8])
+                if low & VALID}) > 2
+
+
 class Paging:
     """Translation for one address space: a mode and a directory table base
     (the CR3 value) over a physical memory image (engine/memimage.py)."""
@@ -367,6 +380,8 @@ class Paging:
         # Entries naming a page in memory found in page tables read from
         # the page file (see STALE_PAGEFILE_TABLE), counted by walk().
         self.stale_pagefile_entries = 0
+        # Page tables that hold something else now (_reused): not followed.
+        self.reused_tables = set()
         if mode == X64:
             self.width, self.fmt = 8, "<Q"
             # (shift, index bits, large page allowed)
@@ -417,6 +432,8 @@ class Paging:
         # an ordinary table further down, which is a whole page.
         top = self.mode == PAE and depth == 0
         key = ("top", base) if top else base
+        if base in self.reused_tables:
+            return None
         t = self._tables.get(key)
         if t is None:
             size = 32 if top else PAGE
@@ -424,6 +441,9 @@ class Paging:
             if sum(n for _, n in present) != size:
                 return None
             t = self.phys.read_at(base, size)
+            if self.mode in (X64, PAE) and depth and _reused(t):
+                self.reused_tables.add(base)
+                return None
             self._tables[key] = t
             if len(self._tables) > 4096:
                 self._tables.popitem(last=False)
@@ -523,8 +543,10 @@ class Paging:
             table = self._table(base, depth)
             if table is None:
                 raise Unavailable(self.canonical(va),
-                                  "page table at physical 0x%X was not "
-                                  "captured" % base)
+                                  "page table at physical 0x%X %s" % (
+                                      base, "holds other data now"
+                                      if base in self.reused_tables else
+                                      "was not captured"))
             index = (va >> shift) & ((1 << bits) - 1)
             entry = struct.unpack_from(self.fmt, table,
                                        index * self.width)[0]

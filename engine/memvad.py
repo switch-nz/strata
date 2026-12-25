@@ -401,6 +401,12 @@ def process_regions(phys, ident, layout, process):
             "ruled out." % (len(unchecked), MAX_CHECK_PAGES,
                             ", ".join(unchecked[:8]) +
                             (" ..." if len(unchecked) > 8 else "")))
+    if paging.reused_tables:
+        findings.append(
+            "%d page table(s) of this process hold other data now, so what "
+            "was at the addresses under them is not known and is not read. "
+            "They were reused while the memory was captured."
+            % len(paging.reused_tables))
     if len(vads) >= MAX_REGIONS:
         findings.append("Stopped after %d regions." % MAX_REGIONS)
     return {"regions": regions, "suspicious": suspicious,

@@ -151,7 +151,8 @@ def of_each_process(img, ident, layout, procs, vmm):
                 name = d.name.lower()[:24]
             except UnicodeDecodeError:          # overwritten there as well
                 name = ""
-            dlls[1][pid, d.base & LOW48] = (d.image_size, name)
+            dlls[1][pid, d.base & LOW48] = (
+                d.image_size & 0xFFFFFFFF, name)
         got = memvad.process_regions(img, ident, layout, p)
         if any("of another process" in f for f in got["findings"]):
             foreign.add(pid)
@@ -190,7 +191,7 @@ def of_each_process(img, ident, layout, procs, vmm):
             # Not from the loader's list: images and data files mapped.
             return "found by MemProcFS among the mapped files" \
                 if b[1].startswith("_") or key[0] in broken else None
-        if b[1].startswith("_na-"):
+        if a[0] == b[0] and a[1] and (not b[1] or b[1].startswith("_na-")):
             return "its name not read by MemProcFS"
         if a[0] == b[0] and a[1] is None:
             return "name overwritten, as Strata says"
@@ -250,8 +251,6 @@ def image(path):
     c["ONLY THERE"] = len(set(there) - {p["pid"] for p in procs})
     print("processes: " + ", ".join("%s: %d" % x for x in sorted(c.items())))
     good &= not (c["MISSING"] or c["DIFFERENT"] or c["ONLY THERE"])
-    good &= network(img, ident, layout, vmm)
-    good &= of_each_process(img, ident, layout, procs, vmm)
     pages = collections.Counter()
     for p in procs:
         q = there.get(p["pid"])
@@ -269,6 +268,9 @@ def image(path):
             if reason:
                 kind = "READ THERE" if any(theirs) else "read by neither"
                 pages["%s (%s)" % (kind, memstore.REASONS[reason])] += 1
+            elif not any(data):
+                pages["zeros in Strata" + ("" if any(theirs) else
+                                           ", nothing there")] += 1
             elif theirs == bytes(data):
                 pages["same"] += 1
             else:
@@ -276,6 +278,10 @@ def image(path):
     print("compressed memory:")
     for what, n in sorted(pages.items()):
         print("  %s: %d" % (what, n))
+    # After the pages: once MemProcFS has a process's regions it reads a page
+    # it cannot find from the file that is mapped there.
+    good &= network(img, ident, layout, vmm)
+    good &= of_each_process(img, ident, layout, procs, vmm)
     return good and pages["same"] > 100 * pages["not read there"] and not any(
         w[:4].isupper() for w in pages)
 
