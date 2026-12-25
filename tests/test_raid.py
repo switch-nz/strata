@@ -4,6 +4,7 @@ layouts, a RAID 5 set missing a member is rebuilt by XOR and says so, and
 what the members hold that should agree is reported as observed."""
 
 import hashlib
+import itertools
 import os
 import random
 import shutil
@@ -98,7 +99,7 @@ class Definition(unittest.TestCase):
                          {"path": os.path.abspath("/x/m0.img"), "offset": 0})
 
     def test_levels_chunks_and_layouts_are_checked(self):
-        for level in (2, 6, 10, "5", None, True, 5.0 + 0.5):
+        for level in (2, 4, 7, "5", None, True, 5.0 + 0.5):
             self.bad(self.good(level=level), "level")
         for chunk in (None, 0, 100, 4097, 511, 1 << 27, "64k", 1.5, True):
             self.bad(self.good(chunk=chunk), "chunk")
@@ -535,6 +536,84 @@ class Surface(Sets):
             scan = volume.scan(img)
             self.assertTrue(any(p.get("detected") for p in scan["partitions"]),
                             (level, scan))
+
+
+class SixAndTen(unittest.TestCase):
+    """RAID 6 and 10, against members built the other way round."""
+
+    CHUNK = 512
+
+    def opened(self, data, level, n, layout, missing=()):
+        parts = build.split(data, level, n, self.CHUNK, layout)
+        held = {"/m%d" % i: p for i, p in enumerate(parts)}
+        return raid.RaidImage({
+            "name": "s", "level": level, "chunk": self.CHUNK,
+            "layout": layout, "members": [
+                {"path": None if i in missing else "/m%d" % i, "offset": 0}
+                for i in range(n)]},
+            lambda p: _Bytes(held["/" + os.path.basename(p)]))
+
+    def test_raid_6_with_any_two_members_missing(self):
+        rnd = random.Random(6)
+        for n in (4, 5, 7):
+            data = bytes(rnd.randrange(256)
+                         for _ in range(self.CHUNK * (n - 2) * (n + 1)))
+            for layout in raid.LAYOUTS:
+                whole = self.opened(data, 6, n, layout)
+                self.assertEqual(whole.read_at(0, whole.size), data)
+                self.assertEqual(whole.check_consistency()[
+                    "rows_inconsistent"], 0)
+                for gone in itertools.chain(
+                        itertools.combinations(range(n), 1),
+                        itertools.combinations(range(n), 2)):
+                    r = self.opened(data, 6, n, layout, gone)
+                    self.assertEqual(r.read_at(0, r.size), data,
+                                     (n, layout, gone))
+
+    def test_raid_6_parity_that_does_not_match_is_said(self):
+        data = bytes(range(256)) * 32
+        r = self.opened(data, 6, 4, "left-symmetric")
+        for member in range(4):             # P, Q and data each in turn
+            bad = self.opened(data, 6, 4, "left-symmetric")
+            m = bad._members[member]
+            m.data = m.data[:3] + bytes([m.data[3] ^ 1]) + m.data[4:]
+            self.assertEqual(bad.check_consistency()["rows_inconsistent"], 1)
+        with self.assertRaises(ValueError):
+            self.opened(data, 6, 4, "left-symmetric", (0, 1, 2))
+        self.assertIn("RAID 6 (4 members", r.info()["format"])
+
+    def test_raid_10_layouts(self):
+        rnd = random.Random(10)
+        for n in (2, 3, 4, 5):
+            for layout in raid.TEN_LAYOUTS:
+                copies = int(layout[-1])
+                if copies > n:
+                    with self.assertRaises(ValueError):
+                        self.opened(b"", 10, n, layout)
+                    continue
+                data = bytes(rnd.randrange(256)
+                             for _ in range(self.CHUNK * n * 4))
+                r = self.opened(data, 10, n, layout)
+                self.assertEqual(r.read_at(0, len(data)), data, (n, layout))
+                self.assertEqual(r.size, len(data))
+                self.assertEqual(r.check_consistency()["differing_ranges"], 0)
+                for gone in range(n):
+                    r = self.opened(data, 10, n, layout, (gone,))
+                    self.assertEqual(r.read_at(0, len(data)), data)
+
+    def test_raid_10_without_either_copy(self):
+        with self.assertRaises(ValueError):
+            self.opened(b"", 10, 4, "near=2", (0, 1))
+        self.opened(bytes(self.CHUNK * 8), 10, 4, "near=2", (0, 2))
+
+
+class _Bytes(object):
+    def __init__(self, data):
+        self.data = data
+        self.size = len(data)
+
+    def read_at(self, at, n):
+        return self.data[at:at + n]
 
 
 if __name__ == "__main__":

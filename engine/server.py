@@ -76,6 +76,7 @@ from . import pluginlock as pluginlock_mod
 from . import plugins as plugins_mod
 from . import casepref as casepref_mod
 from . import raid as raid_mod
+from . import mdraid as mdraid_mod
 from . import structure as structure_mod
 from . import volume as volume_mod
 from . import logical as logical_mod
@@ -2820,6 +2821,21 @@ class Handler(BaseHTTPRequestHandler):
             who = self._who(s, body.get("examiner"))
             return self._send(200, {"examiner": who,
                                     "prefs": prefs_mod.forget(who)})
+
+        if path == "/api/raid/sets":
+            # What the disks themselves say of the Linux RAID sets they are
+            # from. Nothing is assembled and nothing is added to a case.
+            paths = body.get("paths")
+            if not isinstance(paths, list) or not paths or \
+                    len(paths) > raid_mod.MAX_MEMBERS or not all(
+                        isinstance(p, str) and p and "\x00" not in p
+                        for p in paths):
+                return self._send(400, {"error": _t("raid.members_missing")})
+            paths = list(dict.fromkeys(os.path.abspath(p) for p in paths))
+            try:
+                return self._send(200, mdraid_mod.look(paths))
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
 
         if path in ("/api/raid/check", "/api/raid/open"):
             try:
@@ -6657,7 +6673,7 @@ def _sniff_mime(data):
 
 IMAGE_EXTS = (
     ".e01", ".ex01", ".l01",
-    ".dd", ".raw", ".img", ".001", ".bin",
+    ".dd", ".raw", ".img", ".001", ".bin", ".iso",
     ".vhdx", ".avhdx",
     ".vmdk",
     ".vhd", ".vdi", ".qcow", ".qcow2", ".dmg", ".ad1", ".aff", ".aff4", ".af4",

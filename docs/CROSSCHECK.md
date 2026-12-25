@@ -346,6 +346,28 @@ image is written to the baseline, which refuses entries for anything but
 synthetic cases; and results are saved to `crosscheck-out/`, which git
 ignores. Review what you share from a real image before sharing it.
 
+## Linux RAID
+
+`tests/crosscheck_md.py` does for RAID sets what the next section says of LVM:
+Linux's own md and mdadm make sets of each level and layout in a virtual
+machine, some with disks missing or out of date, one over disks of different
+sizes, one with LVM on it as a NAS has. Strata is given the disks in no
+particular order, and what it works out from them, the sets it puts together
+and the files on them are compared with what mdadm says and Linux read. Each
+disk of a mirror is also read by itself. The results are in
+[CROSSCHECK-MD-RESULTS.md](CROSSCHECK-MD-RESULTS.md).
+
+## Disc images
+
+`tests/crosscheck_iso.py` writes disc images with genisoimage and xorriso:
+plain, Joliet and Rock Ridge names, files hidden from one of the trees, two
+sessions on a CD and in a file that was added to, compressed files, and one
+that also starts from a USB stick. Linux mounts every tree of each in a virtual
+machine, and Strata's names, times, owners, modes and contents are compared
+with what it read, and what Strata lists as only in another tree with what
+Linux finds there. The results are in
+[CROSSCHECK-ISO-RESULTS.md](CROSSCHECK-ISO-RESULTS.md).
+
 ## Linux LVM
 
 `tests/crosscheck_lvm.py` boots a distribution's kernel in QEMU with empty
