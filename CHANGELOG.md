@@ -32,7 +32,8 @@ records, not how the code changed.
 ### Validation
 
 - New reference disks made by Windows 11, for later checks: an NTFS volume with
-  shadow copies, and UDF volumes. Each comes with a record of what Windows
+  shadow copies, UDF volumes, and Hyper-V disks (VHDX), some of them copied
+  while in use. Each comes with a record of what Windows
   itself reads from it. They change nothing in Strata by themselves.
 
 ## [0.19.0] - 2026-12-25
