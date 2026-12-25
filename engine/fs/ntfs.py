@@ -1,11 +1,12 @@
 from .streams import NoSuchStream
 from .damage import Damage
 import array
+import collections
 import struct
 import datetime
 import threading
 
-from . import lznt1, wof
+from . import lznt1, ntfsnames, wof
 from .. import native
 
 STANDARD_INFORMATION = 0x10
@@ -28,7 +29,29 @@ REF_MASK = 0xFFFFFFFFFFFF   # a reference: record number, sequence above it
 ROOT = 5
 # The folder for files whose own is gone; no record has this number.
 ORPHANS = REF_MASK + 1
+# Names that are only in a folder's index get numbers from here on: the
+# folder's record number times LEFT_STEP, and which name it is.
+LEFT = 1 << 51
+LEFT_STEP = 1 << 20
+LEFT_CACHE = 64         # folders
 ORPHANS_NAME = "$OrphanFiles"
+LEFT_NO_CONTENT = ("Only the name of this file is left, in its folder's "
+                   "index. Nothing says any more where its content was.")
+LEFT_NOTE = ("Only a name is left here. It was found in the part of its "
+             "folder's index that is not in use any more, with the size and "
+             "the times that the index had for it, which can be older than "
+             "the file's last ones.")
+LEFT_NO_RECORD = "Which file record it had has been written over."
+LEFT_GONE = "It had file record %d, which cannot be read."
+LEFT_REUSED = ("It had file record %d, which has been used again since, and "
+               "is now or was last \"%s\".")
+LEFT_RENAMED = ("The file still has its record, %d, under another name or in "
+                "another folder: \"%s\".")
+LEFT_LIVE = ("The folder lists this file, but its file record, %d, cannot "
+             "be read. Its name, size and times here are from the folder's "
+             "index; where its content is, is not known.")
+BAD_INDEX = ("A folder's index could not be read, so names of deleted files "
+             "in it may be missing here.")
 ORPHANS_NOTE = ("This folder is not on the volume. It lists the files and "
                 "folders whose own folder is gone: its record in the file "
                 "table is damaged, or was used again for something else "
@@ -608,6 +631,8 @@ class NtfsFS:
         self.mft_offset = self.mft_cluster * self.cluster_size
         self.data_offset = 0
         self._mft_runs = None
+        self._left = collections.OrderedDict()
+        self._left_lock = threading.Lock()
         self._cache = {}
         self._tree = None
         self._tree_lock = threading.Lock()
@@ -885,6 +910,8 @@ class NtfsFS:
         return got
 
     def read_file(self, entry, max_bytes=None, stream=""):
+        if entry["mft"] >= LEFT:
+            raise ValueError(LEFT_NO_CONTENT)
         rec = self.record(entry["mft"])
         if not rec:
             return b""
@@ -902,6 +929,8 @@ class NtfsFS:
         return b""
 
     def read_range(self, entry, off, length, stream=""):
+        if entry["mft"] >= LEFT:
+            raise ValueError(LEFT_NO_CONTENT)
         rec = self.record(entry["mft"])
         if not rec:
             return b""
@@ -1163,12 +1192,147 @@ class NtfsFS:
                 node["name"], node["parent"] = name, parent
                 node["path"] = path.rstrip("/") + "/" + name
                 out.append(node)
-        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        for e in self._left_in(mft_number):
+            out.append(dict(e, path=path.rstrip("/") + "/" + e["name"]))
+        # What is there comes before what was: a path is looked up by name.
+        out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
+                                e["deleted"], bool(e.get("name_only"))))
         return out
+
+    def _left_in(self, number):
+        """Entries for the names in a folder's index whose file records do
+        not have them: in use for a file whose record is damaged, else left
+        behind from a file that is gone, or had another name or folder
+        since."""
+        if number >= LEFT_STEP << 11 or number not in self.build_tree()[0]:
+            return []
+        with self._left_lock:
+            if number in self._left:
+                self._left.move_to_end(number)
+                return self._left[number]
+        rec = self.record(number, cache=False)
+        out = []
+        try:
+            if rec is not None and rec.is_dir:
+                out = self._read_left(rec)
+        except Exception:
+            self.damage.add(BAD_INDEX, "record %d" % number,
+                            "mft:%d" % number)
+        with self._left_lock:
+            self._left[number] = out
+            while len(self._left) > LEFT_CACHE:
+                self._left.popitem(last=False)
+        return out
+
+    def _read_left(self, folder):
+        nodes, children = self.build_tree()
+        have = {}               # name: the records that have it here
+        for n in children.get(folder.number, ()):
+            for p, name in nodes[n].get("links") or \
+                    [(folder.number, nodes[n]["name"])]:
+                if p == folder.number:
+                    have.setdefault(name, set()).add(n)
+        found, listed = {}, set()
+        for live, x in ntfsnames.names(self, folder):
+            number = None if x.ref is None else x.ref & REF_MASK
+            if live:
+                listed.add(x.name)      # the short forms too
+                if number in nodes:
+                    continue
+            elif number is None:
+                if x.name in have:
+                    continue
+            elif number in have.get(x.name, ()):
+                # The same file, unless the record was used again for a file
+                # of the same name.
+                node = nodes[number]
+                if (self.sequence_of(number) - (x.ref >> 48)) & 0xFFFF <= \
+                        int(node["deleted"]):
+                    continue
+            key = (x.name, x.ref)
+            old = found.get(key)
+            if old is None or live or x.times[2] > old[1].times[2]:
+                found[key] = (live, x)
+        named = {name for name, ref in found if ref is not None}
+        kept, long = [], set()
+        for (name, ref), (live, x) in found.items():
+            if ref is None and (name in named or name in listed):
+                continue
+            kept.append((live, x))
+            if x.space != 2:
+                long.add((x.times, x.size))
+        out = []
+        for k, (live, x) in enumerate(kept[:LEFT_STEP]):
+            if x.space == 2 and ((x.times, x.size) in long
+                                 or self._short_name(x, folder)):
+                continue        # the short form of a name that is listed
+            out.append(self._left_entry(folder.number, k, live, x))
+        return out
+
+    def sequence_of(self, number):
+        rec = self.record(number, cache=False)
+        return rec.sequence if rec else 0
+
+    def _short_name(self, x, folder):
+        if x.ref is None:
+            return False
+        rec = self.record(x.ref & REF_MASK, cache=False)
+        return rec is not None and rec.sequence in (
+            x.ref >> 48, (x.ref >> 48) + 1) and any(
+                n["parent"] == folder.number for n in rec.names)
+
+    def _left_entry(self, folder, k, live, x):
+        number = LEFT + folder * LEFT_STEP + k
+        created, modified, mft_modified, accessed = map(filetime, x.times)
+        out = {
+            "mft": number, "name": x.name,
+            "is_dir": bool(x.flags & 0x10000000), "deleted": not live,
+            "size": 0, "size_was": x.size, "parent": folder,
+            "created": created, "modified": modified, "accessed": accessed,
+            "mft_modified": mft_modified, "fn_created": created,
+            "fn_modified": modified, "resident": None, "streams": [],
+            "system": False, "fixup_ok": True, "name_only": True,
+            "number": None if x.ref is None else x.ref & REF_MASK,
+            "sequence": None if x.ref is None else x.ref >> 48,
+            "id": "mft:%d" % number}
+        if live:
+            out["damaged"] = True
+        return out
+
+    def _left_stat(self, number):
+        folder = (number - LEFT) // LEFT_STEP
+        e = next((e for e in self._left_in(folder)
+                  if e["mft"] == number), None)
+        if e is None:
+            return {}
+        info = {"filesystem": "NTFS", "cluster_size": self.cluster_size,
+                "attributes": [], "names": [], "streams": [],
+                "size_when_listed": e["size_was"], "folder_record": folder}
+        if e["number"] is None:
+            info["recovery"] = LEFT_NOTE + " " + LEFT_NO_RECORD
+            return info
+        info["mft_record"] = e["number"]
+        if not e["deleted"]:
+            info["note"] = LEFT_LIVE % e["number"]
+            return info
+        info["recovery"] = LEFT_NOTE + " " + self._left_now(
+            e["number"], e["sequence"])
+        return info
+
+    def _left_now(self, number, sequence):
+        """What became of the file that a left-over name was for."""
+        rec = self.record(number, cache=False)
+        if rec is None:
+            return LEFT_GONE % number
+        if (rec.sequence - sequence) & 0xFFFF > (0 if rec.in_use else 1):
+            return LEFT_REUSED % (number, rec.best_name())
+        return LEFT_RENAMED % (number, rec.best_name())
 
     def stat(self, entry, stream=""):
         if entry["mft"] == ORPHANS:
             return {"filesystem": "NTFS", "note": ORPHANS_NOTE}
+        if entry["mft"] >= LEFT:
+            return self._left_stat(entry["mft"])
         rec = self.record(entry["mft"])
         if not rec:
             return {}

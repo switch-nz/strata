@@ -474,12 +474,14 @@ the reason. The results are in
 `tests/crosscheck.py` compares the files that are there.
 `tests/crosscheck_deleted.py` compares the deleted ones with The Sleuth Kit's
 `fls`: the same names, in the same folder or in `$OrphanFiles` when their folder
-is gone, with the same size. The *Cross-check (public images)* workflow runs it.
+is gone, with the same size. Names of deleted files that The Sleuth Kit finds in
+the unused parts of folders' indexes must be listed too. The *Cross-check (public images)* workflow runs it.
 By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image of
 2009-12-11 from Digital Corpora): 16,265 deleted files agree, 5,865 of them in
-`$OrphanFiles`, and none differ. The Sleuth Kit lists 4,572 more names on that
-disk, which it found in the unused ends of folders' indexes and whose records
-hold other files now. Strata does not list those names yet.
+`$OrphanFiles`, and none differ. In the folders' indexes there The Sleuth Kit
+finds 4,479 names, of which 2,989 are of files that are listed anyway; Strata
+lists the other 1,490 as well, and 410 more. On the M57 "Jean" image (Windows
+XP) all 1,973 are listed, and 660 more.
 
 ## Damaged volumes
 
