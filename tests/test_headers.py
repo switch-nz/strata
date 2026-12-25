@@ -147,6 +147,10 @@ class Lost(unittest.TestCase):
             fs = ntfs.open_fs(volume.region(source, layout, p))
             self.assertTrue(fs.listdir(fs.root_node, "/"))
             self.assertEqual(p["label"], q["label"])
+        # Behind a wiped partition table the container starts further on:
+        # its copy is not that of a volume at the start of the disk.
+        self.assertIsNone(headers.restore(BytesImage(
+            bytes(65536) + lost(data, 4096))))
 
     def test_btrfs(self):
         data = bytearray(imagebuild_btrfs.build())

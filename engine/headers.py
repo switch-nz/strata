@@ -161,6 +161,13 @@ def _apfs(src):
                     or struct.unpack_from("<Q", raw, 40)[0] * size > src.size \
                     or not _object_ok(raw):
                 continue
+            # The object map knows its own place, counted from the start of
+            # the container: that has to be the start of this partition.
+            omap, = struct.unpack_from("<Q", raw, 160)
+            found = src.read_at(omap * size, size)
+            if len(found) < size or not _object_ok(found) or \
+                    struct.unpack_from("<Q", found, 8)[0] != omap:
+                continue
             xid, = struct.unpack_from("<Q", raw, 16)
             if best is None or xid > best[0]:
                 best = (xid, raw, n)
