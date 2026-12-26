@@ -11,6 +11,52 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-26
+
+This release puts right the known limits that the notes of 0.22.0 named for damaged
+volumes, corrects two kinds of volume that could be shown in an outdated state, and
+reads more kinds of disk and more deleted files.
+
+**Look again at these, if read with 0.22.0 or earlier:**
+
+- **HFS+ volumes of a Mac that crashed, or that were imaged while in use.** The last
+  changes were not shown, so recent files could be missing and deleted ones listed
+  as present.
+- **LVM volumes with a RAID 1 note (mirrors).** One could be read from a copy that
+  Linux had given up on, and so be shown as it was before a disk failed.
+- **Hashes and exports of files on damaged volumes** of ext2/3/4, XFS, HFS+ and APFS.
+  A file whose list of blocks is damaged could be read with zeros or with content in
+  the wrong place.
+- **Btrfs volumes.** Content that does not match the volume's own checksums was given
+  without saying so, also where a good copy was there.
+- **Files on HFS+ and APFS that equal the hash of an empty file.** Three kinds of file
+  that Strata cannot read were taken for empty ones.
+- **BitLocker and LUKS2 volumes that refused a password you trust**, if their first
+  sectors may be damaged.
+- **Cases where deleted files matter**, on ext2/3/4, NTFS, HFS+ and APFS: more are
+  listed than before.
+
+Each is described below.
+
+**Known limits:**
+
+- **UFS on NetBSD.** The last changes to a volume that was not closed cleanly can be
+  in its journal alone. That journal is not replayed; Strata says only that the
+  volume was not unmounted cleanly. The form of UFS2 with extended attributes that
+  NetBSD 10 can make is not recognised.
+- **Write-once UDF discs (CD-R, DVD-R)**, in every release that reads UDF: only the
+  newest state of the disc is listed, not earlier ones that are still on it. Such a
+  disc can also be described as not closed properly when nothing is wrong with it.
+- **Android "super" partitions**: a partition that holds EROFS is named, not read.
+- **Hardware RAID** was checked on sets whose records Linux wrote, not on disks from
+  a real controller.
+- **No independent check exists for some results.** ZFS could be compared with
+  OpenZFS only. For deleted files on XFS and Btrfs there is no accepted tool to
+  compare with; they were checked on volumes whose content was known. So were
+  deleted files on HFS+ and APFS, on volumes macOS made.
+- The other limits named in the notes of 0.22.0 and 0.21.0 still hold, apart from
+  those put right here.
+
 ### Added
 
 - **UFS, the file system of FreeBSD, NetBSD and OpenBSD, is read**, both versions of
@@ -90,7 +136,6 @@ records, not how the code changed.
   name, as when its folder is damaged, is listed too and is not called deleted.
   This runs in the background as it does for FAT. On the published ext3 image all
   23 such files that The Sleuth Kit finds are listed.
-
 - **RAID 4 and linear sets are put together**, and RAID 5 with its parity on the
   first or last disk. A linear set holds its disks one after another.
 - **Linux RAID sets made of other sets**, such as a stripe over mirrors, are put
