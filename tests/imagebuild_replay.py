@@ -98,15 +98,14 @@ def renamed(img, wide=True):
     new = ntfs.resident_attr(0x30, body, attr_id=9, indexed=True)
     root = plain(img[ntfs.ROOT_INDX_LCN * ntfs.CLUSTER:][:ntfs.INDEX_BLOCK])
     where, gone = entry(root, "hello.txt")
-    first, _ = entry(root, "ads.txt")
+    ads, its = entry(root, "ads.txt")
     added = ntfs._index_entries([(n, body)])[:-16]
     return [
         on_root(0x0F, 0x0E, where, wide, undo=gone),
         on_record(n, 0x06, 0x05, at, wide=wide, undo=old),
         on_record(n, 0x05, 0x06, at, wide=wide, redo=new),
-        # It comes before the others by its name's first letter but one.
-        on_root(0x0E, 0x0F, entry(root, "ads.txt")[0]
-                + len(entry(root, "ads.txt")[1]), wide, redo=added),
+        # Its place in the order is after ads.txt.
+        on_root(0x0E, 0x0F, ads + len(its), wide, redo=added),
     ]
 
 
