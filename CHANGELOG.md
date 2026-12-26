@@ -79,6 +79,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A Linux memory image with damaged page tables could use up the computer's memory**
+  while the kernel's symbols were looked for. They are now looked for in parts.
 - **A file whose list of blocks is damaged is no longer read with zeros, or with
   later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
   part that a damaged list described read as zeros, with a note on the file. On HFS+
