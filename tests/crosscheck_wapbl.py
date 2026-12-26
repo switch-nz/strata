@@ -59,7 +59,8 @@ def boot(image, out, what, keep):
             "-drive", "if=none,id=stick,format=raw,snapshot=on,file=" + image,
             "-device", "usb-storage,drive=stick,bootindex=0"]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
-        args += ["-enable-kvm", "-cpu", "host"]
+        # NetBSD 10.1 has no room for the registers of the newest processors.
+        args += ["-enable-kvm", "-cpu", "host,xsave=off"]
     for path in [swap] + [os.path.join(out, n + ".raw") for n in VOLUMES]:
         args += ["-drive", "if=virtio,format=raw,cache=unsafe,snapshot=%s,"
                  "id=%s,file=%s" % ("on" if keep and path != swap else "off",
