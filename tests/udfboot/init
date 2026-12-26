@@ -48,7 +48,7 @@ while read name device how options; do
     rm gone.bin folder/gone-too.bin; mv many/file7.txt folder/moved.txt
     cd /; umount /mnt || echo "FAILED umount $name"
   fi
-  if ! mount -t udf -o ro,$options /dev/$device /mnt; then echo "FAILED $name read"; continue; fi
+  if ! mount -t udf -o ro,$options /dev/$device /mnt; then echo "FAILED $name read"; dmesg | grep UDF | tail -4; continue; fi
   list $name
   umount /mnt
   echo "DONE $name"

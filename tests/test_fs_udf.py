@@ -225,6 +225,103 @@ class Mapped(unittest.TestCase):
         self.assertEqual(fs.read_file(tree(fs)["/a"]), b"data")
 
 
+SAME, DOC1, DOC2, DOC3 = b"never changed", b"first", b"second one", b"third"
+BIG = bytes(range(256)) * 20
+FIRST = {"same.txt": SAME, "doc.txt": DOC1, "Pictures": {
+    "one.jpg": BIG, "Old": {"x": b"deep"}}, "gone.txt": b"only at first"}
+SECOND = {"same.txt": SAME, "doc.txt": DOC2, "Pictures": {
+    "one.jpg": BIG, "two.jpg": b"two"}, "Empty": {}}
+THIRD = {"same.txt": SAME, "doc.txt": DOC3, "Pictures": {"one.jpg": BIG}}
+
+
+class WrittenOnce(unittest.TestCase):
+    """Earlier states of a disc whose tables are all still on it."""
+    TOP = "/$Earlier states of the disc"
+
+    def files(self, fs, below):
+        return {p[len(below):]: e for p, e in tree(fs).items()
+                if p.startswith(below + "/")}
+
+    def test_each_state_lists_what_later_ones_lack(self):
+        for old_form in (False, True):
+            image, _tables = b.written_once([FIRST, SECOND, THIRD], old_form)
+            fs = udf.Udf(Img(image))
+            self.assertEqual(fs.findings, [])
+            self.assertEqual(fs.info()["states"], 3)
+            self.assertEqual(fs.info()["modified"], "2026-03-03T10:20:30Z")
+            got = tree(fs)
+            self.assertEqual(sorted(p for p in got
+                                    if not p.startswith(self.TOP)),
+                             ["/Pictures", "/Pictures/one.jpg", "/doc.txt",
+                              "/same.txt"])
+            self.assertEqual(fs.read_file(got["/doc.txt"]), DOC3)
+            one = self.TOP + "/1 back (2026-03-02 10.20.30)"
+            two = self.TOP + "/2 back (2026-03-01 10.20.30)"
+            self.assertEqual({p: fs.read_file(e) for p, e in self.files(
+                fs, one).items() if not e["is_dir"]},
+                {"/doc.txt": DOC2, "/Pictures/two.jpg": b"two"})
+            self.assertEqual(sorted(self.files(fs, one)), [
+                "/Empty", "/Pictures", "/Pictures/two.jpg", "/doc.txt"])
+            self.assertEqual({p: fs.read_file(e) for p, e in self.files(
+                fs, two).items() if not e["is_dir"]},
+                {"/doc.txt": DOC1, "/gone.txt": b"only at first",
+                 "/Pictures/Old/x": b"deep"})
+            for p, e in self.files(fs, one).items():
+                self.assertTrue(e["deleted"], p)
+                self.assertEqual(e["path"], fs.entry_by_node(
+                    e["inode"])["path"])
+                self.assertLess(e["inode"], 1 << 50)
+
+    def test_what_is_said_of_one(self):
+        fs = udf.Udf(Img(b.written_once([FIRST, SECOND, THIRD])[0]))
+        got = tree(fs)
+        two = got[self.TOP + "/2 back (2026-03-01 10.20.30)"]
+        self.assertIn("does not hold the same at any later",
+                      fs.stat(two)["note"])
+        self.assertIn("written once", fs.stat(got[self.TOP])["note"])
+        doc = got[two["path"] + "/doc.txt"]
+        self.assertIn("written 2026-03-01T10:20:30Z. The disc now has another",
+                      fs.stat(doc)["recovery"])
+        self.assertIn("nothing under this name", fs.stat(
+            got[two["path"] + "/gone.txt"])["recovery"])
+        run, = fs.stat(doc)["runs"]
+        self.assertEqual(run["offset"], fs.runs(doc)[0]["offset"])
+        self.assertEqual(fs.read_range(doc, 1, 3), DOC1[1:4])
+        self.assertEqual(fs.entry_by_node(two["inode"])["path"], two["path"])
+        self.assertIsNone(fs.entry_by_node(9 * udf.STATE + 5))
+        # Asked for by its handle alone, as after a restart.
+        new = udf.Udf(Img(b.written_once([FIRST, SECOND, THIRD])[0]))
+        self.assertEqual(new.read_file({"inode": doc["inode"]}), DOC1)
+        self.assertTrue(new.entry_by_node(doc["inode"])["deleted"])
+
+    def test_only_one_state_or_the_same(self):
+        for states in ([FIRST], [FIRST, dict(FIRST)]):
+            fs = udf.Udf(Img(b.written_once(states)[0]))
+            self.assertNotIn(self.TOP, tree(fs))
+
+    def test_a_table_that_cannot_be_read(self):
+        image, tables = b.written_once([FIRST, SECOND, THIRD])
+        image = bytearray(image)
+        image[(START + tables[0]) * S] ^= 1
+        fs = udf.Udf(Img(bytes(image)))
+        self.assertEqual(len(tree(fs)[self.TOP]["path"]), len(self.TOP))
+        self.assertEqual(len(fs.listdir(udf.EARLIER)), 1)
+        self.assertTrue(any("names an earlier state" in f
+                            for f in fs.findings))
+        self.assertEqual(fs.info()["damage"], [])
+
+    def test_tables_that_lead_round(self):
+        image, tables = b.written_once([FIRST, SECOND], True)
+        image = bytearray(image)
+        at = (START + tables[0] - 1) * S
+        data = image[at:at + S]
+        end = data.index(b"*UDF Virtual") - 1 + 32
+        struct.pack_into("<I", image, at + end, tables[1])
+        fs = udf.Udf(Img(bytes(image)))
+        self.assertLess(len(fs.older), 4)
+        tree(fs)
+
+
 class WithIso9660(unittest.TestCase):
 
     def test_what_only_the_other_volume_lists(self):

@@ -61,7 +61,8 @@ def entry(at, kind, size, area, form=3, strategy=4, extended=True, links=1,
 
 
 def volume(blocks, maps=None, count=None, file_set=(0, 0), root=(1, 0),
-           size=400, label="Test volume", reserve_only=False, extra=None):
+           size=400, label="Test volume", reserve_only=False, extra=None,
+           primary=False):
     """`blocks` maps a block of the partition to its content."""
     maps = maps or [struct.pack("<BBHH", 1, 6, 1, 0)]
     out = bytearray(S * (START + size + 1))
@@ -83,7 +84,15 @@ def volume(blocks, maps=None, count=None, file_set=(0, 0), root=(1, 0),
             continue
         put(at, tagged(6, at, logical))
         put(at + 1, tagged(5, at + 1, part))
-        put(at + 2, tagged(8, at + 2, bytes(496)))
+        if primary:                 # Linux asks for one
+            put(at + 2, tagged(1, at + 2, struct.pack("<II", 3, 0) + name(
+                label).ljust(31, b"\0") + bytes([len(label) + 1]) +
+                struct.pack("<HHHHII", 1, 1, 2, 2, 1, 1) + name(
+                    "0123456789ABCDEF" + label).ljust(127, b"\0") + bytes(
+                        [len(label) + 17]) + bytes(128 + 16) +
+                regid(b"*test") + STAMP + regid(b"*test") + bytes(92)))
+        put(at + 2 + primary, tagged(8, at + 2 + primary,
+                                         bytes(496)))
     for at in (256, START + size):
         put(at, tagged(2, at, struct.pack("<IIII", 16 * S, 32, 16 * S, 64) +
                        bytes(480)))
@@ -97,3 +106,95 @@ def volume(blocks, maps=None, count=None, file_set=(0, 0), root=(1, 0),
 def file_set(at, root, part=0):
     return tagged(256, at, bytes(400 - 16) + long_ad(S, root, part) +
                   bytes(96))
+
+
+def virtual(revision):
+    return struct.pack("<BB2x", 2, 64) + regid(b"*UDF Virtual Partition")[
+        :24] + struct.pack("<H6x", revision) + struct.pack(
+            "<HH", 1, 0) + bytes(24)
+
+
+def session_time(n):
+    return struct.pack("<Hh8B", 0x1000, 2026, 3, n + 1, 10, 20, 30, 0, 0, 0)
+
+
+def written_once(states, old_form=False, label="Written once"):
+    """A disc written in parts: `states` are the trees it held after each, {name:
+    bytes, or a dict for a folder}. What is the same object in two of them is
+    not written again. Returns the image and the block of each table."""
+    blocks, table, known, tables = {}, [0, 1], {}, []
+    cursor = 0
+    now = STAMP
+
+    def put(data):
+        nonlocal cursor
+        at = cursor
+        for i in range(0, max(len(data), 1), S):
+            blocks[cursor] = data[i:i + S].ljust(S, b"\0")
+            cursor += 1
+        return at
+
+    def stamped(n, *args, **how):
+        """A file entry for virtual block `n`, with the session's time."""
+        return _timed(n, args, how, now)
+
+    def place(n, raw):
+        while len(table) <= n:
+            table.append(0xFFFFFFFF)
+        table[n] = put(raw)
+
+    def write(tree, n, up, where):
+        rows = ident("", up, 1, 10)
+        for name_, what in tree.items():
+            path = where + "/" + name_
+            if path not in known:
+                known[path] = [len(table), None, isinstance(what, dict)]
+                table.append(0xFFFFFFFF)
+            child, was, _dir = known[path]
+            if isinstance(what, dict):
+                write(what, child, n, path)
+            elif was is not what:
+                at = put(what) if what else 0
+                place(child, stamped(child, 5, len(what), long_ad(
+                    len(what), at) if what else b"", form=1))
+                known[path][1] = what
+            rows += ident(name_, child, 1, 2 if isinstance(what, dict) else 0)
+        if known.get(where + "/", [0, None])[1] != rows:
+            known[where + "/"] = [n, rows, True]
+            at = put(rows)
+            place(n, stamped(n, 4, len(rows), long_ad(len(rows), at),
+                             form=1))
+
+    place(0, file_set(0, 1, 1))
+    for n, tree in enumerate(states):
+        now = session_time(n)
+        write(tree, 1, 1, "")
+        back = tables[-1] if tables else 0xFFFFFFFF
+        body = struct.pack("<%dI" % len(table), *table)
+        if old_form:
+            body += regid(b"*UDF Virtual Alloc Tbl") + struct.pack("<I", back)
+        else:
+            body = struct.pack("<HH", 152, 0) + name(label).ljust(
+                127, b"\0") + bytes([len(label) + 1]) + struct.pack(
+                "<IIIHHHH", back, 1, 1, 0x150, 0x201, 0x201, 0) + body
+        at = put(body)
+        tables.append(cursor)
+        put(stamped(cursor, 0 if old_form else 248, len(body),
+                    long_ad(len(body), at), form=1,
+                    extended=not old_form))
+        # The next session starts further on.
+        cursor += 150
+    size = tables[-1] + 1
+    return volume(blocks, [struct.pack("<BBHH", 1, 6, 1, 0),
+                           virtual(0x150 if old_form else 0x201)],
+                  file_set=(0, 1), size=size, label=label,
+                  primary=True), tables
+
+
+def _timed(n, args, how, stamp):
+    global STAMP
+    was, STAMP = STAMP, stamp
+    try:
+        return entry(n, *args, **how)
+    finally:
+        STAMP = was

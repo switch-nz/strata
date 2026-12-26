@@ -116,8 +116,8 @@ recognised and refused by name today; these entries are about *reading* it.
       (`engine/fs/udf.py`), checked against Linux (`tests/crosscheck_iso.py`,
       `tests/crosscheck_udf.py`), and UDF against Windows 11 as well, its
       metadata partition included (`tests/crosscheck_knownudf.py`). UDF's
-      virtual and sparable partitions are checked only on built volumes. Not
-      done: earlier versions of a UDF disc written once. Images of whole
+      virtual and sparable partitions are checked only on built volumes, the
+      earlier states of a disc written once against Linux. Images of whole
       2352-byte sectors are read by the places the sectors themselves
       name (`engine/cdsectors.py`), so data after sound and later sessions
       are found without the `.cue`; their error codes are not checked.

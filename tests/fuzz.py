@@ -611,6 +611,11 @@ def _raw_sector_seed():
     return raw(_iso_seed(), 2, 0, 2)
 
 
+def _udf_once_seed():
+    import test_fs_udf as t
+    return t.b.written_once([t.FIRST, t.SECOND, t.THIRD])[0]
+
+
 def _udf_seed():
     import imagebuild_udf as b
     meta = struct.pack("<BB2x", 2, 64) + b.regid(b"*UDF Metadata Partition") \
@@ -1313,6 +1318,7 @@ def targets():
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
     out["cdsectors"] = (_raw_sector_seed, run_layout)
     out["udf"] = (_udf_seed, run_fs)
+    out["udfonce"] = (_udf_once_seed, run_fs)
     out["iso9660"] = (_iso_seed, run_fs)
     out["mdraid"] = (_mdraid_seed, run_mdraid)
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)

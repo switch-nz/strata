@@ -52,6 +52,14 @@ records, not how the code changed.
   Damaged descriptions are read from their second copy. Changes that an update
   keeps in snapshots outside the partition are not read, and EROFS, the file system
   of many newer system partitions, is named but not read.
+- **Earlier states of UDF discs written once are listed.** Nothing on a CD-R or DVD-R is
+  erased: when files are changed or deleted on one written as a UDF drive, as
+  Windows does with "like a USB flash drive", the disc gets a new table of where
+  everything is, and the tables before it stay. Strata read the last alone. A folder
+  "$Earlier states of the disc" now lists for each earlier table the files that no
+  later one has the same, with their contents and when the table was written.
+  Compared with Linux, which can be told to read a disc as it ended before, on
+  discs built for the test.
 - **Unpartitioned space can be searched for lost volumes at every sector.** When an
   image is opened only the places where volumes usually start are looked at. The
   details of the unpartitioned space now have a button that reads all of it. What it
@@ -128,6 +136,9 @@ records, not how the code changed.
 
 ### Fixed
 
+- **Discs written once are no longer all reported as not closed.** Such a disc keeps a mark
+  from when it was new, which says nothing of its state. When it was last written to
+  is now taken from its last table.
 - **A Mac volume with case-sensitive names (HFSX) is no longer reported as at odds with
   the partition table.** The table has one type for both kinds of HFS+.
 - **A Linux memory image with damaged page tables could use up the computer's memory**
