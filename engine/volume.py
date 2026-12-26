@@ -1126,11 +1126,11 @@ def locked(layout, part):
 MAX_RUNS = 20000
 
 
-def scan(source):
+def scan(source, places=None):
     """The volumes of an image, those inside Linux RAID mirrors and LVM
-    included."""
+    included. `places` is what leftover.search() found, once it was run."""
     if getattr(source, "joined", None):
-        return _joined(source)
+        return _joined(source, places)
     disc = _raw_sectors(source)
     if disc is not None:
         return disc
@@ -1139,7 +1139,7 @@ def scan(source):
         open_ldm(source, layout)
         open_md(source, layout)
         open_lost(source, layout)
-        open_leftover(source, layout)
+        open_leftover(source, layout, places)
         open_md(source, layout, lost=True)
         open_apfs(source, layout)
         open_lvm(source, layout)
@@ -1165,7 +1165,51 @@ def say_controller(source, layout):
                 if n)
 
 
-def _joined(source):
+def unclaimed(layout):
+    """[(start, end)] of the space that no partition covers, and of a disk on
+    which nothing is recognised."""
+    out = []
+    for p in layout["partitions"]:
+        if p["slot"] == "Whole image" and not p.get("detected") \
+                and not p.get("container") \
+                or p.get("allocated") is False and p["slot"].split(
+                    ": ")[-1] == "Gap" and not p.get("md") \
+                and not p.get("ldm"):
+            out.append((p["offset"], p["offset"] + p["size"]))
+    return out
+
+
+def grow(layout, now):
+    """Take from `now`, a later scan of the same image, the volumes that
+    `layout` does not have. What was unlocked in it since stays so."""
+    was = {p["offset"]: p for p in layout["partitions"]
+           if p.get("allocated") is not False}
+    out, new = [], 0
+    for p in now["partitions"]:
+        old = was.pop(p["offset"], None) \
+            if p.get("allocated") is not False else None
+        if old is not None and (old.get("detected") or not p.get("detected")):
+            out.append(old)
+            continue
+        out.append(p)
+        if p.get("allocated") is not False:
+            new += 1
+            if p["offset"] in now.regions:
+                layout.regions[p["offset"]] = now.regions[p["offset"]]
+    for p in was.values():              # found inside an unlocked volume
+        if p["slot"] != "Whole image":
+            at = next((i + 1 for i, q in enumerate(out)
+                       if q["offset"] == p.get("inside")), len(out))
+            out.insert(at, p)
+    layout["partitions"] = out
+    layout["findings"] = list(now.get("findings") or []) + [
+        f for f in layout.get("findings") or []
+        if f not in (now.get("findings") or [])
+        and "no partition table entry covers" not in f]
+    return new
+
+
+def _joined(source, places=None):
     """The layout of several disks read as one image: each disk's own, one
     after another, and the volumes of LVM or of Windows dynamic disks over
     all of them, or a Btrfs volume that they share."""
@@ -1175,7 +1219,8 @@ def _joined(source):
     for n, (base, image, name) in enumerate(source.joined, 1):
         one = Layout(_scan(image))
         open_md(image, one)
-        open_leftover(image, one)
+        open_leftover(image, one, None if places is None else [
+            at - base for at in places])
         layout["findings"] += ["Disk %d (%s): %s" % (n, name, f)
                                for f in one.get("findings") or []]
         for p in one["partitions"]:
@@ -1352,9 +1397,10 @@ def open_lost(source, layout):
                  note=" ".join(n for n in notes if n))
 
 
-def open_leftover(source, layout):
+def open_leftover(source, layout, places=None):
     """List the volumes in the space that no partition table entry covers, or
-    on a disk that has no table and is not a volume itself."""
+    on a disk that has no table and is not a volume itself. `places`: where
+    a search of all of it found some."""
     from . import leftover, mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     out, found, over = [], 0, []
@@ -1366,7 +1412,7 @@ def open_leftover(source, layout):
             out.append(p)
             continue
         cursor, end = p["offset"], p["offset"] + p["size"]
-        rows, more = leftover.find(source, cursor, end)
+        rows, more = leftover.find(source, cursor, end, places or ())
         over += more
         if not rows:
             out.append(p)
@@ -1407,9 +1453,11 @@ def open_leftover(source, layout):
     layout["partitions"] = out
     if found:
         layout.setdefault("findings", []).append(
-            "%d volume%s found that no partition table entry covers. The "
-            "usual places were looked at, not every sector." % (
-                found, "" if found == 1 else "s"))
+            "%d volume%s found that no partition table entry covers. %s" % (
+                found, "" if found == 1 else "s",
+                "The usual places were looked at, not every sector."
+                if places is None else
+                "All of the space outside the partitions was searched."))
     for at, size in over:
         layout.setdefault("findings", []).append(
             "At sector %d, outside the partitions, is the first record of a "

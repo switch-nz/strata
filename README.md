@@ -69,7 +69,7 @@ partitions, GPT, including damaged tables, protective-MBR
 cases, and discrepancies between the partition table and the boot record,
 and the Apple Partition Map of older Macs, iPods and Mac CDs.
 Unpartitioned gaps are shown rather than hidden, and volumes that no table
-entry covers are looked for in the usual places. A volume whose first sectors
+entry covers are looked for in the usual places, and at every sector when asked. A volume whose first sectors
 are lost is opened by the copy it keeps of them, if it has one.
 
 **Acquisition integrity** — stored acquisition hashes are recovered and can be
