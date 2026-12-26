@@ -21,6 +21,8 @@ records, not how the code changed.
   where a deleted file's content was, so that is not shown, and Strata says so.
   FreeBSD clears the names as well since July 2019 (11.3 and 12.1). A
   volume whose first superblock is lost opens by one of its copies.
+  Compared with FreeBSD itself, and with Linux and Dissect on published disks of
+  FreeBSD, NetBSD and OpenBSD, with no differences.
 - **Snapshots kept inside a QCOW2 disk can be opened.** QEMU, Proxmox and libvirt can
   keep earlier states of a virtual disk inside its own file. Strata said how many
   there were but read only the current state. The disk's details now list each with

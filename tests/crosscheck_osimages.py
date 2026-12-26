@@ -245,7 +245,8 @@ def main(argv):
         if argv[2] == "UFS" and all((v.get("modified") or 0) % 10 ** 6 == 0
                                     for v in theirs.values()):
             # Linux gives whole seconds for UFS1, which has nanoseconds.
-            mine = {n: dict(v, modified=v["modified"] // 10 ** 6 * 10 ** 6)
+            mine = {n: dict(v, modified=(v["modified"] or 0)
+                             // 10 ** 6 * 10 ** 6)
                     for n, v in ours.items()}
         same, bad, skipped = compare(mine, theirs)
         print("%s: %d things agree, %d differ" % (
