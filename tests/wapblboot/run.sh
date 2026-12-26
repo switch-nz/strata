@@ -82,8 +82,8 @@ say() {
             for a in $(lsextattr -q $space $f 2>/dev/null | tr ' \t' '?\n')
             do
                 printf '%s|%s.%s|' "$f" $space "$a"
-                getextattr -qx $space "$(echo "$a" | tr '?' ' ')" $f |
-                    tr -d ' \n'
+                getextattr -q $space "$(echo "$a" | tr '?' ' ')" $f |
+                    od -An -v -tx1 | tr -d ' \n' | sed 's/0a$//'
                 echo
             done
         done
@@ -110,8 +110,15 @@ if [ "$1" = make ]; then
     umount /mnt/v/closed
     # Long enough for what came before to be written to its places.
     sleep 45
+    set +x
     for name in old new attributes end; do last "/mnt/v/$name"; done
-    sync
+    # What changed is now in memory alone. sync would write it to the journal
+    # and to its places as well; a program that has one file written has NetBSD
+    # write the journal, and the places wait some seconds more.
+    for name in old new attributes end; do
+        sqlite3 "/mnt/v/$name/last/database" \
+            'create table t (a); insert into t values (1);' || exit 1
+    done
 else
     for v in $VOLUMES; do
         n=${v%%:*} name=${v#*:}
