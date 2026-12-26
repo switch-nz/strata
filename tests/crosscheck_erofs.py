@@ -110,7 +110,7 @@ def files(top):
     os.mkfifo(top + "/pipe")
     put("n" * 250, b"b")
     put("\u00e9\u65e5\u672c", b"a")
-    os.chmod(top + "/text1", 0o4710)
+    os.chmod(top + "/text1", 0o4700)
     os.chown(top + "/text100", 1234, 70000)
     for i in range(6):
         os.setxattr(top + "/text4096", b"user.k%d" % i, b"value" * i)
