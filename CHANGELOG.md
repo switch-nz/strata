@@ -77,6 +77,12 @@ records, not how the code changed.
 
 ### Validation
 
+- **Dynamic disks made by Windows 11 were compared for the first time.** Simple, extended,
+  spanned, striped and mirrored volumes, on MBR and GPT disks, are the same as Windows
+  reads them, to the last byte, also with one of the disks missing where that is possible.
+  Until now only disks made by Windows Server 2003 and 2008 had been compared.
+- A new reference disk for later checks: an NTFS volume whose power was cut while files
+  were changing, with a record of every change and of what Windows recovered.
 - **Examiner validation pack for 0.23.0**
   ([docs/validation/0.23.0.md](docs/validation/0.23.0.md)). New in it: UFS, LVM's own
   RAID, more RAID sets, Android super partitions, and Mac disks copied while in use.
