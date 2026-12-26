@@ -62,7 +62,13 @@ def boot(image, out, what, keep):
         args += ["-enable-kvm", "-cpu", "host"]
     for path in [swap] + [os.path.join(out, n + ".raw") for n in VOLUMES]:
         args += ["-drive", "if=virtio,format=raw,cache=unsafe,snapshot=%s,"
-                 "file=%s" % ("on" if keep and path != swap else "off", path)]
+                 "id=%s,file=%s" % ("on" if keep and path != swap else "off",
+                                    os.path.basename(path)[:-4], path)]
+    # In QEMU's own console, which Ctrl-A and C lead to and back from.
+    slow = ((b"slow_the_disks", b"\x01c", 900),) + tuple(
+        (b"(qemu)", "block_set_io_throttle %s 0 0 0 0 0 5" % n, 30)
+        for n, v in VOLUMES.items() if v[3]) + (
+        (b"(qemu)", b"\x01c", 30), (b"", "go", 30))
     base.talk(args, (
         (b"SPACE to stop", b" ", 300),
         (b"Option: [", prompt, 60),
@@ -73,7 +79,8 @@ def boot(image, out, what, keep):
         (b"# ", "mount -t tmpfs tmpfs /mnt && mkdir /mnt/dev && cd /mnt/dev "
                 "&& sh /dev/MAKEDEV ld0 ld1 ld2 ld3 ld4 ld5; ls | wc", 60),
         (b"# ", "cd /mnt && tar -xf dev/rld0d run.sh && "
-                "sh run.sh %s /mnt/truth; echo ended-$?" % what, 120),
+                "sh run.sh %s /mnt/truth; echo ended-$?" % what, 120)) + (
+            () if keep else slow) + (
         (b"ended-0", None, 3000)), "NetBSD")
     if what == "say":
         with tarfile.open(swap) as tar:

@@ -112,13 +112,16 @@ if [ "$1" = make ]; then
     sleep 45
     set +x
     for name in old new attributes end; do last "/mnt/v/$name"; done
-    # What changed is now in memory alone. sync would write it to the journal
-    # and to its places as well; a program that has one file written has NetBSD
-    # write the journal, and the places wait some seconds more.
+    # What changed is now in memory alone. Having one file written makes NetBSD
+    # write the journal, and right after it the places. The disks are made slow
+    # first, so that the plug is pulled between the two.
+    echo "slow-the-disks" | tr - _
+    read -r answer
     for name in old new attributes end; do
         sqlite3 "/mnt/v/$name/last/database" \
-            'create table t (a); insert into t values (1);' || exit 1
+            'pragma journal_mode=off; create table t (a);' &
     done
+    wait
 else
     for v in $VOLUMES; do
         n=${v%%:*} name=${v#*:}
