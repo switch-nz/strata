@@ -507,6 +507,15 @@ of the files on it. Strata's reading is compared with that, with all the disks,
 with each one missing in turn, and with each one alone. The results are in
 [CROSSCHECK-LDM-RESULTS.md](CROSSCHECK-LDM-RESULTS.md).
 
+`tests/crosscheck_knownstorage.py` does the same with two sets of four disks that
+Windows 11 (build 26300) made, one with MBR and one with GPT disks: a simple
+volume, one extended on its own disk, a spanned, a striped and a mirrored one.
+Here the reference is Windows itself, which read every volume and file. The bytes of
+all ten volumes and all their files agree, with the disks given in any order, and
+with each one missing for the volumes that can do without it. The *Known-state
+dynamic disks and NTFS log* workflow runs it. System disks that are dynamic have
+not been checked.
+
 ## Btrfs over several disks
 
 `tests/crosscheck_btrfs.py` boots a distribution's kernel in QEMU, where Linux
@@ -594,6 +603,14 @@ copied while Windows was writing to them, all records that `ntfsrecover` lists
 agree too; it does not get through all of those logs, so there it checks only a
 part. In one of them it takes two places in the middle of old records for
 records, and says itself that they are bad.
+
+`tests/crosscheck_knownstorage.py` takes a Windows 11 volume whose power was cut
+while files were being made, renamed, moved and deleted, and a copy of it after
+Windows had recovered it. All 1,388 names of the changes that Windows recovered are in
+the log as Strata reads it, and only the first of the two is said not to have been
+closed cleanly. Without the log replayed, 60 of the 325 files that Windows
+recovers are not listed there and 14 are different; on the recovered copy every
+file agrees.
 
 ## Whole operating system disks
 

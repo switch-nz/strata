@@ -1,0 +1,57 @@
+name: Known-state dynamic disks and NTFS log
+
+# Compares what Strata reads from dynamic disks, and from an NTFS volume whose
+# power was cut, with what Windows read from them: two samples made once on a
+# throwaway Windows 11 VM. They are assets of a draft release, not public.
+# See docs/CROSSCHECK.md.
+
+on:
+  push:
+    paths:
+      - "engine/ldm.py"
+      - "engine/logfile.py"
+      - "engine/fs/ntfs.py"
+      - "tests/crosscheck_knownstorage.py"
+      - ".github/workflows/crosscheck-knownstorage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knownstorage-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  knownstorage:
+    name: Known-state dynamic disks and NTFS log
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Write is what lets the job's token see the draft release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Download the samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/sample && cd ~/sample
+          while read -r name sha; do
+            asset=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[].assets[] | select(.name == \"$name\")][0].id")
+            test -n "$asset" && test "$asset" != null
+            curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/octet-stream" -o sample.zip \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/$asset"
+            echo "$sha  sample.zip" | sha256sum -c
+            unzip -q -o sample.zip && rm sample.zip
+          done <<'LIST'
+          known-dynamic-win11-26300.zip 336a676d4e67321f31624a4636f2bb27b477993cfb78770e9bac6a3ba02ba3be
+          known-ntfslog-win11-26300.zip 22ea84236422413a5190f9eb692fb32a398791c0c757ca127a11b9bdf520e768
+          LIST
+      - name: Check against what Windows read
+        run: python3 tests/crosscheck_knownstorage.py --sample ~/sample
