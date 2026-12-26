@@ -48,6 +48,8 @@ OF_MODE = {0x8000: "file", 0x4000: "dir", 0x2000: "chardev",
 EPOCH = datetime.datetime(1970, 1, 1)
 
 
+WRONG_MAP = ("The checksum of a block that says where a file's content is is wrong: "
+             "what is read of the file may be wrong.")
 BAD_LINK = ("The block that holds where a symbolic link points is damaged: "
             "the target is missing or wrong here.")
 
@@ -65,6 +67,7 @@ def _iso(sec, nsec):
 class Inode(object):
     def __init__(self, fs, num, raw, offset):
         self.fs, self.num, self.raw, self.table_offset = fs, num, raw, offset
+        self.unmapped = False   # whether a part of its map is damaged
         (self.mode, self.version, self.format, onlink, self.uid, self.gid,
          self.links) = struct.unpack_from(">HBBHIII", raw, 2)
         if self.version < 2:
@@ -186,6 +189,8 @@ class XfsFS(object):
     def _note(self, text, ino, where=""):
         self.damage.add(text, "inode %d%s" % (ino.num, where),
                         "xfs:%d" % ino.num)
+        if text in (BAD_MAP, OUTSIDE):
+            ino.unmapped = True
 
     def _named_inode(self, num):
         """The inode of a name that is there, with any damage noted."""
@@ -312,7 +317,7 @@ class XfsFS(object):
             if got != level:
                 continue
             if ino is not None and not self._sum_ok(b, 64, self._byte(at)):
-                self._note(text, ino)
+                self._note(WRONG_MAP if text == BAD_MAP else text, ino)
             if level:
                 todo += [(level - 1, p) for p in struct.unpack_from(
                     ">%dQ" % min(n, most), b, head + most * 8)]
@@ -367,6 +372,8 @@ class XfsFS(object):
         for r in out:
             r["used"] = max(0, min(r["length"], left))
             left -= r["length"]
+            if ino.unmapped and r["sparse"]:
+                r["unknown"] = True     # a hole, or what the map has lost
         return out
 
     def _left_extents(self, ino):

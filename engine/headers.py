@@ -3,14 +3,17 @@
 Where nothing is recognised at the start of a partition, the places are looked
 at where file systems keep a copy of their first record: NTFS in the last
 sector, FAT32 and exFAT a few sectors in, ext and XFS further on in the volume,
-HFS+ next to its end, APFS among its checkpoints, Btrfs at 64 MB. The copy has
+HFS+ next to its end, APFS among its checkpoints, Btrfs at 64 MB, LUKS2 after
+the first header; of BitLocker the metadata is looked for. The copy has
 to agree with itself, with the size of the partition and with what it points
 at. The volume is then read with the copy in place of what is lost; the image
 is not changed, and the partition's entry says so. The copy may be of a volume
 that was there before what is there now, and that is said too."""
 
+import hashlib
 import struct
 
+from . import bitlocker, luks
 from .vhdx import crc32c
 
 MAX_AGS = 64
@@ -194,14 +197,36 @@ def _btrfs(src):
     return None
 
 
+def _luks(src):
+    got = luks.second_header(src)
+    if got is None:
+        return None
+    raw = bytearray(got[1])
+    raw[:6] = luks.MAGIC
+    struct.pack_into(">Q", raw, 256, 0)             # its own place
+    raw[448:512] = bytes(64)
+    total = hashlib.new(luks._cstr(raw[72:104]), bytes(raw)).digest()
+    raw[448:448 + len(total)] = total
+    return [(0, bytes(raw))], "%d KB" % (got[0] >> 10)
+
+
+def _bitlocker(src):
+    got = bitlocker.first_sector(src)
+    return got and ([(0, got[0])], "%.1f MB" % (got[1] / 1048576.0))
+
+
 KINDS = ((_ntfs, "boot sector"), (_exfat, "boot sector"),
          (_fat32, "boot sector"), (_hfsplus, "volume header"),
          (_ext, "superblock"), (_xfs, "superblock"),
-         (_btrfs, "superblock"), (_apfs, "container superblock"))
+         (_btrfs, "superblock"), (_apfs, "container superblock"),
+         (_luks, "first header"), (_bitlocker, None))
 
 TEXT = ("The %s of this volume is lost. The volume is read with the copy "
         "of it from %s. The copy can be older than what was lost, or be "
         "left from a volume that was here before.")
+BITLOCKER = ("The first sector of this BitLocker volume is lost. Its metadata "
+             "was found %s into the volume and says all that is needed to "
+             "unlock and read it.")
 
 
 def restore(source):
@@ -213,5 +238,6 @@ def restore(source):
         except (struct.error, IndexError, ValueError):
             got = None
         if got:
-            return Patched(source, got[0], TEXT % (what, got[1]))
+            return Patched(source, got[0], TEXT % (what, got[1]) if what
+                           else BITLOCKER % got[1])
     return None

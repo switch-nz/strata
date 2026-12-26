@@ -15,6 +15,7 @@ from engine import volume                                         # noqa: E402
 from engine.ewf import OffsetReader                               # noqa: E402
 from engine.fs import btrfs                                       # noqa: E402
 from engine.fs.ntfs import open_fs                                # noqa: E402
+from engine.fs.xxhash import xxh64                                # noqa: E402
 from test_fs_ext4 import MemImage                                 # noqa: E402
 
 
@@ -154,9 +155,17 @@ class Reads(unittest.TestCase):
         self.assertNotIn(start, [a for a, _ in got])     # gone.bin's
 
     def test_other_checksums(self):
-        for csum in (2, 3):
+        for csum in (1, 2, 3):
             fs = mount(build.build(csum))
             self.assertEqual(set(named(fs)), set(self.root))
+            self.assertEqual(fs.info()["damaged_blocks"], 0)
+
+    def test_xxh64(self):
+        # From the reference implementation (python-xxhash).
+        for text, want in ((b"", 0xEF46DB3751D8E999),
+                           (b"abc", 0x44BC2CF5AD770999),
+                           (bytes(range(47)), 0x0D9883A03E7BFBB8)):
+            self.assertEqual(xxh64(text), want)
 
     def test_notes(self):
         fs = mount(build.build(devices=3, log=0x1100000))
@@ -282,6 +291,30 @@ class Damaged(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be told"):
             fs.read_file(plain)
         self.assertIn("cannot be read", fs.stat(plain)["note"])
+
+    def test_content_that_does_not_match_its_checksum(self):
+        for csum in range(4):
+            image = bytearray(build.build(csum))
+            root = named(mount(bytes(image)))
+            at = mount(bytes(image)).stat(root["plain.bin"])["runs"][-1][
+                "offset"]
+            image[at + 50] ^= 1
+            fs = mount(bytes(image))
+            for name in ("zstd.bin", "set-aside.bin"):
+                self.assertEqual(len(fs.read_file(root[name])),
+                                 root[name]["size"])
+            fs.read_range(root["plain.bin"], 0, 5000)
+            self.assertEqual(fs.damage_texts(), [])
+            want = bytearray(build.CONTENT["plain"])
+            want[16384 + 50] ^= 1
+            self.assertEqual(fs.read_range(root["plain.bin"], 16400, 100),
+                             bytes(want[16400:16500]))
+            self.assertEqual(fs.read_file(root["plain.bin"]), bytes(want))
+            text, = fs.damage_texts()
+            self.assertIn("does not match it in any copy", text)
+            self.assertIn("/plain.bin from offset 16384.", text)
+            self.assertEqual(len(fs.damage.of(root["plain.bin"]["id"])), 1)
+            self.assertEqual(fs.damage.of(root["zstd.bin"]["id"]), [])
 
     def test_a_name_without_a_record_is_refused(self):
         fs = mount(build.build())

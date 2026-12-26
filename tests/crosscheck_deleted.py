@@ -23,7 +23,8 @@ a deleted name points to is often another file's by now, which Strata says and
 The Sleuth Kit marks. For what it puts in $OrphanFiles on FAT and exFAT, found by
 going through the whole volume, how much of it Strata lists with the same name
 and size is printed, with what it does not list: single entries that are not in
-a folder's cluster. On ext Strata does not look for those yet.
+a folder's cluster. On ext every inode in it must be listed by Strata as deleted,
+in its folder or in $OrphanFiles.
 tests/crosscheck_lostfolders.py makes volumes for this and is strict about it.
 
 Names are printed only for published images, or with --names. Exits with 1
@@ -92,9 +93,10 @@ OTHER = re.compile(r"\S/(\S) \* \d+(\(realloc\))?:\t(.*)")
 def compare_names(path, name, show, fs, kind, offset, strict):
     """How many differences there are in the names in folders, and when
     `strict` in $OrphanFiles too."""
-    mine, there = {}, set()
+    mine, there, numbers = {}, set(), set()
     for e in filesearch.collect(fs, getattr(fs, "root_node", None)):
         if e.get("deleted"):
+            numbers.add(e.get("number"))
             size = 0 if e["is_dir"] else e["size"]
             base = e["path"].strip("/").rpartition("/")[0]
             for n in {e["name"], e.get("short_name") or e["name"]}:
@@ -122,7 +124,10 @@ def compare_names(path, name, show, fs, kind, offset, strict):
         if cells[0].startswith("$OrphanFiles/"):
             orphans += 1
             last = cells[0].split("/")[-1]
-            if kind != "ext" and size not in sizes.get(last, ()):
+            if kind == "ext":
+                if int(last.rsplit("-", 1)[1]) not in numbers:
+                    bad.append((cells[0], None, size))
+            elif size not in sizes.get(last, ()):
                 missed.append((cells[0], size))
         elif cells[0].endswith("/^"):
             continue            # its sign for a control character: no name

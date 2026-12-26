@@ -177,7 +177,9 @@ class Compressed(unittest.TestCase):
     def test_a_method_that_is_not_read_is_reported_not_faked(self):
         e = self.v.entry("lzbitmap")
         self.assertTrue(e["compression_unsupported"])
-        self.assertEqual(self.fs.read_file(e), b"")
+        for read in (self.fs.read_file, lambda e: self.fs.read_range(e, 0, 9)):
+            with self.assertRaisesRegex(ValueError, "LZBITMAP"):
+                read(e)
         self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
         self.assertTrue(any("does not decompress" in f
                             for f in self.fs.info()["findings"]))
@@ -186,7 +188,9 @@ class Compressed(unittest.TestCase):
         e = self.v.entry("flagged")
         self.assertTrue(e["compression_damaged"])
         self.assertEqual(e["size"], 0)
-        self.assertIn("no readable", self.fs.stat(e)["note"])
+        with self.assertRaisesRegex(ValueError, "flagged compressed"):
+            self.fs.read_file(e)
+        self.assertIn("flagged compressed", self.fs.stat(e)["note"])
 
     def test_attribute_without_the_flag_is_not_applied(self):
         e = self.v.entry("unflagged")

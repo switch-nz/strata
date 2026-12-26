@@ -1,6 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from .damage import Damage, short_read
+from . import hfsgone
 from .. import decmpfs
 from .. import xattr as xattr_mod
 from ..text import t as _t
@@ -76,6 +77,7 @@ class BTree:
         self.fs = fs
         self.fork = fork
         self.name = name
+        self.leaves = set()             # the numbers of those walked
         head = self.read(0, 512)
         if len(head) < 120:
             raise ValueError("%s b-tree header is truncated" % name)
@@ -180,6 +182,7 @@ class BTree:
             seen.add(index)
             node = self.node(index)
             if self._sound(node, KIND_LEAF):
+                self.leaves.add(index)
                 found += struct.unpack_from(">H", node, 10)[0]
                 yield node
                 index = struct.unpack_from(">I", node, 0)[0]
@@ -257,6 +260,7 @@ class HfsPlus:
             if self.attributes_fork.total_blocks:
                 self.damage.add(BAD_TREE["attributes"])
         self._by_parent = None
+        self._gone = None
         self._threads = None
         self._xattrs = None
 
@@ -304,6 +308,38 @@ class HfsPlus:
                          for rec in recs}
         return by_parent, threads
 
+    @property
+    def leaves(self):
+        return self.catalog.leaves
+
+    def journal_place(self):
+        """(offset, length) of the journal, or (0, 0)."""
+        if not self.attributes & 1 << 13 or not self.journal_block:
+            return 0, 0
+        raw = self.source.read_at(self.journal_block * self.block_size, 52)
+        if len(raw) < 52 or not struct.unpack_from(">I", raw)[0] & 1:
+            return 0, 0                 # it is kept on another device
+        at, length = struct.unpack_from(">QQ", raw, 36)
+        if at + length > self.total_blocks * self.block_size:
+            return 0, 0
+        return at, length
+
+    def allocation(self, first, count):
+        """`count` bytes from `first` of the map of blocks in use."""
+        return read_runs(self.source, [
+            {"offset": s * self.block_size, "length": c * self.block_size}
+            for s, c in self.allocation_fork.extents], first, count)
+
+    def gone(self):
+        """{folder: [entries]} of deleted files (hfsgone.py)."""
+        if self._gone is None:
+            self._index()
+            found = hfsgone.find(self)
+            self._gone_by_cnid = {rec["cnid"]: rec for recs in found.values()
+                                  for rec in recs}
+            self._gone = found
+        return self._gone
+
     def _path_of(self, cnid):
         """The path of the file or folder with this catalog ID, built from
         the parent links of its thread records; None if the chain is broken
@@ -311,10 +347,16 @@ class HfsPlus:
         _by_parent, threads = self._index()
         parts, seen = [], set()
         while cnid != CNID_ROOT_FOLDER:
-            if cnid in seen or cnid not in self._by_cnid:
+            rec = self._by_cnid.get(cnid)
+            if rec is None and self._gone:
+                rec = self._gone_by_cnid.get(cnid)
+                if any(rec is x for x in self._gone.get(hfsgone.NODE, ())):
+                    parts.append(rec["name"])
+                    parts.append(hfsgone.NAME)
+                    break
+            if cnid in seen or rec is None:
                 return None
             seen.add(cnid)
-            rec = self._by_cnid[cnid]
             parts.append(rec["name"])
             cnid = rec["parent"]
         return "/" + "/".join(reversed(parts))
@@ -323,7 +365,12 @@ class HfsPlus:
         """The entry listdir() would give for the file or folder with this
         catalog ID, or None. For a caller that kept only the handle."""
         self._index()
+        if int(cnid) == hfsgone.NODE:
+            return hfsgone.top("/")
         rec = self._by_cnid.get(int(cnid))
+        if rec is None:
+            self.gone()
+            rec = self._gone_by_cnid.get(int(cnid))
         if rec is None:
             return None
         out = dict(rec)
@@ -549,11 +596,16 @@ class HfsPlus:
     def listdir(self, cnid=CNID_ROOT_FOLDER, path="/"):
         by_parent, _threads = self._index()
         out = []
-        for rec in by_parent.get(int(cnid), []):
+        gone = self.gone()
+        if int(cnid) == CNID_ROOT_FOLDER and hfsgone.NODE in gone:
+            out.append(hfsgone.top(path or "/"))
+        for rec in by_parent.get(int(cnid), []) + gone.get(int(cnid), []):
             e = dict(rec)
             e["path"] = (path.rstrip("/") + "/" + e["name"]) if path else e["name"]
             out.append(e)
-        out.sort(key=lambda e: (not e["is_dir"], (e["name"] or "").lower()))
+        # What is there comes before what was: a path is looked up by name.
+        out.sort(key=lambda e: (not e["is_dir"], (e["name"] or "").lower(),
+                                e["deleted"]))
         return out
 
     def _all_extents(self, entry, fork="data"):
@@ -566,24 +618,53 @@ class HfsPlus:
             return extents
         cnid = entry.get("_content_cnid", entry.get("cnid"))
         wanted_type = 0xFF if rsrc else 0x00
+        more = []
         for node in self.extents.walk_leaves():
             for off in self.extents.records(node):
                 if off + 12 > len(node):
                     continue
                 key_len = struct.unpack_from(">H", node, off)[0]
                 fork_type = node[off + 2]
-                rec_cnid = struct.unpack_from(">I", node, off + 4)[0]
+                rec_cnid, start = struct.unpack_from(">II", node, off + 4)
                 if rec_cnid != cnid or fork_type != wanted_type:
                     continue
                 data_off = off + 2 + key_len
                 data_off += data_off & 1
-                for i in range(8):
-                    if data_off + 8 * (i + 1) > len(node):
-                        break
-                    s, c = struct.unpack_from(">II", node, data_off + i * 8)
-                    if c:
-                        extents.append((s, c))
+                got = [struct.unpack_from(">II", node, data_off + i * 8)
+                       for i in range(8)
+                       if data_off + 8 * (i + 1) <= len(node)]
+                more.append((start, [x for x in got if x[1]]))
+        # Each record says which block of the file it goes on from. After a
+        # record that is lost, the rest would be put in the wrong place.
+        for start, got in sorted(more):
+            if start != total:
+                break
+            extents += got
+            total += sum(c for _s, c in got)
         return extents
+
+    @staticmethod
+    def _content_known(entry, stream):
+        """Refuse a file that is listed without what says where its content
+        is. It is not an empty file."""
+        if stream or entry.get("size") or entry.get("is_dir"):
+            return
+        if entry.get("_no_content"):
+            raise ValueError(hfsgone.NO_CONTENT % entry["_no_content"])
+        if entry.get("compression_unsupported"):
+            raise ValueError(_t("hfsplus.compressed_unread")
+                             % entry["compression"])
+        if entry.get("hard_link_unresolved"):
+            raise ValueError(_t("hfsplus.link_lost") % entry["link_inode"])
+        if entry.get("compression_damaged"):
+            raise ValueError(_t("hfsplus.compressed_lost"))
+
+    def _short(self, entry, got, want):
+        if entry.get("deleted"):
+            if got < want:
+                raise ValueError(hfsgone.CUT % (got, want))
+            return
+        short_read(self.damage, entry, got, want)
 
     def _decompressed(self, entry):
         """The decmpfs reader for a compressed file, or None if it is not
@@ -606,6 +687,7 @@ class HfsPlus:
         return got
 
     def read_file(self, entry, max_bytes=None, stream=""):
+        self._content_known(entry, stream)
         if not stream and "_decmpfs" in entry:
             comp = self._decompressed(entry)
             want = comp.size if max_bytes is None else min(comp.size, max_bytes)
@@ -627,10 +709,11 @@ class HfsPlus:
                 break
             take = min(want - len(out), count * bs)
             out += self.source.read_at(start * bs, take)
-        short_read(self.damage, entry, len(out), want)
+        self._short(entry, len(out), want)
         return bytes(out[:want])
 
     def read_range(self, entry, off, length, stream=""):
+        self._content_known(entry, stream)
         if not stream and "_decmpfs" in entry:
             return self._decompressed(entry).read_at(off, length)
         if stream in ("rsrc", "resource"):
@@ -645,13 +728,18 @@ class HfsPlus:
         runs = [{"offset": s * bs, "length": c * bs} for s, c in extents]
         length = min(length, max(0, want - off))
         got = read_runs(self.source, runs, off, length)
-        short_read(self.damage, entry, len(got), length)
+        if not entry.get("deleted"):
+            short_read(self.damage, entry, len(got), length)
         return got
 
     def stat(self, entry):
         info = {"filesystem": self.name, "cluster_size": self.block_size,
                 "cnid": entry.get("cnid"), "parent": entry.get("parent")}
+        if entry.get("cnid") == hfsgone.NODE:
+            return {"filesystem": self.name, "note": hfsgone.NOTE}
         extents = self._all_extents(entry, "data")
+        if entry.get("deleted"):
+            info["recovery"] = hfsgone.text(self, entry, extents)
         if extents and not entry.get("is_dir"):
             runs = []
             remaining = entry.get("size") or 0
@@ -692,7 +780,9 @@ class HfsPlus:
                                    "uncompressed_size": entry["uncompressed_size"]}
             notes.append(self._compression_note(entry, info))
         elif entry.get("compression_damaged"):
-            notes.append(_t("hfsplus.compressed_no_header"))
+            notes.append(_t("hfsplus.compressed_no_header"
+                            if entry.get("size") else
+                            "hfsplus.compressed_lost"))
         if notes:
             info["note"] = " ".join(notes)
         xattrs = self._xattrs_index().get(

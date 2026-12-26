@@ -85,6 +85,28 @@ class Reading(Case):
         disks[1][at:at + 65536] = bytes(65536)
         self.check(self.mount(self.write(disks)))
 
+    def test_damaged_content_is_read_from_a_copy_or_parity(self):
+        want = build.CONTENT["plain"]
+        for count, kind in ((2, 0x10), (3, 0x80), (4, 0x100)):
+            whole = build.build(spread=(count, kind))
+            places = [(i, at) for i, d in enumerate(whole)
+                      for at in range(0, len(d), 4096)
+                      if d[at:at + 4096] == want[:4096]]
+            told = 0
+            for i, at in places:
+                disks = [bytearray(d) for d in whole]
+                disks[i][at + 9] ^= 1
+                with self.subTest(kind=hex(kind), disk=i):
+                    fs = self.mount(self.write(disks))
+                    self.check(fs)
+                    self.assertEqual(fs.damaged, 0)
+                    for text in fs.damage_texts():
+                        self.assertIn("Another copy that does", text)
+                        self.assertIn("/plain.bin from offset 0.", text)
+                    told += len(fs.damage_texts())
+            # The place that is read first: the others are not looked at.
+            self.assertEqual(told, 1)
+
     def test_deleted_files(self):
         fs = self.mount(self.write(build.build(spread=(3, 0x80)))[1:])
         gone = [e for e in fs.listdir(None, "/") if e.get("deleted")]

@@ -38,9 +38,9 @@ ORPHANS_NAME = "$OrphanFiles"
 LEFT_NO_CONTENT = ("Only the name of this file is left, in its folder's "
                    "index. Nothing says any more where its content was.")
 LEFT_NOTE = ("Only a name is left here. It was found in the part of its "
-             "folder's index that is not in use any more, with the size and "
-             "the times that the index had for it, which can be older than "
-             "the file's last ones.")
+             "folder's index, or of the folder's file record, that is not in "
+             "use any more, with the size and the times that the index had "
+             "for it, which can be older than the file's last ones.")
 LEFT_NO_RECORD = "Which file record it had has been written over."
 LEFT_GONE = "It had file record %d, which cannot be read."
 LEFT_REUSED = ("It had file record %d, which has been used again since, and "
@@ -1233,8 +1233,13 @@ class NtfsFS:
                 if p == folder.number:
                     have.setdefault(name, set()).add(n)
         found, listed = {}, set()
+        # More file records than this do not fit in the volume.
+        most = self.cluster_count * self.cluster_size // self.record_size
         for live, x in ntfsnames.names(self, folder):
             number = None if x.ref is None else x.ref & REF_MASK
+            if not live and number is not None and \
+                    number >= most:
+                number = x.ref = None       # its start is written over
             if live:
                 listed.add(x.name)      # the short forms too
                 if number in nodes:

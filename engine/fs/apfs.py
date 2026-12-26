@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import known, read_runs
 from .damage import Damage, no_record, short_read
-from . import apfskeys
+from . import apfsgone, apfskeys
 from .. import decmpfs
 from ..ewf import OffsetReader
 from .. import native
@@ -416,7 +416,7 @@ class ApfsContainer:
             "damage": self.damage.texts(),
         }
 
-class ApfsVolume:
+class ApfsVolume(apfsgone.Lost):
     name = "APFS"
     root_node = 2
 
@@ -474,6 +474,7 @@ class ApfsVolume:
         self.encrypted = not (self.fs_flags & 0x1) and any(
             v[3] & self.OMAP_VAL_ENCRYPTED for v in self.omap.values())
         self._records = None
+        self._init_lost()
 
     def resolve(self, oid):
         hit = self.omap.get(oid)
@@ -614,22 +615,27 @@ class ApfsVolume:
         if len(buf) < 56:
             return
         node = BTreeNode(buf, self.block_size)
+        if node.leaf:
+            self._read_leaf(node, recs)
+            return
+        for key, val in node.items():
+            if len(key) < 8 or len(val) < 8:
+                continue
+            child_oid = struct.unpack("<Q", val[0:8])[0]
+            child = self.resolve(child_oid)
+            if child is None:
+                self.damage.add(BAD_CATALOG, "object %d" % child_oid)
+                child = child_oid
+            self._walk_catalog(child, recs, depth + 1, seen)
+
+    def _read_leaf(self, node, recs):
+        """Add what a catalog block without further ones below it says."""
         for key, val in node.items():
             if len(key) < 8:
                 continue
             packed = struct.unpack("<Q", key[0:8])[0]
             oid = packed & 0x0FFFFFFFFFFFFFFF
             rtype = (packed >> 60) & 0x0F
-            if not node.leaf:
-                if len(val) >= 8:
-                    child_oid = struct.unpack("<Q", val[0:8])[0]
-                    child = self.resolve(child_oid)
-                    if child is None:
-                        self.damage.add(BAD_CATALOG,
-                                        "object %d" % child_oid)
-                        child = child_oid
-                    self._walk_catalog(child, recs, depth + 1, seen)
-                continue
             if rtype == TYPE_INODE:
                 recs["inode"][oid] = self._parse_inode(oid, val)
             elif rtype == TYPE_DIR_REC:
@@ -777,6 +783,18 @@ class ApfsVolume:
         else:
             entry["compression_unsupported"] = True
 
+    @staticmethod
+    def _content_known(entry):
+        """Refuse a compressed file whose content cannot be had. It is not an
+        empty file."""
+        if entry.get("size"):
+            return
+        if entry.get("compression_unsupported"):
+            raise ValueError(_t("apfs.compressed_unread")
+                             % entry["compression"])
+        if entry.get("compression_damaged"):
+            raise ValueError(_t("hfsplus.compressed_lost"))
+
     def _resource_fork(self, oid, recs):
         """(read(off, n), size) over the file's com.apple.ResourceFork
         attribute, or (None, 0) when it has none."""
@@ -803,7 +821,7 @@ class ApfsVolume:
         cache = self.__dict__.setdefault("_compressed", {})
         got = cache.get(key)
         if got is None:
-            reader, size = self._resource_fork(key, self._catalog())
+            reader, size = self._resource_fork(key, self._records_of())
             got = decmpfs.Compressed(header, reader, size)
             if len(cache) >= 8:
                 cache.clear()
@@ -811,12 +829,15 @@ class ApfsVolume:
         return got
 
     def listdir(self, oid=ROOT_DIR_OID, path="/"):
-        recs = self._catalog()
+        recs = self._records_of()
+        oid = oid or ROOT_DIR_OID
         out = []
         lost = unsupported = 0
-        for d in recs["drec"].get(oid or ROOT_DIR_OID, []):
+        names = self._catalog()["drec"].get(oid, [])
+        count = len(names)
+        for i, d in enumerate(names + (self._lost or {}).get(oid, [])):
             ino = recs["inode"].get(d["file_id"], {})
-            if not ino and not self.locked:
+            if not ino and not self.locked and i < count:
                 self.damage.add(BAD_INODE, "object %d" % d["file_id"],
                                 "apfs:%d" % d["file_id"])
             is_dir = ino.get("is_dir", d["kind"] == 4)
@@ -824,7 +845,7 @@ class ApfsVolume:
             out.append({
                 "name": d["name"], "path": path.rstrip("/") + "/" + d["name"],
                 "oid": d["file_id"], "is_dir": is_dir,
-                "deleted": False,
+                "deleted": i >= count,
                 "size": size,
                 "created": ino.get("created"), "modified": ino.get("modified"),
                 "accessed": ino.get("accessed"), "changed": ino.get("changed"),
@@ -834,6 +855,8 @@ class ApfsVolume:
                             for x in recs["xattr"].get(d["file_id"], [])],
                 "id": "apfs:%d" % d["file_id"],
             })
+            if i >= count and not ino:
+                out[-1]["name_only"] = True
             if (ino.get("mode") or 0) & 0xF000 == 0xA000:
                 out[-1]["type"] = "symlink"
         for e in out:
@@ -847,20 +870,33 @@ class ApfsVolume:
             self.findings.append(_t("apfs.compression_unsupported"))
         if lost and _t("apfs.compression_damaged") not in self.findings:
             self.findings.append(_t("apfs.compression_damaged"))
+        if oid == ROOT_DIR_OID:
+            out += self._lost_top(path)
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         return out
 
     def runs(self, oid, size=None):
         """The extents of a file; with `size`, those of a stream, which has
         no inode, by its own number."""
-        recs = self._catalog()
+        recs = self._records_of()
         if size is None:
             size = self._size_of(oid, recs)
             oid = self._stream_id(oid, recs)
         ext = sorted(recs["extent"].get(oid, []), key=lambda e: e["logical"])
         out = []
-        remaining = size
+        remaining, at = size, 0
         for e in ext:
+            if e["logical"] < at:
+                continue                # a damaged record: nothing overlaps
+            if e["logical"] > at:
+                # A hole has a record of its own here, so this is lost.
+                n = e["logical"] - at
+                out.append({"offset": 0, "length": n, "block": 0,
+                            "blocks": max(1, n // self.block_size),
+                            "logical": at, "sparse": True, "unknown": True,
+                            "used": max(0, min(n, remaining))})
+                remaining -= n
+            at = e["logical"] + e["length"]
             out.append({
                 "offset": e["phys"] * self.block_size,
                 "length": e["length"],
@@ -878,21 +914,26 @@ class ApfsVolume:
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
             raise UnsupportedStream("APFS", stream)
+        self._content_known(entry)
         if "_decmpfs" in entry:
             comp = self._decompressed(entry)
             return comp.read_at(0, comp.size if max_bytes is None
                                 else min(comp.size, max_bytes))
         oid = entry.get("oid")
         if oid is None or not self.locked \
-                and oid not in self._catalog()["inode"]:
+                and oid not in self._records_of()["inode"]:
+            if entry.get("deleted"):
+                raise ValueError(apfsgone.NO_INODE.strip())
             return no_record(entry)
-        size = entry.get("size") or self._size_of(oid, self._catalog())
+        size = entry.get("size") or self._size_of(oid, self._records_of())
         limit = size if max_bytes is None else min(size, max_bytes)
+        self._gone_known(oid, limit, size)
         out = bytearray()
         for r in self.runs(oid):
             if len(out) >= limit:
                 break
             take = min(r["length"], limit - len(out))
+            known(r, len(out))
             if r["sparse"]:
                 out += b"\x00" * take
             else:
@@ -904,19 +945,25 @@ class ApfsVolume:
     def read_range(self, entry, off, length, stream=""):
         if stream:
             raise UnsupportedStream("APFS", stream)
+        self._content_known(entry)
         if "_decmpfs" in entry:
             return self._decompressed(entry).read_at(off, length)
         oid = entry.get("oid")
         if oid is None or not self.locked \
-                and oid not in self._catalog()["inode"]:
+                and oid not in self._records_of()["inode"]:
+            if entry.get("deleted"):
+                raise ValueError(apfsgone.NO_INODE.strip())
             return no_record(entry)
-        size = entry.get("size") or self._size_of(oid, self._catalog())
+        size = entry.get("size") or self._size_of(oid, self._records_of())
+        self._gone_known(oid, min(off + length, size), size)
         return read_runs(self.data, self.runs(oid), off,
                          min(length, max(0, size - off)))
 
     def stat(self, entry):
-        recs = self._catalog()
+        recs = self._records_of()
         oid = entry.get("oid")
+        if oid == apfsgone.NODE:
+            return self._lost_stat()
         ino = recs["inode"].get(oid, {})
         info = {
             "filesystem": "APFS", "cluster_size": self.block_size,
@@ -957,7 +1004,10 @@ class ApfsVolume:
                 "uncompressed_size": entry["uncompressed_size"]}
             info["note"] = self._compression_note(entry, info)
         elif entry.get("compression_damaged"):
-            info["note"] = _t("apfs.compressed_no_header")
+            info["note"] = _t("apfs.compressed_no_header" if entry.get("size")
+                              else "hfsplus.compressed_lost")
+        if entry.get("deleted") and self._is_gone(oid):
+            info["recovery"] = self._gone_text(entry)
         return info
 
     def _compression_note(self, entry, info):
@@ -1114,6 +1164,7 @@ class ApfsVolume:
             v.keys = self.keys
             v._raw_keys = self._raw_keys
         v.snap_name = name
+        v._lost = {}            # what is deleted is told of the volume itself
         v.snapshot_xid = r["xid"]
         return v
 
