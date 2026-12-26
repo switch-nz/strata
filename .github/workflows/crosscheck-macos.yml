@@ -8,7 +8,9 @@ on:
   push:
     paths:
       - "engine/fs/apfs.py"
+      - "engine/fs/apfsgone.py"
       - "engine/fs/hfsplus.py"
+      - "engine/fs/hfsgone.py"
       - "engine/decmpfs.py"
       - "tests/crosscheck_macos.py"
       - ".github/workflows/crosscheck-macos.yml"
