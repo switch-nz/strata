@@ -23,6 +23,21 @@ DDF = 0xDE11DE11
 MAX_ORDERS = 120                # five disks in any order
 ENOUGH = 500                    # files looked at to tell orders apart
 
+# How files of common kinds begin: (where, what). Files start all over a
+# volume, so in a wrong order many do not begin as their names say.
+_BEGIN = {}
+for _names, _at, _what in (
+        ("exe dll sys mui ocx scr cpl efi", 0, b"MZ"),
+        ("zip docx xlsx pptx jar apk", 0, b"PK\3\4"),
+        ("jpg jpeg", 0, b"\xff\xd8\xff"), ("png", 0, b"\x89PNG"),
+        ("gif", 0, b"GIF8"), ("pdf", 0, b"%PDF"), ("gz tgz", 0, b"\x1f\x8b"),
+        ("xz", 0, b"\xfd7zXZ"), ("so ko", 0, b"\x7fELF"),
+        ("lnk", 0, b"L\0\0\0"), ("evtx", 0, b"ElfFile"),
+        ("cab", 0, b"MSCF"), ("sqlite", 0, b"SQLite format 3"),
+        ("mp4 mov m4a", 4, b"ftyp")):
+    for _name in _names.split():
+        _BEGIN[_name] = _at, _what
+
 OTHERS = {"adaptec": "Adaptec", "jmicron": "JMicron", "lsi": "LSI MegaRAID "
           "(IDE)", "nvidia": "NVIDIA", "promise": "Promise FastTrak",
           "silicon": "Silicon Image", "via": "VIA"}
@@ -518,8 +533,8 @@ def _intel_sets(group, opener):
                 "These images do not say which disk of the set each is: the "
                 "controller knows the disks by the serial numbers of the "
                 "drives. Of the %d orders tried, this is the one in which the "
-                "most files can be listed. Check that files open as "
-                "they should." % len(tried))
+                "most files can be listed and begin as their names say. Check "
+                "that files open as they should." % len(tried))
         return best[2]
     for s in best[2]:
         s["definition"] = None
@@ -558,7 +573,7 @@ def _order(definition):
 
 def _readable(definition, opener):
     """How many files and folders of the set's volumes can be listed, up to a
-    limit in each."""
+    limit in each, and how many of the files begin as their names say."""
     from . import nodes, volume
     from .fs.ntfs import open_fs
     img = _opened(definition, opener) if definition else None
@@ -570,7 +585,7 @@ def _readable(definition, opener):
         for p in layout["partitions"]:
             if not p.get("detected") or p.get("allocated") is False:
                 continue
-            good = 0
+            good = begun = 0
             try:
                 fs = open_fs(volume.region(img, layout, p))
                 queue, looked = [fs.root_node], 0
@@ -582,9 +597,14 @@ def _readable(definition, opener):
                         good += 1
                         if e.get("is_dir"):
                             queue.append(nodes.node_of(e))
+                            continue
+                        at, what = _BEGIN.get(
+                            e["name"].rpartition(".")[2].lower(), (0, b""))
+                        if what and fs.read_range(e, at, len(what)) == what:
+                            begun += 1
             except Exception:
                 pass            # what an order that is wrong leads to
-            total += min(good, ENOUGH)
+            total += min(good, ENOUGH) + min(begun, ENOUGH)
         return total
     except Exception:
         return total

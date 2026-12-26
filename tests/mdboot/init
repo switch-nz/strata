@@ -12,6 +12,11 @@ mount -t sysfs sys /sys
 mkdir -p /tmp /run /mnt /etc/lvm
 while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
 q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
+halt_set() {   # a set can be busy for a moment after it was read
+  t=0
+  while [ $t -lt 10 ] && ! mdadm --stop $1 > /dev/null 2>&1; do sleep 1; t=$((t + 1)); done
+  [ $t -lt 10 ] || q mdadm --stop $1
+}
 
 settle() {   # until nothing is being built or synced
   while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do sleep 1; done
@@ -188,7 +193,7 @@ for p in /dev/vd[a-d][0-9]* /dev/vd[e-h] /dev/md3[0-5]; do
   mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
   echo
 done
-for x in $names; do q mdadm --stop /dev/md${x#*:}; done
+for x in $names; do halt_set /dev/md${x#*:}; done
 sync
 echo TRUTH-END
 poweroff -f
