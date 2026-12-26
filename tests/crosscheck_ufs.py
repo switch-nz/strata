@@ -42,7 +42,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 from engine import ewf, volume  # noqa: E402
 from engine.fs import ntfs, ufs  # noqa: E402
 
-DISKS = {"plain": 300, "slices": 520, "gpt": 400, "snapshots": 300}
+DISKS = {"plain": 300, "slices": 520, "gpt": 400, "snapshots": 300,
+         "first": 300}
 # Volume: (disk, slot, name it goes by, still mounted at the end)
 VOLUMES = {
     "plain": ("plain", None, "UFS2", False),
@@ -61,23 +62,18 @@ def make(image, out):
         ["sfdisk", "-J", image], stdout=subprocess.PIPE,
         check=True).stdout.decode())["partitiontable"]
     esp = [p["start"] for p in table["partitions"]
-           if p["type"].upper().startswith("C12A7328")][0]
-    env = os.path.join(out, "loader.env")
-    with open(env, "w") as fh:
-        fh.write("boot_multicons=YES\nboot_serial=YES\nconsole=comconsole\n"
-                 "autoboot_delay=2\n")
-    where = "%s@@%d" % (image, esp * 512)
-    subprocess.run(["mmd", "-D", "s", "-i", where, "::/EFI/FREEBSD"],
-                   stdin=subprocess.DEVNULL)
-    subprocess.run(["mcopy", "-o", "-i", where, env,
-                    "::/EFI/FREEBSD/loader.env"], check=True)
+           if p["type"].upper().startswith("C12A7328")]
+    if esp:
+        serial_console(image, esp[0], out)
     swap = os.path.join(out, "swap.raw")
     with open(swap, "wb") as fh:
         with tarfile.open(fileobj=fh, mode="w") as tar:
             tar.add(os.path.join(HERE, "ufsboot", "run.sh"), "run.sh")
         fh.truncate(64 << 20)
     args = ["qemu-system-x86_64", "-m", "2048", "-smp", "2", "-nographic",
-            "-no-reboot", "-net", "none", "-bios", "/usr/share/ovmf/OVMF.fd"]
+            "-no-reboot", "-net", "none"]
+    if esp:
+        args += ["-bios", "/usr/share/ovmf/OVMF.fd"]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
         args += ["-enable-kvm", "-cpu", "host"]
     paths = [image, swap]
@@ -87,7 +83,7 @@ def make(image, out):
             fh.truncate(size << 20)
     for path in paths:
         args += ["-drive", "if=virtio,format=raw,cache=unsafe,file=" + path]
-    talk(args)
+    talk(args, not esp)
     with tarfile.open(swap) as tar:
         for m in tar:
             if m.isfile() and os.path.dirname(m.name) in ("truth", "./truth"):
@@ -97,7 +93,20 @@ def make(image, out):
     os.unlink(swap)
 
 
-def talk(args):
+def serial_console(image, start, out):
+    """Have the loader in the EFI partition talk on the serial port."""
+    env = os.path.join(out, "loader.env")
+    with open(env, "w") as fh:
+        fh.write("boot_multicons=YES\nboot_serial=YES\nconsole=comconsole\n"
+                 "autoboot_delay=2\n")
+    where = "%s@@%d" % (image, start * 512)
+    subprocess.run(["mmd", "-D", "s", "-i", where, "::/EFI/FREEBSD"],
+                   stdin=subprocess.DEVNULL)
+    subprocess.run(["mcopy", "-o", "-i", where, env,
+                    "::/EFI/FREEBSD/loader.env"], check=True)
+
+
+def talk(args, loader):
     """Log in on the serial console, run the script and pull the plug."""
     vm = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
@@ -111,7 +120,14 @@ def talk(args):
     threading.Thread(target=listen, daemon=True).start()
     at = 0
     try:
-        for wait, text, limit in (
+        # An older system starts from a BIOS, which copies its screen to the
+        # serial port until the kernel runs.
+        for wait, text, limit in ((
+                (b"Autoboot", "3", 300),
+                (b"OK", "set boot_serial=YES", 60),
+                (b"OK", "set boot_multicons=YES", 60),
+                (b"OK", "set console=comconsole", 60),
+                (b"OK", "boot", 60)) if loader else ()) + (
                 (b"login:", "root", 900),
                 (b"# ", "exec /bin/sh", 60),
                 (b"# ", "mkdir /w && tar -C /w -xf /dev/vtbd1 && "
@@ -198,7 +214,9 @@ def compare(fs, folder, name, two, t):
         num, mode, links, uid, gid, size, changed, made, flags, path = \
             line.split("|", 9)
         path = path[2:]
-        if not path or path.startswith(".snap/"):
+        # The journal is in use while the volume is mounted, and the folder
+        # of a snapshot is written to when it is taken.
+        if not path or path.startswith(".snap") or path == ".sujournal":
             continue
         want.add(path)
         e = there.get(path)
@@ -223,12 +241,12 @@ def compare(fs, folder, name, two, t):
         t.same(what + ": flags", int(fs.stat(e)["flags"].split()[0].strip(
             ",:"), 16) if fs.stat(e).get("flags") else 0, int(flags))
     for path in sorted(set(there) - want):
-        if not path.startswith(".snap/"):
+        if not path.startswith(".snap") and path != ".sujournal":
             t.bad.append("%s: %s: only in Strata" % (name, path))
     for line in lines(folder, name + ".sha256"):
         value, path = line.split(" ", 1)
         path = path[2:]
-        if path in there:
+        if path in there and path != ".sujournal":
             t.same("%s: %s: content" % (name, path),
                    digest(fs, there[path]), value)
     for line in lines(folder, name + ".links"):
@@ -261,6 +279,17 @@ class Whole(object):
         length = min(length, self.size - offset)
         return self.fs.read_range(self.entry, offset, length) \
             if length > 0 else b""
+
+
+def differing(folder, ours, block):
+    """Which blocks of a snapshot FreeBSD reads otherwise."""
+    with open(os.path.join(folder, "first.raw"), "rb") as fh:
+        for n in range(ours.size // block):
+            a, b = ours.read_at(n * block, block), fh.read(block)
+            if a != b:
+                print("block %d: %s, not %s" % (
+                    n, a.strip(b"\0")[:24].hex() or "zeros",
+                    b.strip(b"\0")[:24].hex() or "zeros"))
 
 
 def check(folder, results):
@@ -297,7 +326,7 @@ def check(folder, results):
         bad += t.bad
         if name != "snapshots":
             continue
-        for line in lines(folder, "snapshots.whole"):
+        for line in lines(folder, "snapshots.after"):
             cells = line.split(" ", 1)
             if len(cells) < 2 or "/.snap/" not in line:
                 continue
@@ -306,6 +335,8 @@ def check(folder, results):
             t = Tally()
             t.same(snap + ": all of it", digest(fs, e), cells[0])
             inner = ufs.UfsFS(Whole(fs, e))
+            if t.bad and snap == "first":
+                differing(folder, Whole(fs, e), fs.sb.block)
             compare(inner, folder, snap, True, t)
             say("| snapshot %s | the volume in the snapshot file | %d | %d "
                 "| |" % (snap, t.agree, len(t.bad)))

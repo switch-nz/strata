@@ -181,7 +181,7 @@ class Inode(object):
                 struct.unpack_from(order + "IIIQQqqqqiiiiIIIi", raw, 4)
             self.xattr_blocks = struct.unpack_from(order + "2q", raw, 96)
             self.map = raw[112:232]
-            self.crtime = _iso(bt, bn) if bt > 0 else None
+            self.crtime = _iso(bt, bn) if bt not in (0, -1) else None
         else:
             old_uid, old_gid, self.size, at, an, mt, mn, ct, cn = \
                 struct.unpack_from(order + "HHQiiiiii", raw, 4)

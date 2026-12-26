@@ -18,7 +18,8 @@ records, not how the code changed.
   the partition table such systems keep inside one partition of the disk (a BSD
   disklabel). Files, folders, links, flags, extended attributes and snapshot files
   are shown, and names of deleted files that are still in their folder. UFS clears
-  where a deleted file's content was, so that is not shown, and Strata says so. A
+  where a deleted file's content was, so that is not shown, and Strata says so.
+  FreeBSD clears the names as well since July 2019 (11.3 and 12.1). A
   volume whose first superblock is lost opens by one of its copies.
 - **Snapshots kept inside a QCOW2 disk can be opened.** QEMU, Proxmox and libvirt can
   keep earlier states of a virtual disk inside its own file. Strata said how many

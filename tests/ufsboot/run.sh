@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run by FreeBSD in QEMU (tests/crosscheck_ufs.py): makes UFS volumes on the
-# empty disks vtbd2 to vtbd5, puts files on them, and writes down what FreeBSD
+# empty disks vtbd2 to vtbd6, puts files on them, and writes down what FreeBSD
 # itself then says of every file. $1 is the folder to leave that in.
 OUT=$1
 mkdir -p "$OUT" /v
@@ -155,5 +155,12 @@ for s in first second; do
     umount /v/$s
     mdconfig -d -u "$u"
 done > "$OUT/snapshots.whole"
+# As it is once nothing is written any more, and a copy of one.
+umount /v/snapshots
+mount -r /dev/vtbd5 /v/snapshots
+for s in first second; do
+    sha256 -r /v/snapshots/.snap/$s
+done > "$OUT/snapshots.after"
+dd if=/v/snapshots/.snap/first of=/dev/vtbd6 bs=1m
 umount /v/snapshots
 uname -a > "$OUT/uname"
