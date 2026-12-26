@@ -500,7 +500,8 @@ By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image o
 2009-12-11 from Digital Corpora): 16,265 deleted files agree, 5,865 of them in
 `$OrphanFiles`, and none differ. In the folders' indexes there The Sleuth Kit
 finds 4,479 names, of which 2,989 are of files that are listed anyway; Strata
-lists the other 1,490 as well, and 410 more. On the M57 "Jean" image (Windows
+lists the other 1,490 as well, and 974 more, most
+of them from the ends of folders' own file records. On the M57 "Jean" image (Windows
 XP) all 1,973 are listed, and 660 more.
 
 On FAT, exFAT and ext every deleted name that The Sleuth Kit finds in a folder

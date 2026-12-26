@@ -58,7 +58,10 @@ def folder(blocks=2, used=1, in_use=True, seq=SEQ):
 class Names(unittest.TestCase):
 
     def fs(self, blocks, *records, **more):
-        fs = volume(folder(**more), *records)
+        return self.fs_of(folder(**more), blocks, *records)
+
+    def fs_of(self, record, blocks, *records):
+        fs = volume(record, *records)
         img = bytearray(fs.source.data)
         at = LCN * build.CLUSTER
         self.assertFalse(any(img[at:at + 2 * SIZE]))
@@ -161,6 +164,22 @@ class Names(unittest.TestCase):
                      item(41, "x.txt", 5, 9, 5, in_use=True),
                      in_use=False, seq=SEQ + 1)
         self.assertTrue(self.left(fs)["old.txt"]["deleted"])
+
+    def test_the_end_of_the_folders_own_record(self):
+        """Where the index of a small folder was."""
+        raw = bytearray(folder())
+        used, = struct.unpack_from("<I", raw, 24)
+        left = entry("old.txt", 42, 8, size=1234) + \
+            entry("of another folder.txt", 43, 8, folder=FOLDER + 1)
+        at = (max(used, 512) + 7 & ~7) + 8
+        self.assertLess(at + len(left), 1022)   # clear of the sector's end
+        raw[at:at + len(left)] = left
+        bad = entry("no such record.txt", 1 << 40, 8)
+        got = self.left(self.fs_of(bytes(raw), [block([], [bad])]))
+        self.assertEqual(sorted(got), ["no such record.txt", "old.txt"])
+        self.assertEqual((got["old.txt"]["number"],
+                          got["old.txt"]["size_was"]), (42, 1234))
+        self.assertIsNone(got["no such record.txt"]["number"])
 
     def test_the_index_of_another_folder(self):
         fs = self.fs([block([], [entry("x.txt", 41, 3, folder=39),

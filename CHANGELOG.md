@@ -103,6 +103,9 @@ recognised file system starts there. It is now opened.
   result. The folder's own name is not known, so it is called by its place.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
+- **More names of deleted files on NTFS**: those left at the end of a folder's own
+  file record, where Windows keeps the index of a small folder. On a real Windows
+  Vista disk 604 more names were found, next to 1,913 from the rest of the index.
 - **Deleted files on ext2/3/4 whose folder is gone are listed**, in `$OrphanFiles` at
   the top of the volume. The inode tables, and the journal's older copies of them,
   are gone through for files that no folder names. Those with something left of
