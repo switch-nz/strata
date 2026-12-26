@@ -35,6 +35,12 @@ records, not how the code changed.
   from when it was new, which says nothing of its state. When it was last written to
   is now taken from its last table.
 
+### Validation
+
+- **Examiner validation pack for 0.23.0**
+  ([docs/validation/0.23.0.md](docs/validation/0.23.0.md)). New in it: UFS, LVM's own
+  RAID, more RAID sets, Android super partitions, and Mac disks copied while in use.
+
 ## [0.23.0] - 2026-12-26
 
 This release puts right the known limits that the notes of 0.22.0 named for damaged
