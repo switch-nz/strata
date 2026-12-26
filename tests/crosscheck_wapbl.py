@@ -81,7 +81,7 @@ def boot(image, out, what, keep):
         (b"# ", "cd /mnt && tar -xf dev/rld0d run.sh && "
                 "sh run.sh %s /mnt/truth; echo ended-$?" % what, 120)) + (
             () if keep else slow) + (
-        (b"ended-0", None, 3000)), "NetBSD")
+        (b"ended-0", None, 3000),), "NetBSD")
     if what == "say":
         with tarfile.open(swap) as tar:
             for m in tar:
