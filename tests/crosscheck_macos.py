@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, volume  # noqa: E402
+from engine import ewf, filesearch, volume  # noqa: E402
 from engine.fs.ntfs import open_fs  # noqa: E402
 
 MIB = 1 << 20

@@ -145,8 +145,8 @@ class Gone(unittest.TestCase):
         self.assertIn("catalog that is not in use", fs.stat(e)["recovery"])
 
     def test_a_journal_that_is_elsewhere_or_makes_no_sense(self):
-        for data in (volume(flags=2), volume(journal=random.Random(4)
-                                             .randbytes(16 * BLOCK))):
+        for data in (volume(flags=2), volume(journal=bytes(
+                random.Random(4).choices(range(256), k=16 * BLOCK)))):
             fs = open_fs(bytes(data))
             self.assertFalse([e for e in filesearch.collect(fs, 2)
                               if e["deleted"]])

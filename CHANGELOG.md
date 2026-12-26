@@ -103,6 +103,12 @@ recognised file system starts there. It is now opened.
   result. The folder's own name is not known, so it is called by its place.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
+- **Deleted files on HFS+ are listed**, in the folder they were in, or in
+  `$OrphanFiles` when that is not known. macOS writes each change of the catalog to
+  the volume's journal first, and the records found there, and in unused parts of
+  the catalog, give the name, times, size and place of files that are gone. How far
+  back that goes depends on how much was written since. Each says whether its
+  blocks have been given to something else.
 - **More names of deleted files on NTFS**: those left at the end of a folder's own
   file record, where Windows keeps the index of a small folder. On a real Windows
   Vista disk 604 more names were found, next to 1,913 from the rest of the index.
@@ -132,6 +138,11 @@ recognised file system starts there. It is now opened.
   note. Such a file is now refused from that part on, with the reason, so it gets no
   hash that is not its own. The parts whose place is known can still be read.
   **Look again at hashes and exports of files on damaged volumes** of these kinds.
+- **On HFS+ and APFS, three kinds of file no longer read as empty**: one compressed
+  by a method Strata does not read (LZBITMAP), one flagged as compressed whose
+  attribute is lost, and on HFS+ a hard link whose file is not found. Their details
+  said so, but a hash, export or search took them for empty files. They are now
+  refused with the reason.
 - **Btrfs: content is checked against the checksums the volume keeps.** Where a part
   of a file does not match, and there is no other copy that does, the volume's
   damage list names the file and the place, and the content is given as it is on
