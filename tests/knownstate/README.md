@@ -264,3 +264,33 @@ catch the disk at such a moment, so check before using it.
 
 Windows changes the file of an in-use copy even when it attaches it read-only.
 The script only gives it duplicates, and so should you.
+
+## Dynamic disks, and an NTFS volume whose power was cut
+
+`storage.ps1` needs blank disks of 256 MB, attached to the machine while it is
+off. It writes over every one of them, and stops if it does not find the number
+it expects. Start the machine again before each step; every step runs elevated,
+with `-Out C:\knownsto`.
+
+Dynamic disks, once with `-Style mbr` and once with `-Style gpt`, each time
+with four blank disks:
+
+1. `storage.ps1 -Phase Dynamic -Style mbr`. It makes a simple, an extended, a
+   spanned, a striped and a mirrored volume. The two that were made larger
+   afterwards are in two pieces.
+2. When it says `done`, copy `dynamic-mbr.json` out, then cut the machine's
+   power. Do not shut it down: the script keeps the volumes locked, and Windows
+   would write to them once more as soon as it let go.
+3. Image all four disks.
+
+The NTFS log, with one blank disk:
+
+1. `storage.ps1 -Phase LogWrite`. After about a minute, cut the power.
+2. Image the disk before Windows sees it again. Attach a copy, not the disk.
+3. `storage.ps1 -Phase LogRead`, then copy `ntfslog.json` out, shut the machine
+   down and image the copy as well.
+
+The samples are `known-dynamic-win11-26300.zip` and
+`known-ntfslog-win11-26300.zip` on the draft release. In the second, Windows
+recovered the volume to its state right after step 1009 of 1054. Read without
+its log, 60 of the files it recovered are missing and 14 have other content.
