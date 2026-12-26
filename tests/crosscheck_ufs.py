@@ -145,8 +145,10 @@ def talk(args, loader):
             if text:
                 time.sleep(1)
                 at = len(seen)
-                vm.stdin.write(text.encode() + b"\n")
-                vm.stdin.flush()
+                for c in text + "\n":      # the loader misses fast typing
+                    vm.stdin.write(c.encode())
+                    vm.stdin.flush()
+                    time.sleep(0.05)
     finally:
         vm.kill()
         vm.wait()
