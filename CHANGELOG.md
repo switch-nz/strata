@@ -92,6 +92,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A Linux memory image with damaged page tables could use up the computer's memory**
+  while the kernel's symbols were looked for. They are now looked for in parts.
 - **A file whose list of blocks is damaged is no longer read with zeros, or with
   later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
   part that a damaged list described read as zeros, with a note on the file. On HFS+
@@ -122,6 +124,13 @@ records, not how the code changed.
   the disk. Where another copy matches, that one is read. Before, damaged content was
   given with no word of it, also where a good copy was there. Volumes made with
   xxHash checksums now have their records checked too.
+
+### Validation
+
+- **Examiner validation pack for 0.22.0**
+  ([docs/validation/0.22.0.md](docs/validation/0.22.0.md)). New in it: user activity,
+  whole operating system disks, and the project's own memory and Windows samples,
+  each compared with other tools.
 
 ## [0.22.0] - 2026-12-26
 
