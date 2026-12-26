@@ -54,6 +54,7 @@ class Hive:
         self.volatile_missing = set(volatile_missing or ())
         self.valid = data[:4] == REGF
         self.findings = []
+        self.lost = {}          # key offset -> what of it could not be read
         if not self.valid and root_offset is not None:
             self.valid = True
             self.seq1 = self.seq2 = None
@@ -161,12 +162,36 @@ class Hive:
     def root(self):
         return self.key(self.root_offset)
 
+    def _note_lost(self, key, what, got, listed):
+        """Keep that a key holds fewer things than it says. Not for a hive
+        from memory, where pages that were not captured are told apart, nor
+        for a deleted key, whose lists are expected to be gone."""
+        if got < listed and not self.missing and self.volatile is None \
+                and not key.get("deleted"):
+            self.lost[(key["offset"], what)] = (key["name"], listed - got,
+                                                listed)
+
+    def lost_note(self):
+        """One sentence on the keys and values that are damaged, or None."""
+        lost = sorted(dict(self.lost).items())
+        if not lost:
+            return None
+        some = "; ".join("%d of the %d %s of \"%s\"" % (n, of, what, name)
+                         for (_at, what), (name, n, of) in lost[:3])
+        return ("Part of this hive is damaged, so not everything in it is "
+                "shown: %s%s could not be read." % (
+                    some, "" if len(lost) <= 3 else
+                    ", and some in %d more places," % (len(lost) - 3)))
+
     def subkeys(self, key):
         if not key:
             return []
         out = []
         if key["subkey_count"]:
             self._walk_list(key["subkeys"], out, set())
+            if len(out) < key["subkey_count"]:
+                self._note_lost(key, "subkeys", len(out), key["subkey_count"])
+        listed = len(out)
         if self.volatile is not None and key["volatile_subkey_count"]:
             self._walk_list(key["volatile_subkeys"], out, set())
         if not out:
@@ -176,6 +201,9 @@ class Hive:
             k = self.key(off)
             if k:
                 keys.append(k)
+        if len(keys) < listed:
+            self._note_lost(key, "subkeys", len(keys),
+                            max(listed, key["subkey_count"]))
         keys.sort(key=lambda k: k["name"].lower())
         return keys
 
@@ -208,6 +236,7 @@ class Hive:
             return []
         lst = self.cell(key["values"])
         if not lst:
+            self._note_lost(key, "values", 0, key["value_count"])
             return []
         out = []
         for i in range(key["value_count"]):
@@ -217,6 +246,9 @@ class Hive:
             v = self.value(_u32(lst, p), inline=inline)
             if v:
                 out.append(v)
+        self._note_lost(key, "values",
+                        sum(1 for v in out if not v.get("unread")),
+                        key["value_count"])
         return out
 
     def value(self, offset, deleted=False, inline=True):
@@ -372,6 +404,7 @@ class Hive:
             "dirty": self.dirty,
             "size": len(self.data),
             "findings": self.findings,
+            "lost": self.lost_note(),
         }
 
 def open_hive(data, name=""):

@@ -29,17 +29,42 @@ def _context(data, pos, length):
 
 PROGRESS_EVERY = 512
 
-def _walk(fs, root_node, path, out, depth, max_depth, seen, progress=None,
+# Far deeper than people nest folders (Windows and Linux stop at paths about
+# this long), so that only a damaged or contrived volume reaches it.
+MAX_DEPTH = 2048
+
+UNREADABLE = ("A folder could not be read, so nothing in it is listed or "
+              "searched.")
+TOO_DEEP = ("Folders are nested more than %d deep here. What is in those "
+            "deeper down is not listed or searched." % MAX_DEPTH)
+
+
+def _note(fs, text, path):
+    damage = getattr(fs, "damage", None)
+    if damage is not None:
+        damage.add(text, path)
+
+
+def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
           budget=None, state=None):
-    if depth > max_depth:
-        return
-    try:
-        entries = fs.listdir(root_node, path)
-    except Exception:
-        if state is not None:
-            state["unreadable"] = state.get("unreadable", 0) + 1
-        return
-    for e in entries:
+    """Append everything below a folder to `out`, each folder followed by
+    what is in it. What could not be walked is counted in `state` and noted
+    as damage of the volume, which is shown with whatever is made of this."""
+    def open_folder(node, at):
+        try:
+            return iter(fs.listdir(node, at))
+        except Exception:
+            if state is not None:
+                state["unreadable"] = state.get("unreadable", 0) + 1
+            _note(fs, UNREADABLE, at)
+            return iter(())
+
+    stack = [open_folder(root_node, path)]
+    while stack:
+        e = next(stack[-1], None)
+        if e is None:
+            stack.pop()
+            continue
         if budget is not None and len(out) >= budget:
             if state is not None:
                 state["truncated"] = True
@@ -51,9 +76,15 @@ def _walk(fs, root_node, path, out, depth, max_depth, seen, progress=None,
             node = node_of(e)
             if node is None or node in seen:
                 continue
+            at = e.get("path") or path
+            if len(stack) > max_depth:
+                if state is not None:
+                    state["too_deep"] = state.get("too_deep", 0) + 1
+                if max_depth >= MAX_DEPTH:
+                    _note(fs, TOO_DEEP, at)
+                continue
             seen.add(node)
-            _walk(fs, node, e.get("path") or path, out, depth + 1, max_depth,
-                  seen, progress, budget, state)
+            stack.append(open_folder(node, at))
 
 DEFAULT_BUDGET = 5000000
 
@@ -75,11 +106,11 @@ def _walked(fs, root_node):
         except Exception:
             pass            # the listing is what was asked for
 
-def collect(fs, root_node, path="/", max_depth=64, budget=DEFAULT_BUDGET,
+def collect(fs, root_node, path="/", max_depth=MAX_DEPTH, budget=DEFAULT_BUDGET,
             state=None, progress=None):
     out = []
     look(fs, root_node, progress)
-    _walk(fs, root_node, path, out, 0, max_depth, {root_node},
+    _walk(fs, root_node, path, out, max_depth, {root_node},
           progress=progress, budget=budget,
           state=state if state is not None else {})
     _walked(fs, root_node)
@@ -103,7 +134,7 @@ class _StreamSink:
     def __len__(self):
         return self.count
 
-def walk_stream(fs, root_node, on_entry, path="/", max_depth=64,
+def walk_stream(fs, root_node, on_entry, path="/", max_depth=MAX_DEPTH,
                 budget=DEFAULT_BUDGET, state=None):
     """Like collect(), but calls on_entry(e) for each entry as the walk
     reaches it rather than returning them all in one list -- for a caller
@@ -112,7 +143,7 @@ def walk_stream(fs, root_node, on_entry, path="/", max_depth=64,
     the list, once to use it. Returns the number of entries walked."""
     sink = _StreamSink(on_entry)
     look(fs, root_node)
-    _walk(fs, root_node, path, sink, 0, max_depth, {root_node},
+    _walk(fs, root_node, path, sink, max_depth, {root_node},
           budget=budget, state=state if state is not None else {})
     _walked(fs, root_node)
     return sink.count

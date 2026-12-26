@@ -4414,6 +4414,7 @@ function renderRegistryReport() {
         <details class="regsec"${sec.count ? ' open' : ''}>
           <summary>${esc(sec.title)} <span class="dq">${sec.count || 0}</span></summary>
           ${sec.error ? `<p class="hint warn">${esc(sec.error)}</p>` : ''}
+          ${sec.damage ? `<p class="hint warn">${esc(sec.damage)}</p>` : ''}
           ${sec.note ? `<p class="hint">${esc(sec.note)}</p>` : ''}
           ${sec.rows && sec.rows.length ? `<table class="reg-vals"><thead><tr>${
             Object.keys(sec.rows[0]).map(k => `<th>${esc(k)}</th>`).join('')
@@ -4854,6 +4855,7 @@ function renderRegistry(r) {
         : info.dirty ? `<div class="notice">${esc(info.findings[0] || '')}</div>`
         : reg.entry.memory_hive && (info.findings || []).length
           ? `<div class="notice">${info.findings.map(esc).join('<br>')}</div>` : ''}
+      ${info.lost ? `<div class="notice bad">${esc(info.lost)}</div>` : ''}
       ${r.key?.modified ? `<div class="reg-meta">Key last written
         <strong>${fmt.time(r.key.modified)}</strong> — the registry's only
         timestamp, and it belongs to the key, not to any single value.</div>` : ''}
@@ -6870,7 +6872,7 @@ async function doIndexedFind(part, terms) {
   const cov = r.coverage || {};
   const note = damageHTML(damageSearched(part), true) + (!cov.summary ? '' :
     `<div class="notice${cov.complete ? ' ok' : ''}">${esc(cov.summary)}${
-      cov.complete ? '' :
+      cov.complete || cov.swept_raw ? '' :
       ` <button class="ghost" id="btn-sweep-now">Build index of whole disk</button>`
     }</div>`);
 

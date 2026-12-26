@@ -2299,13 +2299,15 @@ class Handler(BaseHTTPRequestHandler):
             k = hive.open_path(keypath)
             if not k:
                 return self._send(404, {"error": _t("server.registry.such_key") % keypath})
+            subkeys, values = hive.subkeys(k), hive.values(k)
+            # Asked last: reading them is what shows that some are damaged.
             info = hive.info()
             info["replay"] = getattr(hive, "replay", None)
             return self._send(200, {
                 "info": info, "path": keypath,
                 "key": k,
-                "subkeys": hive.subkeys(k),
-                "values": hive.values(k),
+                "subkeys": subkeys,
+                "values": values,
             })
 
         if path == "/api/registry/value":
@@ -4451,7 +4453,8 @@ class Handler(BaseHTTPRequestHandler):
                     h = s.hive(part, wanted["amcache.hve"])
                     if h:
                         out["amcache"] = appcompat_mod.parse_amcache(h)
-                        out["findings"] += _replay_notes(h, "Amcache.hve")
+                        out["findings"] += _replay_notes(h, "Amcache.hve") \
+                            + _lost_notes(h, "Amcache.hve")
                 else:
                     out["findings"].append("No Amcache.hve on this volume.")
                 progress(0.85)
@@ -4459,7 +4462,8 @@ class Handler(BaseHTTPRequestHandler):
                     h = s.hive(part, wanted["system"])
                     if h:
                         out["shimcache"] = appcompat_mod.shimcache_from_system(h)
-                        out["findings"] += _replay_notes(h, "SYSTEM")
+                        out["findings"] += _replay_notes(h, "SYSTEM") \
+                            + _lost_notes(h, "SYSTEM")
                 else:
                     out["findings"].append("No SYSTEM hive on this volume.")
                 progress(1.0)
@@ -4573,8 +4577,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not h:
                         continue
                     r = shellbags_mod.parse(h, e.get("path"))
-                    if r["entries"]:
-                        r["findings"] += _replay_notes(h, e.get("name"))
+                    lost = _lost_notes(h, e.get("name"))
+                    if not r["entries"]:
+                        out["findings"] += [
+                            x.replace(e.get("name"), e.get("path"), 1)
+                            for x in lost if e.get("path")]
+                    else:
+                        r["findings"] += _replay_notes(h, e.get("name")) + lost
                         r["user"] = _user_from_path(e.get("path"))
                         out["users"].append(r)
                 if not out["users"]:
@@ -4809,6 +4818,8 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 filesystems, regions, findings = [], [], []
+                # What the index does not hold, to be told with each search.
+                uncovered = []
                 covered = 0
                 grand = max(1, sum((p.get("size") or 0)
                                    for ev in targets
@@ -4869,7 +4880,7 @@ class Handler(BaseHTTPRequestHandler):
                                 except Exception as exc:
                                     u = {"error": str(exc)}
                                 if u.get("error"):
-                                    findings.append(
+                                    uncovered.append(
                                         "%s: the change journal could not be "
                                         "indexed (%s). Filenames that survive "
                                         "only there are not searchable."
@@ -4877,7 +4888,7 @@ class Handler(BaseHTTPRequestHandler):
                                 elif u.get("present"):
                                     r["usn"] = u
                                     if u.get("resyncs"):
-                                        findings.append(
+                                        uncovered.append(
                                             "%s: %d point(s) in the change "
                                             "journal could not be followed, so "
                                             "some names it held are missing "
@@ -4904,7 +4915,7 @@ class Handler(BaseHTTPRequestHandler):
                             free = [] if p.get("apfs") else \
                                 textindex_mod.free_regions(opened, 0, sz)
                             if free is None:
-                                findings.append(
+                                uncovered.append(
                                     "%s: this filesystem cannot report its "
                                     "allocation map, so free space inside it "
                                     "was not swept. Files still in the file "
@@ -4953,10 +4964,17 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 for r in regions:
                     if r.get("budget_reached"):
-                        findings.append(
+                        uncovered.append(
                             "%s: the text budget was reached after %s; the "
                             "rest of the region is not in the index."
                             % (r["label"], fmt_bytes(r["bytes_scanned"])))
+                for f in filesystems:
+                    if f.get("error"):
+                        uncovered.append("%s: its files could not be indexed "
+                                         "(%s)." % (f["partition"], f["error"]))
+                textindex_mod.keep_gaps(
+                    s.case, [ev.evidence_id for ev in targets], uncovered)
+                findings += uncovered
                 total_docs = (sum(f.get("indexed") or 0 for f in filesystems)
                               + sum(r.get("documents") or 0 for r in regions))
                 media = sum(ev.image.size for ev in targets)
@@ -4991,7 +5009,9 @@ class Handler(BaseHTTPRequestHandler):
                 s.case, terms, part=part,
                 mode=body.get("match", "any"),
                 limit=int(body.get("limit") or 1000),
-                evidence=None if part is None else s.evidence_id)
+                evidence=None if part is None else s.evidence_id,
+                exhibits={ev.evidence_id: ev.label
+                          for ev in s.items.values()})
             got["damage"] = s.damage_known()
             return self._send(200, got)
 
@@ -6572,11 +6592,14 @@ class _DiffSideError(ValueError):
 
 def _replay_notes(hive, name):
     """What replaying a hive's transaction logs did, as a list of notes."""
-    replay = getattr(hive, "replay", None)
-    if not replay:
-        return []
+    replay = getattr(hive, "replay", None) or {}
     return ["%s: %s" % (name, x) for x in
             [replay.get("summary")] + replay.get("findings", []) if x]
+
+def _lost_notes(hive, name):
+    """What of a hive could not be read, once it has been read."""
+    lost = hive.lost_note() if hive is not None else None
+    return ["%s: %s" % (name, lost)] if lost else []
 
 def _beside(fs, entry, endings):
     """The files in the same folder that have this one's name and one of
@@ -6647,6 +6670,7 @@ def _read_tasks(s, part, fs, root, progress):
     records = schedtasks_mod.from_registry(hive) if hive is not None else None
     out["items"], unread = schedtasks_mod.merge(files, jobs, records)
     users = srum_mod.user_names(hive)
+    out["findings"] += _lost_notes(hive, "SOFTWARE")
     for r in out["items"]:
         r["user_name"] = users.get(r.get("user"))
     names = [r for r in out["items"] if r.pop("name_only", False)]
@@ -7082,6 +7106,9 @@ def _render_report(s):
                       "it, and an index is a snapshot: it reflects the "
                       "evidence as it was when built."
                       % format(st["documents"], ","))
+            if st.get("limits"):
+                status += " It does not hold everything: " + _html_escape(
+                    " ".join(st["limits"]))
         elif not st.get("available"):
             status = ("This SQLite build has no FTS5, so no content index "
                       "could be built. Searches were run live against the "

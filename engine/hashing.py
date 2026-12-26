@@ -84,8 +84,8 @@ def collect_scope(fs, root_node, scope="all", entry=None, filters=None):
     if scope == "folder" and entry:
         node = node_of(entry)
         out = []
-        filesearch._walk(fs, node, entry.get("path") or "/", out, 0, 64,
-                         {node})
+        filesearch._walk(fs, node, entry.get("path") or "/", out,
+                         filesearch.MAX_DEPTH, {node})
         return [e for e in out if not e.get("is_dir")
                 and filesearch.matches_filters(e, filters)]
     out = filesearch.collect(fs, root_node)

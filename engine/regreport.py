@@ -1,4 +1,5 @@
 import codecs
+import copy
 import datetime
 import struct
 import uuid
@@ -564,23 +565,29 @@ def report(hive, name="", data=None, whole=True):
     if not kind:
         return {"hive": name, "kind": None, "sections": [],
                 "note": "This hive is not one of the ones with a known layout."}
-    r = Reader(hive)
     out = []
     for want, sid, title, fn in SECTIONS:
         if want != kind:
             continue
+        # Each section reads through its own view of the hive, so that what
+        # it could not read is told with it.
+        view = copy.copy(hive)
+        view.lost = {}
         try:
-            rows, note = fn(r)
+            rows, note = fn(Reader(view))
         except Exception as exc:
             out.append({"id": sid, "title": title, "rows": [],
                         "error": "Could not read: %s" % exc})
             continue
+        damage = view.lost_note()
+        hive.lost.update(view.lost)
         # The columns shown are those of the first row, so every row gets all.
         names = list(dict.fromkeys(k for row in rows for k in row))
         rows = [{k: row.get(k) for k in names} for row in rows]
         out.append({"id": sid, "title": title, "rows": rows,
-                    "count": len(rows), "note": note})
+                    "count": len(rows), "note": note, "damage": damage})
     return {"hive": name, "kind": kind, "sections": out,
-            "note": "Sections with no rows mean the key held nothing. Where "
+            "note": "Sections with no rows and no word of damage mean the "
+                    "key held nothing. Where "
                     "the key itself is missing, the section says so — that is "
                     "a different statement from finding nothing in it."}

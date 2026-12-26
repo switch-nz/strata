@@ -1,4 +1,5 @@
 import codecs
+import json
 import re
 import threading
 import unicodedata
@@ -412,7 +413,8 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
     if not max_text:
         max_text = FULL_TEXT_PER_FILE
     counts = {"candidates": 0, "indexed": 0, "read_total": 0,
-             "with_exif": 0, "structured": 0, "text_capped": 0}
+             "with_exif": 0, "structured": 0, "text_capped": 0,
+             "filtered": 0, "in_part": 0}
     skip = {"empty": 0, "unreadable": 0, "no_text": 0}
     evidence_key = str(evidence if evidence is not None else "")
 
@@ -426,7 +428,10 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
             if n is not None:
                 live_names.setdefault(n, set()).add(
                     (e.get("name") or "").lower())
-        if e.get("is_dir") or not filesearch.matches_filters(e, filters):
+        if e.get("is_dir"):
+            return
+        if not filesearch.matches_filters(e, filters):
+            counts["filtered"] += 1
             return
         counts["candidates"] += 1
         if progress and counts["candidates"] % 32 == 0:
@@ -465,6 +470,8 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
             return
         if len(body) >= max_text:
             counts["text_capped"] += 1
+        elif len(data) < e["size"]:
+            counts["in_part"] += 1
         node = node_of(e)
         rows.append((e.get("name") or "", e.get("path") or "", body,
                      str(node), part, e.get("size") or 0,
@@ -481,6 +488,13 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
 
     indexed = counts["indexed"]
     case.set_index_meta("index_part_%d" % part, str(indexed))
+    # What this index does not hold, to be told with every search of it.
+    case.set_index_meta(_limits_key(part, evidence_key), json.dumps({
+        "text_capped": counts["text_capped"], "text_cap": max_text,
+        "in_part": counts["in_part"], "filtered": counts["filtered"],
+        "unreadable": skip["unreadable"],
+        "folders": walk.get("unreadable", 0) + walk.get("too_deep", 0),
+        "truncated": bool(walk.get("truncated"))}))
     if progress:
         progress(1.0)
     with_content = indexed + skip["unreadable"] + skip["no_text"]
@@ -497,6 +511,77 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
     if want_live_names:
         out["live_names"] = live_names
     return out
+
+LIMITS = "index_part_limits:"
+GAPS = "index_part_gaps:"
+
+def _limits_key(part, evidence):
+    return "%s%s:%d" % (LIMITS, evidence, part)
+
+def keep_gaps(case, evidence_ids, texts):
+    """Keep what a sweep of whole disks had to leave out, for each exhibit it
+    covered; an empty list says that nothing was."""
+    for ev in evidence_ids:
+        case.set_index_meta(GAPS + str(ev), json.dumps(
+            texts if ev == evidence_ids[0] else []))
+
+def _size(n):
+    return "%d MB" % (n >> 20) if n >= 1 << 20 else "%d KB" % (n >> 10)
+
+def limits(case, part=None, evidence=None):
+    """Sentences on what the index leaves out of the files it covers."""
+    kept, gaps, known = [], [], set()
+    for key, value in case.index_meta(LIMITS).items():
+        ev, _, at = key[len(LIMITS):].rpartition(":")
+        if (part is None or at == str(part)) and \
+                (evidence is None or ev == str(evidence)):
+            kept.append(json.loads(value))
+            known.add((ev, at))
+    for key, value in case.index_meta(GAPS).items():
+        if part is None and (evidence is None
+                             or key[len(GAPS):] == str(evidence)):
+            gaps += json.loads(value)
+    out = []
+    where, args = _scope(part, evidence)
+    built = {(str(r["evidence"] or ""), str(r["part"]))
+             for r in case.index.execute(
+                 "SELECT DISTINCT evidence, part FROM " + _documents(case)
+                 + where + (" AND" if where else " WHERE")
+                 + " kind IN ('', 'file')", args)}
+    if built - known:
+        out.append("This index was built by an earlier version of Strata, "
+                   "which did not keep what it left out: files beyond a size "
+                   "limit, or outside the filters set at the time. Rebuild it "
+                   "to know.")
+
+    def total(name):
+        return sum(k.get(name) or 0 for k in kept)
+
+    def said(name, one, many, *more):
+        n = total(name)
+        if n:
+            out.append((one if n == 1 else many) % ((format(n, ","),) + more))
+
+    cap = _size(max([k["text_cap"] for k in kept if k.get("text_capped")],
+                    default=0))
+    said("text_capped",
+         "%s file holds more text than is indexed: only its first %s is "
+         "searched.", "%s files hold more text than is indexed: only the "
+         "first %s of each is searched.", cap)
+    said("in_part", "Only part of %s other file was read.",
+         "Only part of %s other files was read.")
+    said("filtered", "%s file was left out by the filters set when the index "
+         "was built.", "%s files were left out by the filters set when the "
+         "index was built.")
+    said("unreadable", "%s file could not be read.",
+         "%s files could not be read.")
+    said("folders", "%s folder could not be walked, so nothing in it is "
+         "indexed.", "%s folders could not be walked, so nothing in them is "
+         "indexed.")
+    if any(k.get("truncated") for k in kept):
+        out.append("A volume has more files than one index takes, and the "
+                   "rest are not in it.")
+    return out + gaps
 
 def _flush(case, rows):
     case.index_add(list(rows))
@@ -526,6 +611,7 @@ def status(case, part=None, evidence=None):
         return {"available": True, "built": False, "documents": 0}
     out = {"available": True, "built": n > 0, "documents": n}
     out.update(coverage(case, part, evidence))
+    out["limits"] = limits(case, part, evidence) if n else []
     return out
 
 def coverage(case, part=None, evidence=None):
@@ -545,9 +631,22 @@ def coverage(case, part=None, evidence=None):
             else:
                 out["raw_documents"] += r["c"]
                 out["swept_raw"] = True
+        # A sweep that found no text in unused space has still looked there.
+        out["swept_raw"] = out["swept_raw"] or any(
+            evidence is None or key[len(GAPS):] == str(evidence)
+            for key in case.index_meta(GAPS))
     except Exception:
         pass
     return out
+
+def _not_indexed(case, exhibits):
+    """Sentences on the exhibits of {evidence id: label} that the index holds
+    nothing of."""
+    held = {key[len(GAPS):] for key in case.index_meta(GAPS)}
+    held |= {str(r["evidence"] or "") for r in case.index.execute(
+        "SELECT DISTINCT evidence FROM " + _documents(case))}
+    return ["%s is not in the index." % label
+            for ev, label in exhibits.items() if str(ev) not in held]
 
 def _fts_query(terms, mode):
     parts = []
@@ -561,12 +660,16 @@ def _fts_query(terms, mode):
     return (" OR " if mode != "all" else " AND ").join(parts)
 
 def query(case, terms, part=None, mode="any", limit=1000, snippet=True,
-          evidence=None):
+          evidence=None, exhibits=None):
+    """`exhibits` is {evidence id: label} of the case, for a search of all of
+    them to say which are not in the index."""
     st = status(case, part, evidence)
     if not st["available"]:
         return {"error": "This SQLite has no FTS5; indexed search is unavailable."}
     if not st["built"]:
         return {"error": "No index yet for this partition. Build one first."}
+    if part is None and exhibits:
+        st["limits"] = _not_indexed(case, exhibits) + st["limits"]
 
     expr = _fts_query(terms, mode)
     if not expr:
@@ -758,12 +861,21 @@ def _coverage_note(st, found):
                "Press “Build index of whole disk” before treating this "
                "as an absence." if not found else
                "Press “Build index of whole disk” to cover them too."))
-    note["complete"] = bool(st.get("swept_raw"))
+    left_out = st.get("limits") or []
+    if left_out:
+        note["summary"] = " ".join(
+            [note["summary"], "It does not hold everything:"] + left_out)
+    note["complete"] = bool(st.get("swept_raw")) and not left_out
     return note
 
 def clear(case, part=None, evidence=None):
     if not getattr(case, "fts", False):
         return 0
+    for key in case.index_meta("index_part_"):
+        ev, _, at = key.rpartition(":")
+        if part is None or key.startswith(LIMITS) and at == str(part) and (
+                evidence is None or ev[len(LIMITS):] == str(evidence)):
+            case.forget_index_meta(key)
     if part is None:
         case.index_remove()
     elif evidence is None:
