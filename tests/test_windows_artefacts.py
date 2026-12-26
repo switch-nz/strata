@@ -36,6 +36,10 @@ class Hive:
                 self.keys.setdefault("\\".join(parts[:n]), {})
             self.keys[path] = vals
         self.order = list(self.keys)
+        self.lost = {}
+
+    def lost_note(self):
+        return None
 
     def _key(self, path):
         return {"name": path.rsplit("\\", 1)[-1], "path": path,

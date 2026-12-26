@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from .filesearch import DEFAULT_BUDGET, PROGRESS_EVERY
+from .filesearch import DEFAULT_BUDGET, MAX_DEPTH, PROGRESS_EVERY
 
 FIELDS = [
     ("created", "created", "standard"),
@@ -23,7 +23,6 @@ FIELDS = [
     ("fn_mft_modified", "MFT record changed", "$FILE_NAME"),
 ]
 
-MAX_DEPTH = 64
 
 BATCH = 5000
 

@@ -6,11 +6,12 @@ import random
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_registry as build                              # noqa: E402
-from engine import registry, reglog                              # noqa: E402
+from engine import registry, reglog, regreport                        # noqa: E402
 
 
 class HiveFixture(unittest.TestCase):
@@ -424,6 +425,66 @@ class DamagedBigData(HiveFixture):
         names = [x["name"] for x in
                  hive.values(hive.open_path("Software\\Strata"))]
         self.assertIn("Big", names)
+
+
+class LostKeys(HiveFixture):
+    """Keys and values that a damaged hive no longer gives are said, so that
+    an empty key is never one that could not be read."""
+
+    def damaged(self, at, new=b"\0\0"):
+        data = bytearray(self.data)
+        data[at:at + len(new)] = new
+        return registry.open_hive(bytes(data), "SOFTWARE")
+
+    def walk(self, hive):
+        stack = [hive.root()]
+        while stack:
+            k = stack.pop()
+            hive.values(k)
+            stack.extend(hive.subkeys(k))
+        return hive.info()["lost"]
+
+    def cell(self, offset):
+        return registry.BASE_BLOCK + offset
+
+    def test_a_whole_hive_loses_nothing(self):
+        self.assertIsNone(self.walk(self.hive))
+
+    def test_a_damaged_subkey(self):
+        beta = self.hive.open_path("System\\Beta")
+        hive = self.damaged(self.cell(beta["offset"]) + 4)
+        self.assertIn('1 of the 2 subkeys of "System"', self.walk(hive))
+
+    def test_a_damaged_list_of_subkeys(self):
+        key = self.hive.open_path("Software")
+        hive = self.damaged(self.cell(key["subkeys"]) + 4)
+        self.assertIn('1 of the 1 subkeys of "Software"', self.walk(hive))
+
+    def test_a_damaged_list_of_values(self):
+        key = self.hive.open_path("Software\\Strata")
+        hive = self.damaged(self.cell(key["values"]), b"\xff\xff\xff\x7f")
+        n = key["value_count"]
+        self.assertIn('%d of the %d values of "Strata"' % (n, n),
+                      self.walk(hive))
+
+    def test_a_section_of_the_report_says_it(self):
+        name = "SOFTWARE"
+        key = self.hive.open_path("Software\\Strata")
+        hive = self.damaged(self.cell(key["values"]), b"\xff\xff\xff\x7f")
+
+        def reads(path):
+            return lambda r: (list(r.values(path)) and [{"a": 1}], None)
+        kind = regreport.SOFTWARE
+        with mock.patch.object(regreport, "classify", lambda *a: kind), \
+                mock.patch.object(regreport, "SECTIONS", [
+                    (kind, "bad", "Bad", reads("Software\\Strata")),
+                    (kind, "good", "Good", reads("System"))]):
+            got = regreport.report(hive, name)["sections"]
+        self.assertEqual(got[0]["rows"], [])
+        self.assertIn("Part of this hive is damaged", got[0]["damage"])
+        self.assertIsNone(got[1]["damage"])
+        self.assertIsNotNone(hive.lost_note())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,8 @@
 import unittest
+from unittest import mock
 
-from engine import filesearch
+from engine import filesearch, timeline
+from engine.fs.damage import Damage
 
 
 class FakeFs:
@@ -53,6 +55,41 @@ class WalkStream(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertEqual(len(seen), 2)
         self.assertTrue(state.get("truncated"))
+
+    def test_folders_nested_deeply_are_walked(self):
+        # Everything below the 64th folder used to be left out, unsaid.
+        path = lambda n: "".join("/d%d" % i for i in range(n))
+        tree = {n: [{"name": "d%d" % n, "path": path(n + 1), "is_dir": True,
+                     "mft": n + 1}] for n in range(300)}
+        tree[300] = [{"name": "secret", "path": path(300) + "/secret",
+                      "is_dir": False, "size": 1}]
+        state = {}
+        got = filesearch.collect(FakeFs(tree), 0, state=state)
+        self.assertEqual(got[-1]["name"], "secret")
+        self.assertEqual(state, {})
+        self.assertIn("secret", [e["name"] for e in
+                                 timeline.walk(FakeFs(tree), root=0)])
+
+    def test_what_could_not_be_walked_is_said(self):
+        fs = build_fs()
+        fs.damage = Damage()
+        listdir = fs.listdir
+
+        def broken(node, path):
+            if node == 2:
+                raise ValueError("damaged")
+            return listdir(node, path)
+        fs.listdir = broken
+        state = {}
+        self.assertEqual(len(filesearch.collect(fs, 0, state=state)), 4)
+        self.assertEqual(state, {"unreadable": 1})
+        self.assertEqual(fs.damage.texts(), [
+            filesearch.UNREADABLE + " Where: /sub/deeper."])
+        with mock.patch.object(filesearch, "MAX_DEPTH", 1):
+            fs.damage, fs.listdir, state = Damage(), listdir, {}
+            filesearch.collect(fs, 0, max_depth=1, state=state)
+        self.assertEqual(state, {"too_deep": 1})
+        self.assertEqual(len(fs.damage.texts()), 1)
 
     def test_on_entry_is_called_immediately_not_batched(self):
         # The whole point of walk_stream over collect(): the caller finds

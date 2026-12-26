@@ -736,6 +736,18 @@ class Case:
                 "INSERT OR REPLACE INTO index_meta VALUES (?,?)", (key, value))
         self.index.commit()
 
+    def index_meta(self, prefix):
+        """{key: value} of what set_index_meta() kept under a prefix."""
+        table = "meta" if self.index is self.db else "index_meta"
+        return {r[0]: r[1] for r in self.index.execute(
+            "SELECT key, value FROM %s WHERE substr(key, 1, ?) = ?" % table,
+            (len(prefix), prefix))}
+
+    def forget_index_meta(self, key):
+        table = "meta" if self.index is self.db else "index_meta"
+        self.index.execute("DELETE FROM %s WHERE key = ?" % table, (key,))
+        self.index.commit()
+
     def _forget_coverage(self):
         if self.index is self.db:
             self.db.execute("DELETE FROM meta WHERE key LIKE 'index_part_%'")

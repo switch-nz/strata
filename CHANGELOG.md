@@ -53,6 +53,21 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A search of the content index says what the index does not hold.** It kept the first
+  8 MB of text of each file, but said so only while it was built, and later searches were
+  shown as complete, also where an exhibit of the case was not indexed at all or a file
+  could not be read. **Look again at any "no matches" from the index, in all earlier
+  releases**, where there are files with much text: search the files themselves with
+  "Read" set to the whole file. An index from an earlier version says that it cannot
+  tell, until it is rebuilt. An index of a whole disk no longer says that free space was
+  never read when it held no text.
+- **Damaged keys and values in a registry hive are reported.** They were left out without a
+  word, in all earlier releases, and the registry report then called an empty section a
+  key that held nothing. The report, the hive view, shellbags, ShimCache, Amcache, SRUM
+  and scheduled tasks now say how much could not be read, and of which keys.
+- **Folders nested more than 64 deep are searched, hashed and listed** like any other, as are
+  the Windows records and mail in them. They were left out, and only the timeline said so. A
+  folder that cannot be read is now noted with the volume's damage everywhere.
 - **UFS volumes of a NetBSD that crashed, or that were imaged while in use,** could be
   shown as they were before their last changes. Strata said that the volume was not
   closed cleanly, but not that its journal held more.

@@ -1,7 +1,10 @@
+import os
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
-from engine import filesearch, textindex
+from engine import casedb, filesearch, textindex
 
 
 class FakeFs:
@@ -172,6 +175,82 @@ class Build(unittest.TestCase):
         self.assertTrue(all(0 <= f <= 1 for f in seen))
         self.assertEqual(seen[-1], 1.0)
         self.assertEqual(seen, sorted(seen))
+
+
+class WhatIsLeftOut(unittest.TestCase):
+    """A search of the index says what the index does not hold. It used to
+    say so once, when it was built, and call every later search complete."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.case = casedb.Case(os.path.join(self.dir, "c.strata"))
+        self.addCleanup(self.case.close)
+        if not self.case.fts:
+            self.skipTest("no FTS5")
+
+    def sweep(self, fs=None, evidence=1, part=0, **kw):
+        textindex.build(fs or build_fs(), self.case, part, 0, read_bytes=None,
+                        max_text=None, evidence=evidence, **kw)
+        self.case.index_add([("free", "free", "raw text", "", part, 9, 0, "",
+                              "4096", "unallocated", str(evidence))])
+
+    def search(self, *scope):
+        return textindex.query(self.case, ["zebra"], *scope)["coverage"]
+
+    def whole(self):
+        return FakeFs({0: [{"name": "a", "path": "/a", "is_dir": False,
+                            "size": 11, "mft": 1}]},
+                      content={"a": b"just a text"})
+
+    def test_a_whole_index_is_complete(self):
+        self.sweep(self.whole())
+        self.assertTrue(self.search()["complete"])
+        self.assertEqual(self.search()["limits"], [])
+
+    def test_text_over_the_cap(self):
+        with mock.patch.object(textindex, "FULL_TEXT_PER_FILE", 5):
+            self.sweep(self.whole())
+        got = self.search()
+        self.assertFalse(got["complete"])
+        self.assertIn("1 file holds more text than is indexed", got["summary"])
+
+    def test_filters_and_unreadable_files(self):
+        self.sweep(filters={"extensions": ["txt"]})
+        got = self.search()
+        self.assertFalse(got["complete"])
+        self.assertIn("1 file was left out by the filters", got["summary"])
+        self.assertIn("1 file could not be read", got["summary"])
+
+    def test_it_is_told_only_for_what_was_searched(self):
+        self.sweep(self.whole(), part=0)
+        self.sweep(filters={"extensions": ["txt"]}, part=7)
+        self.assertEqual(self.search(0)["limits"], [])
+        self.assertEqual(len(self.search(7)["limits"]), 2)
+        self.assertEqual(len(self.search()["limits"]), 2)
+
+    def test_gaps_of_a_whole_disk_sweep(self):
+        self.sweep(self.whole())
+        textindex.keep_gaps(self.case, [1], ["Volume 2 was not swept."])
+        self.assertIn("Volume 2 was not swept.", self.search()["summary"])
+        textindex.keep_gaps(self.case, [1], [])
+        self.assertTrue(self.search()["complete"])
+
+    def test_an_index_from_before_this_was_kept(self):
+        self.sweep(self.whole())
+        for key in self.case.index_meta(textindex.LIMITS):
+            self.case.forget_index_meta(key)
+        got = self.search()
+        self.assertFalse(got["complete"])
+        self.assertIn("Rebuild it", got["summary"])
+
+    def test_clearing_forgets_it(self):
+        self.sweep(filters={"extensions": ["txt"]}, part=0)
+        self.sweep(self.whole(), part=7)
+        textindex.clear(self.case, 0, 1)
+        self.assertEqual(self.search()["limits"], [])
+        textindex.clear(self.case)
+        self.assertEqual(self.case.index_meta("index_part_"), {})
 
 
 if __name__ == "__main__":
