@@ -97,6 +97,21 @@ class Damaged(unittest.TestCase):
         self.assertLessEqual(len(fs.catalog_fork.extents), 8)
 
 
+    def test_after_a_lost_overflow_record_nothing_is_moved_up(self):
+        import struct
+        data = hb.build(entries(), fragment=("catalog",))
+        whole = open_fs(data)
+        want = whole.catalog_fork.extents
+        self.assertGreater(len(want), 16)       # two records at least
+        # The first record is said to be of another file.
+        done = sum(c for _s, c in want[:8])
+        key = struct.pack(">HBBII", 10, 0, 0, 4, done)
+        self.assertEqual(data.count(key), 1)
+        fs = open_fs(data.replace(key, struct.pack(
+            ">HBBII", 10, 0, 0, 5, done)))
+        self.assertEqual(fs.catalog_fork.extents, want[:8])
+
+
 class LargeAttributes(unittest.TestCase):
     """An attribute too large for a record has blocks of its own."""
 

@@ -35,6 +35,13 @@
     "reason": "A folder that is not on the volume. Strata makes it to list deleted files whose own folder is gone, and says so on it. The Sleuth Kit makes one of the same name, which is left out of its side here; libfsntfs has none. Only the folder itself is explained: a file still in use that was listed in it would be a difference. What is in it is compared by tests/crosscheck_deleted.py."
   },
   {
+    "case": "public:*",
+    "facet": "fs",
+    "kind": "only_strata",
+    "key": "/$OrphanFiles/Nothing left but the inode",
+    "reason": "A folder that is not on the volume either, inside the one above: on ext2, ext3 and ext4 Strata puts the deleted files in it of which neither a name nor any content is left, so that they do not hide the others. Only the folder itself is explained."
+  },
+  {
     "case": "public:nps-2009-hfsjtest1",
     "facet": "fs",
     "kind": "only_strata",

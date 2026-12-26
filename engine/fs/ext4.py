@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import known, read_runs
 from .damage import Damage, no_record
-from . import extgone
+from . import extgone, extlost
 from ..vhdx import crc32c
 import base64
 import datetime
@@ -14,6 +14,7 @@ INCOMPAT_CSUM_SEED = 0x2000
 RO_SPARSE_SUPER = 0x0001
 RO_METADATA_CSUM = 0x0400
 COMPAT_SPARSE_SUPER2 = 0x0200
+COMPAT_ORPHAN_FILE = 0x1000
 INCOMPAT_RECOVER = 0x0004
 INCOMPAT_EXTENTS = 0x0040
 INCOMPAT_64BIT = 0x0080
@@ -53,11 +54,12 @@ BAD_INODE = ("A file or folder is named, but its inode is damaged or empty: "
 WRONG_INODE = ("An inode's checksum is wrong: what is shown of the file it "
                "describes may be wrong.")
 BAD_MAP = ("A block that says where a file's content is is damaged: the part "
-           "of the file it describes reads as zeros here.")
+           "of the file it describes cannot be read, and is not given as "
+           "zeros.")
 BAD_FOLDER_MAP = ("A block that says where a folder's names are is damaged: "
                   "files and folders are missing from it here.")
 OUTSIDE = ("A file's content is said to be outside the volume: that part "
-           "reads as zeros here.")
+           "cannot be read, and is not given as zeros.")
 BAD_FOLDER = ("A block of a folder's names is damaged: files and folders "
               "are missing from it here.")
 WRONG_FOLDER = ("A block of a folder's names has a wrong checksum: names in "
@@ -130,6 +132,7 @@ class Inode:
         self.num = num
         self.raw = raw
         self.fs = fs
+        self.unmapped = False   # whether a part of its map is damaged
         (self.mode, self.uid, size_lo, self.dtime, self.gid,
          self.links) = struct.unpack("<HHI12xIHH", raw[0:28])
         # Owner and group are 32 bits, kept in two halves.
@@ -238,7 +241,10 @@ class Inode:
             i += (16 + name_len + 3) & ~3
         return b""
 
-class Ext4FS:
+class Ext4FS(extlost.Lost):
+    root_node = 2
+    _stamp = staticmethod(_time)
+
     name = "ext4"
     root_node = 2
 
@@ -248,6 +254,7 @@ class Ext4FS:
         self.source = self.disk = source
         self.overlay = None
         self.damage = Damage()
+        self._init_lost()
         self._read_superblock()
         # The journal holds changes that were never written to their places.
         self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
@@ -271,6 +278,8 @@ class Ext4FS:
         blocks_lo = struct.unpack("<I", sb[4:8])[0]
         self.first_data_block = struct.unpack("<I", sb[20:24])[0]
         log_bs = struct.unpack("<I", sb[24:28])[0]
+        if log_bs > 6:
+            raise ValueError("ext superblock has an impossible block size.")
         self.block_size = 1024 << log_bs
         self.blocks_per_group = struct.unpack("<I", sb[32:36])[0]
         self.inodes_per_group = struct.unpack("<I", sb[40:44])[0]
@@ -295,6 +304,8 @@ class Ext4FS:
 
         if not self.blocks_per_group or not self.inodes_per_group:
             raise ValueError("ext superblock has zero group sizing.")
+        if self.inode_size < 128:
+            raise ValueError("ext superblock has an impossible inode size.")
         self.group_count = (self.blocks_count - self.first_data_block
                             + self.blocks_per_group - 1) // self.blocks_per_group
         if self.feature_incompat & INCOMPAT_EXTENTS:
@@ -312,6 +323,9 @@ class Ext4FS:
         self._backup_groups = struct.unpack("<II", sb[588:596])
         self._first_meta_bg = struct.unpack("<I", sb[260:264])[0]
         self._sound = {}
+        # A file of its own for inodes that wait to be freed.
+        self.orphan_file = struct.unpack("<I", sb[640:644])[0] \
+            if self.feature_compat & COMPAT_ORPHAN_FILE else 0
         self.journal_inum = struct.unpack("<I", sb[224:228])[0] or 8
         self.data_offset = 0
         self._gd = None
@@ -431,7 +445,9 @@ class Ext4FS:
         some point on with META_BG, a block of them in the first group of
         those it describes."""
         gd_block = self.first_data_block + 1
-        want = self.group_count * self.desc_size
+        # A damaged superblock can claim more groups than there is room to
+        # describe.
+        want = min(self.group_count * self.desc_size, self.source.size)
         if not self.feature_incompat & INCOMPAT_META_BG:
             return self.source.read_at(gd_block * self.block_size, want)
         out = bytearray(self.source.read_at(
@@ -552,6 +568,7 @@ class Ext4FS:
     def _bad_map(self, ino, text=None):
         self.damage.add(text or (BAD_FOLDER_MAP if ino.is_dir else BAD_MAP),
                         "inode %d" % ino.num, "ext:%d" % ino.num)
+        ino.unmapped = True
 
     def _extent_runs(self, block_area, depth_guard=0, want_depth=None,
                      seen=None, read_block=None, ino=None):
@@ -663,9 +680,9 @@ class Ext4FS:
         size_blocks = (ino.size + self.block_size - 1) // self.block_size
         if ino.uses_extents:
             if ino.block_area[0:2] != b"\x0A\xF3":
-                if told and ino.size:
-                    self._bad_map(ino)
-                return []
+                if not told or not ino.size:
+                    return []
+                self._bad_map(ino)
             ext = self._extent_runs(ino.block_area, read_block=read_block,
                                     ino=told)
             if told and any(phys + n > self.blocks_count
@@ -685,6 +702,7 @@ class Ext4FS:
         # Directories are never sparse in ext4, and listing reads them
         # whole, so a hole there is corruption and is not filled.
         holes = not ino.is_dir
+        lost = told is not None and ino.unmapped
         expected = 0
         for logical, phys, count, initialised in ext:
             if holes and logical > expected:
@@ -703,6 +721,8 @@ class Ext4FS:
         for r in out:
             r["used"] = max(0, min(r["length"], remaining))
             remaining -= r["length"]
+            if lost and r["sparse"]:
+                r["unknown"] = True     # a hole, or what the map has lost
         return out
 
     def read_inode_data(self, ino, max_bytes=None):
@@ -717,6 +737,7 @@ class Ext4FS:
             if len(out) >= limit:
                 break
             take = min(r["length"], limit - len(out))
+            known(r, len(out))
             if r["sparse"] or not r.get("initialised", True):
                 out += b"\x00" * take
             else:
@@ -809,13 +830,19 @@ class Ext4FS:
 
     def listdir(self, inode_num=2, path="/"):
         inode_num = inode_num or 2
+        if inode_num in (extlost.NODE, extlost.EMPTY_NODE):
+            return self._lost_list(inode_num, path)
         ino = self.inode(inode_num)
         if inode_num == 2:              # named by nothing, so checked here
             ino, _good = self._named_inode(2, 2)
         if not ino or not ino.is_dir:
             return []
         out, live = [], set()
-        for inum, name, ftype in () if ino.origin else self._dir_entries(ino):
+        if ino.deleted and not ino.origin:
+            out = self._gone_entries(ino, path)
+            live = {(e["number"], e["name"]) for e in out}
+        for inum, name, ftype in () if ino.deleted or ino.origin \
+                else self._dir_entries(ino):
             live.add((inum, name))
             child, good = self._named_inode(inum, ftype)
             e = self._entry(child, inum, name, ftype, path)
@@ -844,9 +871,38 @@ class Ext4FS:
             elif f.dtime:
                 e["deleted_at"] = _time(f.dtime)
             out.append(e)
+        if inode_num == 2:
+            out += self._lost_top(path)
         # What is there comes before what was: a path is looked up by name.
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
                                 e["deleted"]))
+        return out
+
+    def _gone_entries(self, ino, path):
+        """What a deleted folder's blocks still list, on a volume where the
+        deletion left its map (ext2). They can be another file's by now, so
+        they must begin with the folder's entry for itself."""
+        data = self.read_inode_data(ino)
+        if struct.unpack_from("<I", data.ljust(4, b"\0"))[0] != ino.num:
+            return []
+        out = []
+        for inum, name, ftype in self._parse_dirents(data):
+            child = self.inode(inum)
+            node = inum
+            if child is None or not child.mode or not child.deleted or \
+                    ftype and KINDS.get(child.mode & S_IFMT) != ftype:
+                # The number is another file's now, or this one has moved.
+                node = inum | extgone.NAME_ONLY << 32
+                child = self.inode(node)
+            if child is None:
+                continue
+            e = self._entry(child, node, name, ftype, path)
+            e["deleted"] = True
+            if node == inum:
+                e["deleted_at"] = child.dtime_iso
+            else:
+                e.update(name_only=True, is_dir=ftype == 2)
+            out.append(e)
         return out
 
     def _entry(self, child, node, name, ftype, path):
@@ -907,6 +963,18 @@ class Ext4FS:
                          min(length, max(0, ino.size - off)))
 
     def stat(self, entry):
+        if entry["inode"] in (extlost.NODE, extlost.EMPTY_NODE):
+            return self._lost_stat(entry["inode"])
+        info = self._stat(entry)
+        if entry.get("unnamed") or entry["inode"] in (self._lost or ()):
+            if entry.get("deleted"):
+                info["recovery"] = extlost.LOST + info.get("recovery", "")
+            else:
+                info["note"] = " ".join(
+                    t for t in (extlost.IN_USE, info.get("note")) if t)
+        return info
+
+    def _stat(self, entry):
         ino = self.inode(entry["inode"])
         if not ino:
             return {}

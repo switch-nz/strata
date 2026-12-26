@@ -164,6 +164,8 @@ class Lost(object):
     _lost = None                # the top folders found, once looked for
     lost_store = None           # (read, write) of what an earlier look found
     lost_pending = False        # whether it is being looked for
+    lost_label = "Looking for folders that nothing names"
+    lost_detail = "One pass over the free clusters."
     _lost_dirs = {}             # {first cluster: [clusters]}
 
     def _init_lost(self):

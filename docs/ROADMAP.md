@@ -155,12 +155,18 @@ recognised and refused by name today; these entries are about *reading* it.
 - [x] **Every volume of an APFS container** is listed and read. What the free
       space of a container is comes from the files of its volumes, not from
       the container's own allocation map.
+- [x] **Deleted files on APFS** — from the older copies of catalog blocks that
+      are left in the space no file uses (`engine/fs/apfsgone.py`). Checked on
+      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). Not
+      done: encrypted volumes, whose old blocks look like any other
+      ciphertext.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a
       volume whose journal needs replaying are checked against Linux itself
-      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Not done: deleted inodes the
-      journal has with no name left for them, fast commits (off unless
+      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Deleted inodes with no
+      name left are compared with The Sleuth Kit (docs/CROSSCHECK.md). Not
+      done: fast commits (off unless
       asked for when the volume was made), and a journal kept on another
       device. Names left in a folder by Linux before 5.13 are tested on
       synthetic images only.
@@ -210,6 +216,12 @@ recognised and refused by name today; these entries are about *reading* it.
       key Windows keeps in the unlocked system drive's `SYSTEM` hive. Checked
       on drives Windows 11 made; not on earlier versions of Windows, nor for
       removable drives, whose keys Windows keeps per user.
+- [x] **BitLocker and LUKS2 volumes whose first header is damaged** — all copies
+      are held against their checksums, and a sound one is used. With the first
+      sector lost, LUKS2's second header is looked for where cryptsetup puts
+      it, and BitLocker's metadata by its signature in the first 512 MB and
+      around a third of the way in, the places seen on volumes Windows 11
+      made. LUKS1 keeps no copy. Not covered: BitLocker of Windows Vista.
 - [x] **BitLocker with the Elephant diffuser** — Vista and Windows 7 volumes
       (encryption methods 0x8000/0x8001) are decrypted, implemented against
       Niels Ferguson's "AES-CBC + Elephant diffuser" whitepaper. Checked

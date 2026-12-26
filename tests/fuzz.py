@@ -221,7 +221,7 @@ def run_btrfs_disks(data):
     from engine import mdraid, raid, volume
     from engine.fs import ntfs
     from imagebuild_btrfs import build
-    disks = build(csum=1, spread=(3, 0x80))
+    disks = build(csum=9, spread=(3, 0x80))
     images = {"a": BytesImage(data), "b": BytesImage(disks[1]),
               "c": BytesImage(disks[2])}
 
@@ -242,7 +242,7 @@ def run_btrfs_disks(data):
 
 def _btrfs_disks_seed():
     from imagebuild_btrfs import build
-    return build(csum=1, spread=(3, 0x80))[0]
+    return build(csum=9, spread=(3, 0x80))[0]
 
 
 def _ldm_seed():
@@ -976,8 +976,8 @@ def _seeds_fs():
         "xfs": lambda: imagebuild_xfs.with_attributes()[0],
         # With a checksum Strata does not check, or every change to a tree
         # block would only show that it is refused.
-        "btrfs": lambda: imagebuild_btrfs.build(csum=1),
-        "btrfs-replay": lambda: imagebuild_btrfs.build(1, log="changes"),
+        "btrfs": lambda: imagebuild_btrfs.build(csum=9),
+        "btrfs-replay": lambda: imagebuild_btrfs.build(9, log="changes"),
         # Version 4, whose log has no checksums, for the same reason.
         "xfs-replay": lambda: imagebuild_xfs.needs_replay(False, 29)[0],
         "xfs-history": lambda: imagebuild_xfs.with_history(False),

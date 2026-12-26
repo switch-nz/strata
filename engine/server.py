@@ -1066,8 +1066,8 @@ class Session:
                 fs.lost_pending = True
                 task = self.start_task(
                     "lost-folders", look,
-                    label="Looking for folders that nothing names",
-                    detail="One pass over the free clusters.")
+                    label=fs.lost_label,
+                    detail=fs.lost_detail)
                 ev.index_tasks[offset] = task
                 return task
 

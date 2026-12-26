@@ -289,7 +289,8 @@ class Damaged(unittest.TestCase):
             struct.pack_into(">Q", image.data, image.at(me) + 72
                              + (1024 - 72) // 16 * 8 + i * 8, me)
         fs = mount(bytes(image.data))
-        self.assertEqual(fs.read_file(named(fs)["tree.bin"]), bytes(2748))
+        with self.assertRaisesRegex(ValueError, "cannot be told"):
+            fs.read_file(named(fs)["tree.bin"])
 
     def test_every_truncation_answers(self):
         whole = build.build()
@@ -302,7 +303,10 @@ class Damaged(unittest.TestCase):
             for e in fs.listdir():
                 fs.stat(e)
                 if e["inode"] > 0 or e["deleted"] or e["is_dir"]:
-                    fs.read_file(e)
+                    try:
+                        fs.read_file(e)
+                    except ValueError:  # its map is not there
+                        pass
                 else:                   # only its name is there
                     self.assertRaises(ValueError, fs.read_file, e)
                     self.assertRaises(ValueError, fs.read_range, e, 0, 9)

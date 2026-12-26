@@ -1,6 +1,7 @@
 import hashlib
 import struct
 import uuid
+import zlib
 
 from .crypto import aes, ccm
 
@@ -81,6 +82,101 @@ def is_to_go(head):
 
 def looks_like_bitlocker(head):
     return head[3:11] == SIGNATURE or is_to_go(head)
+
+def _checksum_ok(source, offset):
+    """Whether the metadata block at `offset` agrees with the CRC-32 that
+    follows it. None when it has none that is known (Windows Vista)."""
+    block = source.read_at(offset, 0x10000)
+    if len(block) < 112 or block[:8] != SIGNATURE:
+        return False
+    size, version = struct.unpack_from("<HH", block, 8)
+    if version != 2:
+        return None
+    size *= 16
+    if not 112 <= size <= len(block) - 8:
+        return False
+    kind, want = struct.unpack_from("<HI", block, size + 2)
+    if kind != 2:
+        return None if kind == 1 else False
+    # Of the whole block; on some volumes of Windows 7 only of as many bytes
+    # as the metadata has, counted from the start of the block.
+    count, = struct.unpack_from("<I", block, 64)
+    return want in (zlib.crc32(block[:size]), zlib.crc32(block[:count]))
+
+
+# Where metadata is looked for when nothing says where it is. Windows put the
+# first copy 33 MB in, or a third of the way in, on the volumes seen.
+LOOK_FIRST = 512 << 20
+LOOK_THIRD = (16 << 20, 64 << 20)
+
+
+def find_metadata(source):
+    """(offsets of the three metadata blocks, offsets of the two maps of what
+    is encrypted or None) of a volume whose first sector is lost, found by
+    their signatures; None when there are none. Not for Windows Vista, whose
+    metadata does not say all that the first sector does."""
+    size = source.size
+    third = size // 3 >> 20 << 20
+    spans = [(0, min(size, LOOK_FIRST)),
+             (max(LOOK_FIRST, third - LOOK_THIRD[0]),
+              min(size, third + LOOK_THIRD[1]))]
+    found = eow = None
+    for at, end in spans:
+        while at < end:
+            data = source.read_at(at, min(1 << 20, end - at))
+            if not data:
+                break
+            n = data.find(SIGNATURE) if found is None else -1
+            while n >= 0 and found is None:
+                if n % 512 == 0 and _checksum_ok(source, at + n):
+                    places = struct.unpack_from(
+                        "<3Q", source.read_at(at + n, 64), 32)
+                    if at + n in places:
+                        found = places
+                n = data.find(SIGNATURE, n + 1)
+            n = data.find(EOW_SIGNATURE) if eow is None else -1
+            while n >= 0 and eow is None:
+                if n % 512 == 0:
+                    places = struct.unpack_from(
+                        "<2Q", source.read_at(at + n, 56).ljust(56, b"\0"),
+                        40)
+                    if at + n in places:
+                        eow = places
+                n = data.find(EOW_SIGNATURE, n + 1)
+            if found and eow:
+                return found, eow
+            at += 1 << 20
+    return (found, eow) if found else None
+
+
+def first_sector(source):
+    """The first sector of a volume that lost it, as far as it is needed to
+    read the volume, and where the metadata was found; None without any."""
+    got = find_metadata(source)
+    if got is None:
+        return None
+    places, eow = got
+    raw = bytearray(512)
+    raw[:3] = b"\xEB\x58\x90"
+    raw[3:11] = SIGNATURE
+    struct.pack_into("<HB", raw, 11, getattr(
+        source, "bytes_per_sector", 512) or 512, 8)
+    guid = GUID_WIN7
+    if eow:
+        # Windows leaves the maps behind when all is encrypted, with
+        # everything in them marked. They count until then.
+        trial = BitLocker.__new__(BitLocker)
+        trial.source, trial.size, trial.findings = source, source.size, []
+        trial._read_eow(eow)
+        if trial.eow is None or any(
+                not trial.eow_done(m) for m in trial.eow["maps"]):
+            guid = GUID_EOW
+            struct.pack_into("<2Q", raw, 0xC8, *eow)
+    raw[0xA0:0xB0] = guid.bytes_le
+    struct.pack_into("<3Q", raw, 0xB0, *places)
+    raw[510:512] = b"\x55\xAA"
+    return bytes(raw), places[0]
+
 
 def _guid(b):
     return uuid.UUID(bytes_le=b)
@@ -346,20 +442,49 @@ class BitLocker:
             self.findings.append(
                 "The volume carries a BitLocker signature but no usable "
                 "metadata offsets; the header may be damaged.")
+        elif self._read_copies():
             return
+        else:
+            self.findings.append("None of the three metadata copies parsed.")
+        # The first sector can be there and still point to the wrong places.
+        got = find_metadata(self.source) if self.generation != "Vista" \
+            else None
+        if got and set(got[0]) != set(self.metadata_offsets):
+            self.metadata_offsets = [
+                o for o in got[0] if 0 < o < (self.size or 1 << 62)]
+            if self._read_copies():
+                self.findings.append(_t("bitlocker.metadata_found")
+                                     % got[0][0])
 
-        for i, off in enumerate(self.metadata_offsets):
+    def _read_copies(self):
+        """Read the first of the three copies whose checksum is right; when
+        none is, the first that can be read, and say so."""
+        states = []
+        for off in self.metadata_offsets:
             try:
-                if self._read_metadata(off):
-                    if i:
-                        self.findings.append(
-                            "Metadata copy %d was used; copies before it did "
-                            "not parse." % (i + 1))
-                    self.valid = True
-                    return
+                states.append(_checksum_ok(self.source, off))
             except Exception:
-                continue
-        self.findings.append("None of the three metadata copies parsed.")
+                states.append(False)
+        for want in (True, None, False):
+            for i, off in enumerate(self.metadata_offsets):
+                if states[i] is not want:
+                    continue
+                self.protectors = []
+                try:
+                    if not self._read_metadata(off):
+                        continue
+                except Exception:
+                    continue
+                if want is False:
+                    self.findings.append(_t("bitlocker.metadata_unsound"))
+                elif i:
+                    self.findings.append(
+                        "Metadata copy %d was used; copies before it are "
+                        "damaged." % (i + 1))
+                self.valid = True
+                return True
+        self.protectors = []
+        return False
 
     def _read_eow(self, offsets):
         """Encrypt-on-Write ("used disk space only"): Windows encrypts a
@@ -421,6 +546,12 @@ class BitLocker:
         return {"offset": offset, "size": size, "region": region,
                 "region_size": region_size, "log": log, "bits": best[1],
                 "bitmap": best[2]}
+
+    @staticmethod
+    def eow_done(m):
+        """Whether all of a block map's region is marked as encrypted."""
+        return len(m["bitmap"]) * 8 >= m["bits"] and all(
+            m["bitmap"][n >> 3] & 1 << (n & 7) for n in range(m["bits"]))
 
     def _eow_encrypted(self, offset):
         """Whether the block holding `offset` has been encrypted."""

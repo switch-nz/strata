@@ -25,13 +25,15 @@ from ..lzo import lzo1x_decompress
 from ..vhdx import crc32c
 from ..zstd import zstd_decompress
 from .btrfslog import Replay
-from .damage import Damage, no_record
+from .damage import MOST, Damage, no_record
 from .streams import UnsupportedStream
+from .xxhash import xxh64
 
 SUPER = 0x10000
 MAGIC = b"_BHRfS_M"
 FS_TREE, FIRST_FREE, LAST_FREE = 5, 256, (1 << 64) - 256
 EXTENT_TREE, TREE_LOG = 2, (1 << 64) - 6
+SUM_TREE, SUMS, SUM_ITEM = 7, (1 << 64) - 10, 128
 INODE_ITEM, INODE_REF, INODE_EXTREF, XATTR_ITEM = 1, 12, 13, 24
 DIR_ITEM, DIR_INDEX, EXTENT_DATA = 84, 96, 108
 ROOT_ITEM, ROOT_REF, EXTENT_ITEM, CHUNK_ITEM = 132, 156, 168, 228
@@ -161,6 +163,13 @@ def _names(data):
 
 UNREAD = ("Where this file's content from offset %d is cannot be told: a block of "
           "the volume's records that says so cannot be read.")
+WRONG_SUM = ("The checksum the volume keeps of a part of a file's content does not "
+             "match it in any copy there is: what is read there may not be what "
+             "was written.")
+OTHER_COPY = ("The first copy of a part of a file's content does not match the "
+              "checksum the volume keeps of it. Another copy that does was read "
+              "instead, so the content is right, and is not what is at the "
+              "place given for it.")
 BAD_BLOCK = ("A block of the volume's records is damaged in every copy there "
              "is: files, folders or parts of them are missing here.")
 
@@ -169,7 +178,8 @@ class Extent(object):
     """A piece of a file: `length` bytes at `at`. Its content is on disk at
     `disk`, or `inline`; `skip` is where in the unpacked extent it starts."""
     __slots__ = ("at", "length", "packed", "encoded", "unwritten", "disk",
-                 "disk_length", "skip", "whole", "inline", "generation")
+                 "disk_length", "skip", "whole", "inline", "generation",
+                 "gone")
 
     def __init__(self, at, raw):
         (self.generation, self.whole, self.packed, encrypted, other,
@@ -256,6 +266,7 @@ class BtrfsFS(object):
         self.damaged, self.damage = 0, Damage()
         self._cache = collections.OrderedDict()
         self._last = (None, b"")
+        self._wrong = {}                # address of a sector -> what of it
         self._gone = None
         self._chunks = {}
         at, end = 811, 811 + packed
@@ -317,14 +328,21 @@ class BtrfsFS(object):
         return best
 
     def _sum_ok(self, raw):
-        body = raw[32:]
+        want = self._sum(raw[32:])
+        return want is None or raw[:len(want)] == want
+
+    def _sum(self, body):
+        """The checksum of some bytes, as the volume writes it, or None for a
+        kind that is not known."""
         if self.csum_type == 0:
-            return crc32c(body) == struct.unpack_from("<I", raw)[0]
+            return struct.pack("<I", crc32c(body))
+        if self.csum_type == 1:
+            return struct.pack("<Q", xxh64(body))
         if self.csum_type == 2:
-            return hashlib.sha256(body).digest() == raw[:32]
+            return hashlib.sha256(body).digest()
         if self.csum_type == 3:
-            return hashlib.blake2b(body, digest_size=32).digest() == raw[:32]
-        return True                     # xxhash: not checked
+            return hashlib.blake2b(body, digest_size=32).digest()
+        return None
 
     # --- places -----------------------------------------------------------------
 
@@ -803,6 +821,7 @@ class BtrfsFS(object):
             if len(raw) < 21 or raw[20] > 2 or raw[20] and len(raw) < 53:
                 continue
             x = Extent(at, raw)
+            x.gone = ino.gone
             if not x.length or out and at < out[-1].at + out[-1].length:
                 if not ino.gone or not x.length:
                     continue
@@ -855,6 +874,16 @@ class BtrfsFS(object):
 
     def _stored(self, x, off, length):
         """`length` bytes from `off` in an extent, as they are on disk."""
+        first = (x.disk + off) // self.sector * self.sector
+        skip = x.disk + off - first
+        size = -(-(skip + length) // self.sector) * self.sector
+        got = self._fetch(first, size)
+        if got is not None:
+            # Of a deleted file's space the volume keeps no checksums, or
+            # those of what is there now.
+            if not x.gone:
+                got = self._checked(first, got)
+            return got[skip:skip + length]
         got = self._fetch(x.disk + off, length)
         if got is None:
             raise ValueError("Part of this file (from offset %d) is not on "
@@ -863,6 +892,64 @@ class BtrfsFS(object):
                                         "the devices here",
                                         self._elsewhere()))
         return got
+
+    def _sums(self, logical, end):
+        """{address of a sector: its checksum}, for those that have one."""
+        tree, out = self.trees.get(SUM_TREE), {}
+        size = len(self._sum(b"") or b"")
+        if tree is None or not size:
+            return out
+        items = [self._before(tree, (SUMS, SUM_ITEM, logical))]
+        items += self._items(tree, (SUMS, SUM_ITEM, logical + 1),
+                             (SUMS, SUM_ITEM, end - 1))
+        for item in items:
+            if item is None or item[0][:2] != (SUMS, SUM_ITEM):
+                continue
+            at, sums = item[0][2], item[1]
+            n = max(0, (logical - at) // self.sector)
+            for i in range(n, min(len(sums) // size,
+                                  -(-(end - at) // self.sector))):
+                out[at + i * self.sector] = sums[i * size:(i + 1) * size]
+        return out
+
+    def _checked(self, logical, data):
+        """Content as it was read, with each sector that does not match its
+        checksum taken from another copy that does. Where there is none it
+        stays, and its address is kept in `_wrong`."""
+        sector, out = self.sector, None
+        for at, want in self._sums(logical, logical + len(data)).items():
+            i = at - logical
+            if self._sum(data[i:i + sector]) == want:
+                continue
+            for other in self._versions(at, sector):
+                if self._sum(other) == want:
+                    out = out or bytearray(data)
+                    out[i:i + sector] = other
+                    self._mark(at, OTHER_COPY)
+                    break
+            else:
+                self._mark(at, WRONG_SUM)
+        return data if out is None else bytes(out)
+
+    def _mark(self, at, text):
+        if len(self._wrong) < MOST:
+            self._wrong[at] = text
+
+    def _tell(self, x, entry):
+        """Note the sectors of an extent that were found to be wrong."""
+        if x.inline is not None or not x.disk or x.gone or not self._wrong:
+            return
+        first = x.disk if x.packed else x.disk + x.skip
+        end = first + (x.disk_length if x.packed else x.length)
+        path = entry.get("path") or entry.get("name") or ""
+        for at in range(first // self.sector * self.sector, end, self.sector):
+            text = self._wrong.get(at)
+            if text:
+                self.damage.add(text, path if x.packed else
+                                "%s from offset %d" % (path, x.at + max(
+                                    0, at - first)), entry.get("id"))
+                if x.packed:
+                    break
 
     def _piece(self, x, off, length):
         """`length` bytes from `off` in an extent's part of the file."""
@@ -901,13 +988,14 @@ class BtrfsFS(object):
             return b""
         size = self._size(ino)
         return self._read(ino, 0, size if max_bytes is None
-                          else min(size, max_bytes))
+                          else min(size, max_bytes), entry)
 
     def read_range(self, entry, off, length, stream=""):
         ino = self._for(entry, stream)
-        return b"" if ino is None else self._read(ino, off, length)
+        return b"" if ino is None else self._read(ino, off, length,
+                                                     entry)
 
-    def _read(self, ino, off, length):
+    def _read(self, ino, off, length, entry):
         end = min(off + length, self._size(ino))
         if off < 0 or off >= end:
             return b""
@@ -923,7 +1011,10 @@ class BtrfsFS(object):
                 out.append(bytes(x.at - at))        # a hole
                 at = x.at
             n = min(end, x.at + x.length) - at
-            out.append(self._piece(x, at - x.at, n).ljust(n, b"\0"))
+            try:
+                out.append(self._piece(x, at - x.at, n).ljust(n, b"\0"))
+            finally:
+                self._tell(x, entry)
             at += n
         if end > at:
             self._known(ino, at)

@@ -321,9 +321,12 @@ password or sync, and Firefox's encrypted cache, which Strata does not read.
 
 `tests/crosscheck_knownbitlocker.py` compares 11 BitLocker volumes made on
 Windows 11 with what Windows read from them once unlocked. In December 2026
-all 1,707 checks agreed: the kind of encryption, the ways to unlock, every
+all 1,977 checks agreed: the kind of encryption, the ways to unlock, every
 key Windows accepts, the refusal of wrong keys, the SHA-256 of every MiB of
-the volume, and of each file. The volumes are:
+the volume, and of each file. Each of the ten encrypted ones is also read with
+its first sector lost, with a first sector that points to the wrong places, and
+with the first copy of its metadata damaged. It still opens, and seven MiB
+across it are what Windows read. The volumes are:
 
 - each of the four AES kinds Windows 11 offers, on NTFS, FAT32 and exFAT;
 - unlocked by the 48 digits, a password, a `.BEK` file, or no key at all
@@ -395,7 +398,9 @@ case-sensitive names, and writes files of every shape to them: cloned,
 exchanged with another, with holes, in many pieces, compressed, hard-linked,
 with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
-what Strata reads from the same bytes. The results are in
+what Strata reads from the same bytes. Files are also deleted on each before it
+is detached; Strata has to list each with its name and folder, and give its
+content or say that its place is in use again. The results are in
 [CROSSCHECK-MACOS-RESULTS.md](CROSSCHECK-MACOS-RESULTS.md).
 
 ## Snapshots of virtual machines
@@ -500,7 +505,8 @@ By hand it was run on a real Windows Vista disk as well (the M57 "Terry" image o
 2009-12-11 from Digital Corpora): 16,265 deleted files agree, 5,865 of them in
 `$OrphanFiles`, and none differ. In the folders' indexes there The Sleuth Kit
 finds 4,479 names, of which 2,989 are of files that are listed anyway; Strata
-lists the other 1,490 as well, and 410 more. On the M57 "Jean" image (Windows
+lists the other 1,490 as well, and 974 more, most
+of them from the ends of folders' own file records. On the M57 "Jean" image (Windows
 XP) all 1,973 are listed, and 660 more.
 
 On FAT, exFAT and ext every deleted name that The Sleuth Kit finds in a folder
@@ -519,8 +525,14 @@ of The Sleuth Kit's 20 are listed; the other is a record without a name or a
 size.
 
 Not listed: single entries in a cluster that does not start as a folder does
-(one on a published FAT16 image), and on ext the files that The Sleuth Kit puts
-in `$OrphanFiles` (23 on the ext3 volume).
+(one on a published FAT16 image).
+
+On ext every inode that The Sleuth Kit puts in `$OrphanFiles` must be listed as
+deleted. On the ext3 volume all 23 are. Seven of them are in their folder with
+their name, which the journal still has, and 16 in Strata's `$OrphanFiles`, with
+four more that The Sleuth Kit does not list. By hand, 60 files and a folder were
+cut from their folders on an ext3 and an ext4 volume with `debugfs`, and those 61
+were found on both.
 
 ## Whole operating system disks
 

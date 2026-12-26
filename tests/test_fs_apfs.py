@@ -6,6 +6,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -133,6 +134,40 @@ class Volumes(unittest.TestCase):
         self.assertEqual({i["key"] for i in volume.identities(img)},
                          {"apfs:" + build.UUID.hex(),
                           "apfs:" + build.SECOND_UUID.hex()})
+
+
+class LostExtent(unittest.TestCase):
+    """The record of a file's middle part is gone. What follows stays where
+    it is, and the file is not given as if it had a hole."""
+
+    def setUp(self):
+        block, first = build.BLOCK_SIZE, build.BLK_LIVE_FILE
+        pairs = [
+            (k, build.inode_value(3, 2, 3 * block) if
+             k == struct.pack("<Q", (build.TYPE_INODE << 60) | 3) else v)
+            for k, v in build.LIVE_CATALOG
+            if struct.unpack_from("<Q", k)[0] >> 60 != build.TYPE_FILE_EXTENT]
+        pairs += [(struct.pack("<QQ", (build.TYPE_FILE_EXTENT << 60) | 3,
+                               n * block),
+                   build.extent_value(block, first + n // 2))
+                  for n in (0, 2)]
+        with mock.patch.object(build, "LIVE_CATALOG", pairs):
+            self.fs = mount(build.build_apfs_no_snapshots())
+        self.entry = self.fs.listdir()[0]
+
+    def test_it_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "offset 4096 on"):
+            self.fs.read_file(self.entry)
+        self.assertEqual([(r["logical"], bool(r.get("unknown"))) for r in
+                          self.fs.stat(self.entry)["runs"]],
+                         [(0, False), (4096, True), (8192, False)])
+
+    def test_the_parts_that_are_known_are_read(self):
+        block = build.BLOCK_SIZE
+        self.assertEqual(self.fs.read_file(self.entry, block),
+                         build.LIVE_TXT.ljust(block, b"\0"))
+        self.assertEqual(self.fs.read_range(self.entry, 2 * block, 9),
+                         build.OLD_TXT.ljust(9, b"\0")[:9])
 
 
 class Snapshots(ApfsFixture):

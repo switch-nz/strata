@@ -7,7 +7,8 @@ given up keep all they had. Each entry holds a whole copy of the file's
 $FILE_NAME: its name, its size and four times, and says which file record it
 had. So the names of deleted files are found here after their file records
 were used again for other files, and so are the names that files had before
-they were renamed or moved."""
+they were renamed or moved. The index of a small folder is in the folder's own
+file record, and the end of that keeps names in the same way."""
 
 import struct
 
@@ -101,9 +102,23 @@ def _entries(raw, start, end, folder, base):
         at += length
 
 
+def _record_end(fs, rec, folder):
+    """The Names in the part of a folder's file record that is not in use."""
+    from .ntfs import apply_fixups
+    at = getattr(rec, "record_offset", None)
+    raw = b"" if at is None else fs.source.read_at(at, fs.record_size)
+    if len(raw) < fs.record_size or raw[:4] != b"FILE":
+        return
+    raw, _ok = apply_fixups(raw, fs.bytes_per_sector)
+    used, = struct.unpack_from("<I", raw, 24)
+    if 48 <= used < len(raw):
+        for found in _scan(raw, used, len(raw), folder, at):
+            yield found
+
+
 def names(fs, rec):
     """(in use, Name) for each name in folder `rec`'s index: those in use, and
-    those in the parts that are not. The index of a deleted folder has none
+    those in the parts that are not, there and in its file record. The index of a deleted folder has none
     in use: its record's number has gone up by one since."""
     from .ntfs import apply_fixups
     live = rec.in_use
@@ -118,6 +133,8 @@ def names(fs, rec):
         for found in _entries(root.body, 16 + first, len(root.body), folder,
                               None):
             yield True, found
+    for found in _record_end(fs, rec, folder):
+        yield False, found
     if blocks is None or blocks.resident:
         return
     size, = struct.unpack_from("<I", root.body, 8)

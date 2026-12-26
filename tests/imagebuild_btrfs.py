@@ -21,6 +21,7 @@ import hashlib
 import struct
 import zlib
 
+from engine.fs.xxhash import xxh64
 from engine.vhdx import crc32c
 
 BLOCK = 4096
@@ -133,7 +134,7 @@ class Image(object):
         self.csum = csum
         self.chunks = [SYSTEM, META, DATA]
         self.next_meta, self.next_data = META[0], DATA[0]
-        self.extents = {}
+        self.extents, self.sums = {}, {}
         self.roots = {}
 
     def put(self, logical, raw):
@@ -149,17 +150,22 @@ class Image(object):
         self.put(at, content)
         self.next_data += size
         self.extents[at, 168, size] = struct.pack("<QQQ", 1, gen, 1)
+        content = content.ljust(size, b"\0")
+        self.sums[at] = b"".join(self.summed(content[i:i + BLOCK])
+                                 for i in range(0, size, BLOCK))
         return at, size
 
     def sum(self, raw):
-        if self.csum == 1:              # xxhash, which Strata does not check
-            return bytes(raw)
-        body = bytes(raw[32:])
-        got = struct.pack("<I", crc32c(body)) if self.csum == 0 else \
+        raw[:32] = self.summed(bytes(raw[32:])).ljust(32, b"\0")
+        return bytes(raw)
+
+    def summed(self, body):
+        """`csum` 9 is a kind there is not, so nothing is checked."""
+        return b"" if self.csum == 9 else \
+            struct.pack("<I", crc32c(body)) if self.csum == 0 else \
+            struct.pack("<Q", xxh64(body)) if self.csum == 1 else \
             hashlib.sha256(body).digest() if self.csum == 2 else \
             hashlib.blake2b(body, digest_size=32).digest()
-        raw[:32] = got.ljust(32, b"\0")
-        return bytes(raw)
 
     def block(self, at, level, gen, owner, rows):
         raw = bytearray(BLOCK)
@@ -211,6 +217,9 @@ class Image(object):
 
     def finish(self, devices=1, log=0):
         self.subvolume_like(2, self.extents)
+        self.subvolume_like(7, {
+            ((1 << 64) - 10, 128, at): sums for at, sums in self.sums.items()
+            if any(a == at for a, _, _ in self.extents)})
         roots = self.tree(1, self.roots)
         chunks = {}
         for start, size, kind, places in self.chunks:

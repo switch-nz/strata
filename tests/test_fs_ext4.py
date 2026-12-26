@@ -739,7 +739,12 @@ class Robustness(unittest.TestCase):
         off = build.Ext4Image.inode_offset(build.INO_EXTENT) + 40
         data[off:off + 2] = b"\x00\x00"
         fs = mount(bytes(data))
-        self.assertEqual(fs.runs(fs.inode(build.INO_EXTENT)), [])
+        runs = fs.runs(fs.inode(build.INO_EXTENT))
+        self.assertEqual([r["unknown"] for r in runs], [True])
+        entry = {"inode": build.INO_EXTENT}
+        for read in (fs.read_file, lambda e: fs.read_range(e, 0, 10)):
+            with self.assertRaisesRegex(ValueError, "offset 0 on"):
+                read(entry)
 
     def test_directory_with_zero_rec_len_terminates(self):
         data = bytearray(build.build_ext4())
@@ -755,7 +760,7 @@ class Robustness(unittest.TestCase):
         self.assertEqual(fs.runs(fs.inode(12)), [
             {"offset": 0, "length": 4 * 1024, "block": 0, "blocks": 4,
              "logical": 0, "sparse": True, "initialised": True,
-             "used": 4096}])
+             "used": 4096, "unknown": True}])
 
     def test_index_nodes_shared_across_a_wide_tree_are_read_once(self):
         # Depths are consistent, so only revisit tracking bounds this:
@@ -802,6 +807,31 @@ class Robustness(unittest.TestCase):
         self.assertEqual(journal.inode_versions(12), [])
         self.assertIsNone(journal.recover(12))
         self.assertEqual(journal.read_recovered(12), b"")
+
+
+class Claims(unittest.TestCase):
+
+    def test_more_groups_than_the_volume_can_describe(self):
+        # Found by tests/fuzz.py: descriptors in blocks of their own
+        # (META_BG), of billions of groups of one block each.
+        data = bytearray(build.build_ext2_legacy())
+        flags, = struct.unpack_from("<I", data, 1024 + 96)
+        struct.pack_into("<I", data, 1024 + 96, flags | 0x10)
+        struct.pack_into("<I", data, 1024 + 4, 0xFFFFFF00)
+        struct.pack_into("<I", data, 1024 + 32, 1)
+        fs = ext4.Ext4FS(MemImage(bytes(data)))
+        self.assertLessEqual(len(fs._descriptor_bytes()), len(data))
+
+    def test_impossible_sizes_are_refused(self):
+        for at, raw in ((24, b"\7\0\0\0"), (24, b"\xff\xff\0\0"),
+                        (88, b"\0\0"), (88, b"\x40\0")):
+            data = bytearray(build.build_ext2_legacy())
+            struct.pack_into("<I", data, 1024 + 76, 1)
+            struct.pack_into("<H", data, 1024 + 88, 128)
+            ext4.Ext4FS(MemImage(bytes(data)))
+            data[1024 + at:1024 + at + len(raw)] = raw
+            with self.assertRaises(ValueError):
+                ext4.Ext4FS(MemImage(bytes(data)))
 
 
 class ExtendedAttributes(unittest.TestCase):

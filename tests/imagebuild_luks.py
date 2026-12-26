@@ -19,7 +19,7 @@ import struct
 MAGIC = b"LUKS\xba\xbe"
 SECTOR = 512
 BINARY_HDR = 4096
-JSON_HDR = 4096
+JSON_HDR = 12288
 HDR_SIZE = BINARY_HDR + JSON_HDR
 SLOT_AREA_OFFSET = 32 * 1024
 STRIPES = 16
@@ -113,6 +113,17 @@ def _metadata(kdf_fields, salt, mk_digest_b64, d_salt_b64, area_size):
     }
 
 
+def header_copy(bin_hdr, text, at):
+    """One of the two headers, with its place and its checksum in it."""
+    raw = bytearray(bin_hdr) + text.ljust(HDR_SIZE - BINARY_HDR, b"\0")
+    raw[0:6] = b"SKUL\xba\xbe" if at else MAGIC
+    raw[72:104] = b"sha256".ljust(32, b"\0")
+    struct.pack_into(">Q", raw, 256, at)
+    raw[448:512] = bytes(64)
+    raw[448:480] = hashlib.sha256(bytes(raw)).digest()
+    return bytes(raw)
+
+
 def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
                 payload_sectors=64, corrupt_primary_json=False,
                 no_backup=False, sector_size=SECTOR, segment=None):
@@ -180,9 +191,9 @@ def build_luks2(password, kdf="argon2id", t=1, m_kib=64, p=1,
     backup = good if not no_backup else b"also-bad\x00" + bytes(64)
 
     blob = bytearray(payload_offset + len(payload))
-    blob[0:BINARY_HDR] = bin_hdr
+    blob[0:HDR_SIZE] = header_copy(bin_hdr, good, 0)
     blob[BINARY_HDR:BINARY_HDR + len(primary)] = primary
-    blob[HDR_SIZE:HDR_SIZE + BINARY_HDR] = bin_hdr
+    blob[HDR_SIZE:HDR_SIZE * 2] = header_copy(bin_hdr, good, HDR_SIZE)
     blob[HDR_SIZE + BINARY_HDR:HDR_SIZE + BINARY_HDR + len(backup)] = (
         backup)
     blob[SLOT_AREA_OFFSET:SLOT_AREA_OFFSET + len(enc_area)] = enc_area
