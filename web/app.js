@@ -4786,6 +4786,7 @@ async function openMarkup(e, part, kind) {
 const reg = { part: null, entry: null, path: '', deleted: false };
 
 function regValueText(v) {
+  if (v.reused) return txt('ui.render_registry.reused');
   if (v.unread) return txt('ui.render_registry.unread');
   if (v.truncated) return `<${fmt.bytes(v.size)} — too large to inline>`;
   const d = v.value;
@@ -4908,6 +4909,8 @@ async function showRegistryDeleted() {
         <button class="crumb root" id="reg-back">${txt('ui.back_tree')}</button>
       </div>
       <div class="reg-meta">${txt('help.recovered_free_cells_windows_marks_deleted_key')}</div>
+      ${r.more ? `<div class="notice">${txt('ui.show_registry_deleted.more',
+        { n: (keys.length + vals.length).toLocaleString() })}</div>` : ''}
       <div class="reg-body">
         ${keys.length + vals.length ? `<table class="reg-vals is-del">
           <thead><tr><th>Name</th><th>Type</th><th>Data / last written</th></tr></thead>

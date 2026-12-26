@@ -1,3 +1,4 @@
+import bisect
 import datetime
 import struct
 
@@ -35,6 +36,13 @@ def _name(raw, compressed):
         return raw.decode("utf-16-le", "replace")
     except Exception:
         return raw.decode("latin-1", "replace")
+
+def _year(v):
+    """The year of a Windows time."""
+    return 1601 + v // 315569520000000
+
+def _readable(raw, compressed):
+    return all(c >= " " for c in _name(raw, compressed))
 
 class Hive:
 
@@ -359,12 +367,40 @@ class Hive:
             k = nxt
         return k
 
-    def carve_deleted(self, limit=5000):
-        keys, values = [], []
+    def carve_deleted(self, limit=20000):
+        """The keys and values in the hive's free cells. Windows joins a
+        cell it frees to the free ones beside it, so what is left of a key
+        is as often inside a free cell as at its start. `more` is true when
+        there are more than `limit`."""
+        keys, values, taken = [], [], []
+        more = False
+        for cur, length, free in self._cells():
+            if not free:
+                taken.append((cur - BASE_BLOCK, length))
+                continue
+            for at in () if more else self._records_in(cur, length):
+                if len(keys) + len(values) >= limit:
+                    more = True
+                    break
+                rel = at - BASE_BLOCK
+                if self.data[at + 4:at + 6] == b"nk":
+                    k = self.key(rel, deleted=True)
+                    if k and k["name"]:
+                        keys.append(k)
+                else:
+                    v = self.value(rel, deleted=True)
+                    if v:
+                        values.append(v)
+        self._drop_reused(values, taken)
+        return {"keys": keys, "values": values, "more": more}
+
+    def _cells(self):
+        """(position in the file, length, whether it is free) of each cell,
+        in order."""
         pos = BASE_BLOCK
         declared = BASE_BLOCK + self.hive_bins_size if self.hive_bins_size else 0
         end = min(len(self.data), declared or len(self.data))
-        while pos + 32 <= end and len(keys) + len(values) < limit:
+        while pos + 32 <= end:
             if self.data[pos:pos + 4] != HBIN:
                 pos += 4096
                 continue
@@ -378,20 +414,69 @@ class Hive:
                 length = abs(size)
                 if length < 8 or cur + length > stop:
                     break
-                if size > 0:
-                    body = self.data[cur + 4:cur + length]
-                    rel = cur - BASE_BLOCK
-                    if body[:2] == b"nk":
-                        k = self.key(rel, deleted=True)
-                        if k and k["name"]:
-                            keys.append(k)
-                    elif body[:2] == b"vk":
-                        v = self.value(rel, deleted=True)
-                        if v:
-                            values.append(v)
+                yield cur, length, size > 0
                 cur += length
             pos += bin_size
-        return {"keys": keys, "values": values}
+
+    def _records_in(self, start, length):
+        """Where the free cell at `start` holds a key or a value: at its own
+        start, and at that of each cell that was joined to it."""
+        end = start + length
+        at = start
+        while at + 8 <= end:
+            if at == start:
+                if self.data[at + 4:at + 6] in (b"nk", b"vk"):
+                    yield at
+            elif self._was_record(at, end):
+                yield at
+            found = [n for n in (self.data.find(sig, at + 5, end)
+                                 for sig in (b"nk", b"vk")) if n >= 0]
+            if not found:
+                return
+            # Cells start at multiples of eight.
+            at = max(at + 8, (min(found) - 4 + 7) & ~7)
+
+    def _was_record(self, at, end):
+        """Whether the bytes inside a free cell at `at` are a cell that held
+        a key or a value, and not two letters of something else."""
+        size = abs(_i32(self.data, at))
+        if size % 8 or size < 24 or at + size > end:
+            return False
+        b = self.data[at + 4:at + size]
+        if b[:2] == b"nk":
+            if len(b) < 76:
+                return False
+            name_len = _u16(b, 72)
+            when = _u64(b, 4)
+            return 0 < name_len <= min(512, len(b) - 76) \
+                and _readable(b[76:76 + name_len], _u16(b, 2) & 0x20) \
+                and 1980 <= _year(when) < 2100 \
+                and _u32(b, 16) < len(self.data) \
+                and _u32(b, 20) < 0x1000000 and _u32(b, 36) < 0x1000000
+        if b[:2] == b"vk":
+            name_len = _u16(b, 2)
+            count = _u32(b, 4)
+            return name_len <= len(b) - 20 \
+                and _readable(b[20:20 + name_len], _u16(b, 16) & 1) and (
+                count & 0x7FFFFFFF <= 4 if count & 0x80000000 else
+                count < len(self.data)
+                and (not count or _u32(b, 8) < len(self.data)))
+        return False
+
+    def _drop_reused(self, values, taken):
+        """Take back the content of deleted values whose data cell has been
+        given to something else since: it is not theirs."""
+        starts = [s for s, _n in taken]
+        for v in values:
+            at = v["data_offset"]
+            if v["resident"] or not v["size"] or at is None:
+                continue
+            i = bisect.bisect_right(starts, at) - 1
+            if i >= 0 and at < taken[i][0] + taken[i][1]:
+                v["value"] = None
+                v["reused"] = True
+                v.pop("truncated", None)
+                v.pop("unread", None)
 
     def info(self):
         return {

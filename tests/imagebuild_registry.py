@@ -138,7 +138,7 @@ class HiveBuilder(object):
         elif len(data) > BIG_DATA_SEGMENT:
             size, off = len(data), self.big_data(data)
         else:
-            size, off = len(data), self.cell(data)
+            size, off = len(data), self.cell(data, free=free)
         body = struct.pack("<2sHIIIHH", b"vk", len(raw), size, off, vtype,
                            VALUE_COMP_NAME if raw else 0, 0)
         return self.cell(body + raw, free=free)

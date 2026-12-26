@@ -14,6 +14,9 @@ import imagebuild_registry as build                              # noqa: E402
 from engine import registry, reglog, regreport                        # noqa: E402
 
 
+NOTHING = {"keys": [], "values": [], "more": False}
+
+
 class HiveFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -181,6 +184,63 @@ class DeletedCells(HiveFixture):
     def test_deleted_records_not_in_live_tree(self):
         self.assertIsNone(self.hive.open_path("Software\\Removed"))
 
+    @staticmethod
+    def joined(*cells):
+        """A hive in which the cells that `cells` add, one after another,
+        were freed and joined to one."""
+        b = build.HiveBuilder()
+        root = b.nk("ROOT", 0, flags=build.KEY_HIVE_ENTRY)
+        start = b.cell(bytes(20), free=True)
+        for add in cells:
+            add(b)
+        end = len(b.cells)
+        struct.pack_into("<i", b.cells, start, end - start)
+        b.cell(bytes(20))
+        hbins = b.hbins()
+        return registry.open_hive(
+            bytes(build.base_block(root, len(hbins))) + hbins)
+
+    def test_what_windows_joined_to_another_free_cell_is_found(self):
+        got = self.joined(
+            lambda b: b.nk("First", 32, free=True),
+            lambda b: b.vk("Text", build.REG_SZ,
+                           "still here\0".encode("utf-16-le"), free=True),
+            lambda b: b.nk("Second", 32),     # its old size left as it was
+            lambda b: b.vk("", build.REG_SZ, b"")).carve_deleted()
+        self.assertEqual([k["name"] for k in got["keys"]],
+                         ["First", "Second"])
+        self.assertTrue(all(k["deleted"] for k in got["keys"]))
+        self.assertEqual([(v["name"], v["value"]) for v in got["values"]],
+                         [("Text", "still here"), ("(Default)", "")])
+
+    def test_letters_that_are_no_record_are_not_found(self):
+        def text(b):
+            b.cell(b"nk" + b"\x01\x02" * 60)
+            b.cell(b"vk" + b"\x03\x00" * 60)
+            b.cell(b"xxxxxxxxnk and vk, in the middle of a text" * 5)
+        self.assertEqual(self.joined(text).carve_deleted(), NOTHING)
+
+    def test_content_that_now_belongs_to_something_else_is_not_shown(self):
+        b = build.HiveBuilder()
+        root = b.nk("ROOT", 0, flags=build.KEY_HIVE_ENTRY)
+        old = b.vk("Old", build.REG_SZ, "mine\0".encode("utf-16-le"),
+                   free=True)
+        # Its data cell, in front of it, is in use again.
+        at = struct.unpack_from("<I", b.cells, old + 12)[0]
+        struct.pack_into("<i", b.cells, at,
+                         -struct.unpack_from("<i", b.cells, at)[0])
+        hbins = b.hbins()
+        got = registry.open_hive(bytes(build.base_block(
+            root, len(hbins))) + hbins).carve_deleted()["values"]
+        self.assertEqual([v["name"] for v in got], ["Old"])
+        self.assertIsNone(got[0]["value"])
+        self.assertTrue(got[0]["reused"])
+
+    def test_a_list_cut_at_its_limit_says_so(self):
+        got = self.hive.carve_deleted(limit=1)
+        self.assertEqual(len(got["keys"]) + len(got["values"]), 1)
+        self.assertTrue(got["more"])
+
 
 class Marvin32(unittest.TestCase):
     # Vectors from the .NET runtime's Marvin tests, seed 0x004FB61A001BDBCC.
@@ -338,13 +398,13 @@ class Robustness(unittest.TestCase):
                 self.fail("open_hive raised on %d bytes: %s" % (n, exc))
             self.assertIsNotNone(h)
             self.assertIsNone(h.root())
-            self.assertEqual(h.carve_deleted(), {"keys": [], "values": []})
+            self.assertEqual(h.carve_deleted(), NOTHING)
             self.assertTrue(any("cut short" in f for f in h.info()["findings"]))
 
     def test_base_block_only(self):
         h = registry.open_hive(build.build_hive()[:4096])
         self.assertIsNone(h.root())
-        self.assertEqual(h.carve_deleted(), {"keys": [], "values": []})
+        self.assertEqual(h.carve_deleted(), NOTHING)
 
     TRUNCATIONS = (4096 + 32, 4096 + 702, 4096 + 5000, 28672 - 100)
 
