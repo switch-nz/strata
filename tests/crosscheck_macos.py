@@ -405,11 +405,13 @@ def opened(img, layout, part):
     return fs
 
 
-def compare(c, area, img, layout, part, truth, hfs):
+def compare(c, area, img, layout, part, truth, hfs, ignore=()):
     at = part["offset"]
     fs = opened(img, layout, part)
     found = {}
     for path, e in walk(fs):
+        if ignore and path.startswith(ignore):
+            continue
         c.add(area, "each path once", path not in found, repr(path))
         found[path] = e
     if hfs:
@@ -598,6 +600,93 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
     os.unlink(raw)
 
 
+def settle(fh):
+    """What macOS does for a program that wants its data to be safe: the
+    changes are then in the journal, and in their places only later."""
+    fcntl.fcntl(fh.fileno(), 51)                    # F_FULLFSYNC
+
+
+def in_use(c, tmp, keep, title, kind):
+    """Copies of a disk while macOS writes to it. Strata reads each; macOS
+    then mounts it, which replays the journal, and says what it holds."""
+    image = os.path.join(tmp, "use.dmg")
+    run("hdiutil", "create", "-size", "120m", "-fs", kind, "-volname", title,
+        "-layout", "GPTSPUD", "-type", "UDIF", image)
+    disk = Attached(image, "-nobrowse")
+    copies = []
+    try:
+        root = next(iter(disk.mounts))
+        run("mdutil", "-i", "off", root)
+        rng = random.Random(77)
+        for n in range(6):
+            folder = os.path.join(root, "round %d" % n)
+            os.makedirs(folder + "/below")
+            for i in range(60):
+                with open("%s/%sfile %d" % (folder, "below/" if i % 3 else "",
+                                            i), "wb") as fh:
+                    fh.write(rng.randbytes(rng.randrange(0, 9000)))
+                    if not i % 20:
+                        settle(fh)
+            if n:
+                last = os.path.join(root, "round %d" % (n - 1))
+                for i in range(0, 60, 3):
+                    os.unlink("%s/file %d" % (last, i))
+                os.rename(last + "/below", last + "/renamed")
+                set_xattr(last, "com.example.round", b"%d" % n * 30)
+            with open(os.path.join(root, "last %d" % n), "wb") as fh:
+                fh.write(b"%d" % n * 5000)
+                settle(fh)
+            copies.append(os.path.join(tmp, "use-%d.dmg" % n))
+            shutil.copyfile(image, copies[-1])
+            time.sleep(n % 3)
+    finally:
+        disk.detach()
+    area, waited, before = title + " (copied in use)", 0, 0
+    system = ("/.fseventsd", "/.Trashes", "/.Spotlight-V100", "/.DS_Store",
+              "/.TemporaryItems")
+    for copy in copies:
+        img = ewf.open_image(copy)
+        layout = volume.scan(img)
+        part = [p for p in layout["partitions"] if "HFS" in
+                (p.get("detected") or "")][0]
+        fs = opened(img, layout, part)
+        print("%s: %s; %s" % (area, fs.replayed, part.get("note")))
+        # What was seen before Strata replayed journals.
+        fs.journal_place = lambda: (0, 0)
+        fs.__init__(fs.disk)
+        try:
+            plain = {p for p, _e in walk(fs)}
+        except (ValueError, struct.error):
+            plain = set()
+        del fs.journal_place
+        fs.__init__(fs.disk)
+        if fs.replayed:
+            waited += 1
+            c.add(area, "journals replayed whole", bool(
+                fs.replayed["blocks"]) and not fs.replayed["damaged"],
+                str(fs.replayed))
+            before += len(plain ^ {p for p, _e in walk(fs)})
+        theirs = copy + ".mounted.dmg"
+        shutil.copyfile(copy, theirs)
+        Attached(theirs, "-nobrowse", "-noverify").detach()
+        disk = Attached(theirs, "-readonly", "-nobrowse", "-noverify")
+        try:
+            truth = {p: r for p, r in listing(next(iter(disk.mounts))).items()
+                     if not p.startswith(system)}
+        finally:
+            disk.detach()
+        compare(c, area, img, layout, part, truth, True, system)
+        img.close()
+        if keep:
+            shutil.copy(copy, keep)
+        os.unlink(theirs)
+        os.unlink(copy)
+    os.unlink(image)
+    print("%s: %d of %d copies had changes waiting; without the journal %d "
+          "paths would be wrong" % (area, waited, len(copies), before))
+    c.add(area, "copies with changes waiting in the journal", waited > 0)
+
+
 def report(c):
     out = ["# macOS volumes: comparison results", "",
            "`tests/crosscheck_macos.py`; macOS %s."
@@ -647,6 +736,13 @@ def main():
                 one_disk(c, tmp, args.keep, *job)
             except RuntimeError as exc:
                 c.add(job[0], "made and read", False, str(exc))
+        for title, kind in (("Mac busy", "HFS+J"),
+                            ("Mac busy case", "Case-sensitive Journaled HFS+")
+                            ):
+            try:
+                in_use(c, tmp, args.keep, title, kind)
+            except RuntimeError as exc:
+                c.add(title, "made and read", False, str(exc))
     finally:
         shutil.rmtree(tmp, True)
     text = report(c)

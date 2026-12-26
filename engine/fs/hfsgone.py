@@ -23,6 +23,7 @@ NOTE = ("This folder is not on the volume. It lists deleted files and folders "
         "that were in a folder whose own record was not found.")
 FOUND = ("This was deleted. Its record was found in %s, and says what the %s was "
          "like when that was written. HFS+ does not record when it was deleted.")
+REPLACED = "a catalog block that the volume's journal has a newer copy of"
 JOURNAL = "an older copy of a catalog block in the volume's journal"
 CATALOG = "a part of the catalog that is not in use any more"
 REUSED = (" %d of its %d blocks have been given to something else since, so what "
@@ -94,11 +95,16 @@ def _regions(fs):
                 start, = struct.unpack_from(">H", raw, size - 2 * (num + 1))
         if raw.count(0, start) < size - start:
             yield CATALOG, raw, start, size
+        if fs.source is not fs.disk:
+            # What the journal has put another block in the place of.
+            old = tree.read(i * size, size, fs.disk)
+            if old != raw:
+                yield REPLACED, old, 0, size
     at, length = fs.journal_place()
     length = min(length, MOST_JOURNAL)
     for off in range(0, length, READ):
         # A block of it goes on in the next piece read.
-        raw = fs.source.read_at(at + off, min(READ + LARGEST, length - off))
+        raw = fs.disk.read_at(at + off, min(READ + LARGEST, length - off))
         yield JOURNAL, raw, 0, len(raw)
 
 

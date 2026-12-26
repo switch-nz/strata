@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from .damage import Damage, short_read
-from . import hfsgone
+from . import hfsgone, hfsjournal
 from .. import decmpfs
 from .. import xattr as xattr_mod
 from ..text import t as _t
@@ -94,8 +94,9 @@ class BTree:
             raise ValueError("%s b-tree does not begin with its header"
                              % name)
 
-    def read(self, offset, length):
+    def read(self, offset, length, source=None):
         out = bytearray()
+        source = source or self.fs.source
         bs = self.fs.block_size
         remaining = length
         pos = offset
@@ -105,7 +106,7 @@ class BTree:
                 pos -= span
                 continue
             take = min(remaining, span - pos)
-            out += self.fs.source.read_at(start * bs + pos, take)
+            out += source.read_at(start * bs + pos, take)
             remaining -= take
             pos = 0
             if remaining <= 0:
@@ -207,32 +208,17 @@ class HfsPlus:
     root_node = CNID_ROOT_FOLDER
 
     def __init__(self, source):
-        self.source = source
-        d = source.read_at(VOLUME_HEADER_OFFSET, 512)
-        if len(d) < 512 or d[:2] not in (SIG_HFSPLUS, SIG_HFSX):
-            raise ValueError("not an HFS+ volume")
-        self.signature = d[:2]
-        self.name = "HFSX" if self.signature == SIG_HFSX else "HFS+"
-        self.version = struct.unpack_from(">H", d, 2)[0]
-        self.attributes = struct.unpack_from(">I", d, 4)[0]
-        self.created = mactime(struct.unpack_from(">I", d, 16)[0])
-        self.modified = mactime(struct.unpack_from(">I", d, 20)[0])
-        self.checked = mactime(struct.unpack_from(">I", d, 28)[0])
-        (self.file_count, self.folder_count, self.block_size,
-         self.total_blocks, self.free_blocks) = struct.unpack_from(">IIIII", d, 32)
-        self.next_cnid = struct.unpack_from(">I", d, 64)[0]
-        self.cluster_size = self.block_size          # as carving asks for it
-        self.data_offset = 0
-        self.journal_block = struct.unpack_from(">I", d, 12)[0]
-
-        self.allocation_fork = Fork(d, 112)
-        self.extents_fork = Fork(d, 192)
-        self.catalog_fork = Fork(d, 272)
-        self.attributes_fork = Fork(d, 352)
+        # `disk` is the volume as it is; `source` is what is read, with the
+        # changes that still wait in the journal in their places.
+        self.source = self.disk = source
+        self.replayed = None
+        self._read_header()
+        self._replay()
 
         self.findings = []
         self.damage = Damage()
-        if not self.attributes & (1 << 8):
+        if not self.attributes & (1 << 8) and not (
+                self.replayed and self.replayed["blocks"]):
             self.findings.append(
                 "Volume was not unmounted cleanly; the journal may hold "
                 "changes not reflected in the catalog.")
@@ -263,6 +249,62 @@ class HfsPlus:
         self._gone = None
         self._threads = None
         self._xattrs = None
+
+    def _replay(self):
+        """Put the changes that wait in the journal in place, in memory.
+        `replayed` is then what was done, and stays None if none waits."""
+        at, length = self.journal_place()
+        if not length:
+            return
+        size = self.total_blocks * self.block_size
+        journal = hfsjournal.Journal(self.disk, at, length, size)
+        if not journal.waiting and (
+                journal.valid or self.attributes & 1 << 8):
+            return
+        self.replayed = {"transactions": 0, "blocks": 0,
+                         "damaged": not journal.valid, "other": False}
+        if not journal.valid:
+            return
+        if self.mounted_by != hfsjournal.IN_USE:
+            # Another system has changed the volume since: macOS throws the
+            # journal away then.
+            self.replayed["other"] = True
+            return
+        sectors = journal.replay()
+        self.replayed.update(transactions=journal.transactions,
+                             blocks=len(sectors), damaged=journal.damaged)
+        if sectors:
+            self.source = hfsjournal.Overlay(self.disk, journal, sectors)
+            try:
+                self._read_header()
+            except ValueError:
+                self.source = self.disk
+                self._read_header()
+                self.replayed.update(transactions=0, blocks=0, damaged=True)
+
+    def _read_header(self):
+        d = self.source.read_at(VOLUME_HEADER_OFFSET, 512)
+        if len(d) < 512 or d[:2] not in (SIG_HFSPLUS, SIG_HFSX):
+            raise ValueError("not an HFS+ volume")
+        self.signature = d[:2]
+        self.name = "HFSX" if self.signature == SIG_HFSX else "HFS+"
+        self.version = struct.unpack_from(">H", d, 2)[0]
+        self.attributes = struct.unpack_from(">I", d, 4)[0]
+        self.mounted_by = d[8:12]
+        self.created = mactime(struct.unpack_from(">I", d, 16)[0])
+        self.modified = mactime(struct.unpack_from(">I", d, 20)[0])
+        self.checked = mactime(struct.unpack_from(">I", d, 28)[0])
+        (self.file_count, self.folder_count, self.block_size,
+         self.total_blocks, self.free_blocks) = struct.unpack_from(">IIIII", d, 32)
+        self.next_cnid = struct.unpack_from(">I", d, 64)[0]
+        self.cluster_size = self.block_size          # as carving asks for it
+        self.data_offset = 0
+        self.journal_block = struct.unpack_from(">I", d, 12)[0]
+
+        self.allocation_fork = Fork(d, 112)
+        self.extents_fork = Fork(d, 192)
+        self.catalog_fork = Fork(d, 272)
+        self.attributes_fork = Fork(d, 352)
 
     def _complete_fork(self, fork, cnid):
         """Add to `fork` the extents the volume header could not hold."""
@@ -317,8 +359,8 @@ class HfsPlus:
         if not self.attributes & 1 << 13 or not self.journal_block:
             return 0, 0
         raw = self.source.read_at(self.journal_block * self.block_size, 52)
-        if len(raw) < 52 or not struct.unpack_from(">I", raw)[0] & 1:
-            return 0, 0                 # it is kept on another device
+        if len(raw) < 52 or struct.unpack_from(">I", raw)[0] & 5 != 1:
+            return 0, 0         # kept on another device, or never written
         at, length = struct.unpack_from(">QQ", raw, 36)
         if at + length > self.total_blocks * self.block_size:
             return 0, 0
@@ -896,6 +938,7 @@ class HfsPlus:
             "created": self.created,
             "modified": self.modified,
             "journaled": bool(self.attributes & (1 << 13)),
+            "journal_replayed": self.replayed,
             "next_cnid": self.next_cnid,
             "findings": self.findings,
             "damage": self.damage_texts(),

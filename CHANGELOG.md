@@ -36,6 +36,14 @@ records, not how the code changed.
   parts must follow one another, so files that only have similar names are not
   joined. A part that is missing or damaged is named. Compared with Android's own
   tools, with all the parts and with one gone.
+- **The last changes to an HFS+ volume that was not closed cleanly are shown.** On a
+  Mac that crashed, or a disk imaged while in use, the last changes can be in the
+  volume's journal alone. Strata showed such a volume as it was before them, so
+  recent files could be missing and deleted ones listed as present. The volume's
+  details mentioned the journal, but nothing was said where the volumes are listed.
+  Strata now replays the journal in memory, as macOS does when it mounts the
+  volume, and says so. It says as well if the journal is damaged, or if another
+  system used the volume since. The evidence is not changed.
 - **Unpartitioned space can be searched for lost volumes at every sector.** When an
   image is opened only the places where volumes usually start are looked at. The
   details of the unpartitioned space now have a button that reads all of it. What it

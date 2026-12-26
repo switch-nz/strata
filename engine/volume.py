@@ -230,6 +230,8 @@ def _volume_note(source, offset, size, detected):
         return _xfs_note(source, offset, size)
     if (detected or "").startswith("UFS"):
         return _ufs_note(source, offset, detected)
+    if detected in ("HFS+", "HFSX"):
+        return _hfsplus_note(source, offset, size, detected)
     if detected == "UDF":
         from .ewf import OffsetReader
         from .fs import udf
@@ -302,6 +304,44 @@ def _xfs_note(source, offset, size):
              "shown without them." % (did["transactions"], did["sectors"]))
     if did["damaged"]:
         text += (" Part of the log is damaged and was not used, so some "
+                 "changes can be missing.")
+    return text
+
+def _hfsplus_note(source, offset, size, detected):
+    from .ewf import OffsetReader
+    from .fs import hfs, hfsplus
+    region = OffsetReader(source, offset, size)
+    try:
+        fs = hfs.open_volume(region) \
+            if region.read_at(1024, 2) == hfs.SIG_HFS \
+            else hfsplus.HfsPlus(region)
+        did, clean = fs.replayed, fs.attributes & 1 << 8
+    except (ValueError, OSError, struct.error, AttributeError):
+        return None
+    text = "This %s volume was not unmounted cleanly" % detected
+    missing = MISSING.replace("Linux", "macOS")
+    if did is None:
+        if clean:
+            return None
+        if fs.journal_place()[1]:
+            return text + ", but its journal has no change waiting."
+        return (text + ", and it has no journal that Strata can read, so its "
+                "folders and the map of its free space can disagree.")
+    if did["other"]:
+        return ("The journal of this %s volume has changes that were never "
+                "written to their places, but a system other than macOS has "
+                "used the volume since. macOS would throw them away, so "
+                "Strata shows the volume without them." % detected)
+    if not did["blocks"]:
+        return (text + ": its last changes are in a journal that Strata "
+                "could not read." + missing)
+    text += (": its last changes are in the journal and were never written "
+             "to their places. Strata has replayed the journal in memory (%d "
+             "transactions, %d sectors), as macOS does when it mounts the "
+             "volume. The evidence is not changed, and the raw bytes are "
+             "shown without them." % (did["transactions"], did["blocks"]))
+    if did["damaged"]:
+        text += (" Part of the journal is damaged and was not used, so some "
                  "changes can be missing.")
     return text
 

@@ -22,13 +22,25 @@ snapshot file as a whole.
 
 None of the names of the 62 files and folders deleted on each volume are listed.
 FreeBSD clears a name from its folder when the file is deleted, since security
-advisory SA-19:10 of July 2019. Names from older systems are listed on built
-volumes; the job makes the same volumes with FreeBSD 11.2 to check that.
+advisory SA-19:10 of July 2019.
+
+## Volumes made by FreeBSD 11.2
+
+The same volumes, made by the last release without that change. The same 34,851
+things agree and 0 differ.
+
+| Volume | Deleted names listed |
+|---|---:|
+| plain | 62 of 62 |
+| old | 62 of 62 |
+| journaled | 62 of 62 |
+| big | 62 of 62 |
+| snapshots | 5 of 62 |
 
 ## Volumes of both byte orders, made by makefs
 
 Eight volumes, UFS1 and UFS2, little-endian and big-endian, with blocks of 8192
-and 32768 bytes: 22,408 things agree with the folder they were made from, 0
+and 32768 bytes: 22,472 things agree with the folder they were made from, 0
 differ.
 
 ## Published disks
