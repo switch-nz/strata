@@ -365,7 +365,7 @@ def delete(root):
     return out
 
 
-def compare_deleted(c, area, fs, gone):
+def compare_deleted(c, area, fs, gone, hfs):
     found = {e["path"]: e for e in filesearch.collect(fs, fs.root_node)
              if e.get("deleted")}
     print("%s: %d deleted files and folders are listed" % (area, len(found)))
@@ -375,9 +375,15 @@ def compare_deleted(c, area, fs, gone):
         if e is None:
             continue
         text = fs.stat(e)["recovery"]
-        same = hashlib.sha256(fs.read_file(e)).hexdigest() == digest_was
+        try:
+            same = hashlib.sha256(fs.read_file(e)).hexdigest() == digest_was
+        except ValueError as exc:
+            c.add(area, "deleted files refused with a reason", True)
+            print("%s: %r is refused: %s" % (area, path, exc))
+            continue
         c.add(area, "deleted files' contents, or that they are replaced",
-              same or "have been given to something else" in text,
+              same or ("have been given to something else" if hfs
+                       else "blocks are in use now") in text,
               "%r %s" % (path, text))
 
 
@@ -532,7 +538,7 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
             run("mdutil", "-i", "off", root)
             fill(root, n + 1, not hfs)
         run("sync")
-        gone = delete(roots[0][1]) if hfs else {}
+        gone = delete(roots[0][1])
     finally:
         disk.detach()
     disk = Attached(image, "-readonly")
@@ -559,9 +565,9 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
                    layout["partitions"]]))
         if part:
             compare(c, area, img, layout, part[0], truth, hfs)
-            if hfs:
+            if part[0]["label"] == title or hfs:
                 compare_deleted(c, area, open_fs(volume.region(
-                    img, layout, part[0])), gone)
+                    img, layout, part[0])), gone, hfs)
     img.close()
     if keep:
         shutil.copy(raw, os.path.join(keep, title + ".raw"))

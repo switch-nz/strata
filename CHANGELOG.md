@@ -113,6 +113,12 @@ recognised file system starts there. It is now opened.
   the catalog, give the name, times, size and place of files that are gone. How far
   back that goes depends on how much was written since. Each says whether its
   blocks have been given to something else.
+- **Deleted files on APFS are listed** in the same way. APFS writes a changed
+  catalog block to a new place and leaves the old one until its space is used
+  again, so the parts of the container that no file uses are gone through for
+  them. This runs in the background. A block does not say which of a container's
+  volumes it is from: where that cannot be told, it is left out and that is said.
+  Not on encrypted volumes.
 - **More names of deleted files on NTFS**: those left at the end of a folder's own
   file record, where Windows keeps the index of a small folder. On a real Windows
   Vista disk 604 more names were found, next to 1,913 from the rest of the index.

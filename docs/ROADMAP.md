@@ -155,6 +155,11 @@ recognised and refused by name today; these entries are about *reading* it.
 - [x] **Every volume of an APFS container** is listed and read. What the free
       space of a container is comes from the files of its volumes, not from
       the container's own allocation map.
+- [x] **Deleted files on APFS** — from the older copies of catalog blocks that
+      are left in the space no file uses (`engine/fs/apfsgone.py`). Checked on
+      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). Not
+      done: encrypted volumes, whose old blocks look like any other
+      ciphertext.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a

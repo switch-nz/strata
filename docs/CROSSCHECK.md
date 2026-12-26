@@ -398,7 +398,9 @@ case-sensitive names, and writes files of every shape to them: cloned,
 exchanged with another, with holes, in many pieces, compressed, hard-linked,
 with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
-what Strata reads from the same bytes. The results are in
+what Strata reads from the same bytes. Files are also deleted on each before it
+is detached; Strata has to list each with its name and folder, and give its
+content or say that its place is in use again. The results are in
 [CROSSCHECK-MACOS-RESULTS.md](CROSSCHECK-MACOS-RESULTS.md).
 
 ## Snapshots of virtual machines
