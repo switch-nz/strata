@@ -13,11 +13,12 @@ records, not how the code changed.
 
 ### Added
 
-- **Volumes spread over several disks that are each encrypted are read.** Systems are
+- **Volumes spread over several disks that are encrypted, all or some, are read.** Systems are
   often set up with every disk encrypted by itself (LUKS) and one LVM volume group or
   one Btrfs volume over all of them. Choose the images in Assemble RAID set and ask
   what they say; Strata offers to open the encrypted disks as one. Unlock each, and
-  what they hold together is listed as soon as its disks are open. A Btrfs volume of
+  what they hold together is listed as soon as its disks are open. Disks of the same
+  volume that are not encrypted are read along with them. A Btrfs volume of
   which only one disk is unlocked now says so. Compared with Linux, with no
   differences.
 - **EROFS is read**, the file system of many newer Android system partitions, also used

@@ -1090,6 +1090,9 @@ class Layout(dict):
         self.locked = {}        # {offset: the entry before it was unlocked}
         self.vaults = {}        # {offset: what reads it, now unlocked}
         self.over = {}          # {offset: the together.Joined it is in}
+        self.plain = {}         # {offset: (entry, its bytes)}, disks of LVM
+        #                         and Btrfs as they were before that was read
+        self.aside = {}         # what together.take_out took out
 
 
 def region(source, layout, part):
@@ -1933,6 +1936,8 @@ def open_btrfs(source, layout):
             d = btrfsdisks.device(region(source, layout, p), p)
             if d is not None:
                 found.append(d)
+                if d.count > 1:
+                    layout.plain[p["offset"]] = dict(p), d.reader
     ss = getattr(source, "bytes_per_sector", 512) or 512
     for used, twice in btrfsdisks.groups(found):
         first = used[0]
@@ -2060,6 +2065,8 @@ def open_lvm(source, layout, inside=None, base=0, together=False):
     elif inside is None:
         homes = {p["offset"]: p for p in layout["partitions"]
                  if p.get("detected") == "LVM2"}
+        for at, p in homes.items():
+            layout.plain[at] = dict(p), region(source, layout, p)
         places = [(p["offset"], p["size"]) for p in homes.values()]
         where = None
     else:

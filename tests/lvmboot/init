@@ -154,6 +154,17 @@ while [ $i -lt 30 ]; do
 done
 umount /mnt
 
+# vg6: over one that is encrypted and one that is not.
+q cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /tmp/key /dev/vdk
+q cryptsetup open --key-file /tmp/key /dev/vdk crypt-k
+q pvcreate -y /dev/mapper/crypt-k /dev/vdl
+q vgcreate -y vg6 /dev/mapper/crypt-k /dev/vdl
+q lvcreate -y -n open -l 4 vg6 /dev/vdl
+q lvcreate -y -n both -l 5 vg6 /dev/vdl
+q lvextend -l +6 vg6/both /dev/mapper/crypt-k
+q lvcreate -y -n mixed -i 2 -I 16k -l 10 vg6
+fill vg6/open 5; fill vg6/both 10; fill vg6/mixed 20
+
 sync
 echo 3 > /proc/sys/vm/drop_caches
 for v in $(lvm lvs --noheadings -o lv_full_name 2>/dev/null); do
@@ -165,7 +176,7 @@ lvm lvs -a --noheadings --separator '|' -o lv_full_name,segtype,seg_start_pe,seg
 q vgchange -an vg2
 q cryptsetup close crypt
 q vgchange -an
-for d in g h i j; do q cryptsetup close crypt-$d; done
+for d in g h i j k; do q cryptsetup close crypt-$d; done
 sync
 echo TRUTH-END
 poweroff -f

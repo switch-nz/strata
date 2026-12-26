@@ -1,9 +1,10 @@
-"""Volumes spread over several disks that are each encrypted.
+"""Volumes spread over several disks that are each encrypted, or some of them.
 
 An installer often encrypts every disk by itself and then puts one LVM volume
 group or one Btrfs volume over all of them. What is inside can be found only
 once the disks are unlocked, one after another, so this is done anew each
-time one is. The disks have to be in one image, or opened as one."""
+time one is. Disks that are not encrypted can belong to it too. The disks have
+to be in one image, or opened as one."""
 
 import struct
 
@@ -17,6 +18,8 @@ SECTOR = 512
 class Inner(object):
     """The decrypted bytes of one unlocked volume. `group` says what it
     belongs to, None if to nothing that can be spread."""
+
+    encrypted = True
 
     def __init__(self, layout, part, reader):
         self.layout, self.part, self.reader = layout, part, reader
@@ -41,6 +44,55 @@ class Inner(object):
         """(where a byte is in the image, how many follow it there)."""
         here = volume._locate(self.layout, self.offset, offset)
         return here and (here[0], min(here[1], self.size - offset))
+
+
+def not_encrypted(layout):
+    """[Inner] of the disks of LVM and Btrfs that could be read all along."""
+    out = []
+    for part, reader in layout.plain.values():
+        one = Inner(layout, dict(part), reader)
+        one.encrypted = False
+        out.append(one)
+    return out
+
+
+def listed_from(layout, one):
+    """What was listed from a disk that is not encrypted, by itself: its own
+    entry first."""
+    lo, hi = one.offset, one.offset + one.size
+    return [p for p in layout["partitions"] if p["offset"] == lo] + [
+        p for p in layout["partitions"] if one.group[0] == "LVM2" and
+        p.get("lvm") and lo < p["offset"] < hi and
+        p.get("inside") is None and not p.get("across")]
+
+
+def take_out(layout, one):
+    """Put a disk that is not encrypted back to how it was before the part of
+    a volume on it was read, for all of the volume to be read."""
+    was = listed_from(layout, one)
+    layout.aside[one.offset] = [
+        (p, layout.regions.pop(p["offset"], None)) for p in was]
+    gone = {id(p) for p in was[1:]}
+    layout["partitions"] = [one.part if p is was[0] else p
+                            for p in layout["partitions"]
+                            if id(p) not in gone]
+    if one.part.get("pieces"):
+        layout.regions[one.offset] = one.reader
+
+
+def put_back(layout, offset):
+    """Undo take_out. Returns where the volumes put back are."""
+    was = layout.aside.pop(offset, None)
+    if not was:
+        return []
+    layout.regions.pop(offset, None)
+    layout["partitions"] = [
+        q for p in layout["partitions"]
+        for q in ([w[0] for w in was] if p["offset"] == offset else [p])]
+    for p, reader in was:
+        if reader is not None:
+            layout.regions[p["offset"]] = reader
+    return [p["offset"] for p, _ in was]
 
 
 class Joined(object):
@@ -103,7 +155,10 @@ def of_one_group(inners, new):
 def open_all(layout, inners):
     """List the volumes that `inners`, all of one group, hold together."""
     for i in inners:
-        layout.locked.setdefault(i.offset, dict(i.part))
+        if i.encrypted:
+            layout.locked.setdefault(i.offset, dict(i.part))
+        else:
+            take_out(layout, i)
     if inners[0].group[0] == "LVM2":
         return volume.open_lvm(Joined(inners), layout, together=True)
     used, twice = btrfsdisks.groups([i.device for i in inners])[0]
@@ -154,9 +209,11 @@ def _say(part, text):
         else text
 
 
-def offer(paths, opener, known):
+def offer(paths, opener, known, incomplete=()):
     """What mdraid.look says of several images that hold encrypted volumes
-    and are in no set in `known`, [a definition's member paths]."""
+    and are in no set in `known`, [a definition's member paths]. The members
+    in `incomplete` hold parts of volumes with others that were not found, so
+    one of those can be encrypted."""
     found = []
     for path in paths:
         if any(path in one for one in known):
@@ -169,13 +226,20 @@ def offer(paths, opener, known):
             getattr(img, "close", lambda: None)()
         if "LUKS" in kinds:
             found.append(path)
-    if len(found) < 2:
+    members = [{"path": p} for p in found]
+    if found:
+        members += [m for m in incomplete if m not in members]
+    if len(members) < 2:
         return [], set()
     names = [p.replace("\\", "/").rsplit("/", 1)[-1] for p in found]
+    more = len(members) - len(found)
     return [{
-        "title": "%d disks with encrypted volumes" % len(found),
+        "title": "%d disks with encrypted volumes" % len(found) if not more
+        else "%d disk%s with encrypted volumes and %d with part of a volume "
+             "whose other disks were not found" % (
+                 len(found), "" if len(found) == 1 else "s", more),
         "definition": {"name": "Encrypted disks", "level": "lvm",
-                       "members": [{"path": p} for p in found]},
+                       "members": members},
         "notes": ["Whether these belong together cannot be seen while they "
                   "are locked. Opened as one, each is unlocked by itself, and "
                   "an LVM volume group or a Btrfs volume that is spread over "

@@ -139,8 +139,8 @@ recognised and refused by name today; these entries are about *reading* it.
       `tests/crosscheck_lvmraid.py`. A group over several
       disks, or over RAID sets made of them, is read from all their images
       together (`raid.LVM`), also
-      where each disk is encrypted (`engine/together.py`). Not read: groups
-      with some disks encrypted and some not, VDO volumes, RAID
+      where each disk is encrypted, or some of them (`engine/together.py`).
+      Not read: VDO volumes, RAID
       with checksums of its own (dm-integrity) or caught while its layout was
       being changed, snapshots whose store has filled up, and volumes
       that were removed, whose earlier descriptions often stay in the metadata
@@ -206,9 +206,8 @@ recognised and refused by name today; these entries are about *reading* it.
       in every way Linux has (mirrors, stripes, RAID 10, 5 and 6), are read
       and checked against Linux itself (`tests/crosscheck_btrfs.py`), also
       with devices missing. A log left by lost power is
-      replayed in memory. Devices that are each encrypted are read together
-      once they are unlocked. Not done: volumes with only some of their
-      devices encrypted, volumes
+      replayed in memory. Devices that are encrypted, all or some, are read
+      together once they are unlocked. Not done: volumes
       with a raid stripe tree (zoned disks), seed devices, and
       deleted files whose folder is no longer known.
 - [~] **ZFS, what is left** — pools on one device or several, with

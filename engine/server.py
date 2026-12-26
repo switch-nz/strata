@@ -1334,7 +1334,19 @@ class Session:
         layout["partitions"] = [was.get(p["offset"], p)
                                 for p in layout["partitions"]
                                 if id(p) not in gone]
+        for at in others | {offset}:
+            for back in together_mod.put_back(layout, at):
+                self._forget(back, ev)
         return sorted(others - {offset})
+
+    def _forget(self, offset, ev):
+        """Drop what was read through a volume that is now read another
+        way."""
+        for cache in (self.fs_cache, self.reader_cache, self.vault_cache):
+            cache.pop(offset, None)
+        if REGISTRY is not None:
+            REGISTRY.drop_shared("fs", ev.path, offset)
+            REGISTRY.drop_shared("vault", ev.path, offset)
 
     def open_lvm(self, offset, ev):
         """List the logical volumes on an LVM2 physical volume inside a
@@ -1362,7 +1374,8 @@ class Session:
 
     def _together(self, offset, ev):
         """List what the volume at `offset` holds together with others that
-        are unlocked; None if there is nothing like that."""
+        are unlocked or were never encrypted; None if there is nothing like
+        that."""
         def inner(at):
             p = next((p for p in ev.volumes["partitions"]
                       if p["offset"] == at), None)
@@ -1372,13 +1385,23 @@ class Session:
         new = inner(offset)
         if new is None or new.group is None:
             return None
-        found = [i for i in map(inner, sorted(ev.unlocked)) if i]
-        found = [i.offset for i in together_mod.of_one_group(found, new)]
+        def members():
+            return together_mod.of_one_group(
+                [i for i in map(inner, sorted(ev.unlocked)) if i] +
+                together_mod.not_encrypted(ev.volumes), new)
+
+        found = members()
         if not found:
             return together_mod.say_alone(ev.volumes, new) or None
-        for at in found:
-            self._close_inside(at, ev)
-        return together_mod.open_all(ev.volumes, [inner(at) for at in found])
+        for one in found:
+            self._close_inside(one.offset, ev)
+        for one in found:
+            if not one.encrypted:
+                for p in together_mod.listed_from(ev.volumes, one):
+                    self.close_volume(p["offset"])
+                    self._forget(p["offset"], ev)
+        found = sorted(members(), key=lambda i: i.offset)
+        return together_mod.open_all(ev.volumes, found)
 
     def _note_unlock(self, offset, vault, ev):
         if self.case is None:

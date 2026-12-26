@@ -234,10 +234,12 @@ def look(paths, opener=None):
     groups, on = lvm.across(paths, [s["definition"] for s in made
                                     if s["definition"]], opener)
     windows, dynamic = ldm.across(paths, opener)
-    spread, shared = btrfsdisks.across(paths, opener)
+    spread, shared, incomplete = btrfsdisks.across(paths, opener)
+    for one in groups:
+        incomplete += one.pop("incomplete", [])
     known = [member_paths(s["definition"]) for s in groups + windows + spread
              + made if s["definition"]]
-    locked, sealed = together.offer(paths, opener, known)
+    locked, sealed = together.offer(paths, opener, known, incomplete)
     notes = ["%s holds no records of a RAID set, of LVM, of Windows "
              "dynamic disks or of a Btrfs volume over several disks." % short
              for short in without if short not in on | dynamic | shared | sealed | {

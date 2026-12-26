@@ -791,6 +791,7 @@ def _across(newest, found):
                          "used." % (name, " and ".join(f[1] for f in old)))
     if len(members) < 2 and not gone:
         return None
+    short = {"incomplete": members} if gone else {}
     if gone:
         notes.append(
             "%d of the group's %d disks %s not among these images (Linux knew "
@@ -801,4 +802,4 @@ def _across(newest, found):
                 newest.name, len(wanted)),
             "definition": {"name": str(newest.name)[:80], "level": "lvm",
                            "members": members} if len(members) > 1 else None,
-            "notes": notes, "members": []}
+            "notes": notes, "members": [], **short}

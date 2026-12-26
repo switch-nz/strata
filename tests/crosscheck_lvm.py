@@ -36,8 +36,10 @@ import crosscheck_knownstate  # noqa: E402
 
 DISKS = "abcdef"
 # Each encrypted by itself: a volume group over two, a Btrfs volume over two.
-ENCRYPTED = {"vg5": "gh", "spread": "ij"}
-SIZES = {"a": 512, "f": 256, "i": 256, "j": 256}                    # MB; the others are 128
+# Of vg6 only the first disk is.
+ENCRYPTED = {"vg5": "gh", "spread": "ij", "vg6": "kl"}
+PLAIN = "l"
+SIZES = {"a": 512, "f": 256, "i": 256, "j": 256}  # MB; others 128
 PASSWORD = "known-lvm"                          # what lvmboot/init uses
 # In the order they are loaded: each after the ones it uses.
 MODULES = ("libcrc32c", "raid6_pq", "xor", "async_tx", "async_memcpy",
@@ -342,29 +344,42 @@ def check_group(c, folder, t):
 
 
 def check_encrypted(c, folder, t, name, disks):
-    """What is spread over disks that are each encrypted, from the images of
-    all of them, unlocked one after another."""
-    area = "encrypted disks together"
+    """What is spread over disks that are each encrypted, or some of them,
+    from the images of all of them, unlocked one after another."""
+    some = [d for d in disks if d in PLAIN]
+    area = "disks of which some are encrypted" if some else \
+        "encrypted disks together"
     look = mdraid.look(["%s/%s.raw" % (folder, d) for d in disks])
     c.eq(area, name, "offered to be opened as one",
-         [s["title"] for s in look["sets"]], ["2 disks with encrypted "
-                                              "volumes"])
-    image = raid.RaidImage(look["sets"][0]["definition"])
+         [s["title"] for s in look["sets"]][-1:],
+         ["1 disk with encrypted volumes and 1 with part of a volume whose "
+          "other disks were not found" if some else
+          "2 disks with encrypted volumes"])
+    image = raid.RaidImage(look["sets"][-1]["definition"])
     layout = volume.scan(image)
     vaults, inners = {}, []
-    for part in list(layout["partitions"]):
+    if some:
+        c.eq(area, name, "volumes listed before",
+             [p["slot"] for p in layout["partitions"]
+              if p["type"] == "Logical volume"], ["vg6/open"])
+    for part in [p for p in layout["partitions"]
+                 if p["detected"] == "LUKS" or not some]:
         c.eq(area, name, "is seen as LUKS", part["detected"], "LUKS")
         vault = luks.Luks(volume.region(image, layout, part), part["size"])
         c.eq(area, name, "unlocks", vault.unlock(PASSWORD)["unlocked"], True)
         volume.unlocked(layout, part["offset"], vault)
         vaults[part["offset"]] = vault
         inners.append(together.Inner(layout, part, Decrypted(vault)))
+    inners += together.not_encrypted(layout)
     c.eq(area, name, "found to belong together",
-         together.of_one_group(inners, inners[1]), inners)
+         together.of_one_group(inners, inners[0]), inners)
+    c.eq(area, name, "disks", len(inners), len(disks))
     together.open_all(layout, inners)
 
     def stored(at, length):
-        base = max(b for b in vaults if b <= at)
+        base = max(i.offset for i in inners if i.offset <= at)
+        if base not in vaults:
+            return image.read_at(at, length)
         return vaults[base].read(at - base - vaults[base].payload_offset,
                                  length)
 
