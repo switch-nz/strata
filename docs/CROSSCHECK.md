@@ -593,6 +593,12 @@ same. Volumes of both byte orders, made by `makefs`, are compared with the
 folder they were made from. Results:
 [`CROSSCHECK-UFS-RESULTS.md`](CROSSCHECK-UFS-RESULTS.md).
 
+`tests/crosscheck_wapbl.py` does the same with NetBSD and its journal. NetBSD
+makes the volumes and changes them, and the machine is switched off at once, so
+the last changes are in the journal alone. NetBSD is then started again, mounts
+the disks as they were left and says what is on them. Strata reads the disks as
+they were left.
+
 ## Damaged volumes
 
 A volume that is damaged has to say so, on the volume and on the files it can

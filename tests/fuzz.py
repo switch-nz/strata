@@ -1040,6 +1040,14 @@ def _ufs_seed(version, order):
     return bytes(out)
 
 
+def _wapbl_seed():
+    import test_ufs as t
+    import imagebuild_ufs as b
+    old, new = t.WaitingJournal().pair()
+    return b.with_journal(old, new, blocks=200, start=150,
+                          extra=[(1000, 4)])
+
+
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
@@ -1343,6 +1351,7 @@ def targets():
         "engine.androidsuper", run_volume))
     out["hfsjournal"] = (_hfsjournal_seed, run_unsealed(
         "engine.fs.hfsjournal", run_volume))
+    out["wapbl"] = (_wapbl_seed, run_volume)
     out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)

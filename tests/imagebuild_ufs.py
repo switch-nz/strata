@@ -224,6 +224,66 @@ class Volume(object):
         return bytes(self.out)
 
 
+def with_journal(old, new, order="<", version=2, blocks=64, at_end=False,
+                 extra=(), start=0, split=5, size=512, turn=0):
+    """`old`, with what `new` has otherwise waiting in a NetBSD journal of
+    `blocks` blocks. The first records have older data for the same places.
+    `extra` are (first sector, sectors) that are logged and then revoked,
+    `start` is where in the journal's ring the first record begins."""
+    first = 65536 if version == 2 else 8192
+    out, new = bytearray(old), bytearray(new)
+    ring, end = (blocks - 2) * size, len(out)
+    at = end if at_end else end - blocks * size
+    assert at_end or not any(out[at:])
+    for raw in (out, new):
+        raw[first + 864:first + 866] = bytes((1, 1 if at_end else 2))
+        struct.pack_into(order + "4Q", raw, first + 872, at // size, blocks,
+                         size, 0 if at_end else 3)
+        flags, = struct.unpack_from(order + "I", raw, first + 1312)
+        struct.pack_into(order + "I", raw, first + 1312, flags | 0x100)
+        raw[first + 209] = 2
+    if at_end:
+        out += bytes(blocks * size)
+    places = [n for n in range(end // 512)
+              if out[n * 512:n * 512 + 512] != new[n * 512:n * 512 + 512]]
+    log = b""
+
+    def record(kind, rows):
+        body = b"".join(data for _, _, data in rows)
+        body += bytes(-len(body) % size)
+        head = struct.pack(order + "Iiii", kind, size + len(body), len(rows),
+                           0) + b"".join(
+            struct.pack(order + "qii", n, 0, length) for n, length, _ in rows)
+        return head.ljust(size, b"\0") + body
+    log += record(0x5741424F, [(n, 512, b"\xEE" * 512) for n in places[:3]]
+                  + [(n, k * 512, b"\xDD" * 512 * k) for n, k in extra])
+    if extra:
+        log += record(0x5741424E, [(n, k * 512, b"") for n, k in extra])
+    log += struct.pack(order + "IiiiII", 0x5741424D, size, 1, 1, 9,
+                       0).ljust(size, b"\0")
+    for i in range(0, len(places), split):
+        log += record(0x5741424F, [
+            (n, 512, bytes(new[n * 512:n * 512 + 512]))
+            for n in places[i:i + split]])
+    assert len(log) < ring, (len(log), ring)
+    circle = bytearray(b"\xCC" * ring)
+    for i in range(0, len(log), size):
+        where = (start * size + i) % ring
+        circle[where:where + size] = log[i:i + size]
+    tail = 2 * size + start * size
+    head = 2 * size + (start * size + len(log)) % ring
+
+    def header(generation, head, tail):
+        return struct.pack(
+            order + "IiIIiiQIIIIqqqq", 0x5741424C, size, 0, generation, 0, 0,
+            1700000000, 0, 1, size.bit_length() - 1, 9, head, tail, 2 * size,
+            ring).ljust(size, b"\0")
+    heads = [header(8, tail, tail), header(9, head, tail)]
+    out[at:at + 2 * size] = b"".join(heads[::-1] if turn else heads)
+    out[at + 2 * size:at + blocks * size] = circle
+    return bytes(out)
+
+
 def attributes(rows, order="<"):
     """An area of extended attributes: [(1 for user or 2, name, value)]."""
     out = b""

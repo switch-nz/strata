@@ -83,7 +83,21 @@ def make(image, out):
             fh.truncate(size << 20)
     for path in paths:
         args += ["-drive", "if=virtio,format=raw,cache=unsafe,file=" + path]
-    talk(args, not esp)
+    # An older system starts from a BIOS, which copies its screen to the
+    # serial port until the kernel runs.
+    talk(args, (() if esp else (
+        (b"Autoboot", "3", 300),
+        (b"OK", "set boot_serial=YES", 60),
+        (b"OK", "set boot_multicons=YES", 60),
+        (b"OK", "set console=comconsole", 60),
+        (b"OK", "boot", 60))) + (
+        (b"login:", "root", 900),
+        (b"# ", "exec /bin/sh", 60),
+        (b"# ", "mkdir /w && tar -C /w -xf /dev/vtbd1 && "
+                "sh /w/run.sh /w/truth; echo ended-$?", 60),
+        (b"ended-0", "tar -C /w -b 64 -cf /dev/vtbd1 truth; sync; "
+                     "echo written-$?", 3000),
+        (b"written-0", None, 300)))
     with tarfile.open(swap) as tar:
         for m in tar:
             if m.isfile() and os.path.dirname(m.name) in ("truth", "./truth"):
@@ -106,8 +120,10 @@ def serial_console(image, start, out):
                     "::/EFI/FREEBSD/loader.env"], check=True)
 
 
-def talk(args, loader):
-    """Log in on the serial console, run the script and pull the plug."""
+def talk(args, steps, who="FreeBSD"):
+    """Start the machine, go through `steps` on its serial console, and pull
+    the plug. Each is (what to wait for, what to type then or what makes it
+    from all that was said, seconds)."""
     vm = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
     seen = bytearray()
@@ -120,30 +136,18 @@ def talk(args, loader):
     threading.Thread(target=listen, daemon=True).start()
     at = 0
     try:
-        # An older system starts from a BIOS, which copies its screen to the
-        # serial port until the kernel runs.
-        for wait, text, limit in ((
-                (b"Autoboot", "3", 300),
-                (b"OK", "set boot_serial=YES", 60),
-                (b"OK", "set boot_multicons=YES", 60),
-                (b"OK", "set console=comconsole", 60),
-                (b"OK", "boot", 60)) if loader else ()) + (
-                (b"login:", "root", 900),
-                (b"# ", "exec /bin/sh", 60),
-                (b"# ", "mkdir /w && tar -C /w -xf /dev/vtbd1 && "
-                        "sh /w/run.sh /w/truth; echo ended-$?", 60),
-                (b"ended-0", "tar -C /w -b 64 -cf /dev/vtbd1 truth; sync; "
-                             "echo written-$?", 3000),
-                (b"written-0", None, 300)):
+        for wait, text, limit in steps:
             end = time.time() + limit
             while seen.find(wait, at) < 0:
                 if vm.poll() is not None or time.time() > end \
                         or b"ended-1" in seen:
-                    raise SystemExit("\nFreeBSD never said %r" % wait)
+                    raise SystemExit("\n%s never said %r" % (who, wait))
                 time.sleep(0.2)
             at = seen.find(wait, at) + len(wait)
-            if text:
+            if text is not None:
                 time.sleep(1)
+                if callable(text):
+                    text = text(bytes(seen))
                 at = len(seen)
                 for c in text + "\n":      # the loader misses fast typing
                     vm.stdin.write(c.encode())
@@ -157,15 +161,15 @@ def talk(args, loader):
 # -- comparing -----------------------------------------------------------------
 
 class Tally(object):
-    def __init__(self):
-        self.agree, self.bad = 0, []
+    def __init__(self, who="FreeBSD"):
+        self.agree, self.bad, self.who = 0, [], who
 
     def same(self, what, ours, theirs):
         if ours == theirs:
             self.agree += 1
         else:
-            self.bad.append("%s: Strata %s, FreeBSD %s" % (
-                what, str(ours)[:200], str(theirs)[:200]))
+            self.bad.append("%s: Strata %s, %s %s" % (
+                what, str(ours)[:200], self.who, str(theirs)[:200]))
 
 
 def lines(folder, name):

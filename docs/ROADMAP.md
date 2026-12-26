@@ -188,8 +188,10 @@ recognised and refused by name today; these entries are about *reading* it.
       in their inode, and files on a real-time device.
 - [~] **UFS, what is left** — UFS1 and UFS2 are read and compared with
       FreeBSD itself (`tests/crosscheck_ufs.py`) and, on published disks of
-      FreeBSD, NetBSD and OpenBSD, with Linux's driver. Not done: the
-      journals of gjournal and of NetBSD (WAPBL), files on a volume that was
+      FreeBSD, NetBSD and OpenBSD, with Linux's driver. What waits in
+      NetBSD's journal (WAPBL) is replayed in memory
+      (`tests/crosscheck_wapbl.py`). Not done: the journal of gjournal,
+      files on a volume that was
       in use as of its last change (soft updates need no replay, but numbers
       of free blocks can be old), opening a snapshot file as a volume with
       one click, and Solaris's own form of UFS.
