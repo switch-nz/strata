@@ -66,7 +66,7 @@ def boot(image, out, what, keep):
                                     os.path.basename(path)[:-4], path)]
     # In QEMU's own console, which Ctrl-A and C lead to and back from.
     slow = ((b"slow_the_disks", b"\x01c", 900),) + tuple(
-        (b"(qemu)", "block_set_io_throttle %s 0 0 0 0 0 5" % n, 30)
+        (b"(qemu)", "block_set_io_throttle %s 0 0 0 0 0 20" % n, 30)
         for n, v in VOLUMES.items() if v[3]) + (
         (b"(qemu)", b"\x01c", 30), (b"", "go", 30))
     base.talk(args, (

@@ -67,6 +67,22 @@ last() {
     cd /
 }
 
+busy() {
+    i=0
+    while :; do
+        i=$((i + 1))
+        mkdir "$1/last/round $i"
+        for k in 1 2 3 4 5 6 7 8; do
+            echo "$i $k" > "$1/last/round $i/$k"
+        done
+        mv "$1/many/a file with number $((i + 100))" "$1/last/round $i/moved"
+        rm "$1/last/round $((i - 1))/3"
+        echo "$i" >> "$1/size100"
+        sqlite3 "$1/last/database" \
+            "create table if not exists t (a); insert into t values ($i);"
+    done >/dev/null 2>&1
+}
+
 say() {
     cd "$1" || exit 1
     find -x . ! -type s | sort | while read -r f; do
@@ -114,14 +130,14 @@ if [ "$1" = make ]; then
     for name in old new attributes end; do last "/mnt/v/$name"; done
     # What changed is now in memory alone. Having one file written makes NetBSD
     # write the journal, and right after it the places. The disks are made slow
-    # first, so that the plug is pulled between the two.
+    # first, and changes go on until the plug is pulled, so that at any moment
+    # some are in the journal and not yet in their places.
     echo "slow-the-disks" | tr - _
     read -r answer
     for name in old new attributes end; do
-        sqlite3 "/mnt/v/$name/last/database" \
-            'pragma journal_mode=off; create table t (a);' &
+        busy "/mnt/v/$name" &
     done
-    wait
+    sleep 40
 else
     for v in $VOLUMES; do
         n=${v%%:*} name=${v#*:}
