@@ -21,6 +21,7 @@ GPT_GUIDS = {
     "af9b60a0-1431-4f62-bc68-3311714a69ad": "Windows dynamic disk",
     "de94bba4-06d1-4d40-a16a-bfd50179d6ac": "Windows Recovery",
     "0fc63daf-8483-4772-8e79-3d69d8477de4": "Linux filesystem",
+    "e75caf8f-f680-4cee-afa3-b001e56efc2d": "Windows Storage Spaces",
     "e6d6d379-f507-44c2-a23c-238f2a3df928": "Linux LVM",
     "a19d880f-05fc-4d3b-a006-743f0f84911e": "Linux RAID",
     "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f": "Linux swap",
@@ -1116,7 +1117,25 @@ def scan(source):
         open_apfs(source, layout)
         open_lvm(source, layout)
         open_btrfs(source, layout)
+        say_controller(source, layout)
     return layout
+
+
+def say_controller(source, layout):
+    """Say that a disk is from a hardware RAID or a Storage Spaces pool."""
+    from . import ctrlraid
+    said = ctrlraid.note(source)
+    if said:
+        layout.setdefault("findings", []).append(said)
+    for p in layout["partitions"]:
+        if p.get("type") == "Windows Storage Spaces" and \
+                not p.get("detected"):
+            p["detected"] = "Storage Spaces"
+            p["note"] = " ".join(n for n in (p.get("note"), (
+                "This disk is part of a Windows Storage Spaces pool. Strata "
+                "does not read what the pool holds: the volumes on it are "
+                "opened by a Windows computer with all disks of the pool."))
+                if n)
 
 
 def _joined(source):

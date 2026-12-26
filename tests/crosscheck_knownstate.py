@@ -84,11 +84,13 @@ from engine import (ewf, kernelsyms, memfiles, memhandle,  # noqa: E402
 # read belong to MsMpEng.exe and most have the newest keys (18,000 and
 # up), as if Windows compressed and freed them while the 30-second capture
 # ran: the store's records and regions for them read as free or empty.
+# Page tables of five processes held code or text by then; until Strata left
+# them out, 205 more "store pages" came from reading those as page tables.
 STORE_PINNED = {
     "ntkrnlmp.pdb/C29EBFB06B78B3C020DCA66D99713F9E1": {
-        "store_pages": 13094, "read": 8944,
-        "not_read": {"key": 2068, "region": 783, "record": 743,
-                     "decompress": 337, "resident": 219}},
+        "store_pages": 12889, "read": 8940,
+        "not_read": {"key": 1868, "region": 783, "record": 743,
+                     "decompress": 335, "resident": 220}},
 }
 
 

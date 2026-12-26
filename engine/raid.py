@@ -1,5 +1,6 @@
 """RAID 0, 1, 4, 5, 6 and 10 sets and linear ones (members one after another)
-reassembled from member images, and ZFS pools, LVM volume groups, Windows dynamic disks and Btrfs volumes of several devices.
+reassembled from member images, and ZFS pools, LVM volume groups, Windows
+dynamic disks and Btrfs volumes of several devices.
 
 A set is defined by an examiner (name, level, chunk size, layout, and
 the members in slot order, each with the offset where the array's data starts
@@ -16,8 +17,9 @@ Layout names and formulas follow Linux md:
   right-asymmetric parity as above; data fills the other members in order
   parity-last      parity always on the last member, as in RAID 4
   parity-first     parity always on the first member
-RAID 6 has the first four, with its second parity on the member after the
-first. RAID 10 keeps copies of each chunk "near" (on the members after it),
+RAID 6 has the first four, with its second parity on the member after the first,
+and the three of the DDF standard ("ddf-..."), which weigh the chunks for it in
+another way. RAID 10 keeps copies of each chunk "near" (on the members after it),
 "far" (one member on, in the next part of each disk) or "offset" (one member
 on, in the next row).
 Hardware controllers name these differently; the chunk placement is what
@@ -28,9 +30,8 @@ definition is only the images, in any order (fs/zfsdisks.py). So do the disks
 of an LVM volume group: they are read one after another, as one image, and
 volume.scan lists the volumes over all of them. A member of one can itself be
 a RAID set, as in a NAS with disks of different sizes, and so can a member of
-another RAID set. Windows dynamic disks,
-whose own database says what is on them, are read the same way, and so are the
-devices of a Btrfs volume."""
+another RAID set. Windows dynamic disks, whose own database says what is on
+them, are read the same way, and so are the devices of a Btrfs volume."""
 
 import hashlib
 import io
@@ -53,6 +54,9 @@ LINEAR = "linear"
 LEVELS = (0, 1, 4, 5, 6, 10, LINEAR, ZFS, LVM, LDM, BTRFS)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
+# RAID 6 as the DDF standard for controllers has it, by the names of mdadm.
+SIX_DDF = ("ddf-zero-restart", "ddf-N-restart", "ddf-N-continue")
+SIX_LAYOUTS = LAYOUTS + SIX_DDF
 FIVE_LAYOUTS = LAYOUTS + ("parity-last", "parity-first")
 DEFAULT_LAYOUT = "left-symmetric"
 TEN_LAYOUTS = tuple("%s=%d" % (kind, n) for kind in ("near", "far", "offset")
@@ -136,7 +140,7 @@ def clean_definition(d, inner=0):
         layout = d.get("layout") or (TEN_LAYOUTS[0] if level == 10
                                      else DEFAULT_LAYOUT)
         if layout not in (TEN_LAYOUTS if level == 10 else FIVE_LAYOUTS
-                          if level == 5 else LAYOUTS):
+                          if level == 5 else SIX_LAYOUTS):
             _bad("raid.layout_unknown", layout)
 
     raw = d.get("members")
@@ -227,6 +231,10 @@ def clean_definition(d, inner=0):
         if d["zones"] not in ZONES:
             _bad("raid.layout_unknown", d["zones"])
         out["zones"] = d["zones"]
+    if d.get("size") is not None and level not in OWN_WORD:
+        out["size"] = _whole(d["size"], "size")
+        if out["size"] <= 0:
+            _bad("raid.offset_range", 1, MAX_OFFSET)
     return out
 
 
@@ -306,6 +314,12 @@ def data_disk(layout, row, k, n):
 
 def six_parity(layout, row, n):
     """The members that hold P and Q in a row of RAID 6."""
+    if layout == "ddf-N-continue":
+        p = n - 1 - row % n
+        return p, (p - 1) % n
+    if layout == "ddf-N-restart":
+        p = n - 1 - (row + 1) % n
+        return p, (p + 1) % n
     p = parity_disk(layout, row, n)
     return p, (p + 1) % n
 
@@ -315,7 +329,14 @@ def six_data(layout, row, k, n):
     p, q = six_parity(layout, row, n)
     if layout in ("left-symmetric", "right-symmetric"):
         return (p + 2 + k) % n
+    if layout == "ddf-N-continue":
+        return (p + 1 + k) % n
     return [i for i in range(n) if i not in (p, q)][k]
+
+
+def six_power(layout, i, q, n):
+    """Which power of 2 the chunk of member `i` is multiplied by for Q."""
+    return i if layout in SIX_DDF else (i - q - 1) % n
 
 
 def _powers():
@@ -388,6 +409,8 @@ class RaidImage:
                     RaidImage(m["set"], opener) if m.get("set") else
                     self._open_member(i, m, opener))
             self._geometry()
+            if d.get("size"):
+                self.size = min(self.size, d["size"])
         except BaseException:
             self.close()
             raise
@@ -490,6 +513,8 @@ class RaidImage:
             usable.append(have if said is None else said)
         if d.get("zones") and len(set(usable)) > 1:
             return self._zoned(usable)
+        if min(usable) <= 0:
+            raise RaidError(_t("raid.smaller_than_chunk"))
         if self.level == LINEAR:
             self._zones, self.size = [], 0
             for u in usable:
@@ -637,7 +662,7 @@ class RaidImage:
         counted from the member after Q."""
         n = self._n
         p, q = six_parity(self.layout, row, n)
-        power = {i: _EXP[(i - q - 1) % n] for i in range(n)
+        power = {i: _EXP[six_power(self.layout, i, q, n)] for i in range(n)
                  if i not in (p, q)}
         other = next((i for i in power
                       if i != x and self._members[i] is None), None)
@@ -878,7 +903,7 @@ class RaidImage:
         for i in range(n):
             if i not in (p, q):
                 acc ^= int.from_bytes(d[i].translate(
-                    _times(_EXP[(i - q - 1) % n])), "big")
+                    _times(_EXP[six_power(self.layout, i, q, n)])), "big")
         return acc == int.from_bytes(d[q], "big")
 
     def _check_parity(self, progress):

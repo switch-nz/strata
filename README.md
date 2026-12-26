@@ -29,7 +29,7 @@ is a synthetic volume: every byte of it was generated for this screenshot.*
 | Apple sparse images | `.sparseimage` and `.asif` files, and `.sparsebundle` folders; encrypted ones are opened with their password |
 | Android sparse images | `.simg` |
 | QCOW2 | versions 2 and 3, including compressed clusters; a backing file may be raw, QCOW2 or any of the four formats above; an encrypted disk, or one with an external data file, subcluster tables or non-zlib compression, is refused |
-| RAID 0 / 1 / 5 / 6 / 10, LVM volume groups, Windows dynamic disks, Btrfs and ZFS over several devices | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. For a Linux RAID, LVM disks, Windows dynamic disks and Btrfs volumes these are read from the disks themselves. A ZFS pool of any layout needs only the images of its devices, in any order |
+| RAID 0 / 1 / 4 / 5 / 6 / 10, linear and nested sets, LVM volume groups, Windows dynamic disks, Btrfs and ZFS over several devices | assembled from member images (raw, E01 and the other image formats): the examiner gives the level, chunk size, RAID 5 layout, member order and data offsets; RAID 5 can be read with one member missing, and mirrors and parity are compared and reported as observed. For a Linux RAID, hardware RAID with DDF or Intel records, LVM disks, Windows dynamic disks and Btrfs volumes these are read from the disks themselves. A ZFS pool of any layout needs only the images of its devices, in any order |
 | AD1 | AccessData logical images |
 | AFF4 | a Map over one or more ImageStreams, or a bare ImageStream, zlib/Deflate-compressed or stored; a striped or segmented multi-volume set, or any other compression method, is refused |
 
@@ -84,8 +84,8 @@ reachable throughout, and deleted entries where the table says so.
 | Filesystem | What is read |
 |---|---|
 | **NTFS** | MFT records and attributes, resident and non-resident; data runs; LZNT1-compressed, sparse and encrypted attributes; valid data length (bytes past it read as zeros, as Windows returns them); alternate data streams; `$STANDARD_INFORMATION` and `$FILE_NAME` timestamps separately; the directory index; deleted records, those whose folder is gone in `$OrphanFiles`; names of deleted files left in folder indexes |
-| **FAT12/16/32** | boot parameter block, cluster chains, long filenames (checked against their short name's checksum), Windows NT's lower-case flags on short names, deleted entries with the first character recovered from a surviving long name, file slack, allocated-extent map |
-| **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, slack |
+| **FAT12/16/32** | boot parameter block, cluster chains, long filenames (checked against their short name's checksum), Windows NT's lower-case flags on short names, deleted entries with the first character recovered from a surviving long name, folders that nothing names any more in `$OrphanFiles`, file slack, allocated-extent map |
+| **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, folders that nothing names any more in `$OrphanFiles`, slack |
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such. Deleted files are listed by name for as long as the journal keeps them, those whose folder is gone by their inode, and a volume that lost power is shown with its journal replayed in memory |
 | **XFS** (versions 4 and 5) | inodes, extent lists and trees, folders of every form, symlinks, extended attributes; deleted files by name for as long as their folder or the volume's log has the name, with the blocks they were in, and as long as the log has them, with their size, owner and times. The log of a volume that lost power is replayed in memory |
 | **Btrfs** (one device or several) | subvolumes and snapshots, extents, inline files, zlib, LZO and Zstandard compression, symlinks, extended attributes; deleted files, folders and subvolumes from the tree blocks that have been replaced, with whether their space has been used again. The log of a volume that lost power is replayed in memory |
@@ -143,8 +143,8 @@ alongside the classification, and the measurement window is always stated.
 
 **Artefacts** — twenty parsers: volume layout, encrypted volumes, the change
 journal (`$UsnJrnl`), the NTFS log (`$LogFile`, shown as recorded), prefetch, shortcuts and Jump Lists, Recycle Bin,
-well-known registry keys, shellbags, Amcache and ShimCache, browser history,
-scheduled tasks, SRUM usage records, the Windows 11 search index,
+well-known registry keys, shellbags, Amcache and ShimCache, browser history
+(Chrome, Edge, Firefox and their relatives; not Internet Explorer's), scheduled tasks, SRUM usage records, the Windows 11 search index,
 Windows event logs, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before
 it runs, and a triage set covers the quick ones in a single pass.

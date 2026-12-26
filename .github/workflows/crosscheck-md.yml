@@ -2,19 +2,25 @@ name: Linux RAID
 
 # Boots a kernel from Ubuntu's own packages in QEMU, has Linux's mdadm make
 # RAID sets of each kind on empty disks, and compares what Strata reads from
-# the disks with what Linux read. tests/crosscheck_md.py. Any difference
-# fails the job.
+# the disks with what Linux read. tests/crosscheck_md.py. Then the same for
+# sets with the records of hardware controllers, DDF and Intel's, which mdadm
+# writes too: tests/crosscheck_ctrl.py. Any difference fails the job.
+# Linux 6.8 has no linear sets, so an older kernel is used as well.
 
 on:
   push:
     paths:
       - "engine/raid.py"
       - "engine/mdraid.py"
+      - "engine/ctrlraid.py"
+      - "engine/leftover.py"
       - "engine/lvm.py"
       - "engine/volume.py"
       - "tests/crosscheck_md.py"
       - "tests/crosscheck_lvm.py"
       - "tests/mdboot/**"
+      - "tests/crosscheck_ctrl.py"
+      - "tests/ctrlboot/**"
       - ".github/workflows/crosscheck-md.yml"
   workflow_dispatch:
 
@@ -27,13 +33,18 @@ concurrency:
 
 env:
   POOL: http://archive.ubuntu.com/ubuntu/pool/main/l
-  KERNEL: 6.8.0-31
 
 jobs:
   md:
     name: RAID sets against Linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [6.8.0-31, 5.15.0-25]
+    env:
+      KERNEL: ${{ matrix.kernel }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,9 +61,9 @@ jobs:
         # A release version, which stays in the archive.
         run: |
           mkdir -p ~/kernel && cd ~/kernel
-          curl -sSfL --retry 3 -o image.deb "$POOL/linux-signed/linux-image-$KERNEL-generic_$KERNEL.31_amd64.deb"
-          curl -sSfL --retry 3 -o modules.deb "$POOL/linux/linux-modules-$KERNEL-generic_$KERNEL.31_amd64.deb"
-          curl -sSfL --retry 3 -o extra.deb "$POOL/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o image.deb "$POOL/linux-signed/linux-image-$KERNEL-generic_$KERNEL.${KERNEL##*-}_amd64.deb"
+          curl -sSfL --retry 3 -o modules.deb "$POOL/linux/linux-modules-$KERNEL-generic_$KERNEL.${KERNEL##*-}_amd64.deb"
+          curl -sSfL --retry 3 -o extra.deb "$POOL/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.${KERNEL##*-}_amd64.deb"
       - name: Make the disks
         run: |
           PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_md.py make \
@@ -65,5 +76,19 @@ jobs:
           python3 tests/crosscheck_md.py check ~/disks --results /tmp/results.md
           echo "rc=$?" >> "$GITHUB_OUTPUT"
           cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Make disks with controllers' records
+        run: |
+          PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_ctrl.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --out ~/ctrl
+      - name: Check them
+        id: controllers
+        run: |
+          set +e
+          python3 tests/crosscheck_ctrl.py check ~/ctrl --results /tmp/ctrl.md
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          cat /tmp/ctrl.md >> "$GITHUB_STEP_SUMMARY"
       - name: Result
-        run: test "${{ steps.compare.outputs.rc }}" = 0
+        run: |
+          test "${{ steps.compare.outputs.rc }}" = 0 &&
+            test "${{ steps.controllers.outputs.rc }}" = 0

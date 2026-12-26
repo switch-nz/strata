@@ -11098,10 +11098,12 @@ const RAID_CHUNKS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288,
 const RAID_LAYOUTS = ['left-symmetric', 'left-asymmetric', 'right-symmetric',
                       'right-asymmetric'];
 const RAID_5_LAYOUTS = [...RAID_LAYOUTS, 'parity-last', 'parity-first'];
+const RAID_6_LAYOUTS = [...RAID_LAYOUTS, 'ddf-zero-restart', 'ddf-N-restart',
+                         'ddf-N-continue'];
 const RAID_10_LAYOUTS = ['near', 'far', 'offset'].flatMap(
   k => [2, 3, 4].map(n => `${k}=${n}`));
 const RAID = { members: [], focus: 0, primary: 0, dir: '/', add: false,
-               zones: null };
+               zones: null, size: null };
 
 const raidBlank = () => ({ path: '', offset: '', missing: false });
 const raidLevel = () => (Number.isNaN(+$('#raid-level').value)
@@ -11120,6 +11122,7 @@ function raidDialog() {
   RAID.focus = 0;
   RAID.primary = 0;
   RAID.zones = null;
+  RAID.size = null;
   $('#raid-name').value = '';
   $('#raid-level').value = '5';
   $('#raid-chunk').innerHTML = RAID_CHUNKS.map(c =>
@@ -11153,7 +11156,7 @@ function raidSync() {
   $('#raid-chunk-field').hidden = ![0, 4, 5, 6, 10].includes(level);
   $('#raid-layout-field').hidden = ![5, 6, 10].includes(level);
   const layouts = level === 10 ? RAID_10_LAYOUTS
-    : level === 5 ? RAID_5_LAYOUTS : RAID_LAYOUTS;
+    : level === 5 ? RAID_5_LAYOUTS : RAID_6_LAYOUTS;
   if ($('#raid-layout').options.length !== layouts.length
       || !layouts.includes($('#raid-layout').value)) {
     const was = $('#raid-layout').value;
@@ -11300,6 +11303,10 @@ function raidDefinition() {
   if (level === 0 && RAID.zones && members.every(m => m.length)) {
     d.zones = RAID.zones;
   }
+  // As long as the disks' own records say, unless a member was changed.
+  if (RAID.size && members.every(m => m.length || !(m.path || m.set))) {
+    d.size = RAID.size;
+  }
   return { definition: d };
 }
 
@@ -11343,6 +11350,7 @@ function raidUseSet(d) {
     path: m.path || '', offset: m.path || m.set ? String(m.offset || 0) : '',
     missing: !m.path && !m.set, length: m.length || null, set: m.set || null }));
   RAID.zones = d.zones || null;
+  RAID.size = d.size || null;
   RAID.focus = 0;
   RAID.primary = Math.max(0, d.members.findIndex(m => m.path || m.set));
   raidSync();

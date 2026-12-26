@@ -248,7 +248,7 @@ def check(folder):
             c.add("sets", name, "says which disk is out of date",
                   "b.raw (at" in notes and "out of date" in notes, notes)
         c.eq("sets", name, "members in order",
-             [m["path"] or m.get("set", {}).get("name")
+             [m.get("path") or m.get("set", {}).get("name")
               for m in s["definition"]["members"]], want)
         r = raid.RaidImage(s["definition"], opener)
         size, sha = t["volumes"][name]
@@ -278,6 +278,9 @@ def check(folder):
         if t["examine"][first]["Version"].strip() not in ("1.1", "1.2") \
                 or first[0] in "md" + WHOLE and first[0] != "d":
             continue
+        if name == "stale":
+            continue        # behind a filesystem of the set before it, whose
+            # first disk alone says it is as long as the set
         s = by_place[first[0], partitions(first[0])[first[1] - 1][0] * 512]
         c.add("without a partition table", name, "is found the same",
               s["definition"] in [x["definition"] for x in after])

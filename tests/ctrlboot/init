@@ -1,0 +1,92 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_ctrl.py makes: has Linux's
+# own md and mdadm make sets with the records hardware controllers use, DDF and
+# Intel's, puts files on them, and writes to the console what Linux then reads
+# from each.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+export DM_DISABLE_UDEV=1 IMSM_NO_PLATFORM=1 IMSM_DEVNAME_AS_SERIAL=1
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /run/mdadm /mnt /dev/md
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
+
+settle() {   # until nothing is being built or synced
+  while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do sleep 1; done
+}
+
+fill() {   # device, name, count
+  q /usr/sbin/mke2fs -q -t ext4 -L "$2" $1
+  q mount -t ext4 $1 /mnt
+  i=0
+  while [ $i -lt $3 ]; do
+    mkdir -p /mnt/folder$((i % 7))
+    dd if=/dev/urandom of=/mnt/folder$((i % 7))/file$i bs=4k count=$((i * 37 % 90 + 1)) 2>/dev/null
+    echo "FILE $2 folder$((i % 7))/file$i $(sha256sum < /mnt/folder$((i % 7))/file$i | cut -d' ' -f1)"
+    i=$((i + 1))
+  done
+  umount /mnt
+}
+
+container() {   # number, kind, disks
+  c=/dev/md$1 kind=$2
+  shift 2
+  q mdadm --create $c --run --metadata=$kind --level=container --raid-devices=$# "$@"
+  containers="$containers $c"
+}
+
+n=0
+array() {   # name, the disks in order or the container, mdadm's options
+  name=$1 members=$2
+  shift 2
+  q mdadm --create /dev/md$n --run --name=$name "$@" $members
+  settle
+  # Linux says itself which disk is at which place.
+  echo "MEMBERS $name $(mdadm --detail /dev/md$n | awk '$4 ~ /^[0-9]+$/ && $NF ~ /^\/dev/ {print $NF}' | tr '\n' ' ')"
+  fill /dev/md$n $name 12
+  names="$names $name:$n"
+  n=$((n + 1))
+}
+
+echo TRUTH-START
+container 100 ddf /dev/vda /dev/vdb /dev/vdc /dev/vdd
+z=--size=20480
+array d-stripe "/dev/vda /dev/vdb /dev/vdc /dev/vdd" --level=0 --raid-devices=4 --chunk=64 $z
+array d-mirror "/dev/vdb /dev/vda" --level=1 --raid-devices=2 $z
+array d-fivels "/dev/vdc /dev/vda /dev/vdb" --level=5 --raid-devices=3 --chunk=64 --layout=left-symmetric $z
+array d-fivela "/dev/vdd /dev/vdc /dev/vdb /dev/vda" --level=5 --raid-devices=4 --chunk=16 --layout=left-asymmetric $z
+array d-fivera "/dev/vda /dev/vdb /dev/vdd" --level=5 --raid-devices=3 --chunk=32 --layout=right-asymmetric $z
+array d-six0 "/dev/vda /dev/vdb /dev/vdc /dev/vdd" --level=6 --raid-devices=4 --chunk=16 --layout=ddf-zero-restart $z
+array d-sixr "/dev/vdb /dev/vda /dev/vdd /dev/vdc" --level=6 --raid-devices=4 --chunk=16 --layout=ddf-N-restart $z
+array d-sixc "/dev/vda /dev/vdc /dev/vdb /dev/vdd" --level=6 --raid-devices=4 --chunk=16 --layout=ddf-N-continue $z
+array d-ten "/dev/vdd /dev/vda /dev/vdc /dev/vdb" --level=10 --raid-devices=4 --chunk=64 --layout=n2 $z
+array d-ten3 "/dev/vdd /dev/vda /dev/vdc" --level=10 --raid-devices=3 --chunk=64 --layout=n2 $z
+array d-tenfar "/dev/vda /dev/vdb /dev/vdc /dev/vdd" --level=10 --raid-devices=4 --chunk=64 --layout=f2 $z
+
+container 101 imsm /dev/vde /dev/vdf
+array i-mirror "/dev/vde /dev/vdf" --level=1 --raid-devices=2 $z
+array i-stripe "/dev/vde /dev/vdf" --level=0 --raid-devices=2 --chunk=64
+container 102 imsm /dev/vdg /dev/vdh /dev/vdi
+array i-five "/dev/vdh /dev/vdg /dev/vdi" --level=5 --raid-devices=3 --chunk=64 $z
+array i-stripe3 "/dev/vdh /dev/vdg /dev/vdi" --level=0 --raid-devices=3 --chunk=16
+container 103 imsm /dev/vdj /dev/vdk /dev/vdl /dev/vdm
+array i-ten "/dev/vdk /dev/vdj /dev/vdm /dev/vdl" --level=10 --raid-devices=4 --chunk=64 $z
+array i-five4 "/dev/vdk /dev/vdj /dev/vdm /dev/vdl" --level=5 --raid-devices=4 --chunk=128
+
+sync
+echo 3 > /proc/sys/vm/drop_caches
+for x in $names; do
+  d=/dev/md${x#*:}
+  echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
+done
+sleep 6
+for x in $names; do q mdadm --stop /dev/md${x#*:}; done
+for c in $containers; do q mdadm --wait-clean $c; q mdadm --stop $c; done
+sync
+for c in a b c d e f g h i j k l m; do
+  mdadm --examine /dev/vd$c > /tmp/log 2>&1 || echo "EXAMINE FAILED $c"
+done
+echo TRUTH-END
+poweroff -f

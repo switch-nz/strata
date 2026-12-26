@@ -13,7 +13,7 @@ definitions for engine/raid.py, with what does not fit said."""
 import struct
 
 from .raid import (FIVE_LAYOUTS, LINEAR, MAX_CHUNK, MAX_DEEP, MAX_MEMBERS,
-                   MIN_CHUNK, TEN_LAYOUTS, RaidError, RaidImage,
+                   MIN_CHUNK, SIX_DDF, TEN_LAYOUTS, RaidError, RaidImage,
                    clean_definition)
 
 MAGIC = 0xA92B4EFC
@@ -21,6 +21,8 @@ SECTOR = 512
 BY_NUMBER = ("left-asymmetric", "right-asymmetric", "left-symmetric",
              "right-symmetric", "parity-first", "parity-last")
 assert set(BY_NUMBER) == set(FIVE_LAYOUTS)
+SIX_BY_NUMBER = dict(enumerate(BY_NUMBER[:4]))
+SIX_BY_NUMBER.update(zip((8, 9, 10), SIX_DDF))
 SPARE, FAULTY, JOURNAL = "spare", "faulty", "journal"
 RECOVERING, RESHAPING = 0x2, 0x4                # feature bits
 
@@ -171,9 +173,10 @@ def _ninety(d, at):
 def _layout(level, number):
     """A layout's name in engine/raid.py, or None for one it does not
     read."""
-    if level in (5, 6):
-        return BY_NUMBER[number] if number < (6 if level == 5 else 4) \
-            else None
+    if level == 5:
+        return BY_NUMBER[number] if number < len(BY_NUMBER) else None
+    if level == 6:
+        return SIX_BY_NUMBER.get(number)
     if level == 10:
         near, far, rest = number & 0xFF, number >> 8 & 0xFF, number >> 16
         name = "near=%d" % near if far == 1 and not rest else \
@@ -191,7 +194,7 @@ def _sum(d, order):
 
 def look(paths, opener=None):
     """The sets the images at `paths` belong to, and what was not found."""
-    from . import ldm, lvm, volume
+    from . import ctrlraid, ldm, lvm
     from .fs import btrfsdisks
     if opener is None:
         from .ewf import open_image as opener
@@ -212,6 +215,8 @@ def look(paths, opener=None):
             without.append(short)
         found += mine
     made = sets(found)
+    controllers, controlled = ctrlraid.across(paths, opener)
+    made += controllers
     # A set can be made of other sets: what the ones found hold is asked too.
     seen = 0
     for _ in range(MAX_DEEP - 1):
@@ -227,9 +232,10 @@ def look(paths, opener=None):
                                     if s["definition"]], opener)
     windows, dynamic = ldm.across(paths, opener)
     spread, shared = btrfsdisks.across(paths, opener)
-    notes = ["%s holds no records of a Linux RAID set, of LVM, of Windows "
+    notes = ["%s holds no records of a RAID set, of LVM, of Windows "
              "dynamic disks or of a Btrfs volume over several disks." % short
-             for short in without if short not in on | dynamic | shared]
+             for short in without if short not in on | dynamic | shared | {
+                 p.replace("\\", "/").rsplit("/", 1)[-1] for p in controlled}]
     return {"sets": groups + windows + spread + made, "notes": notes}
 
 
@@ -276,16 +282,21 @@ def sets(found):
     groups = {}
     for row in found:
         groups.setdefault((row[3].version[0], row[3].uuid), []).append(row)
-    return [_set(rows) for rows in groups.values()]
+    return [put_together(rows) for rows in groups.values()]
 
 
-def _set(rows):
+def put_together(rows):
+    """What to say of one set, from its members, and its definition when it
+    can be read."""
     newest = max(rows, key=lambda r: (r[3].events, r[3].updated))[3]
     notes = []
     out = {"title": newest.describe(), "definition": None, "notes": notes,
            "members": [{"path": path if isinstance(path, str) else None,
                         "offset": at, "role": m.role,
                         "events": m.events} for path, at, _, m in rows]}
+    if getattr(newest, "refused", None):
+        notes.append(newest.refused)
+        return out
     if newest.level not in (-1, 0, 1, 4, 5, 6, 10):
         notes.append("Strata does not put together %s sets." % newest.title)
         return out
@@ -362,6 +373,8 @@ def _set(rows):
         d["chunk"] = newest.chunk
     if newest.layout:
         d["layout"] = newest.layout
+    if getattr(newest, "size", None):
+        d["size"] = newest.size
     if gone and newest.level == 10:
         try:
             clean_definition(d)

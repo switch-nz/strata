@@ -384,11 +384,20 @@ ignores. Review what you share from a real image before sharing it.
 `tests/crosscheck_md.py` does for RAID sets what the next section says of LVM:
 Linux's own md and mdadm make sets of each level and layout in a virtual
 machine, some with disks missing or out of date, one over disks of different
-sizes, one with LVM on it as a NAS has. Strata is given the disks in no
+sizes, one with LVM on it as a NAS has, and three made of other sets. Strata is given the disks in no
 particular order, and what it works out from them, the sets it puts together
 and the files on them are compared with what mdadm says and Linux read. Each
-disk of a mirror is also read by itself. The results are in
+disk of a mirror is also read by itself, and the sets are looked for again on
+the disks without their partition tables. The results are in
 [CROSSCHECK-MD-RESULTS.md](CROSSCHECK-MD-RESULTS.md).
+
+`tests/crosscheck_ctrl.py` does the same for the records hardware controllers
+write, DDF and Intel's, which mdadm can write too. Every set is also put
+together with each of its disks missing in turn. The records are mdadm's: no
+disk that a controller itself wrote has been checked. The marks of other
+makers are those util-linux knows them by, and have been checked on built
+disks only. The results are in
+[CROSSCHECK-CTRL-RESULTS.md](CROSSCHECK-CTRL-RESULTS.md).
 
 ## macOS volumes
 
