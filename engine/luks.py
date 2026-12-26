@@ -150,6 +150,18 @@ class KeySlot:
                              if k != "salt"})
         return d
 
+def readable(vault):
+    """Whether the volume's cipher is one that is read here, so that a
+    password that opens nothing is a wrong one."""
+    try:
+        _decrypt_region(vault.cipher_name, vault.cipher_mode,
+                        bytes(vault.key_bytes), bytes(SECTOR))
+        hashlib.new(vault.hash_spec)
+    except (Unsupported, ValueError):
+        return False
+    return True
+
+
 class Luks:
 
     def __init__(self, source, size=None):

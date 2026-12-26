@@ -53,12 +53,12 @@ class Check:
         return [r for r in self.rows if not r[2]]
 
 
-def compare(c, area, item, path, raw, parents, snapshot=None):
+def compare(c, area, item, path, raw, parents, snapshot=None, password=None):
     """Strata's reading of `path` against the raw file `raw`: every byte, the
     same at positions that do not start on a boundary, and the parents it
     found."""
     try:
-        img = ewf.open_image(path) if snapshot is None else \
+        img = ewf.open_image(path, password) if snapshot is None else \
             raid.RaidImage(raid.clean_definition(
                 {"name": item[:80], "level": "snapshot", "snapshot": snapshot,
                  "members": [{"path": path}]}))
@@ -178,6 +178,123 @@ def kept_inside(c, folder):
         os.remove(raw)
 
 
+PASSWORD = "crosscheck-qcow2"
+
+
+def ways_to_store(c, folder):
+    """The ways a QCOW2 can keep its clusters: in parts, compressed with
+    Zstandard, in a file of their own, and encrypted."""
+    area = "Ways a QCOW2 can store its clusters, by QEMU"
+    size = 48 * MIB
+    secret = ["--object", "secret,id=s,data=" + PASSWORD]
+    luks = ["encrypt.format=luks", "encrypt.key-secret=s",
+            "encrypt.iter-time=50"]
+    parts, own = "extended_l2=on", "data_file=data.raw"
+    cases = [
+        ("in parts", [parts]),
+        ("in parts of large clusters", [parts, "cluster_size=2M"]),
+        ("in parts of the smallest clusters", [parts, "cluster_size=16k"]),
+        ("Zstandard", ["compression_type=zstd"]),
+        ("Zstandard, in parts", ["compression_type=zstd", parts]),
+        ("a file of their own", [own]),
+        ("a raw file of their own", [own, "data_file_raw=on"]),
+        ("a file of their own, in parts", [own, parts]),
+        ("LUKS", luks),
+        ("LUKS, small clusters", luks + ["cluster_size=512"]),
+        ("LUKS, in parts", luks + [parts]),
+        ("LUKS, a file of their own", luks + [own]),
+        ("LUKS, AES-128 in CBC with ESSIV", luks + [
+            "encrypt.cipher-alg=aes-128", "encrypt.cipher-mode=cbc",
+            "encrypt.ivgen-alg=essiv", "encrypt.ivgen-hash-alg=sha256",
+            "encrypt.hash-alg=sha1"]),
+        ("the older encryption", ["encrypt.format=aes",
+                                  "encrypt.key-secret=s"])]
+    for seed, (name, opts) in enumerate(cases, 80):
+        locked = any(o.startswith("encrypt") for o in opts)
+        password = PASSWORD if locked else None
+        # Each alone, and again under a disk of the same kind.
+        for deep in range(1 if own in opts else 2):
+            d = folder("stored, %s, %d" % (name, deep))
+            r = random.Random(seed * 10 + deep)
+            below = []
+            for n in range(deep + 1):
+                disk = os.path.join(d, "disk%d.qcow2" % n)
+                cmd = ["qemu-img", "create", "-q"] + secret + ["-f", "qcow2"]
+                for o in opts:
+                    # QEMU looks for it from where it is run, not beside.
+                    cmd += ["-o", o if o != own else "data_file=" +
+                            os.path.join(d, "data.raw").replace(",", ",,")]
+                if below:
+                    # Its size is given: it is not asked of a locked disk.
+                    cmd += ["-u", "-b", os.path.basename(below[0]), "-F",
+                            "qcow2"]
+                subprocess.run(cmd + [disk, str(size)], check=True,
+                               stdout=subprocess.DEVNULL)
+
+                def image(path):
+                    out = "driver=qcow2,file.filename=" + path.replace(
+                        ",", ",,")
+                    if locked:
+                        out += ",encrypt.key-secret=s"
+                        if below:
+                            out += ",backing.encrypt.key-secret=s"
+                    return out
+                cmds = []
+                for _ in range(120 if not n else 60):
+                    length = r.choice((512, 1024, 4096, 65536, 70144, 300032))
+                    at = r.randrange((size - length) // 512) * 512
+                    kind = r.randrange(10)
+                    cmds += ["-c", ("write -z %d %d" % (at, length)
+                                    if not kind else "discard %d %d" % (
+                                        at, length) if kind == 1 else
+                                    "write -P %d %d %d" % (
+                                        r.randrange(1, 256), at, length))]
+                if "compression_type=zstd" in opts:
+                    # First: a cluster already stored cannot be compressed.
+                    big = 65536
+                    cmds = [w for at in r.sample(range(size // big), 150)
+                            for w in ("-c", "write -c -P %d %d %d" % (
+                                r.randrange(1, 256), at * big, big))] + cmds
+                run("qemu-io", *(secret + cmds + ["--image-opts",
+                                                  image(disk)]))
+                below.insert(0, disk)
+            raw = os.path.join(d, "raw")
+            below.pop(0)
+            run("qemu-img", "convert", *(secret + [
+                "--image-opts", image(disk), "-O", "raw", raw]))
+            label = name + (", over another" if deep else "")
+            compare(c, area, label, disk, raw,
+                    [os.path.basename(p) for p in below], password=password)
+            for given in (None, "not it") if locked else ():
+                if given and "older" in name:
+                    continue            # nothing says that one is wrong
+                try:
+                    ewf.open_image(disk, given).close()
+                    got = "opened"
+                except ewf.PasswordNeeded as exc:
+                    got = "wrong" if exc.wrong else "needed"
+                want = "wrong" if given else "needed"
+                c.add(area, label + ": password " + want, got == want, got)
+            os.remove(raw)
+    # Data that QEMU itself compresses, which is not all one byte.
+    r = random.Random(99)
+    d = folder("stored, converted")
+    raw = os.path.join(d, "raw")
+    with open(raw, "wb") as fh:
+        words = [b"%d " % r.randrange(5000) for _ in range(4000)]
+        for n in range(size // MIB):
+            piece = b"".join(r.choices(words, k=MIB // 4))[:MIB]
+            fh.write(piece.ljust(MIB, b"\0") if n % 5 else r.getrandbits(
+                8 * MIB).to_bytes(MIB, "little"))
+    for name, opts in (("in clusters", "cluster_size=64k"),
+                       ("in large clusters", "cluster_size=2M"),
+                       ("in parts", "extended_l2=on")):
+        disk = os.path.join(d, name + ".qcow2")
+        run("qemu-img", "convert", "-c", "-f", "raw", "-O", "qcow2", "-o",
+            "compression_type=zstd," + opts, raw, disk)
+        compare(c, area, "a whole disk in Zstandard, " + name, disk, raw, [])
+
+
 def qemu_cases(c, work):
     size = 48 * MIB
 
@@ -249,6 +366,7 @@ def qemu_cases(c, work):
             ["base.qcow2"])
 
     kept_inside(c, folder)
+    ways_to_store(c, folder)
     m = "VMDK snapshots and split disks, by QEMU"
 
     def vm(sub, *more):

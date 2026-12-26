@@ -1,8 +1,8 @@
 """Unit tests for QEMU QCOW2 disks (engine.qcow2): clusters are found
 through the two-level table, unallocated and zero-flagged clusters read as
-zeros, compressed clusters are inflated, and disks that hold only a
-difference, are encrypted or use features Strata cannot read are refused
-rather than misread."""
+zeros, compressed clusters are inflated, clusters in parts, in a file of
+their own or encrypted are read, and disks that hold only a difference or use
+features Strata cannot read are refused rather than misread."""
 
 import hashlib
 import os
@@ -14,7 +14,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import imagebuild_luks                                           # noqa: E402
 import imagebuild_qcow2 as build                                 # noqa: E402
+import qcow2data                                                 # noqa: E402
 from engine import ewf, qcow2, raid                               # noqa: E402
 
 CS = 4096
@@ -158,6 +160,167 @@ class Compressed(QcowCase):
                             for f in img.info()["findings"]))
 
 
+class MadeByQemu(QcowCase):
+    """Disks QEMU made, against the digests of what it reads from them."""
+
+    def put(self, name, change=None):
+        data = qcow2data.file(name)
+        path = os.path.join(self.dir.name, name)
+        with open(path, "wb") as fh:
+            fh.write(change(data) if change else data)
+        return path
+
+    def check(self, path, password=None):
+        img = ewf.open_image(path, password)
+        self.addCleanup(img.close)
+        whole = img.read_at(0, img.size)
+        self.assertEqual(hashlib.sha256(whole).hexdigest(),
+                         qcow2data.DIGESTS[os.path.basename(path)])
+        for at in range(0, img.size - 700, 3333):
+            self.assertEqual(img.read_at(at, 700), whole[at:at + 700])
+        return img
+
+    def test_clusters_in_parts_and_zstandard(self):
+        img = self.check(self.put("parts0.qcow2"))
+        info = img.info()["acquisition"]
+        self.assertEqual((info["subcluster size"], info["compression"]),
+                         (512, "Zstandard"))
+
+    def test_parts_left_to_the_backing_file(self):
+        self.put("parts0.qcow2")
+        self.check(self.put("parts1.qcow2"))
+
+    def test_a_part_marked_as_stored_and_as_zeros(self):
+        def change(data):
+            data = bytearray(data)
+            l1, = struct.unpack_from(">Q", data, 40)
+            l2 = struct.unpack_from(">Q", data, l1)[0] & 0xFFFFFFFFFFFE00
+            states, = struct.unpack_from(">Q", data, l2 + 16 * 2 + 8)
+            self.assertTrue(states >> 16 & 1)
+            struct.pack_into(">Q", data, l2 + 16 * 2 + 8,
+                             states | 1 << (16 + 32))
+            return bytes(data)
+        img = ewf.open_image(self.put("parts0.qcow2", change))
+        self.addCleanup(img.close)
+        self.assertEqual(img.read_at(40960, 512), bytes(512))
+        self.assertIn("contradicts itself", " ".join(img.info()["findings"]))
+
+    def test_clusters_in_a_file_of_their_own(self):
+        data = self.put("own.data")
+        img = self.check(self.put("own.qcow2"))
+        self.assertEqual(img.read_at(0, 512), b"\x05" * 512)
+        self.assertEqual(img.segment_paths[1:], [os.path.realpath(data)])
+        self.assertEqual(img.parent_paths(), [])
+        self.assertIn("own.data", " ".join(img.info()["findings"]))
+
+    def test_a_data_file_that_is_a_link_is_not_followed(self):
+        real = os.path.join(self.dir.name, "elsewhere")
+        with open(real, "wb") as fh:
+            fh.write(bytes(65536))
+        try:
+            os.symlink(real, os.path.join(self.dir.name, "own.data"))
+        except OSError:
+            self.skipTest("no links here")
+        with self.assertRaises(ewf.UnsupportedContainer):
+            ewf.open_image(self.put("own.qcow2"))
+
+    def test_the_older_encryption(self):
+        path = self.put("older.qcow2")
+        img = self.check(path, "older-key")
+        self.assertIn("encrypted", img.info()["format"])
+        self.assertIn("whether a password is right",
+                      " ".join(img.info()["findings"]))
+        img = ewf.open_image(path, "not it")
+        self.addCleanup(img.close)
+        self.assertNotEqual(img.read_at(1024, 512), b"\x07" * 512)
+
+
+class Encrypted(QcowCase):
+    """A disk with a LUKS header, as QEMU writes them."""
+
+    WORDS = "the right one"
+
+    def make(self, name="disk.qcow2", backing=None, clusters=None):
+        self.clusters = clusters or {0: pattern(CS, 3), 2: pattern(CS, 8)}
+        data = bytearray(build.build(
+            6 * CS, self.clusters, version=3, crypt=2, backing=backing,
+            backing_format=b"qcow2" if backing else None))
+        luks, key = imagebuild_luks.build_luks1(self.WORDS)
+        l1, = struct.unpack_from(">Q", data, 40)
+        l2 = struct.unpack_from(">Q", data, l1)[0] & 0xFFFFFFFFFFFE00
+        for n in self.clusters:
+            at = struct.unpack_from(">Q", data, l2 + 8 * n)[0] & 0xFFFFFFFFFE00
+            for i in range(at, at + CS, 512):
+                data[i:i + 512] = imagebuild_luks._xts_encrypt(
+                    key, i // 512, bytes(data[i:i + 512]))
+        data += bytes(-len(data) % CS)
+        end = 112                       # after the header's other extensions
+        if backing:
+            end += 8 + 8
+        struct.pack_into(">IIQQ", data, end, 0x0537BE77, 16, len(data),
+                         len(luks))
+        path = os.path.join(self.dir.name, name)
+        with open(path, "wb") as fh:
+            fh.write(bytes(data) + luks)
+        return path
+
+    def test_is_read_with_its_password(self):
+        img = ewf.open_image(self.make(), self.WORDS)
+        self.addCleanup(img.close)
+        self.assertEqual(img.read_at(0, 3 * CS), self.clusters[0] +
+                         bytes(CS) + self.clusters[2])
+        self.assertEqual(img.read_at(2 * CS + 100, 1000),
+                         self.clusters[2][100:1100])
+        self.assertIn("LUKS", img.info()["acquisition"]["encryption"])
+        img.require_password(self.WORDS)
+        for given in None, "another":
+            with self.assertRaises(ewf.PasswordNeeded):
+                img.require_password(given)
+        with self.assertRaises(raid.RaidError) as cm:
+            raid.RaidImage({"name": "x", "level": "snapshot", "snapshot": "1",
+                            "members": [{"path": img.path}]})
+        self.assertIn("password", str(cm.exception))
+
+    def test_asks_for_it(self):
+        path = self.make()
+        for given, wrong in (None, False), ("another", True):
+            with self.assertRaises(ewf.PasswordNeeded) as cm:
+                ewf.open_image(path, given)
+            self.assertEqual(cm.exception.wrong, wrong)
+            self.assertIn("QCOW2", cm.exception.format)
+
+    def test_so_does_a_disk_made_from_it(self):
+        self.make("base.qcow2")
+        base = self.clusters
+        for path in (self.make("top.qcow2", b"base.qcow2",
+                               {1: pattern(CS, 4)}),
+                     self.plain(b"base.qcow2")):
+            with self.assertRaises(ewf.PasswordNeeded):
+                ewf.open_image(path)
+            img = ewf.open_image(path, self.WORDS)
+            self.addCleanup(img.close)
+            self.assertEqual(img.read_at(0, 3 * CS), base[0] +
+                             pattern(CS, 4) + base[2])
+            self.assertTrue(hasattr(img, "require_password"))
+
+    def plain(self, backing):
+        path = os.path.join(self.dir.name, "plain.qcow2")
+        with open(path, "wb") as fh:
+            fh.write(build.build(6 * CS, {1: pattern(CS, 4)}, version=3,
+                                 backing=backing, backing_format=b"qcow2"))
+        return path
+
+    def test_a_damaged_header_is_not_called_a_wrong_password(self):
+        path = self.make()
+        with open(path, "r+b") as fh:
+            fh.seek(112 + 8)
+            fh.write(struct.pack(">Q", 1 << 40))
+        with self.assertRaises(ewf.UnsupportedContainer) as cm:
+            ewf.open_image(path, self.WORDS)
+        self.assertNotIsInstance(cm.exception, ewf.PasswordNeeded)
+        self.assertIn("LUKS header", str(cm.exception))
+
+
 class Refusals(QcowCase):
     def test_a_disk_without_its_backing_file_is_refused(self):
         exc = self.refused(build.build(2 * CS, {0: pattern(CS, 1)},
@@ -165,18 +328,23 @@ class Refusals(QcowCase):
                            "base.qcow2")
         self.assertIn("same folder", exc.advice)
 
-    def test_an_encrypted_disk_is_refused(self):
-        self.refused(build.build(2 * CS, {}, crypt=1), "encrypted")
+    def test_a_disk_encrypted_in_an_unknown_way_is_refused(self):
+        self.refused(build.build(2 * CS, {}, crypt=3), "encrypted")
+        self.refused(build.build(2 * CS, {}, crypt=1), "Enter its password")
 
-    def test_external_data_and_extended_l2_are_refused(self):
+    def test_a_disk_without_its_data_file_is_refused(self):
         self.refused(build.build(2 * CS, {}, version=3, incompatible=1 << 2),
-                     "external file")
+                     "another file")
+        exc = self.refused(qcow2data.file("own.qcow2"), "own.data")
+        self.assertIn("same folder", exc.advice)
+
+    def test_clusters_too_small_for_parts_are_refused(self):
         self.refused(build.build(2 * CS, {}, version=3, incompatible=1 << 4),
-                     "extended L2")
+                     "2^12")
 
     def test_other_compression_types_are_refused(self):
         self.refused(build.build(2 * CS, {}, version=3, incompatible=1 << 3,
-                                 compression=1), "method 1")
+                                 compression=2), "method 2")
 
     def test_unknown_incompatible_features_are_refused(self):
         self.refused(build.build(2 * CS, {}, version=3, incompatible=1 << 9),

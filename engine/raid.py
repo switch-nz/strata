@@ -450,6 +450,7 @@ class RaidImage:
             raise RaidError(
                 _t("raid.member_unreadable") % (
                     i + 1, os.path.basename(m["path"]),
+                    _t("raid.member_locked") if hasattr(exc, "wrong") else
                     getattr(exc, "message", None) or str(exc)),
                 "Every member of the set must be an image file that can be "
                 "read.")
