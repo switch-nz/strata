@@ -13,7 +13,7 @@ when it is asked for."""
 import struct
 
 from . import lvm, mdraid
-from .fs import ufs
+from .fs import erofs, ufs
 
 MIB, GIB = 1 << 20, 1 << 30
 LEAST = 16 << 10
@@ -23,6 +23,7 @@ FAR = 16 << 40          # an image can claim to be of any size
 SIGNS = ((b"NTFS    ", 3), (b"EXFAT   ", 3), (b"-FVE-FS-", 3),
          (b"LUKS\xba\xbe", 0), (b"FAT12   ", 54), (b"FAT16   ", 54),
          (b"FAT32   ", 82), (b"XFSB", 0), (b"\x53\xEF", 1080),
+         (erofs.MAGIC, 1024),
          (b"H+\0\4", 1024), (b"HX\0\5", 1024), (b"NXSB", 32),
          (b"CS\x01\0", 88), (b"LABELONE", 0), (b"LABELONE", 512),
          (b"LABELONE", 1024), (b"LABELONE", 1536), (b"_BHRfS_M", 65600),
@@ -100,6 +101,9 @@ def measure(src):
         if group[:4] != b"XAGF" or group[8:12] != bytes(4):
             return None
         return size * blocks or None
+    if d[1024:1028] == erofs.MAGIC:
+        got = erofs.find(src)
+        return got and got.size
     if d[1080:1082] == b"\x53\xEF":
         blocks, = struct.unpack_from("<I", d, 1024 + 4)
         shift, = struct.unpack_from("<I", d, 1024 + 24)

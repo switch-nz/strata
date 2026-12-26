@@ -18,6 +18,7 @@ from engine import decmpfs                                    # noqa: E402
 from engine.ewf import OffsetReader                           # noqa: E402
 from engine.fs.ntfs import open_fs                            # noqa: E402
 
+import imagebuild_lzbitmap as lzbitmap                       # noqa: E402
 import lzfse_vectors                                          # noqa: E402
 
 LZ_STREAM, LZ_PLAIN = lzfse_vectors.unpack(lzfse_vectors.LZVN)
@@ -130,9 +131,15 @@ class Compressed(unittest.TestCase):
             compressed_file(7, SMALL, "l-inline"),
             compressed_file(4, BIG, "z-fork"),
             compressed_file(8, BIG, "l-fork"),
+            ("unknown", UF_COMPRESSED,
+             [lambda oid: embedded(oid, "com.apple.decmpfs",
+                                   dc.header(15, 900) + b"\xff")], None),
             ("lzbitmap", UF_COMPRESSED,
              [lambda oid: embedded(oid, "com.apple.decmpfs",
-                                   dc.header(13, 900) + b"\xff")], None),
+                                   dc.header(13, len(SMALL))
+                                   + lzbitmap.encode(SMALL))], None),
+            compressed_file(14, BIG, "lzbitmap-fork", blocks=[
+                lzbitmap.encode(b) for b in dc.split(BIG)]),
             ("lzfse", UF_COMPRESSED,
              [lambda oid: embedded(oid, "com.apple.decmpfs",
                                    dc.header(11, len(LZ_PLAIN)) + LZ_STREAM)],
@@ -174,14 +181,21 @@ class Compressed(unittest.TestCase):
         self.assertEqual(e["size"], len(LZ_BIG))
         self.assertEqual(self.fs.read_file(e), LZ_BIG)
 
+    def test_lzbitmap_is_decompressed_from_both_places(self):
+        for name, want in (("lzbitmap", SMALL), ("lzbitmap-fork", BIG)):
+            e = self.v.entry(name)
+            self.assertEqual(e["size"], len(want))
+            self.assertEqual(self.fs.read_file(e), want)
+            self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
+
     def test_a_method_that_is_not_read_is_reported_not_faked(self):
-        e = self.v.entry("lzbitmap")
+        e = self.v.entry("unknown")
         self.assertTrue(e["compression_unsupported"])
         for read in (self.fs.read_file, lambda e: self.fs.read_range(e, 0, 9)):
-            with self.assertRaisesRegex(ValueError, "LZBITMAP"):
+            with self.assertRaisesRegex(ValueError, "type 15"):
                 read(e)
-        self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
-        self.assertTrue(any("does not decompress" in f
+        self.assertIn("type 15", self.fs.stat(e)["note"])
+        self.assertTrue(any("method Strata does not know" in f
                             for f in self.fs.info()["findings"]))
 
     def test_flag_without_attribute_is_shown_as_stored(self):

@@ -145,7 +145,7 @@ class Header(unittest.TestCase):
             h = decmpfs.parse_header(build.header(kind, 1))
             self.assertEqual((h["codec"], h["in_resource_fork"]), (codec, fork))
             self.assertEqual(h["supported"],
-                             codec in ("zlib", "LZVN", "LZFSE", "raw"))
+                             codec is not None)
 
     def test_other_values_are_not_headers(self):
         for value in (None, b"", b"fpmc", b"fpmc" + bytes(11),
@@ -159,7 +159,7 @@ class Header(unittest.TestCase):
         self.assertIn("type 99", decmpfs.describe(h))
 
     def test_an_unsupported_codec_is_refused_by_name(self):
-        for kind, text in ((13, "LZBITMAP"), (14, "LZBITMAP"), (5, "type 5")):
+        for kind, text in ((5, "type 5"), (15, "type 15")):
             h = decmpfs.parse_header(build.header(kind, 10))
             with self.assertRaises(decmpfs.DecmpfsError) as cm:
                 decmpfs.Compressed(h)

@@ -35,7 +35,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import ewf, filesearch, volume  # noqa: E402
+import imagebuild_decmpfs as dc  # noqa: E402
+from engine import ewf, filesearch, lzbitmap, volume  # noqa: E402
 from engine.fs.ntfs import open_fs  # noqa: E402
 
 MIB = 1 << 20
@@ -104,6 +105,77 @@ def xattrs(path):
                          path)
             out[name.decode()] = val.raw[:size]
     return out
+
+
+LZBITMAP = 0x702                # COMPRESSION_LZBITMAP, since macOS 13
+
+
+def apple_codec(call, data, room):
+    """What Apple's own compression library makes of `data`."""
+    lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+    fn = getattr(lib, call)
+    fn.restype = ctypes.c_size_t
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                   ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]
+    out = ctypes.create_string_buffer(room)
+    n = fn(out, room, data, len(data), None, LZBITMAP)
+    return out.raw[:n]
+
+
+def apple_lzbitmap(data):
+    got = apple_codec("compression_encode_buffer", data, 2 * len(data) + 4096)
+    if not got:
+        raise RuntimeError("macOS did not compress %d bytes" % len(data))
+    return got
+
+
+def lzbitmap_file(path, kind, data):
+    """`data` as a file that macOS decompresses when it is read."""
+    blocks = [apple_lzbitmap(b) for b in dc.split(data)]
+    with open(path, "wb"):
+        pass
+    value = dc.header(kind, len(data)) + (blocks[0] if kind == 13 else b"")
+    values = [("com.apple.decmpfs", value)]
+    if kind == 14:
+        values.append(("com.apple.ResourceFork", dc.lzvn_fork(blocks)))
+    for name, value in values:          # 0x21: this link, and its own data
+        _done(libc.setxattr(_path(path), name.encode(), value, len(value), 0,
+                            0x21), path)
+    os.chflags(path, stat.UF_COMPRESSED)
+    try:
+        with open(path, "rb") as fh:
+            if fh.read() != data:
+                raise RuntimeError("macOS reads something else")
+    except (OSError, RuntimeError):
+        os.unlink(path)
+        raise
+
+
+def lzbitmap_streams(c):
+    """Streams that macOS writes, read by Strata."""
+    rng = random.Random(11)
+    with open(__file__, "rb") as fh:
+        text = fh.read()
+    for n in range(400):
+        size = rng.choice((1, 7, 8, 9, 100, 4000, 32768, 32769, 65536,
+                           rng.randrange(1, 200000)))
+        start = rng.randrange(len(text))
+        data = rng.choice((
+            lambda: ((text[start:] + text) * 9)[:size],
+            lambda: bytes(size), lambda: rng.randbytes(size),
+            lambda: bytes(rng.choices(b"ab  ", k=size)),
+            lambda: (rng.randbytes(rng.randrange(1, 400)) * size)[:size]))()
+        stream = apple_lzbitmap(data)
+        try:
+            got = lzbitmap.decode(stream, size)
+        except lzbitmap.LzbitmapError as exc:
+            got = str(exc)
+        c.add("LZBITMAP", "written by macOS, read by Strata", got == data,
+              "%d bytes: %s; %s" % (
+                  size, got if isinstance(got, str) else "other bytes",
+                  stream[:300].hex()))
+    print("LZBITMAP of 300 bytes of this script, twice, and 99 zeros:",
+          apple_lzbitmap(text[:300] * 2 + bytes(99)).hex())
 
 
 def clone(a, b):
@@ -247,6 +319,14 @@ def fill(root, seed, apfs):
     attempt("compressed files", lambda: run(
         "ditto", "--hfsCompression", source, path("compressed")))
     shutil.rmtree(source)
+    long = b"".join(rng.randbytes(900) + b"text %d " % n * 2000
+                    for n in range(9))
+    for name, kind, data in (("held in the attribute", 13, b"words " * 900),
+                             ("one block", 14, long[:60000]),
+                             ("blocks", 14, long)):
+        write("lzbitmap/other", b"")
+        attempt("LZBITMAP, " + name, lambda: lzbitmap_file(
+            path("lzbitmap/" + name), kind, data))
 
     # Modes, owners, flags, times.
     for mode in (0o000, 0o600, 0o755, 0o4755, 0o1777):
@@ -724,6 +804,10 @@ def main():
     c = Check()
     tmp = tempfile.mkdtemp(prefix="strata-macos-")
     try:
+        try:
+            lzbitmap_streams(c)
+        except (OSError, AttributeError, RuntimeError) as exc:
+            c.add("LZBITMAP", "compared", False, str(exc))
         for job in (("Mac first", "APFS", "GPTSPUD",
                      (("Mac second", "APFS"),
                       ("Mac third", "Case-sensitive APFS"))),

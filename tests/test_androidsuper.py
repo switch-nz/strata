@@ -106,14 +106,11 @@ class Super(unittest.TestCase):
     def test_being_updated_switched_off_or_nothing_known(self):
         _src, got = scan(self.build(
             [[("system_a", 4, SYSTEM[2]), ("off", 8, VENDOR[2]),
-              ("odd", 0, [(8, END - 100, 0)]),
-              ("erofs", 0, [(8, END - 80, 0)])]],
-            {END - 78: b"\xE2\xE1\xF5\xE0", AT_A: A}))
+              ("odd", 0, [(8, END - 100, 0)])]], {AT_A: A}))
         rows = listed(got)
         self.assertIn("was updating it", rows["system_a"]["note"])
         self.assertIn("switched off", rows["off"]["note"])
         self.assertIn("No filesystem", rows["odd"]["note"])
-        self.assertIn("EROFS", rows["erofs"]["note"])
 
     def test_zeros(self):
         src, got = scan(self.build([[

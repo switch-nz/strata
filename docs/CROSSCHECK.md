@@ -406,6 +406,13 @@ disks only. The results are in
 "super" partition of Google's Android emulator images with those 7-Zip finds:
 their names, sizes and the SHA-256 of all their bytes. The results are in
 [CROSSCHECK-SUPER-RESULTS.md](CROSSCHECK-SUPER-RESULTS.md).
+A partition with EROFS is also compared, file by file, with what `fsck.erofs`
+unpacks from it.
+
+`tests/crosscheck_erofs.py` has mkfs.erofs make volumes of one folder in every
+form it knows, compressed and not, and compares what Strata reads from each with
+what Linux's own driver reads in a virtual machine:
+[CROSSCHECK-EROFS-RESULTS.md](CROSSCHECK-EROFS-RESULTS.md).
 
 ## macOS volumes
 
@@ -597,7 +604,8 @@ folder they were made from. Results:
 makes the volumes and changes them, and the machine is switched off at once, so
 the last changes are in the journal alone. NetBSD is then started again, mounts
 the disks as they were left and says what is on them. Strata reads the disks as
-they were left.
+they were left. Results:
+[`CROSSCHECK-WAPBL-RESULTS.md`](CROSSCHECK-WAPBL-RESULTS.md).
 
 ## Damaged volumes
 

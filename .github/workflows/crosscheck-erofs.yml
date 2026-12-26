@@ -1,0 +1,62 @@
+name: EROFS
+
+# mkfs.erofs makes volumes in every form it knows, Linux mounts them in a
+# virtual machine, and what Strata reads is compared with what Linux read.
+# tests/crosscheck_erofs.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/erofs.py"
+      - "tests/crosscheck_erofs.py"
+      - "tests/crosscheck_lvm.py"
+      - "tests/erofsboot/**"
+      - ".github/workflows/crosscheck-erofs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erofs-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  POOL: http://archive.ubuntu.com/ubuntu/pool/main/l
+  KERNEL: 6.8.0-31
+
+jobs:
+  erofs:
+    name: EROFS volumes against Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU and the programs that write volumes
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd \
+            lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs \
+            erofs-utils attr
+      - name: Download the kernel
+        # A release version, which stays in the archive.
+        run: |
+          mkdir -p ~/kernel && cd ~/kernel
+          curl -sSfL --retry 3 -o image.deb "$POOL/linux-signed/linux-image-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o modules.deb "$POOL/linux/linux-modules-$KERNEL-generic_$KERNEL.31_amd64.deb"
+          curl -sSfL --retry 3 -o extra.deb "$POOL/linux/linux-modules-extra-$KERNEL-generic_$KERNEL.31_amd64.deb"
+      - name: Make the volumes
+        run: |
+          sudo env "PATH=$PATH:/usr/sbin:/sbin" python3 tests/crosscheck_erofs.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --out ~/volumes
+          sudo chown -R "$USER" ~/volumes
+      - name: Check
+        run: |
+          python3 tests/crosscheck_erofs.py check ~/volumes --results /tmp/results.md
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,9 @@ which reads them as well:
 Each image is a disk with a super partition on it, as those of the Android
 emulator are, or the partition alone. Compared: the names of the partitions,
 their sizes and the SHA-256 of all of their bytes. Whether a file system that
-Strata reads starts in each, and how many files it lists, is said as well."""
+Strata reads starts in each, and how many files it lists, is said as well. An EROFS
+file system is compared with what fsck.erofs unpacks from it, which must run
+as root for the owners."""
 import argparse
 import hashlib
 import os
@@ -18,8 +20,10 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 
+import crosscheck_erofs  # noqa: E402
 from engine import ewf, filesearch, volume  # noqa: E402
 from engine.fs.ntfs import open_fs  # noqa: E402
 
@@ -56,6 +60,21 @@ def theirs(path, tmp):
             os.path.getsize(os.path.join(out, name)), h.hexdigest())
     shutil.rmtree(out)
     return rows
+
+
+def erofs(name, source, size, fs, tmp):
+    """How many things in an EROFS volume differ from what fsck.erofs
+    unpacks."""
+    with open(tmp + "/image", "wb") as fh:
+        copy(source, size, fh)
+    crosscheck_erofs.unpacked(tmp + "/image", tmp + "/tree", tmp + "/list")
+    seen, agree, wrong = crosscheck_erofs.against(
+        name, fs, crosscheck_erofs.listed(tmp + "/list"), {}, "fsck.erofs")
+    print("%s: %d files and folders, %d things agree with fsck.erofs, %d "
+          "differ" % (name, seen, agree, len(wrong)))
+    for line in wrong[:20]:
+        print("DIFF " + ascii(line))
+    return len(wrong)
 
 
 def main():
@@ -97,12 +116,14 @@ def main():
                 files = sum(not e.get("is_dir") for e in filesearch.collect(
                     fs, fs.root_node))
                 print("%s: %s" % (p["name"], fs.info().get("damage")))
+                if p["detected"] == "EROFS":
+                    with tempfile.TemporaryDirectory() as tmp:
+                        bad += erofs(p["name"], source, p["size"], fs, tmp)
             bad += not same
             print("%s: %s" % (p["name"], p["note"]))
             lines.append("| %s | %s | %d | %s | %s | %s |" % (
-                title, p["name"], p["size"], p.get("detected") or (
-                    "EROFS, not read" if "EROFS" in (p["note"] or "")
-                    else "unknown"), files, "yes" if same else "NO"))
+                title, p["name"], p["size"], p.get("detected") or "unknown",
+                files, "yes" if same else "NO"))
         for name, (size, _sum) in other.items():
             if size:
                 bad += 1

@@ -1,0 +1,32 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_erofs.py makes: mounts EROFS
+# volumes with Linux's own driver, and writes to the console what Linux reads
+# from each. The first drive says what the others are.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mkdir -p /tmp /mnt
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+
+echo TRUTH-START
+tr -d '\0' < /dev/vda > /tmp/plan
+while read name device; do
+  if ! mount -t erofs -o ro /dev/$device /mnt; then echo "FAILED $name"; dmesg | tail -4; continue; fi
+  cd /mnt
+  find . | while read -r f; do
+    [ "$f" = . ] && continue
+    h=-
+    if [ -L "$f" ]; then h=$(readlink "$f"); elif [ -f "$f" ]; then h=$(sha256sum < "$f" | cut -d' ' -f1); fi
+    echo "ENTRY $name|$(stat -c '%i|%f|%s|%Y|%u|%g|%h' "$f")|$h|${f#./}"
+  done
+  # By its full name: newer versions of busybox have one with other options.
+  /usr/sbin/getfattr -R -P -h -d -m - -e hex . 2>&1 | while read -r line; do
+    [ -n "$line" ] && echo "ATTR $name|$line"
+  done
+  cd /; umount /mnt
+  echo "DONE $name"
+done < /tmp/plan
+echo TRUTH-END
+sync
+poweroff -f

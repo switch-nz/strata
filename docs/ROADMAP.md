@@ -124,7 +124,13 @@ recognised and refused by name today; these entries are about *reading* it.
 - [x] **Android "super" partitions** — the logical partitions of Android 10
       and later are listed and opened (`engine/androidsuper.py`), compared
       with 7-Zip on Google's emulator images (`tests/crosscheck_super.py`).
-      Not read: EROFS, and the snapshots of an update in progress.
+      Not read: the snapshots of an update in progress.
+- [x] **EROFS** — the file system of newer Android system partitions is read
+      (`engine/fs/erofs.py`), compared with Linux's own driver on volumes of
+      16 forms that mkfs.erofs 1.7.1 and 1.9.1 write (`tests/crosscheck_erofs.py`). Not
+      read: volumes with the 48-bit addresses and metadata boxes of Linux
+      6.15 and later, and parts of files on a second device; both are
+      refused, with the reason. Zstandard is checked on built volumes only.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
@@ -152,13 +158,13 @@ recognised and refused by name today; these entries are about *reading* it.
 ### Filesystems
 
 - [x] **HFS+ and APFS compression, HFS+ hard links, original HFS** —
-      `com.apple.decmpfs` files compressed with zlib, LZVN or LZFSE, or
+      `com.apple.decmpfs` files compressed with zlib, LZVN, LZFSE or LZBITMAP, or
       stored uncompressed (types 9 and 10), in the attribute or the resource
       fork, are read on HFS+ and APFS; HFS+ file hard links read as the file
       they stand for, and directory hard links are listed with their target.
       The original **HFS** is read, and so is HFS+ inside an HFS wrapper.
       Cross-checked against libfshfs, The Sleuth Kit, hfsutils and machfs on
-      public and synthetic volumes. Not done: LZBITMAP (types 13 and 14),
+      public and synthetic volumes. Not done:
       APFS hard links, and HFS names in scripts other than Mac Roman. The
       Apple Partition Map that classic Mac disks were partitioned with is
       read too (cross-checked against libvsapm and The Sleuth Kit).

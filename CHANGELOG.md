@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **EROFS is read**, the file system of many newer Android system partitions, also used
+  for container and appliance images: files, folders, links, owners, times and
+  extended attributes, with files compressed by LZ4, MicroLZMA, DEFLATE or
+  Zstandard. A file that has no time of its own is shown with the time the volume
+  was made, and its details say so. Compared with Linux itself on volumes of 16
+  forms, and with fsck.erofs for MicroLZMA, with no differences. Zstandard was
+  checked only on volumes built for the test.
+- **Files that macOS compressed with LZBITMAP are read**, on APFS and HFS+. They were
+  listed with a note that Strata does not read the method.
 - **Earlier states of UDF discs written once are listed.** Nothing on a CD-R or DVD-R is
   erased: when files are changed or deleted on one written as a UDF drive, as
   Windows does with "like a USB flash drive", the disc gets a new table of where
@@ -25,6 +34,8 @@ records, not how the code changed.
   cleanly, the last changes can be in the journal alone. Strata applies them in
   memory and says so. The other form of the file system that NetBSD makes, with
   extended attributes, is read too.
+  Compared with NetBSD 10.1, on volumes it was changing when the machine was
+  switched off, with no differences.
 
 ### Fixed
 

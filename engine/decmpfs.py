@@ -19,12 +19,12 @@ into blocks of 64 KiB of uncompressed data each:
    9    none (raw)     attribute
   10    none (raw)     resource fork
   11/12 LZFSE          (attribute / resource fork)
-  13/14 LZBITMAP       (attribute / resource fork; not read here)
+  13/14 LZBITMAP       (attribute / resource fork)
 
 The numbering and the block tables follow libfshfs and Apple's published
-LZFSE sources; zlib, LZVN, LZFSE and raw are decoded. A block that is stored
-uncompressed starts with a marker byte (0xFF for zlib and LZFSE, 0x06 for
-LZVN) and carries the data after it. The raw types store every block that
+LZFSE sources; LZBITMAP is described in engine/lzbitmap.py. A block that is
+stored uncompressed starts with a marker byte (0xFF for zlib, LZFSE and
+LZBITMAP, 0x06 for LZVN) and carries the data after it. The raw types store every block that
 way, with the marker 0xCC, and lay out their resource fork like LZVN's (a
 table of 32-bit offsets, then the blocks); libfshfs and apfs-fuse agree on
 both."""
@@ -54,7 +54,8 @@ TYPES = {
     11: (CODEC_LZFSE, False), 12: (CODEC_LZFSE, True),
     13: (CODEC_LZBITMAP, False), 14: (CODEC_LZBITMAP, True),
 }
-SUPPORTED = (CODEC_ZLIB, CODEC_LZVN, CODEC_LZFSE, CODEC_RAW)
+SUPPORTED = (CODEC_ZLIB, CODEC_LZVN, CODEC_LZFSE, CODEC_RAW,
+             CODEC_LZBITMAP)
 
 
 class DecmpfsError(ValueError):
@@ -242,6 +243,16 @@ def _lzfse_block(data, expected):
         raise DecmpfsError(str(exc))
 
 
+def _lzbitmap_block(data, expected):
+    if data[:1] and data[0] & 0x0F == 0x0F:     # stored: 0xFF, then the data
+        return bytes(data[1:1 + expected])
+    from . import lzbitmap
+    try:
+        return lzbitmap.decode(data, expected)
+    except lzbitmap.LzbitmapError as exc:
+        raise DecmpfsError(str(exc))
+
+
 def _raw_block(data, expected):
     # Every block is "stored": the marker 0xCC, then the data. A block
     # without it is not one Apple wrote, so it is refused, not guessed at.
@@ -252,7 +263,8 @@ def _raw_block(data, expected):
 
 
 _BLOCK_DECODERS = {CODEC_ZLIB: _zlib_block, CODEC_LZVN: _lzvn_block,
-                   CODEC_LZFSE: _lzfse_block, CODEC_RAW: _raw_block}
+                   CODEC_LZFSE: _lzfse_block, CODEC_RAW: _raw_block,
+                   CODEC_LZBITMAP: _lzbitmap_block}
 
 
 class Compressed:

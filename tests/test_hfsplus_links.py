@@ -162,7 +162,7 @@ class Compression(unittest.TestCase):
              compressed("empty", 3, b""),
              hb.File("stored", rsrc=dc.zlib_fork([dc.zlib_block(b"raw!", True)]),
                      xattrs={XATTR: dc.header(4, 4)}, owner_flags=0x20),
-             hb.File("lzbitmap", xattrs={XATTR: dc.header(13, 500) + b"\xff"},
+             hb.File("unknown", xattrs={XATTR: dc.header(15, 500) + b"\xff"},
                      owner_flags=0x20),
              hb.File("raw", xattrs={XATTR: dc.header(9, 500)
                                     + dc.raw_block(b"R" * 500)},
@@ -232,14 +232,14 @@ class Compression(unittest.TestCase):
         self.assertIn("raw (type 10", self.fs.stat(e)["note"])
 
     def test_a_method_that_is_not_read_is_reported_and_not_faked(self):
-        e = find(self.fs, "lzbitmap")
+        e = find(self.fs, "unknown")
         self.assertTrue(e["compression_unsupported"])
         self.assertEqual(e["size"], 0)
-        with self.assertRaisesRegex(ValueError, "LZBITMAP"):
+        with self.assertRaisesRegex(ValueError, "type 15"):
             self.fs.read_file(e)
         self.assertEqual(e["uncompressed_size"], 500)
-        self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
-        self.assertTrue(any("does not decompress" in f
+        self.assertIn("type 15", self.fs.stat(e)["note"])
+        self.assertTrue(any("method Strata does not know" in f
                             for f in self.fs.info()["findings"]))
 
     def test_flag_without_attribute_is_shown_as_stored(self):
