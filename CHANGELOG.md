@@ -60,7 +60,9 @@ Each is described below.
 - **On Btrfs, content that does not match the volume's own checksum** is given
   without saying so, also where another copy that matches is there. The volume's
   own records are checked, except on volumes made with xxHash checksums.
-- **The Windows memory corrections** were measured on one Windows 11 capture.
+- **The Windows memory corrections** were measured on one Windows 11 capture. On the
+  four public captures of Windows XP, Vista and 10 the results still agree with
+  Volatility, apart from differences that are explained.
 - The other limits named in the notes of 0.21.0 still hold.
 
 ### Look again, in detail
