@@ -14,8 +14,8 @@ while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/ord
 q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
 halt_set() {   # a set can be busy for a moment after it was read
   t=0
-  while [ $t -lt 10 ] && ! mdadm --stop $1 > /dev/null 2>&1; do sleep 1; t=$((t + 1)); done
-  [ $t -lt 10 ] || q mdadm --stop $1
+  while [ $t -lt 60 ] && ! mdadm --stop $1 > /dev/null 2>&1; do sleep 1; t=$((t + 1)); done
+  [ $t -lt 60 ] || q mdadm --stop $1
 }
 
 settle() {   # until nothing is being built or synced
@@ -32,7 +32,7 @@ fill() {   # device, name, count
     echo "FILE $2 folder/file$i $(sha256sum < /mnt/folder/file$i | cut -d' ' -f1)"
     i=$((i + 1))
   done
-  umount /mnt
+  q umount /mnt
 }
 
 n=0

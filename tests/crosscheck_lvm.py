@@ -164,7 +164,9 @@ def truth(folder):
     t = {"volumes": {}, "files": {}, "segments": {}}
     with open(folder + "/console.txt", errors="replace") as fh:
         lines = fh.read().replace("\r", "").split("\n")
-    wrong = [x for x in lines if x.startswith(("FAILED", "NOT LOADED"))]
+    # What the command said comes after the line.
+    wrong = [y for n, x in enumerate(lines) if x.startswith(
+        ("FAILED", "NOT LOADED")) for y in lines[n:n + 4]]
     if wrong or "TRUTH-END" not in lines:
         raise SystemExit("The machine did not finish cleanly:\n" +
                          "\n".join(wrong or lines[-40:]))
