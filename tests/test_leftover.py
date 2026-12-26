@@ -2,8 +2,10 @@
 
 import os
 import random
+import shutil
 import struct
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +20,7 @@ import imagebuild_hfsplus                                 # noqa: E402
 import imagebuild_ntfs                                    # noqa: E402
 import imagebuild_xfs                                     # noqa: E402
 from test_fs_fat import BytesImage                        # noqa: E402
-from engine import filesearch, leftover, volume           # noqa: E402
+from engine import filesearch, leftover, server, volume   # noqa: E402
 from engine.fs import ntfs                                # noqa: E402
 
 MIB = 1 << 20
@@ -198,6 +200,93 @@ class Leftover(unittest.TestCase):
         ext = bytearray(imagebuild_ext4.build_ext4()[:4096])
         struct.pack_into("<H", ext, 1024 + 90, 1)
         self.assertIsNone(leftover.measure(BytesImage(bytes(ext))))
+
+
+class Search(unittest.TestCase):
+
+    def everything(self):
+        import imagebuild_ufs
+        ufs = imagebuild_ufs.Volume(groups=1)
+        ufs.file("a", b"abc")
+        return [("NTFS", NTFS), ("FAT12", FAT),
+                ("exFAT", bytes(imagebuild_fat.build_exfat())),
+                ("ext4", bytes(imagebuild_ext4.build_ext4())),
+                ("XFS", xfs()), ("Btrfs", btrfs()), ("APFS", apfs()),
+                ("UFS2", ufs.finish()),
+                ("HFS+", imagebuild_hfsplus.build([]))]
+
+    def test_at_any_sector(self):
+        for kind, data in self.everything():
+            at = 5 * MIB + 77 * 512
+            source = disk(at + len(data) + 2 * MIB, [(at, data)])
+            first = volume.scan(source)
+            self.assertEqual(lost(first), [], kind)
+            spans = volume.unclaimed(first)
+            self.assertEqual(spans, [(0, source.size)])
+            steps = []
+            places = leftover.search(
+                source, spans, lambda p, count: steps.append((p, count)))
+            self.assertEqual(places, [at], kind)
+            self.assertEqual(steps[-1], (1.0, 1))
+            got = volume.scan(source, places)
+            self.assertEqual([(a, k[:4]) for a, k in lost(got)],
+                             [(at, kind[:4])])
+            self.assertIn("All of the space outside", " ".join(
+                got["findings"]))
+
+    def test_across_the_pieces_it_reads(self):
+        for back in (512, 1024, 3):
+            at = leftover.CHUNK - back // 512 * 512
+            source = disk(at + len(NTFS) + MIB, [(at, NTFS)])
+            self.assertEqual(leftover.search(source, [(0, source.size)]),
+                             [at])
+
+    def test_what_is_listed_stays_as_it_is(self):
+        at = 6 * MIB + 512 * 5
+        source = disk(at + len(NTFS) + MIB,
+                      [(63 * 512, FAT), (at, NTFS)],
+                      [(63 * 512, len(FAT), 1)])
+        layout = volume.scan(source)
+        kept = layout["partitions"][1]
+        layout["partitions"].insert(2, {
+            "slot": "from inside", "offset": 63 * 512 + 512, "size": 512,
+            "inside": 63 * 512, "allocated": True, "detected": "x"})
+        places = leftover.search(source, volume.unclaimed(layout))
+        self.assertEqual(volume.grow(layout, volume.scan(source, places)), 1)
+        self.assertIs([p for p in layout["partitions"]
+                       if p["offset"] == 63 * 512][0], kept)
+        self.assertEqual([p["slot"] for p in layout["partitions"]
+                          if p["allocated"]],
+                         ["MBR 1", "from inside", "Lost volume 1"])
+        self.assertEqual(volume.grow(layout, volume.scan(source, places)), 0)
+        self.assertEqual(files(source, layout, at), files(
+            BytesImage(NTFS), {"partitions": [
+                {"offset": 0, "size": len(NTFS), "slot": ""}]}, 0))
+
+    def test_kept_with_the_case(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "disk.raw")
+        at = 6 * MIB + 512 * 5
+        data = disk(at + len(NTFS) + MIB, [(at, NTFS)])
+        with open(path, "wb") as fh:
+            fh.write(data.read_at(0, data.size))
+        case = os.path.join(folder, "case.strata")
+        s = server.Session()
+        self.addCleanup(s.close_case)
+        s.open(path, case)
+        self.assertEqual(lost(s.current.volumes), [])
+        got = s.search_volumes(s.current, lambda p, count: None)
+        self.assertEqual((got["found"], got["searched"]), (1, data.size))
+        self.assertEqual(s.fs(at).name, "NTFS")
+        self.assertEqual([a["action"] for a in s.case.audit()
+                          if a["action"] == "volumes.search"],
+                         ["volumes.search"])
+        s.close_case()
+        s = server.Session()
+        self.addCleanup(s.close_case)
+        s.open(path, case)
+        self.assertEqual(lost(s.current.volumes), [(at, "NTFS")])
 
 
 if __name__ == "__main__":

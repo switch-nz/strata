@@ -34,6 +34,11 @@ records, not how the code changed.
   parts must follow one another, so files that only have similar names are not
   joined. A part that is missing or damaged is named. Compared with Android's own
   tools, with all the parts and with one gone.
+- **Unpartitioned space can be searched for lost volumes at every sector.** When an
+  image is opened only the places where volumes usually start are looked at. The
+  details of the unpartitioned space now have a button that reads all of it. What it
+  finds is listed as a "Lost volume", kept with the case, and the search is logged.
+  A volume whose first sectors are gone as well is not found this way.
 - **CD images of whole sectors (`.bin`) are read when data comes after sound**, as on
   an enhanced music CD, and when the disc has several sessions or the image holds
   only one track of it. The sectors say where on the disc they are, so the `.cue` is

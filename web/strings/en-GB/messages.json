@@ -57,6 +57,12 @@
       "other": "Checked {checked} files: {count} mismatches, {high} worth a look."
     }
   },
+  "lost_volumes": {
+    "found": {
+      "one": "Searched {size}: {count} more volume found.",
+      "other": "Searched {size}: {count} more volumes found."
+    }
+  },
   "folder_has_a_listing_not_a_preview": "Nothing to preview — what this holds is listed above.",
   "fromfiles_files_fromraw_raw_regions": "{fromFiles} from files, {fromRaw} from raw regions",
   "hash_chain_intact_across_all_entries": "Hash chain intact across all entries.",

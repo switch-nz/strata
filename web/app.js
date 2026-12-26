@@ -2606,7 +2606,29 @@ function showPartition(p) {
     ${p.note ? `<div class="notice">${esc(p.note)}</div>` : ''}
     ${p.allocated === false ? `<div class="notice">Not claimed by any
       partition. Unpartitioned space is not visible to the operating system
-      and is worth carving.</div>` : ''}`;
+      and is worth carving.</div>` : ''}
+    ${searchable(p) ? `<div class="notice">${txt('help.search_lost_volumes')}
+      <button id="btn-lost-volumes">${txt('ui.search_lost_volumes')}</button>
+      </div>` : ''}`;
+  $('#btn-lost-volumes')?.addEventListener('click', runLostVolumes);
+}
+
+// Space where a volume that no partition table names can be.
+const searchable = p => (p.allocated === false && /(^|: )Gap$/.test(p.slot))
+  || (p.slot === 'Whole image' && !p.detected && !p.memory);
+
+async function runLostVolumes() {
+  const evidence = S.activeId;
+  const r = await awaitTask(await api.post('volumes/search', { evidence }),
+    txt('ui.searching_lost_volumes'), {
+      modal: { title: txt('ui.searching_lost_volumes'),
+               detail: txt('help.search_lost_volumes_reading') },
+    });
+  if (!r) return;
+  if (r.error) return toast(r.error);
+  toast(txt('messages.lost_volumes.found', { count: r.found,
+                                             size: fmt.bytes(r.searched) }));
+  if (S.activeId === r.evidence_id && layoutChanged(r.volumes)) renderTree();
 }
 
 function entryOffset(st) {

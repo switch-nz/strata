@@ -1,4 +1,6 @@
 {
+  "search_lost_volumes": "Strata has looked at the places where volumes usually start. Reading all of this space also finds one that starts anywhere else.",
+  "search_lost_volumes_reading": "All of the space that no partition covers is read once. What is found is kept with the case.",
   "absence_here_depends_shipped_wordlist_being_correct": "Absence here depends on the shipped wordlist being correct. Its SHA-256 is",
   "binary_size_inline_viewer_type_inside_archive": "{Binary}, {size}. No inline viewer for this type inside an archive — export the archive to work with it.",
   "both_record_programs_machine_knew_about_shimcache": "Both record programs the machine knew about. ShimCache proves a file was examined, not necessarily run; Amcache adds the SHA-1, which identifies the binary even after it is deleted.",
