@@ -8,7 +8,9 @@ on:
   push:
     paths:
       - "engine/androidsuper.py"
+      - "engine/fs/erofs.py"
       - "tests/crosscheck_super.py"
+      - "tests/crosscheck_erofs.py"
       - ".github/workflows/crosscheck-super.yml"
   workflow_dispatch:
 
@@ -31,14 +33,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install 7-Zip
+      - name: Install 7-Zip and erofs-utils
         run: |
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -y -q 7zip >/dev/null
+          sudo apt-get install -y -q 7zip erofs-utils >/dev/null
           (7zz i || 7z i) | grep -i "7-Zip\| LP " || true
       - name: Images of the Android emulator
         run: |
-          for api in 30 34; do
+          for api in 30 34 35; do
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
               "system-images;android-$api;default;x86_64" >/dev/null || true
             d="$ANDROID_HOME/system-images/android-$api/default/x86_64"
@@ -49,7 +51,7 @@ jobs:
           sudo chown -R "$USER" ~/images
       - name: Check
         run: |
-          python3 tests/crosscheck_super.py ~/images/*/system.img --results /tmp/results.md
+          sudo env "PATH=$PATH" python3 tests/crosscheck_super.py ~/images/*/system.img --results /tmp/results.md
       - name: Result
         if: always()
         run: cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"

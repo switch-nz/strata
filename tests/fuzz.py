@@ -405,6 +405,20 @@ def _lzfse_seed():
     return lzfse_vectors.unpack(lzfse_vectors.CHAIN)[0]
 
 
+def run_lzbitmap(data):
+    from engine import lzbitmap
+    try:
+        lzbitmap.decode(data, 1 << 22)
+    except lzbitmap.LzbitmapError:
+        pass
+
+
+def _lzbitmap_seed():
+    import imagebuild_lzbitmap as b
+    return b.encode(b"some text, " * 40 + bytes(200) + bytes(range(256))
+                    + b"some more text, " * 300)
+
+
 def run_ewf(data, _dir=[], name="case.E01"):
     from engine import ewf
     if not _dir:
@@ -1048,6 +1062,27 @@ def _wapbl_seed():
                           extra=[(1000, 4)])
 
 
+def _erofs_seed():
+    import imagebuild_erofs as b
+    import test_erofs as t
+    v = b.Volume(incompat=0x21)
+    data, cuts = t.Compressed.DATA, t.Compressed.CUTS
+    v.file("first", b"1")
+    v.hidden = v.file(".hidden", b"other" * 300)
+    del v.root[b".hidden"]
+    for method in range(4):
+        v.packed("p%d" % method, data, cuts, method, big=True,
+                 short=method != 1, dense=method == 2)
+    v.packed("end", data, cuts[:-1] + [40 * 4096 + 9], 2, big=True,
+             inline_end=True)
+    v.in_hidden("in", 500, 45)
+    v.chunks("chunks", 9000, [v.blocks(b"c" * 4096), None, 70], 0, True)
+    v.file("plain", b"x" * 5000, xattrs=b.attributes([(1, b"n", b"v")]))
+    v.file("deep", b"d", v.folder("folder"))
+    v.link("link", b"plain")
+    return v.finish()
+
+
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
@@ -1301,6 +1336,7 @@ def targets():
                      run_reglog)
     out["blockfile"] = (_blockfile_seed, run_blockfile)
     out["logfile"] = (_logfile_seed, run_logfile)
+    out["lzbitmap"] = (_lzbitmap_seed, run_lzbitmap)
     out["lzfse"] = (_lzfse_seed, run_lzfse)
     out["dmg"] = (_dmg_seed, run_dmg)
     out["dmg-adc"] = (_adc_seed, run_adc)
@@ -1351,6 +1387,7 @@ def targets():
         "engine.androidsuper", run_volume))
     out["hfsjournal"] = (_hfsjournal_seed, run_unsealed(
         "engine.fs.hfsjournal", run_volume))
+    out["erofs"] = (_erofs_seed, run_fs)
     out["wapbl"] = (_wapbl_seed, run_volume)
     out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)

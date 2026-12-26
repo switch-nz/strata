@@ -1490,7 +1490,7 @@ def open_fs(source):
 
 def _open_fs(source):
     from . import fat, exfat, ext4, xfs, btrfs, zfs, apfs, hfs, hfsplus, \
-        ad1fs, iso9660, udf, ufs
+        ad1fs, iso9660, udf, ufs, erofs
     from .. import ad1 as ad1_mod, bitlocker, lvm
     b = source.read_at(0, 512)
     if ad1_mod.looks_like_ad1(b):
@@ -1517,6 +1517,8 @@ def _open_fs(source):
             return exfat.ExfatFS(source)
     if b[:4] == b"XFSB":
         return xfs.XfsFS(source)
+    if erofs.detect(source):
+        return erofs.ErofsFS(source)
     if source.read_at(1024 + 56, 2) == b"\x53\xEF":
         return ext4.Ext4FS(source)
     if lvm.label_at(source) is not None:

@@ -197,6 +197,9 @@ def volume_label(source, offset, detected):
         if fs.startswith("UFS"):
             from .fs import ufs
             return _clean_label(ufs.find(source, offset)[0].label)
+        if fs == "EROFS":
+            from .fs import erofs
+            return _clean_label(erofs.find(source, offset).label)
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -477,7 +480,7 @@ def probe_vbr(source, offset):
     if len(d) < 512:
         return None
     from . import bitlocker, lvm
-    from .fs import iso9660, udf, ufs, zfs
+    from .fs import erofs, iso9660, udf, ufs, zfs
     if zfs.on_top(source, offset):
         return "ZFS"
     # A BitLocker To Go drive starts as a plain FAT volume, which holds only
@@ -491,6 +494,9 @@ def probe_vbr(source, offset):
     # "CS" at 88, version 1, block type 0x10.
     if d[88:90] == b"CS" and d[8:12] == b"\x01\x00\x10\x00":
         return "Core Storage"
+    # Before ext, whose mark can be in this one's random identifier.
+    if erofs.detect(source, offset):
+        return "EROFS"
     if d[0x438:0x43A] == b"\x53\xEF" or source.read_at(offset + 1024 + 56, 2) == b"\x53\xEF":
         sb = source.read_at(offset + 1024, 1024)
         if len(sb) >= 100:
@@ -1516,10 +1522,7 @@ def open_super(source, layout):
                 if part.attributes & androidsuper.DISABLED:
                     said.append("Android has it switched off.")
                 if not detected:
-                    said.append("It holds an EROFS file system, which Strata "
-                                "does not read." if reader.read_at(1024, 4)
-                                == b"\xE2\xE1\xF5\xE0" else
-                                "No filesystem Strata knows starts here.")
+                    said.append("No filesystem Strata knows starts here.")
                 said += [_short_fat_note(reader, 0, reader.size, detected),
                          _volume_note(reader, 0, reader.size, detected)]
                 place = pieces[0][1]
