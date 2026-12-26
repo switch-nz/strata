@@ -119,7 +119,8 @@ def apple_codec(call, data, room):
     fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
                    ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]
     out = ctypes.create_string_buffer(room)
-    return out.raw[:fn(out, room, data, len(data), None, LZBITMAP)]
+    n = fn(out, room, data, len(data), None, LZBITMAP)
+    return out.raw[:n]
 
 
 def apple_lzbitmap(data):
@@ -142,9 +143,13 @@ def lzbitmap_file(path, kind, data):
         _done(libc.setxattr(_path(path), name.encode(), value, len(value), 0,
                             0x21), path)
     os.chflags(path, stat.UF_COMPRESSED)
-    with open(path, "rb") as fh:
-        if fh.read() != data:
-            raise RuntimeError("macOS reads something else from " + path)
+    try:
+        with open(path, "rb") as fh:
+            if fh.read() != data:
+                raise RuntimeError("macOS reads something else")
+    except (OSError, RuntimeError):
+        os.unlink(path)
+        raise
 
 
 def lzbitmap_streams(c):
