@@ -577,6 +577,7 @@
   "hfsplus.compression_unsupported": "%d file(s) are compressed with a method Strata does not decompress (LZBITMAP, or one it does not know); they are listed but their contents are not shown.",
   "hfsplus.compression_damaged": "%d file(s) are flagged compressed but have no readable decmpfs attribute; they are listed as stored.",
   "hfsplus.compressed_no_header": "This file is flagged compressed but has no readable decmpfs attribute, so it is shown as stored.",
+  "hfsplus.compressed_lost": "This file is flagged compressed, and the decmpfs attribute that has its content, or says how it is packed, is missing or damaged. Its content cannot be read.",
   "hfsplus.link_lost": "This is a hard link to inode %d, whose indirect node was not found in the private data folder.",
   "hfsplus.dir_link": "This is a directory hard link. The folder it stands for, and its contents, are at %s; it is not descended into here so a link cannot make the tree loop.",
   "hfsplus.file_link": "This is a hard link to %s, which %d name(s) share. Size, contents, forks and attributes are those of the shared file.",

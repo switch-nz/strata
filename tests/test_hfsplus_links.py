@@ -125,7 +125,9 @@ class HardLinks(unittest.TestCase):
         e = find(self.fs, "gone")
         self.assertTrue(e["hard_link_unresolved"])
         self.assertEqual(e["size"], 0)
-        self.assertEqual(self.fs.read_file(e), b"")
+        for read in (self.fs.read_file, lambda e: self.fs.read_range(e, 0, 9)):
+            with self.assertRaisesRegex(ValueError, "inode 999"):
+                read(e)
         self.assertIn("999", self.fs.stat(e)["note"])
         self.assertTrue(any("1 hard link" in f for f in self.fs.info()["findings"]))
 
@@ -233,7 +235,8 @@ class Compression(unittest.TestCase):
         e = find(self.fs, "lzbitmap")
         self.assertTrue(e["compression_unsupported"])
         self.assertEqual(e["size"], 0)
-        self.assertEqual(self.fs.read_file(e), b"")
+        with self.assertRaisesRegex(ValueError, "LZBITMAP"):
+            self.fs.read_file(e)
         self.assertEqual(e["uncompressed_size"], 500)
         self.assertIn("LZBITMAP", self.fs.stat(e)["note"])
         self.assertTrue(any("does not decompress" in f

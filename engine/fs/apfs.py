@@ -777,6 +777,18 @@ class ApfsVolume:
         else:
             entry["compression_unsupported"] = True
 
+    @staticmethod
+    def _content_known(entry):
+        """Refuse a compressed file whose content cannot be had. It is not an
+        empty file."""
+        if entry.get("size"):
+            return
+        if entry.get("compression_unsupported"):
+            raise ValueError(_t("apfs.compressed_unread")
+                             % entry["compression"])
+        if entry.get("compression_damaged"):
+            raise ValueError(_t("hfsplus.compressed_lost"))
+
     def _resource_fork(self, oid, recs):
         """(read(off, n), size) over the file's com.apple.ResourceFork
         attribute, or (None, 0) when it has none."""
@@ -889,6 +901,7 @@ class ApfsVolume:
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
             raise UnsupportedStream("APFS", stream)
+        self._content_known(entry)
         if "_decmpfs" in entry:
             comp = self._decompressed(entry)
             return comp.read_at(0, comp.size if max_bytes is None
@@ -916,6 +929,7 @@ class ApfsVolume:
     def read_range(self, entry, off, length, stream=""):
         if stream:
             raise UnsupportedStream("APFS", stream)
+        self._content_known(entry)
         if "_decmpfs" in entry:
             return self._decompressed(entry).read_at(off, length)
         oid = entry.get("oid")
@@ -969,7 +983,8 @@ class ApfsVolume:
                 "uncompressed_size": entry["uncompressed_size"]}
             info["note"] = self._compression_note(entry, info)
         elif entry.get("compression_damaged"):
-            info["note"] = _t("apfs.compressed_no_header")
+            info["note"] = _t("apfs.compressed_no_header" if entry.get("size")
+                              else "hfsplus.compressed_lost")
         return info
 
     def _compression_note(self, entry, info):

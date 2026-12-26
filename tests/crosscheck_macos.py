@@ -332,13 +332,53 @@ OWN_XATTRS = {"com.apple.fs.symlink", "com.apple.decmpfs",
 
 def walk(fs, node=None, path="/", depth=0):
     for e in fs.listdir(fs.root_node if node is None else node, path):
-        if path == "/" and e["name"] in PRIVATE:
+        if path == "/" and e["name"] in PRIVATE or e.get("deleted") \
+                or e.get("made"):
             continue
         yield path.rstrip("/") + "/" + e["name"], e
         if e["is_dir"] and depth < 100:
             for x in walk(fs, e.get("oid") or e.get("cnid"),
                           path.rstrip("/") + "/" + e["name"], depth + 1):
                 yield x
+
+
+def delete(root):
+    """Files written, given time to reach the disk, and deleted. Returns
+    {path: digest} of those."""
+    os.makedirs(os.path.join(root, "gone/folder"))
+    rng, out = random.Random(9), {}
+    for i in range(40):
+        name = "gone/%sfile %d" % ("folder/" if i % 2 else "", i)
+        data = rng.randbytes(rng.randrange(1, 60000))
+        with open(os.path.join(root, name), "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        out["/" + name] = hashlib.sha256(data).hexdigest()
+    run("sync")
+    time.sleep(8)
+    for name in out:
+        if "folder" not in name:
+            os.unlink(root + name)
+    shutil.rmtree(os.path.join(root, "gone/folder"))
+    run("sync")
+    return out
+
+
+def compare_deleted(c, area, fs, gone):
+    found = {e["path"]: e for e in filesearch.collect(fs, fs.root_node)
+             if e.get("deleted")}
+    print("%s: %d deleted files and folders are listed" % (area, len(found)))
+    for path, digest_was in gone.items():
+        e = found.get(path)
+        c.add(area, "deleted files listed", e is not None, repr(path))
+        if e is None:
+            continue
+        text = fs.stat(e)["recovery"]
+        same = hashlib.sha256(fs.read_file(e)).hexdigest() == digest_was
+        c.add(area, "deleted files' contents, or that they are replaced",
+              same or "have been given to something else" in text,
+              "%r %s" % (path, text))
 
 
 def moment(ns, seconds):
@@ -492,6 +532,7 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
             run("mdutil", "-i", "off", root)
             fill(root, n + 1, not hfs)
         run("sync")
+        gone = delete(roots[0][1]) if hfs else {}
     finally:
         disk.detach()
     disk = Attached(image, "-readonly")
@@ -518,6 +559,9 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
                    layout["partitions"]]))
         if part:
             compare(c, area, img, layout, part[0], truth, hfs)
+            if hfs:
+                compare_deleted(c, area, open_fs(volume.region(
+                    img, layout, part[0])), gone)
     img.close()
     if keep:
         shutil.copy(raw, os.path.join(keep, title + ".raw"))
