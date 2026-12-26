@@ -125,6 +125,47 @@ def android(c, tmp):
                 len(disk), hashlib.sha256(disk).hexdigest(), ["unspecified"])
 
 
+def android_parts(c, tmp):
+    """Images split for flashing by simg2simg, against simg2img's reading of
+    all the parts, and of all but one."""
+    rng = random.Random(2)
+    for i, name in enumerate(("super.img_sparsechunk", "system.img", "p")):
+        d = os.path.join(tmp, "parts%d" % i)
+        os.makedirs(d)
+        chunks = []
+        for _ in range(400):
+            kind = rng.choice((build.RAW, build.RAW, build.FILL,
+                               build.DONT_CARE))
+            n = rng.randrange(1, 40)
+            chunks.append((kind, n, {
+                build.RAW: rng.randbytes(n * 4096),
+                build.FILL: rng.randbytes(4)}.get(kind, b"")))
+        chunks.append((build.RAW, 1, rng.randbytes(4096)))
+        whole = os.path.join(tmp, "whole.simg")
+        with open(whole, "wb") as fh:
+            fh.write(build.android(chunks)[0])
+        run("simg2simg", whole, os.path.join(d, name), str(1500000 + i * 77777))
+        parts = sorted(os.listdir(d), key=lambda n: int(n.split(".")[-1]))
+        size = sum(n for _k, n, _d in chunks) * 4096
+        for gone in (None, parts[len(parts) // 2]):
+            if gone:
+                os.remove(os.path.join(d, gone))
+                parts.remove(gone)
+            out = os.path.join(tmp, "joined.raw")
+            run("simg2img", *([os.path.join(d, n) for n in parts] + [out]))
+            with open(out, "rb") as fh:
+                disk = fh.read()
+            os.remove(out)
+            for first in (parts[0], parts[-1]):
+                compare(c, "Android, split by simg2simg",
+                        "%s, %d parts%s, from %s" % (
+                            name, len(parts), ", one gone" if gone else "",
+                            first), os.path.join(d, first), size,
+                        hashlib.sha256(disk).hexdigest(),
+                        ["missing", "unspecified"] if gone
+                        else ["unspecified"])
+
+
 def samples(c, folder):
     import pymodi
     path = os.path.join(folder, "hfsplus.sparseimage")
@@ -403,6 +444,7 @@ def main():
                 versions.append("libmodi " + pymodi.get_version())
                 samples(c, args.samples)
             android(c, tmp)
+            android_parts(c, tmp)
             versions.append("img2simg and simg2img from "
                             "android-sdk-libsparse-utils")
     finally:
