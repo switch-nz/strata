@@ -53,6 +53,22 @@ records, not how the code changed.
 
 ### Fixed
 
+- **The view of the NTFS log (`$LogFile`) missed more than half of the records**, in 0.8.0 to
+  0.23.0, among them the file names in them, and could list a few that are not records at
+  all. It lost its place where a page had been written over in part, did not know the
+  copies that Windows keeps of the newest pages, and stopped at 200,000 records, which
+  were not always the newest. On a Windows Vista disk it listed 190,082 of 443,901.
+  **Look again at any NTFS log read with those versions.** The records now agree with
+  what NTFS-3G's `ntfsrecover` lists, with no differences: 443,845 of them on that disk,
+  and those of other published disks. No name is given any more for the operations that
+  update a file name's times, which do not hold the name.
+- **An NTFS volume that was not closed cleanly now says so**, as volumes with a journal on
+  other systems did already. After a power cut, on an image made while Windows was
+  running, or when it was hibernated or shut down with Fast Startup, the last changes can
+  be only in the log. Strata does not replay that log, in any release: recent files,
+  renames and deletions can be missing, and no earlier release said so. **Look again at
+  such volumes.** The note is also given for a volume inside BitLocker or other
+  encryption, for every file system, once it is unlocked.
 - **A search of the content index says what the index does not hold.** It kept the first
   8 MB of text of each file, but said so only while it was built, and later searches were
   shown as complete, also where an exhibit of the case was not indexed at all or a file

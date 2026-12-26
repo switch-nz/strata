@@ -2,14 +2,11 @@
 
 A $LogFile is two restart pages ("RSTR") then log pages ("RCRD"), 4096 bytes
 each, every one protected by an update sequence array. The layout follows
-ntfs-3g's logfile.h. Log records are packed one after another through the
-pages' data areas, and one that does not fit runs on into the next page, as
-Windows writes them. The LSN of each record encodes its file offset, so it is
-computed from where the record lands.
-
-The repository has no real $LogFile to check this against; the builder is
-independent of engine/logfile.py only in that it is written from the format
-description, not from the parser."""
+ntfs-3g's logfile.h and what logs written by Windows look like: records follow
+one another through the pages from page 4 (34 in version 2.0), a record's data
+can run on into the next page but its header is never split, the pages before
+are copies of pages that were not full yet, and the LSN of a record encodes
+its file offset."""
 
 import struct
 
@@ -20,6 +17,7 @@ SECTOR = 512
 DATA_OFF = 0x40
 SEQ_BITS = 40
 HEADER = 48
+FIRST = 4                   # the first log page that is not a copy
 
 
 def filetime(dt):
@@ -105,20 +103,42 @@ def record(lsn, data, tx=0, prev=0, undo_next=0, rtype=1, flags=0,
     return head.ljust(HEADER, b"\x00") + data
 
 
+def log_page(body, records, tear=False):
+    """A log page from its 4096 bytes without the header. `records` are the
+    (LSN, place, whole length) of what is in it; a record that began in an
+    earlier page has its place before this one."""
+    page = bytearray(body)
+    page[0:4] = b"RCRD"
+    began = [lsn for lsn, at, _n in records if at > 0]
+    ended = [(lsn, at + n) for lsn, at, n in records if at + n <= PAGE]
+    struct.pack_into("<QIHH", page, 8, max(began or [0]), 1 if ended else 0,
+                     1, 1)
+    struct.pack_into("<H", page, 24, max([e for _, e in ended] or [PAGE]))
+    struct.pack_into("<Q", page, 32, max([x for x, _ in ended] or [0]))
+    out = with_usa(page)
+    if tear:
+        out = out[:SECTOR - 2] + b"\x00\x00" + out[SECTOR:]
+    return out
+
+
 def logfile(specs, log_pages=6, seq=7, clean=True, tear_page=None,
-            restarts_lsn=None, blank=True):
-    """The $LogFile bytes. `specs` are dicts for client_data() plus
-    optional tx, type ("standard"/"checkpoint"), raw (data bytes for a
-    checkpoint) and lsn_shift (added to the LSN to break the position
-    match). Records fill the pages' data areas in order, from page 2."""
-    area = PAGE - DATA_OFF
-    stream = bytearray()
-    starts = []
+            restarts_lsn=None, blank=True, first=FIRST, copies=(),
+            version=(1, 1), under=None):
+    """The $LogFile bytes and where each record is. `specs` are dicts for
+    client_data() plus optional tx, type ("standard"/"checkpoint"), raw (data
+    bytes for a checkpoint) and lsn_shift (added to the LSN, so that it no
+    longer says where the record is). Records fill the pages in order from
+    page `first`.
+
+    `copies` are (slot, page): that page is only in the slot, at the front of
+    the log, and its own place has what `under`, the bytes of an earlier log,
+    has there."""
+    log, inside, starts = bytearray((first + log_pages) * PAGE), {}, []
+    page, at = first, DATA_OFF
     for spec in specs:
-        pos = (len(stream) + 7) & ~7
-        stream += bytes(pos - len(stream))
-        page, within = divmod(pos, area)
-        offset = (2 + page) * PAGE + DATA_OFF + within
+        if at + HEADER > PAGE:
+            page, at = page + 1, DATA_OFF
+        offset = page * PAGE + at
         starts.append(offset)
         kind = spec.get("type", "standard")
         if kind == "checkpoint":
@@ -128,39 +148,38 @@ def logfile(specs, log_pages=6, seq=7, clean=True, tear_page=None,
                 "redo_op", "undo_op", "redo", "undo", "attr", "lcns",
                 "rec_off", "attr_off", "cluster_index", "vcn")})
         lsn = lsn_for(seq, offset) + spec.get("lsn_shift", 0)
-        stream += record(lsn, data, tx=spec.get("tx", 0),
-                         rtype=2 if kind == "checkpoint" else 1,
-                         prev=spec.get("prev", 0))
-    n_used = max(1, -(-len(stream) // area))
-    if n_used > log_pages:
-        raise ValueError("records do not fit in %d pages" % log_pages)
-    last_lsn = lsn_for(seq, starts[-1]) if starts else lsn_for(seq, 0)
-    pages = []
-    for p in range(log_pages):
-        body = bytes(stream[p * area:(p + 1) * area])
-        if p >= n_used:
-            pages.append(b"\xff" * PAGE if blank else bytes(PAGE))
-            continue
-        page = bytearray(PAGE)
-        page[0:4] = b"RCRD"
-        end = DATA_OFF + len(body)
-        # A record ends on the page unless the data runs to its last byte and
-        # the stream carries on into the next page.
-        continues = p + 1 < n_used and len(body) == area
-        struct.pack_into("<QIHH", page, 8, last_lsn, 0 if continues else 1,
-                         1, p)
-        struct.pack_into("<H", page, 24, PAGE if continues else end)
-        struct.pack_into("<Q", page, 32, last_lsn)
-        page[DATA_OFF:DATA_OFF + len(body)] = body
-        out = with_usa(page)
-        if tear_page == p:
-            out = bytearray(out)
-            out[SECTOR - 2:SECTOR] = b"\x00\x00"
-            out = bytes(out)
-        pages.append(out)
-    lsn0 = restarts_lsn if restarts_lsn is not None else last_lsn
-    return (restart_page(lsn0, clean=clean) + restart_page(lsn0, clean=clean)
-            + b"".join(pages)), starts
+        raw = record(lsn, data, tx=spec.get("tx", 0),
+                     rtype=2 if kind == "checkpoint" else 1,
+                     prev=spec.get("prev", 0))
+        while True:
+            if page >= first + log_pages:
+                raise ValueError("records do not fit in %d pages" % log_pages)
+            # Its end in this page, counted from where it begins or goes on.
+            here, raw = raw[:PAGE - at], raw[PAGE - at:]
+            log[page * PAGE + at:page * PAGE + at + len(here)] = here
+            going_on = offset < page * PAGE
+            inside.setdefault(page, []).append(
+                (lsn, 0 if going_on else at,
+                 (at if going_on else 0) + len(here) + len(raw)))
+            at += len(here)
+            if not raw:
+                break
+            page, at = page + 1, DATA_OFF
+        at = (at + 7) & ~7
+    empty = b"\xff" * PAGE if blank else bytes(PAGE)
+    for n in range(2, first + log_pages):
+        log[n * PAGE:(n + 1) * PAGE] = log_page(
+            log[n * PAGE:(n + 1) * PAGE], inside[n], tear_page == n - first) \
+            if n in inside else empty
+    for slot, n in copies:
+        log[slot * PAGE:(slot + 1) * PAGE] = log[n * PAGE:(n + 1) * PAGE]
+        log[n * PAGE:(n + 1) * PAGE] = (under or empty * (n + 1))[
+            n * PAGE:(n + 1) * PAGE]
+    if restarts_lsn is None:
+        restarts_lsn = lsn_for(seq, starts[-1] if starts else 0)
+    log[:2 * PAGE] = restart_page(restarts_lsn, clean=clean, major=version[0],
+                                  minor=version[1]) * 2
+    return bytes(log), starts
 
 
 def ntfs_with_logfile(log):

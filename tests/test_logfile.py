@@ -1,6 +1,6 @@
 """The $LogFile parser (engine.logfile), fed synthetic logs from
-imagebuild_logfile. The builder follows ntfs-3g's structure description;
-there is no real $LogFile in the repository to check either against."""
+imagebuild_logfile. tests/crosscheck_ntfslog.py compares what it reads in
+logs that Windows wrote with what NTFS-3G's tools read there."""
 
 import os
 import random
@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import imagebuild_logfile as b                                # noqa: E402
 import imagebuild_ntfs as ntfs                                # noqa: E402
-from engine import logfile                                    # noqa: E402
+from engine import logfile, volume                            # noqa: E402
 from engine.ewf import OffsetReader                           # noqa: E402
 from engine.fs.ntfs import open_fs                            # noqa: E402
 
@@ -32,8 +32,8 @@ ENTRY = b.index_entry(20, "secret.doc")
 SPECS = [
     dict(redo_op=0x0E, undo_op=0x0F, redo=ENTRY, undo=ENTRY, tx=5, attr=3,
          lcns=[100], vcn=2),
-    dict(redo_op=0x13, undo_op=0x13, redo=b.file_name("renamed.txt"),
-         undo=b.file_name("original.txt"), tx=6),
+    dict(redo_op=0x0C, undo_op=0x0D, redo=b.index_entry(21, "renamed.txt"),
+         tx=6),
     dict(redo_op=0x1A, undo_op=0x00, tx=5),
     dict(type="checkpoint"),
 ]
@@ -117,18 +117,16 @@ class Records(unittest.TestCase):
         self.assertEqual((recs[0]["redo_op"], recs[0]["redo_name"]),
                          (0x7F, "unknown"))
 
-    def test_lsn_position_matches_where_the_record_lies(self):
-        self.assertTrue(all(r["lsn_position_matches"] for r in self.recs))
-        self.assertEqual(self.report["stats"]["position_matches"], 4)
+    def test_a_record_stands_where_its_lsn_says(self):
         data, _ = b.logfile([dict(redo_op=0, undo_op=0, lsn_shift=8)])
         report, recs = parse(data)
-        self.assertFalse(recs[0]["lsn_position_matches"])
-        self.assertEqual(report["stats"]["position_matches"], 0)
+        self.assertEqual(len(recs), 0)
+        self.assertEqual(report["stats"]["pages_without_records"], 1)
 
     def test_stats(self):
         st = self.report["stats"]
         self.assertEqual((st["records"], st["log_pages"], st["unused_pages"]),
-                         (4, 1, 5))
+                         (4, 1, 7))
         self.assertEqual(st["transactions"], 2)
         self.assertEqual(st["first_lsn"], self.recs[0]["lsn"])
 
@@ -151,12 +149,10 @@ class Names(unittest.TestCase):
         self.assertEqual(n["source"], "index entry")
         self.assertEqual(n["times"]["created"], "2019-05-05T05:05:05Z")
 
-    def test_update_file_name_payload_is_the_bare_attribute(self):
+    def test_a_name_in_one_half_only(self):
         _, recs = parse(b.logfile(SPECS)[0])
-        got = recs[1]["names"]
-        self.assertEqual([(n["from"], n["name"], n["source"]) for n in got],
-                         [("redo", "renamed.txt", "$FILE_NAME"),
-                          ("undo", "original.txt", "$FILE_NAME")])
+        self.assertEqual([(n["from"], n["name"]) for n in recs[1]["names"]],
+                         [("redo", "renamed.txt")])
 
     def test_a_name_is_not_taken_from_an_operation_that_does_not_carry_one(self):
         data, _ = b.logfile([dict(redo_op=0x07, undo_op=0x07, redo=ENTRY,
@@ -182,7 +178,7 @@ class Names(unittest.TestCase):
 
     def test_stats_count_names(self):
         report, _ = parse(b.logfile(SPECS)[0])
-        self.assertEqual(report["stats"]["names"], 4)
+        self.assertEqual(report["stats"]["names"], 3)
 
 
 class Pages(unittest.TestCase):
@@ -190,7 +186,7 @@ class Pages(unittest.TestCase):
     def specs(self, n):
         return [dict(redo_op=0x0E, undo_op=0x0F, tx=i + 1,
                      redo=b.index_entry(30 + i, "file%d.txt" % i),
-                     undo=b.index_entry(30 + i, "file%d.txt" % i))
+                     undo=b.index_entry(30 + i, "old" + "x" * (i % 7)))
                 for i in range(n)]
 
     def test_records_that_run_into_the_next_page_are_joined(self):
@@ -199,11 +195,11 @@ class Pages(unittest.TestCase):
         report, recs = parse(data)
         self.assertGreater(report["stats"]["log_pages"], 2)
         self.assertEqual([r["offset"] for r in recs], starts)
-        self.assertTrue(all(r["lsn_position_matches"] for r in recs))
         self.assertEqual([n["name"] for r in recs for n in r["names"][:1]],
                          ["file%d.txt" % i for i in range(40)])
         # at least one record really straddles a page boundary
-        self.assertTrue(any((s % b.PAGE) + 300 > b.PAGE for s in starts))
+        self.assertTrue(any(e // b.PAGE > s // b.PAGE and e % b.PAGE > 0x40
+                            for s, e in zip(starts, starts[1:])))
         self.assertEqual(report["stats"]["incomplete"], 0)
 
     def test_torn_log_page_is_skipped_and_reported(self):
@@ -219,13 +215,58 @@ class Pages(unittest.TestCase):
     def test_unused_and_foreign_pages_are_counted_not_parsed(self):
         data, _ = b.logfile(SPECS, log_pages=6)
         data = bytearray(data)
-        at = 4 * b.PAGE
+        at = 6 * b.PAGE
         data[at:at + 4] = b"ABCD"
         report, recs = parse(bytes(data))
         st = report["stats"]
         self.assertEqual((st["unused_pages"], st["unrecognised_pages"]),
-                         (4, 1))
+                         (6, 1))
         self.assertEqual(len(recs), 4)
+
+    def test_copies_of_pages_not_yet_full_are_at_the_front(self):
+        for version, first in (((1, 1), 4), ((2, 0), 34)):
+            whole, starts = b.logfile(self.specs(40), first=first,
+                                      version=version)
+            expect = [r["lsn"] for r in parse(whole)[1]]
+            self.assertEqual(len(expect), 40)
+            last = starts[-1] // b.PAGE
+            data, _ = b.logfile(self.specs(40), first=first, version=version,
+                                copies=[(2, last)])
+            report, recs = parse(data)
+            self.assertEqual([r["lsn"] for r in recs], expect)
+            self.assertEqual(report["stats"]["copied_pages"], 1)
+            self.assertEqual(report["stats"]["incomplete"], 0)
+            copied = [r["offset"] for r in recs if r.get("copy")]
+            self.assertTrue(copied)
+            self.assertTrue(all(at // b.PAGE == 2 for at in copied))
+
+    def test_records_of_the_time_before_are_found_and_not_mixed_in(self):
+        old, _ = b.logfile(self.specs(40), seq=7)
+        new, starts = b.logfile(self.specs(9), seq=8)
+        full = starts[-1] // b.PAGE         # this page is not full yet
+        data = new[:(full + 1) * b.PAGE] + old[(full + 1) * b.PAGE:]
+        report, recs = parse(data)
+        by_time = {seq: [r for r in recs if r["lsn"] >> 24 == seq]
+                   for seq in (7, 8)}
+        self.assertEqual(len(by_time[8]), 9)
+        self.assertGreater(len(by_time[7]), 5)
+        self.assertEqual(len(recs), sum(map(len, by_time.values())))
+        whole = {r["lsn"]: r for r in parse(old)[1]}
+        for r in by_time[7]:
+            self.assertEqual(r["names"], whole[r["lsn"]]["names"])
+        self.assertEqual(report["stats"]["last_lsn"], by_time[8][-1]["lsn"])
+
+    def test_a_record_whose_rest_was_written_over_is_not_made_up(self):
+        old, starts = b.logfile(self.specs(40), seq=7)
+        split = next(s for s, e in zip(starts, starts[1:])
+                     if s // b.PAGE != e // b.PAGE and e % b.PAGE > 0x40)
+        page = split // b.PAGE + 1
+        new, _ = b.logfile(self.specs(40), seq=8)
+        data = old[:page * b.PAGE] + new[page * b.PAGE:(page + 1) * b.PAGE] \
+            + old[(page + 1) * b.PAGE:]
+        report, recs = parse(data)
+        self.assertNotIn(split, [r["offset"] for r in recs])
+        self.assertGreaterEqual(report["stats"]["incomplete"], 1)
 
     def test_record_cap_is_reported(self):
         old = logfile.MAX_RECORDS
@@ -237,6 +278,8 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(recs), 3)
         self.assertTrue(report["stats"]["truncated"])
         self.assertTrue(any("not listed" in f for f in report["findings"]))
+        self.assertEqual([r["names"][0]["name"] for r in recs],
+                         ["file7.txt", "file8.txt", "file9.txt"])
 
     def test_progress_is_reported_and_bounded(self):
         calls = []
@@ -262,21 +305,69 @@ class Damage(unittest.TestCase):
                 pass
 
 
+class Mem(object):
+    bytes_per_sector = 512
+
+    def __init__(self, d):
+        self.d, self.size = d, len(d)
+
+    def read_at(self, off, n):
+        return self.d[off:off + n] if 0 <= off < self.size else b""
+
+
+class ClosedOrNot(unittest.TestCase):
+    """What is said of a volume whose last changes can be only in its log."""
+
+    def note(self, log):
+        layout = volume.scan(Mem(b.ntfs_with_logfile(log)))
+        return layout["partitions"][0].get("note") or ""
+
+    def test_a_volume_that_was_closed_has_no_note(self):
+        self.assertEqual(self.note(b.logfile(SPECS, log_pages=1)[0]), "")
+
+    def test_a_volume_still_in_use_has_one(self):
+        for version in ((1, 1), (2, 0)):
+            self.assertIn("not closed cleanly", self.note(b.logfile(
+                SPECS, log_pages=1, clean=False, version=version)[0]))
+
+    def test_no_client_is_closed_too(self):
+        log = bytearray(b.logfile(SPECS, log_pages=1, clean=False)[0])
+        for page in (0, b.PAGE):
+            log[page + 0x30 + 12:page + 0x30 + 14] = b"\xff\xff"
+        self.assertEqual(self.note(bytes(log)), "")
+
+    def test_an_empty_log_has_nothing_to_say(self):
+        for log in (b"\xff" * 5 * b.PAGE, bytes(5 * b.PAGE),
+                    b"CHKD" + bytes(5 * b.PAGE - 4)):
+            self.assertEqual(self.note(log), "")
+
+    def test_a_log_that_cannot_be_read_is_said(self):
+        log = b"\x11" * (2 * b.PAGE) + b.logfile(
+            SPECS, log_pages=1)[0][2 * b.PAGE:]
+        self.assertIn("cannot be told", self.note(log))
+
+    def test_the_inside_of_an_unlocked_volume(self):
+        img = Mem(b.ntfs_with_logfile(
+            b.logfile(SPECS, log_pages=1, clean=False)[0]))
+        layout = volume.Layout({"partitions": [
+            {"offset": 512, "slot": "1", "detected": "BitLocker",
+             "note": "before"}]})
+        volume.note_inside(layout, 512, img)
+        volume.note_inside(layout, 512, img)
+        said = layout["partitions"][0]["note"]
+        self.assertTrue(said.startswith("before This NTFS volume was not"))
+        self.assertEqual(said.count("not closed cleanly"), 1)
+        self.assertTrue(volume.changed(layout, 512))
+        volume.locked(layout, 512)
+        self.assertEqual(layout["partitions"][0]["note"], "before")
+        self.assertFalse(volume.changed(layout, 512))
+
+
 class OnAVolume(unittest.TestCase):
 
     def test_read_through_an_ntfs_volume(self):
-        data, _ = b.logfile(SPECS, log_pages=4)
+        data, _ = b.logfile(SPECS, log_pages=1)
         img = b.ntfs_with_logfile(data)
-
-        class Mem(object):
-            bytes_per_sector = 512
-
-            def __init__(self, d):
-                self.d, self.size = d, len(d)
-
-            def read_at(self, off, n):
-                return self.d[off:off + n] if 0 <= off < self.size else b""
-
         fs = open_fs(OffsetReader(Mem(img), 0, len(img)))
         attr = logfile.find(fs)
         self.assertIsNotNone(attr)
@@ -311,7 +402,7 @@ class Route(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="strata-logfile-route-")
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         img = os.path.join(d, "disk.img")
-        data, _ = b.logfile(SPECS, log_pages=4)
+        data, _ = b.logfile(SPECS, log_pages=1)
         with open(img, "wb") as fh:
             fh.write(b.ntfs_with_logfile(data))
         sock = socket.socket()
