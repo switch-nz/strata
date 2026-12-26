@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.22.0**
+  ([docs/validation/0.22.0.md](docs/validation/0.22.0.md)). New in it: user activity,
+  whole operating system disks, and the project's own memory and Windows samples,
+  each compared with other tools.
+
 ## [0.22.0] - 2026-12-26
 
 This release is mostly corrections. Strata's results were compared with those of
