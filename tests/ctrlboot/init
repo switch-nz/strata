@@ -24,7 +24,12 @@ halt_set() {   # one can be busy after it was read, or go once mdadm gave up
 }
 
 settle() {   # until nothing is being built or synced
-  while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do sleep 1; done
+  t=0
+  while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do
+    sleep 1
+    t=$((t + 1))
+    [ $((t % 60)) -ne 0 ] || { echo "STILL SYNCING after $t s"; cat /proc/mdstat; ps; }
+  done
 }
 
 fill() {   # device, name, count

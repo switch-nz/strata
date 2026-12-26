@@ -140,15 +140,22 @@ def boot(kernel, modules, out, name, disks, prepare, wanted, programs=(),
             with open(path, "wb") as fh:
                 prepare(d, fh)
             drives += ["-drive", "file=%s,format=raw,if=virtio" % path]
-        subprocess.run(
-            ["qemu-system-x86_64", "-cpu", "max,la57=off", "-m", "1024",
-             "-smp", "2", "-display", "none", "-no-reboot", "-nic", "none",
-             "-kernel", glob.glob(work + "/deb/boot/vmlinuz*")[0], "-initrd",
-             work + "/initrd", "-append",
-             "console=ttyS0 rdinit=/init quiet panic=1", "-serial",
-             "file:" + os.path.abspath(out) + "/console.txt", "-monitor",
-             "none"] + drives, stdin=subprocess.DEVNULL, check=True,
-            timeout=timeout)
+        try:
+            subprocess.run(
+                ["qemu-system-x86_64", "-cpu", "max,la57=off", "-m", "1024",
+                 "-smp", "2", "-display", "none", "-no-reboot", "-nic", "none",
+                 "-kernel", glob.glob(work + "/deb/boot/vmlinuz*")[0], "-initrd",
+                 work + "/initrd", "-append",
+                 "console=ttyS0 rdinit=/init quiet panic=1", "-serial",
+                 "file:" + os.path.abspath(out) + "/console.txt", "-monitor",
+                 "none"] + drives, stdin=subprocess.DEVNULL, check=True,
+                timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # What it was doing when it stopped answering.
+            with open(out + "/console.txt", errors="replace") as fh:
+                print("The machine did not finish. Its last words:\n" +
+                      "".join(fh.readlines()[-40:]), file=sys.stderr)
+            raise
     finally:
         shutil.rmtree(work)
 
