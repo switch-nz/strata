@@ -12,6 +12,11 @@ mount -t sysfs sys /sys
 mkdir -p /tmp /run/mdadm /mnt /dev/md
 while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
 q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
+halt_set() {   # a set can be busy for a moment after it was read
+  t=0
+  while [ $t -lt 10 ] && ! mdadm --stop $1 > /dev/null 2>&1; do sleep 1; t=$((t + 1)); done
+  [ $t -lt 10 ] || q mdadm --stop $1
+}
 
 settle() {   # until nothing is being built or synced
   while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do sleep 1; done
@@ -23,11 +28,11 @@ fill() {   # device, name, count
   i=0
   while [ $i -lt $3 ]; do
     mkdir -p /mnt/folder$((i % 17))
-    dd if=/dev/urandom of=/mnt/folder$((i % 17))/file$i bs=4k count=$((i * 37 % 90 + 1)) 2>/dev/null
+    dd if=/dev/urandom bs=4k count=$((i * 37 % 90 + 1)) 2>/dev/null | gzip > /mnt/folder$((i % 17))/file$i.gz
     # Written now, so that the next folder is not beside the last: where the
-    # images do not say the order of the disks, folders in many places do.
+    # images do not say the order of the disks, what lies in many places does.
     sync
-    echo "FILE $2 folder$((i % 17))/file$i $(sha256sum < /mnt/folder$((i % 17))/file$i | cut -d' ' -f1)"
+    echo "FILE $2 folder$((i % 17))/file$i.gz $(sha256sum < /mnt/folder$((i % 17))/file$i.gz | cut -d' ' -f1)"
     i=$((i + 1))
   done
   umount /mnt
@@ -85,8 +90,8 @@ for x in $names; do
   echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
 done
 sleep 6
-for x in $names; do q mdadm --stop /dev/md${x#*:}; done
-for c in $containers; do q mdadm --wait-clean $c; q mdadm --stop $c; done
+for x in $names; do halt_set /dev/md${x#*:}; done
+for c in $containers; do q mdadm --wait-clean $c; halt_set $c; done
 sync
 for c in a b c d e f g h i j k l m; do
   mdadm --examine /dev/vd$c > /tmp/log 2>&1 || echo "EXAMINE FAILED $c"
