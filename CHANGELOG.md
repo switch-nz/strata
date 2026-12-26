@@ -57,6 +57,9 @@ Each is described below.
   compressed whose compression attribute is lost, and on HFS+ a hard link whose file
   is not found. The file's details show it, but its hash, export and search do not
   say so.
+- **On a BitLocker or LUKS2 volume whose first copy of the key records is damaged**
+  but can still be read, Strata uses that copy without checking its checksum. A right
+  password or key can then be reported as wrong. Undamaged volumes are not affected.
 - **On Btrfs, content that does not match the volume's own checksum** is given
   without saying so, also where another copy that matches is there. The volume's
   own records are checked, except on volumes made with xxHash checksums.
