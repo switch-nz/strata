@@ -93,11 +93,15 @@ records, not how the code changed.
 
 ### Validation
 
-- **Dynamic disks of Windows 11 and an NTFS volume whose power was cut are checked against
-  Windows itself.** All ten volumes of two sets of four dynamic disks, and every file on
-  them, agree. The log of the other volume has every name that Windows recovered. Without
-  the log replayed, which Strata does not do, 60 of its 325 files are not listed and
-  14 are different.
+- **Dynamic disks made by Windows 11 were compared for the first time.** Simple, extended,
+  spanned, striped and mirrored volumes, on MBR and GPT disks, are the same as Windows
+  reads them, to the last byte, also with one of the disks missing where that is possible.
+  Until now only disks made by Windows Server 2003 and 2008 had been compared.
+- A new reference disk for later checks: an NTFS volume whose power was cut while files
+  were changing, with a record of every change and of what Windows recovered.
+- Both are compared with Windows on every change from now on. The NTFS log has every name
+  of the changes that Windows recovered. Without the log replayed, which Strata does not
+  do, 60 of the 325 files are not listed and 14 are different.
 - **Examiner validation pack for 0.23.0**
   ([docs/validation/0.23.0.md](docs/validation/0.23.0.md)). New in it: UFS, LVM's own
   RAID, more RAID sets, Android super partitions, and Mac disks copied while in use.
