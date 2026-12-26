@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import known, read_runs
 from .damage import Damage, no_record
-from . import extgone
+from . import extgone, extlost
 from ..vhdx import crc32c
 import base64
 import datetime
@@ -14,6 +14,7 @@ INCOMPAT_CSUM_SEED = 0x2000
 RO_SPARSE_SUPER = 0x0001
 RO_METADATA_CSUM = 0x0400
 COMPAT_SPARSE_SUPER2 = 0x0200
+COMPAT_ORPHAN_FILE = 0x1000
 INCOMPAT_RECOVER = 0x0004
 INCOMPAT_EXTENTS = 0x0040
 INCOMPAT_64BIT = 0x0080
@@ -240,7 +241,10 @@ class Inode:
             i += (16 + name_len + 3) & ~3
         return b""
 
-class Ext4FS:
+class Ext4FS(extlost.Lost):
+    root_node = 2
+    _stamp = staticmethod(_time)
+
     name = "ext4"
     root_node = 2
 
@@ -250,6 +254,7 @@ class Ext4FS:
         self.source = self.disk = source
         self.overlay = None
         self.damage = Damage()
+        self._init_lost()
         self._read_superblock()
         # The journal holds changes that were never written to their places.
         self.needs_recovery = bool(self.feature_incompat & INCOMPAT_RECOVER)
@@ -314,6 +319,9 @@ class Ext4FS:
         self._backup_groups = struct.unpack("<II", sb[588:596])
         self._first_meta_bg = struct.unpack("<I", sb[260:264])[0]
         self._sound = {}
+        # A file of its own for inodes that wait to be freed.
+        self.orphan_file = struct.unpack("<I", sb[640:644])[0] \
+            if self.feature_compat & COMPAT_ORPHAN_FILE else 0
         self.journal_inum = struct.unpack("<I", sb[224:228])[0] or 8
         self.data_offset = 0
         self._gd = None
@@ -816,13 +824,19 @@ class Ext4FS:
 
     def listdir(self, inode_num=2, path="/"):
         inode_num = inode_num or 2
+        if inode_num in (extlost.NODE, extlost.EMPTY_NODE):
+            return self._lost_list(inode_num, path)
         ino = self.inode(inode_num)
         if inode_num == 2:              # named by nothing, so checked here
             ino, _good = self._named_inode(2, 2)
         if not ino or not ino.is_dir:
             return []
         out, live = [], set()
-        for inum, name, ftype in () if ino.origin else self._dir_entries(ino):
+        if ino.deleted and not ino.origin:
+            out = self._gone_entries(ino, path)
+            live = {(e["number"], e["name"]) for e in out}
+        for inum, name, ftype in () if ino.deleted or ino.origin \
+                else self._dir_entries(ino):
             live.add((inum, name))
             child, good = self._named_inode(inum, ftype)
             e = self._entry(child, inum, name, ftype, path)
@@ -851,9 +865,38 @@ class Ext4FS:
             elif f.dtime:
                 e["deleted_at"] = _time(f.dtime)
             out.append(e)
+        if inode_num == 2:
+            out += self._lost_top(path)
         # What is there comes before what was: a path is looked up by name.
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
                                 e["deleted"]))
+        return out
+
+    def _gone_entries(self, ino, path):
+        """What a deleted folder's blocks still list, on a volume where the
+        deletion left its map (ext2). They can be another file's by now, so
+        they must begin with the folder's entry for itself."""
+        data = self.read_inode_data(ino)
+        if struct.unpack_from("<I", data.ljust(4, b"\0"))[0] != ino.num:
+            return []
+        out = []
+        for inum, name, ftype in self._parse_dirents(data):
+            child = self.inode(inum)
+            node = inum
+            if child is None or not child.mode or not child.deleted or \
+                    ftype and KINDS.get(child.mode & S_IFMT) != ftype:
+                # The number is another file's now, or this one has moved.
+                node = inum | extgone.NAME_ONLY << 32
+                child = self.inode(node)
+            if child is None:
+                continue
+            e = self._entry(child, node, name, ftype, path)
+            e["deleted"] = True
+            if node == inum:
+                e["deleted_at"] = child.dtime_iso
+            else:
+                e.update(name_only=True, is_dir=ftype == 2)
+            out.append(e)
         return out
 
     def _entry(self, child, node, name, ftype, path):
@@ -914,6 +957,18 @@ class Ext4FS:
                          min(length, max(0, ino.size - off)))
 
     def stat(self, entry):
+        if entry["inode"] in (extlost.NODE, extlost.EMPTY_NODE):
+            return self._lost_stat(entry["inode"])
+        info = self._stat(entry)
+        if entry.get("unnamed") or entry["inode"] in (self._lost or ()):
+            if entry.get("deleted"):
+                info["recovery"] = extlost.LOST + info.get("recovery", "")
+            else:
+                info["note"] = " ".join(
+                    t for t in (extlost.IN_USE, info.get("note")) if t)
+        return info
+
+    def _stat(self, entry):
         ino = self.inode(entry["inode"])
         if not ino:
             return {}

@@ -103,6 +103,15 @@ recognised file system starts there. It is now opened.
   result. The folder's own name is not known, so it is called by its place.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
+- **Deleted files on ext2/3/4 whose folder is gone are listed**, in `$OrphanFiles` at
+  the top of the volume. The inode tables, and the journal's older copies of them,
+  are gone through for files that no folder names. Those with something left of
+  their content come first. The others, of which ext3 and ext4 clear all but the
+  times, the owner and the mode, are in a folder of their own there. Names are not
+  known, so they are listed by inode number. A file that is in use and has lost its
+  name, as when its folder is damaged, is listed too and is not called deleted.
+  This runs in the background as it does for FAT. On the published ext3 image all
+  23 such files that The Sleuth Kit finds are listed.
 
 ### Fixed
 

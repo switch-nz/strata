@@ -159,8 +159,9 @@ recognised and refused by name today; these entries are about *reading* it.
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a
       volume whose journal needs replaying are checked against Linux itself
-      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Not done: deleted inodes the
-      journal has with no name left for them, fast commits (off unless
+      (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Deleted inodes with no
+      name left are compared with The Sleuth Kit (docs/CROSSCHECK.md). Not
+      done: fast commits (off unless
       asked for when the volume was made), and a journal kept on another
       device. Names left in a folder by Linux before 5.13 are tested on
       synthetic images only.

@@ -519,8 +519,14 @@ of The Sleuth Kit's 20 are listed; the other is a record without a name or a
 size.
 
 Not listed: single entries in a cluster that does not start as a folder does
-(one on a published FAT16 image), and on ext the files that The Sleuth Kit puts
-in `$OrphanFiles` (23 on the ext3 volume).
+(one on a published FAT16 image).
+
+On ext every inode that The Sleuth Kit puts in `$OrphanFiles` must be listed as
+deleted. On the ext3 volume all 23 are. Seven of them are in their folder with
+their name, which the journal still has, and 16 in Strata's `$OrphanFiles`, with
+four more that The Sleuth Kit does not list. By hand, 60 files and a folder were
+cut from their folders on an ext3 and an ext4 volume with `debugfs`, and those 61
+were found on both.
 
 ## Whole operating system disks
 
