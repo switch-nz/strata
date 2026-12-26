@@ -64,7 +64,8 @@ def boot(image, out, what, keep):
         args += ["-drive", "if=virtio,format=raw,cache=unsafe,snapshot=%s,"
                  "file=%s" % ("on" if keep and path != swap else "off", path)]
     base.talk(args, (
-        (b"Drop to boot prompt", prompt, 300),
+        (b"SPACE to stop", b" ", 300),
+        (b"Option [", prompt, 60),
         (b"> ", "consdev com0", 60),
         (b"> ", "boot netbsd -s", 60),
         (b"RETURN for /bin/sh", "", 900),

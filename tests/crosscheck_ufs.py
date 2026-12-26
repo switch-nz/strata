@@ -123,7 +123,7 @@ def serial_console(image, start, out):
 def talk(args, steps, who="FreeBSD"):
     """Start the machine, go through `steps` on its serial console, and pull
     the plug. Each is (what to wait for, what to type then or what makes it
-    from all that was said, seconds)."""
+    from all that was said, seconds). Bytes are keys without a RETURN."""
     vm = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
     seen = bytearray()
@@ -149,8 +149,10 @@ def talk(args, steps, who="FreeBSD"):
                 if callable(text):
                     text = text(bytes(seen))
                 at = len(seen)
-                for c in text + "\n":      # the loader misses fast typing
-                    vm.stdin.write(c.encode())
+                keys = text if isinstance(text, bytes) \
+                    else text.encode() + b"\n"
+                for n in range(len(keys)):  # the loader misses fast typing
+                    vm.stdin.write(keys[n:n + 1])
                     vm.stdin.flush()
                     time.sleep(0.05)
     finally:
