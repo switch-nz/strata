@@ -12,10 +12,15 @@ mount -t sysfs sys /sys
 mkdir -p /tmp /run/mdadm /mnt /dev/md
 while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
 q() { "$@" > /tmp/log 2>&1 < /dev/null || { echo "FAILED $*"; cat /tmp/log; }; }
-halt_set() {   # a set can be busy for a moment after it was read
+there() { grep -q "^${1##*/} :" /proc/mdstat; }
+halt_set() {   # one can be busy after it was read, or go once mdadm gave up
   t=0
-  while [ $t -lt 60 ] && ! mdadm --stop $1 > /dev/null 2>&1; do sleep 1; t=$((t + 1)); done
-  [ $t -lt 60 ] || q mdadm --stop $1
+  while [ $t -lt 60 ] && there $1; do
+    mdadm --stop $1 > /tmp/log 2>&1
+    there $1 && sleep 1
+    t=$((t + 1))
+  done
+  ! there $1 || { echo "FAILED mdadm --stop $1"; cat /tmp/log; }
 }
 
 settle() {   # until nothing is being built or synced
