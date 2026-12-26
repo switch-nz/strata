@@ -2422,7 +2422,8 @@ def _scan(source):
                           bsdlabel.SLICES.values())) \
                 and not (detected.startswith("FAT") and
                          p["type"] == "EFI System") \
-                and (detected, p["type"]) != ("LVM2", "Linux LVM"):
+                and (detected, p["type"]) not in (
+                    ("LVM2", "Linux LVM"), ("HFSX", "Apple HFS+")):
             p["note"] = ("Boot record says %s; the partition table says %s. "
                          "The table is the easier of the two to falsify."
                          % (detected, p["type"]))

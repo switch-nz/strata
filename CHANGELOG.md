@@ -128,6 +128,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A Mac volume with case-sensitive names (HFSX) is no longer reported as at odds with
+  the partition table.** The table has one type for both kinds of HFS+.
 - **A Linux memory image with damaged page tables could use up the computer's memory**
   while the kernel's symbols were looked for. They are now looked for in parts.
 - **A file whose list of blocks is damaged is no longer read with zeros, or with

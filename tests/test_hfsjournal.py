@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import imagebuild_gpt as gpt                                 # noqa: E402
 import imagebuild_hfsplus as hb                               # noqa: E402
 from engine import filesearch, volume                         # noqa: E402
 from engine.fs import hfsgone, hfsjournal, hfsplus            # noqa: E402
@@ -228,6 +229,21 @@ class NotReplayed(Volumes):
 
     def test_closed_volumes_have_no_note(self):
         self.assertIsNone(note(BEFORE))
+
+
+class InATable(unittest.TestCase):
+
+    def test_names_that_differ_by_case_are_no_contradiction(self):
+        """The partition table has one type for HFS+ and HFSX."""
+        for kind, signature in ((b"H+", "HFS+"), (b"HX", "HFSX")):
+            data = bytearray(BEFORE)
+            data[1024:1026] = kind
+            disk, _ = gpt.build([(64, len(data) // 512, gpt.HFS, "Mac",
+                               bytes(data))], len(data) // 512 + 200)
+            part = [p for p in volume.scan(Mem(bytes(disk)))["partitions"]
+                    if p["allocated"]][0]
+            self.assertEqual(part["detected"], signature)
+            self.assertIsNone(part.get("note"))
 
 
 class Deleted(unittest.TestCase):
