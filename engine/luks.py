@@ -18,6 +18,42 @@ class Unsupported(Exception):
 def looks_like_luks(head):
     return len(head) >= 6 and head[:6] == MAGIC
 
+# Where the second header of LUKS2 can be: right after the first, whose size
+# is one of these.
+SECOND = tuple(1 << n for n in range(14, 23))
+SECOND_MAGIC = b"SKUL\xba\xbe"
+
+
+def header2(source, at):
+    """The LUKS2 header at `at` as (whether its checksum is right, its
+    sequence number, its bytes); None where there is none."""
+    head = source.read_at(at, 4096)
+    if len(head) < 4096 or head[:6] != (SECOND_MAGIC if at else MAGIC) \
+            or head[6:8] != b"\0\2":
+        return None
+    size, number = struct.unpack_from(">QQ", head, 8)
+    place, = struct.unpack_from(">Q", head, 256)
+    if size not in SECOND or place != at:
+        return False, number, head
+    raw = source.read_at(at, size)
+    try:
+        want = hashlib.new(_cstr(head[72:104]), raw[:448] + bytes(64)
+                           + raw[512:]).digest()
+    except ValueError:
+        return False, number, raw
+    return raw[448:448 + len(want)] == want, number, raw
+
+
+def second_header(source):
+    """(offset, bytes) of the second header of a LUKS2 volume, if its
+    checksum is right."""
+    for at in SECOND:
+        got = header2(source, at)
+        if got and got[0]:
+            return at, got[2]
+    return None
+
+
 def _cstr(b):
     return b.split(b"\x00")[0].decode("ascii", "replace")
 
@@ -178,17 +214,34 @@ class Luks:
         self.valid = True
 
     def _parse_v2(self):
-        blob = self.source.read_at(0, 64 << 10)
-        self.uuid = _cstr(blob[168:208])
-        hdr_size = struct.unpack_from(">Q", blob, 8)[0] if len(blob) > 16 else 0
-        meta = self._json_area(blob, 4096, min(len(blob),
-                                               max(8192, hdr_size)))
+        first = header2(self.source, 0)
+        second = second_header(self.source)
+        blob = meta = None
+        if first and first[0]:
+            blob = first[2]
+            if second and struct.unpack_from(">Q", second[1], 16)[0] \
+                    > first[1]:
+                # What was written last counts, as for cryptsetup.
+                blob = second[1]
+                self.findings.append(_t("luks.newer_header_used"))
+        elif second:
+            blob = second[1]
+            self.findings.append(_t("luks.backup_header_used"))
+        if blob:
+            meta = self._json_area(blob, 4096, len(blob))
         if meta is None:
-            if hdr_size:
-                back = self.source.read_at(hdr_size, 64 << 10)
-                meta = self._json_area(back, 4096, min(len(back), 64 << 10))
-                if meta is not None:
-                    self.findings.append(_t("luks.backup_header_used"))
+            # Neither has a right checksum: what can still be read of them.
+            blob = self.source.read_at(0, 4 << 20)
+            size, = struct.unpack_from(">Q", blob, 8)
+            if size not in SECOND:
+                size = 64 << 10
+            meta = self._json_area(blob, 4096, size)
+            if meta is None:
+                back = self.source.read_at(size, size)
+                meta = self._json_area(back, 4096, size)
+            if meta is not None:
+                self.findings.append(_t("luks.header_unsound"))
+        self.uuid = _cstr(blob[168:208])
         if meta is None:
             self.findings.append(
                 "The LUKS2 JSON metadata area did not parse.")

@@ -7,6 +7,9 @@ to unlock it that Windows lists; every key Windows accepts opens it, a wrong
 one does not; the whole volume, read from start to end, is what Windows read,
 MiB by MiB; and every file is there with the content Windows read.
 
+Each encrypted volume is also read with its first sector lost, with one that
+points to the wrong places, and with the first copy of its metadata damaged.
+
 With --auto the sample is that of bitlocker_auto.ps1: data volumes opened
 with the keys Windows keeps for them on the system drive.
 
@@ -26,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import (bitlocker, ewf, filesearch, reglog,  # noqa: E402
+from engine import (bitlocker, ewf, filesearch, headers, reglog,  # noqa: E402
                     registry, server, volume)
 from engine.fs import ntfs  # noqa: E402
 from crosscheck_knownstate import Check  # noqa: E402
@@ -135,6 +138,66 @@ def check_volume(c, sample, v):
           "Strata %r" % have.get(f["path"]))
 
 
+class Damaged:
+    """The volume with some bytes of it read as others."""
+
+    bytes_per_sector = 512
+
+    def __init__(self, src, size, patches):
+        self.src, self.size, self.patches = src, size, patches
+
+    def read_at(self, offset, length):
+        out = bytearray(self.src.read_at(offset, length))
+        for at, raw in self.patches:
+            for n, b in enumerate(raw):
+                if offset <= at + n < offset + len(out):
+                    out[at + n - offset] = b
+        return bytes(out)
+
+
+def check_damaged(c, sample, v):
+    """The same volume with its first sector lost, pointing to the wrong
+    places, or with the first copy of its metadata damaged: it still opens,
+    and reads as Windows read it."""
+    if not v["ok"] or v["conversion"] == 0:
+        return
+    img = ewf.open_image(os.path.join(sample, v["name"] + ".vhd"))
+    size = v["size"]
+    src = ewf.OffsetReader(img, v["partition"], size)
+    first = fresh(src, size).metadata_offsets[0]
+    byte = src.read_at(first + 300, 1)[0]
+    how = dict(secret=v.get("number") or v.get("word") or "")
+    if not how["secret"]:
+        with open(os.path.join(sample, v["file"]), "rb") as f:
+            how["bek_key"] = bitlocker.parse_bek_file(f.read())
+    for name, patches, says in (
+            ("first sector lost", [(0, bytes(512))], None),
+            ("first sector points elsewhere",
+             [(0xB0, b"\0\0\1\0\0\0\0\0" * 3)], "found by its signature"),
+            ("first metadata damaged", [(first + 300, bytes([byte ^ 1]))],
+             "Metadata copy 2 was used")):
+        a = "%s, %s" % (v["name"], name)
+        bad = Damaged(src, size, patches)
+        if says is None:
+            bad = headers.restore(bad)
+            if not c(a, "recognised", bad is not None):
+                continue
+        b = fresh(bad, size)
+        if says:
+            c(a, "says so", any(says in f for f in b.findings),
+              "%r" % b.findings)
+        got = b.unlock(**how)
+        if not c(a, "opens", got["unlocked"] and got["verified"],
+                 "%r %r" % (got, b.findings)):
+            continue
+        count = len(v["mib"])
+        for n in sorted({0, 1, count // 5, count // 3, count // 2,
+                         count * 2 // 3, count - 1}):
+            data = b.read(n * MIB, min(MIB, size - n * MIB))
+            c(a, "MiB %d" % n,
+              hashlib.sha256(data).hexdigest() == v["mib"][n], "differs")
+
+
 def check_sample(sample, only=None):
     with open(os.path.join(sample, "bitlocker.json"), encoding="utf-8") as f:
         t = json.load(f)
@@ -144,6 +207,7 @@ def check_sample(sample, only=None):
             continue
         try:
             check_volume(c, sample, v)
+            check_damaged(c, sample, v)
         except Exception as e:
             c(v["name"], "read", False, "%s: %s" % (type(e).__name__, e))
     return t, c

@@ -103,7 +103,8 @@ key material sits on the Recovery HD) unlock with a password or recovery key.
 Encrypted ZFS datasets unlock with their passphrase or key. The key is held for
 the session only, and is never written into the case. A BitLocker data
 drive also opens with the key Windows keeps for it on its system drive, once
-that is unlocked in the same case.
+that is unlocked in the same case. BitLocker and LUKS2 volumes with a damaged
+first header are opened by the copies they keep.
 
 ## The core sample
 

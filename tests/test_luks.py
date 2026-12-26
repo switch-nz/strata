@@ -180,17 +180,43 @@ class MalformedHeaders(unittest.TestCase):
         blob[4096:4200] = b"\x00" * 104
         vol = Luks(MemSource(bytes(blob)), len(blob))
         self.assertTrue(vol.unlock(PW)["unlocked"])
-        self.assertTrue(any("backup" in f.lower() for f in vol.findings))
+        self.assertTrue(any("checksum is wrong" in f for f in vol.findings))
 
     def test_both_headers_corrupt_refused(self):
         blob = bytearray(self.blob)
         blob[4096:4256] = b"\x00" * 160          # primary JSON
-        blob[8192:8256] = b"\x00" * 64           # backup binary header
-        blob[8192 + 4096:8192 + 4256] = b"\x00" * 160   # backup JSON
+        at = build.HDR_SIZE
+        blob[at:at + 64] = b"\x00" * 64          # backup binary header
+        blob[at + 4096:at + 4256] = b"\x00" * 160   # backup JSON
         vol = Luks(MemSource(bytes(blob)), len(blob))
         res = vol.unlock(PW)
         self.assertFalse(res["unlocked"])
         self.assertFalse(vol.info()["valid"])
+
+    def test_the_copy_written_last_counts(self):
+        blob = bytearray(self.blob)
+        at = build.HDR_SIZE
+        end = blob.index(b"\0", at + 4096)
+        text = bytes(blob[at + 4096:end])
+        head = bytearray(blob[:4096])
+        head[168:176] = b"NEWER-ID"
+        head[23] = 9                             # its sequence number
+        blob[at:at * 2] = build.header_copy(head, text, at)
+        vol = Luks(MemSource(bytes(blob)), len(blob))
+        self.assertTrue(vol.uuid.startswith("NEWER-ID"))
+        self.assertTrue(any("written last" in f for f in vol.findings))
+        blob[at + 5000] ^= 1                     # no longer a right one
+        vol = Luks(MemSource(bytes(blob)), len(blob))
+        self.assertFalse(vol.uuid.startswith("NEWER-ID"))
+        self.assertFalse(any("header" in f for f in vol.findings))
+
+    def test_no_right_checksum_is_said(self):
+        blob = bytearray(self.blob)
+        for at in (0, build.HDR_SIZE):
+            blob[at + 448] ^= 1
+        vol = Luks(MemSource(bytes(blob)), len(blob))
+        self.assertTrue(vol.unlock(PW)["unlocked"])
+        self.assertTrue(any("right checksum" in f for f in vol.findings))
 
     def test_unknown_kdf_refused_with_finding(self):
         vol = Luks(MemSource(self.blob), len(self.blob))
@@ -229,7 +255,9 @@ class FuzzRegressions(unittest.TestCase):
         text = json.dumps(meta).encode()
         self.assertLessEqual(len(text), 8192 - 4096 - 1)
         raw = bytearray(blob)
-        raw[4096:8192] = text.ljust(4096, b"\x00")
+        for at in (0, build.HDR_SIZE):
+            raw[at:at + build.HDR_SIZE] = build.header_copy(
+                raw[:4096], text, at)
         return bytes(raw)
 
     def test_luks2_metadata_of_the_wrong_shape_is_refused(self):
@@ -266,7 +294,7 @@ class FromCryptsetup(unittest.TestCase):
         # cryptsetup writes "key_size": 64 for AES-XTS-256; Strata used to
         # take it as bits and asked AES for a 4-byte key.
         blob, _ = build.build_luks2(PW, kdf="pbkdf2")
-        meta = json.loads(blob[4096:8192].split(b"\x00")[0])
+        meta = json.loads(blob[4096:16384].split(b"\x00")[0])
         self.assertEqual(meta["keyslots"]["0"]["area"]["key_size"], 64)
         self.assertTrue(Luks(MemSource(blob), len(blob)).unlock(PW)["unlocked"])
 

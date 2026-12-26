@@ -103,6 +103,10 @@ recognised file system starts there. It is now opened.
   result. The folder's own name is not known, so it is called by its place.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
+- **BitLocker and LUKS2 volumes whose first sector or first header is lost are
+  found and can be unlocked**, by the copies such volumes keep. The volume's entry
+  says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by
+  cryptsetup, with their first sectors wiped. LUKS1 keeps no copy.
 - **Deleted files on HFS+ are listed**, in the folder they were in, or in
   `$OrphanFiles` when that is not known. macOS writes each change of the catalog to
   the volume's journal first, and the records found there, and in unused parts of
@@ -138,6 +142,12 @@ recognised file system starts there. It is now opened.
   note. Such a file is now refused from that part on, with the reason, so it gets no
   hash that is not its own. The parts whose place is known can still be read.
   **Look again at hashes and exports of files on damaged volumes** of these kinds.
+- **A right password or key is no longer called wrong because the first copy of a
+  BitLocker or LUKS2 volume's key records is damaged.** Strata used the first copy
+  that it could read, and did not check it. Each copy has a checksum, which is now
+  checked, and a sound copy is used. When none is sound, the volume says so. **Try
+  again volumes that refused a password you trust.** Undamaged volumes are not
+  affected.
 - **On HFS+ and APFS, three kinds of file no longer read as empty**: one compressed
   by a method Strata does not read (LZBITMAP), one flagged as compressed whose
   attribute is lost, and on HFS+ a hard link whose file is not found. Their details

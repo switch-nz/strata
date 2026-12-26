@@ -55,6 +55,38 @@ def volume(journal=None, flags=1):
     return data
 
 
+class BlocksInUse(unittest.TestCase):
+    """How many blocks of a deleted file's have something else in them."""
+
+    def test_counted_by_the_map(self):
+        rng = random.Random(3)
+        data = bytes(rng.getrandbits(8) for _ in range(140000))
+
+        class Map:
+            def allocation(self, first, count):
+                return data[first:first + count]
+
+        for _ in range(60):
+            start = rng.randrange(len(data) * 8)
+            count = rng.randrange(1, rng.choice([9, 600, 600000]))
+            used = sum(data[b // 8] >> (7 - b % 8) & 1 for b in range(
+                start, min(start + count, len(data) * 8)))
+            got = hfsgone.text(Map(), {"_found": "it", "is_dir": False},
+                               [(start, count)])
+            self.assertIn(hfsgone.REUSED % (used, count) if used
+                          else hfsgone.FREE % count, got)
+
+    def test_a_piece_longer_than_any_volume(self):
+        # Found by tests/fuzz.py: it was counted block by block.
+        class Map:
+            def allocation(self, first, count):
+                return b"\xff"[first:first + count]
+
+        got = hfsgone.text(Map(), {"_found": "it", "is_dir": False},
+                           [(3, 0xFFFFFFFF)] * 8)
+        self.assertIn(" 40 of its ", got)
+
+
 class Gone(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

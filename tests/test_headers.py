@@ -16,10 +16,11 @@ import imagebuild_btrfs                                   # noqa: E402
 import imagebuild_ext4                                    # noqa: E402
 import imagebuild_fat                                     # noqa: E402
 import imagebuild_hfsplus                                 # noqa: E402
+import imagebuild_luks                                    # noqa: E402
 import imagebuild_ntfs                                    # noqa: E402
 import imagebuild_xfs                                     # noqa: E402
 from test_fs_fat import BytesImage                        # noqa: E402
-from engine import filesearch, headers, volume            # noqa: E402
+from engine import filesearch, headers, luks, volume      # noqa: E402
 from engine.fs import ntfs                                # noqa: E402
 from engine.vhdx import crc32c                            # noqa: E402
 
@@ -163,6 +164,23 @@ class Lost(unittest.TestCase):
         got, part, _fs = opened(lost(data, 4096, 65536))
         self.assertEqual(got, want)
         self.assertIn("64 MB", part["note"])
+
+
+    def test_luks2(self):
+        data = imagebuild_luks.build_luks2("word", kdf="pbkdf2")[0]
+        for length in (512, 4096, imagebuild_luks.HDR_SIZE):
+            with self.subTest(length=length):
+                source = BytesImage(lost(data, length))
+                layout = volume.scan(source)
+                part = layout["partitions"][0]
+                self.assertEqual(part["detected"], "LUKS")
+                self.assertIn("16 KB", part["note"])
+                vault = luks.Luks(volume.region(source, layout, part))
+                self.assertEqual(vault.uuid, imagebuild_luks.UUID)
+                self.assertTrue(vault.unlock("word")["unlocked"])
+        copy = bytearray(lost(data, 512))
+        copy[imagebuild_luks.HDR_SIZE + 5000] ^= 1
+        self.assertIsNone(headers.restore(BytesImage(bytes(copy))))
 
 
 class NotLost(unittest.TestCase):

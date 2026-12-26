@@ -165,12 +165,17 @@ def text(fs, entry, extents):
         return out + " " + NO_CONTENT % entry["_no_content"]
     used = total = 0
     for start, count in extents:
-        first = start // 8
-        raw = fs.allocation(first, (start + count + 7) // 8 - first)
-        for b in range(start, start + count):
-            total += 1
-            i = b // 8 - first
-            used += i < len(raw) and raw[i] >> (7 - b % 8) & 1
+        total += count
+        first, end = start // 8, start + count
+        for at in range(first, (end + 7) // 8, 1 << 16):
+            raw = fs.allocation(at, min(1 << 16, (end + 7) // 8 - at))
+            if not raw:
+                break
+            bits = int.from_bytes(raw, "big")
+            if at == first:
+                bits &= (1 << 8 * len(raw) - start % 8) - 1
+            over = (at + len(raw)) * 8 - end
+            used += bin(bits >> over if over > 0 else bits).count("1")
     if used:
         out += REUSED % (used, total)
     elif total:

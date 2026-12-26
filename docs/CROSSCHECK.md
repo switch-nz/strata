@@ -321,9 +321,12 @@ password or sync, and Firefox's encrypted cache, which Strata does not read.
 
 `tests/crosscheck_knownbitlocker.py` compares 11 BitLocker volumes made on
 Windows 11 with what Windows read from them once unlocked. In December 2026
-all 1,707 checks agreed: the kind of encryption, the ways to unlock, every
+all 1,977 checks agreed: the kind of encryption, the ways to unlock, every
 key Windows accepts, the refusal of wrong keys, the SHA-256 of every MiB of
-the volume, and of each file. The volumes are:
+the volume, and of each file. Each of the ten encrypted ones is also read with
+its first sector lost, with a first sector that points to the wrong places, and
+with the first copy of its metadata damaged. It still opens, and seven MiB
+across it are what Windows read. The volumes are:
 
 - each of the four AES kinds Windows 11 offers, on NTFS, FAT32 and exFAT;
 - unlocked by the 48 digits, a password, a `.BEK` file, or no key at all

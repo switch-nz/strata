@@ -278,6 +278,8 @@ class Ext4FS(extlost.Lost):
         blocks_lo = struct.unpack("<I", sb[4:8])[0]
         self.first_data_block = struct.unpack("<I", sb[20:24])[0]
         log_bs = struct.unpack("<I", sb[24:28])[0]
+        if log_bs > 6:
+            raise ValueError("ext superblock has an impossible block size.")
         self.block_size = 1024 << log_bs
         self.blocks_per_group = struct.unpack("<I", sb[32:36])[0]
         self.inodes_per_group = struct.unpack("<I", sb[40:44])[0]
@@ -302,6 +304,8 @@ class Ext4FS(extlost.Lost):
 
         if not self.blocks_per_group or not self.inodes_per_group:
             raise ValueError("ext superblock has zero group sizing.")
+        if self.inode_size < 128:
+            raise ValueError("ext superblock has an impossible inode size.")
         self.group_count = (self.blocks_count - self.first_data_block
                             + self.blocks_per_group - 1) // self.blocks_per_group
         if self.feature_incompat & INCOMPAT_EXTENTS:
@@ -441,7 +445,9 @@ class Ext4FS(extlost.Lost):
         some point on with META_BG, a block of them in the first group of
         those it describes."""
         gd_block = self.first_data_block + 1
-        want = self.group_count * self.desc_size
+        # A damaged superblock can claim more groups than there is room to
+        # describe.
+        want = min(self.group_count * self.desc_size, self.source.size)
         if not self.feature_incompat & INCOMPAT_META_BG:
             return self.source.read_at(gd_block * self.block_size, want)
         out = bytearray(self.source.read_at(
