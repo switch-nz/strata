@@ -65,7 +65,7 @@ def boot(image, out, what, keep):
                  "file=%s" % ("on" if keep and path != swap else "off", path)]
     base.talk(args, (
         (b"SPACE to stop", b" ", 300),
-        (b"Option [", prompt, 60),
+        (b"Option: [", prompt, 60),
         (b"> ", "consdev com0", 60),
         (b"> ", "boot netbsd -s", 60),
         (b"RETURN for /bin/sh", "", 900),

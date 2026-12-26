@@ -75,7 +75,9 @@ def make(image, out):
     if esp:
         args += ["-bios", "/usr/share/ovmf/OVMF.fd"]
     if os.access("/dev/kvm", os.R_OK | os.W_OK):
-        args += ["-enable-kvm", "-cpu", "host"]
+        # An old system stops when a newer processor has more to save than it
+        # made room for.
+        args += ["-enable-kvm", "-cpu", "host" if esp else "host,xsave=off"]
     paths = [image, swap]
     for name, size in DISKS.items():
         paths.append(os.path.join(out, name + ".raw"))
