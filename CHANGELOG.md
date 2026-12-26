@@ -45,11 +45,14 @@ Each is described below.
   listed and 14 are different.
 - **The content index** still keeps only the first 8 MB of text of each file. Each search
   of it now says so where that matters.
-- **Deleted registry keys and values**, in every release that lists them: some are missed.
-  Windows joins freed areas of a hive that lie side by side, and Strata looks only at the
-  start of each. In the Amcache hive of one public Windows 10 disk it found 1 of 5 deleted
-  entries that another open-source parser recovers. Keys and values still in use are not
-  affected.
+- **Deleted registry keys and values**, in every release that lists them: some are missed,
+  and a deleted value can be shown with content that is not its own. Windows joins freed
+  areas of a hive that lie side by side, and Strata looks only at the start of each; where
+  the place of a deleted value's content is in use again, it shows what is there now. On
+  one public Windows 10 disk it lists 115 deleted keys of 283 that can be found and 310
+  values of 2,230, and 16 of those 310 have content that is not theirs. The list also ends
+  at 5,000 entries without saying so. Check a deleted entry that matters with another
+  tool. Keys and values still in use are not affected.
 - **QEMU disks with the older encryption** give no way to tell that a password is wrong,
   and snapshots inside an encrypted disk are listed but cannot be opened.
 - **EROFS files compressed with Zstandard** were checked only on volumes built for the
