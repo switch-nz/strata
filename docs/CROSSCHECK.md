@@ -581,6 +581,20 @@ four more that The Sleuth Kit does not list. By hand, 60 files and a folder were
 cut from their folders on an ext3 and an ext4 volume with `debugfs`, and those 61
 were found on both.
 
+## The log of NTFS volumes
+
+`tests/crosscheck_ntfslog.py` compares the records Strata reads in `$LogFile` with
+those that `ntfsrecover` of NTFS-3G lists: length, kind, transaction, previous
+LSN, operations and target. It also compares whether a volume was closed
+cleanly with what `ntfs-3g.probe` says. The *Cross-check (public images)*
+workflow runs it. By hand it was run on the M57 "Terry" image (Windows Vista):
+443,845 records agree and none differ, and 56 that Strata lists besides are what is
+left where the log starts over. On nine volumes of Windows 11, five of them
+copied while Windows was writing to them, all records that `ntfsrecover` lists
+agree too; it does not get through all of those logs, so there it checks only a
+part. In one of them it takes two places in the middle of old records for
+records, and says itself that they are bad.
+
 ## Whole operating system disks
 
 `tests/crosscheck_osimages.py` compares every file on disks that

@@ -378,7 +378,10 @@ def run_reglog(data, _pair=[]):
 def run_logfile(data):
     from engine import logfile
     try:
-        logfile.parse(lambda off, n: data[off:off + n], len(data))
+        _report, recs = logfile.parse(
+            lambda off, n: data[off:off + n], len(data))
+        recs.operations()
+        recs.search("secret")[:]
     except logfile.LogFileError:
         pass
 

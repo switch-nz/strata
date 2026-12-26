@@ -1363,6 +1363,7 @@ class Session:
             shared = self._together(offset, ev)
             if shared is not None:
                 return shared
+            volume_mod.note_inside(ev.volumes, offset, src)
             return volume_mod.open_lvm(
                 src, ev.volumes, part,
                 getattr(ev.unlocked[offset], "payload_offset", 0))
@@ -2563,9 +2564,7 @@ class Handler(BaseHTTPRequestHandler):
             info["part"] = part
             # In a ZFS pool there can be more to unlock after the first.
             info["unlocked"] = part in s.unlocked and not info.get("locked")
-            if volume_mod.holds(s.volumes, part) or any(
-                    p["offset"] == part and p.get("displaced")
-                    for p in s.volumes["partitions"]):
+            if volume_mod.changed(s.volumes, part):
                 info["volumes"] = s.volumes
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
@@ -2844,14 +2843,8 @@ class Handler(BaseHTTPRequestHandler):
             recs = got["records"]
             q = (self._q("q", "") or "").lower()
             op = self._q("op", "") or ""
-            if q:
-                recs = [r for r in recs if any(
-                    q in n["name"].lower() for n in r.get("names", []))
-                    or q in str(r.get("redo_name", "")).lower()
-                    or q in str(r.get("undo_name", "")).lower()]
-            if op:
-                recs = [r for r in recs if op in (r.get("redo_name"),
-                                                  r.get("undo_name"))]
+            if q or op:
+                recs = recs.search(q, op)
             total = len(recs)
             off = max(0, self._q("offset", 0, int) or 0)
             n = min(2000, max(1, self._q("limit", 200, int) or 200))
@@ -2859,9 +2852,7 @@ class Handler(BaseHTTPRequestHandler):
                 "loaded": True, "total": total, "offset": off,
                 "records": recs[off:off + n], "report": got["report"],
                 "part": got["part"],
-                "operations": sorted({x for r in got["records"]
-                                      for x in (r.get("redo_name"),
-                                                r.get("undo_name")) if x}),
+                "operations": got["operations"],
             })
 
         if path == "/api/usn":
@@ -4509,7 +4500,8 @@ class Handler(BaseHTTPRequestHandler):
                         fs, attr, progress=progress)
                 except logfile_mod.LogFileError as exc:
                     return {"present": True, "error": str(exc)}
-                s.logfile = {"part": part, "records": recs, "report": report}
+                s.logfile = {"part": part, "records": recs, "report": report,
+                             "operations": recs.operations()}
                 st = report["stats"]
                 s.case.log("logfile.read", {
                     "part": part, "records": st["records"],
@@ -5152,9 +5144,7 @@ class Handler(BaseHTTPRequestHandler):
                     s.case.log("volume.unlock.failed", dict(
                         {"part": part}, **({"method": how} if how else {})))
                 r["part"] = part
-                if volume_mod.holds(s.volumes, part) or any(
-                        p["offset"] == part and p.get("displaced")
-                        for p in s.volumes["partitions"]):
+                if volume_mod.changed(s.volumes, part):
                     r["volumes"] = s.volumes
                 if origin:
                     r["from_system"] = origin

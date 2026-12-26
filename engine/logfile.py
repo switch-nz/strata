@@ -4,16 +4,21 @@ say, reported as they are found.
 $LogFile is Microsoft's crash-recovery log and is not officially documented.
 The layout here follows the third-party descriptions (ntfs-3g's logfile.h and
 the parsers built on it), and the operation names are those the same sources
-give. Nothing is inferred: a record is shown with the numbers it holds, a name
-or timestamp is shown only where the payload is a plain $FILE_NAME or index
-entry that passes sanity checks, and no sequence of events is reconstructed.
+give. What is found has been compared with what ntfsrecover lists for logs
+that Windows wrote (docs/CROSSCHECK.md). Nothing is inferred: a record is shown
+with the numbers it holds, a name or timestamp is shown only where the payload
+is an index entry that passes sanity checks, and no sequence of events is
+reconstructed.
 The log is a ring, so what survives is whatever was written most recently
 plus older records not yet overwritten; it is not a complete history.
 
 Layout: two restart pages ("RSTR") at the start, then log pages ("RCRD") of
-the same size. A log record has a 48-byte header (LSN, transaction, client)
-followed by the client's data; a record can run on into the next page. Every
-page carries an update sequence array that is checked and removed."""
+the same size. The first of those (2 in version 1.1 of the log, 32 in version
+2.0, which Windows 8 and later use while a volume is mounted) are copies of
+pages that were not full yet, and can be newer than the page itself. A log
+record has a 48-byte header (LSN, transaction, client) followed by the client's
+data; a record can run on into the next page. Every page carries an update
+sequence array that is checked and removed."""
 
 import struct
 
@@ -24,7 +29,7 @@ SECTOR = 512
 HEADER = 48
 RCRD_FIRST = 2                     # pages 0 and 1 are the restart pages
 MAX_CLIENT_DATA = 1 << 20
-MAX_RECORDS = 200000
+MAX_RECORDS = 2000000              # the newest are kept
 MAX_LCNS = 16
 
 STANDARD, CHECKPOINT = 1, 2
@@ -50,11 +55,11 @@ OPERATIONS = {
     0x1C: "OpenNonresidentAttribute", 0x1D: "OpenAttributeTableDump",
     0x1E: "AttributeNamesDump", 0x1F: "DirtyPageTableDump",
     0x20: "TransactionTableDump", 0x21: "UpdateRecordDataRoot",
-    0x22: "UpdateRecordDataAllocation",
+    0x22: "UpdateRecordDataAllocation", 0x23: "UpdateRelativeDataInIndex",
+    0x24: "UpdateRelativeDataInIndex2", 0x25: "ZeroEndOfFileRecord",
 }
 
 _INDEX_ENTRY_OPS = (0x0C, 0x0D, 0x0E, 0x0F)
-_FILE_NAME_OPS = (0x13, 0x14)
 
 _FILETIME_MIN = 116444736000000000 + 20 * 365 * 86400 * 10 ** 7   # ~1990
 _FILETIME_MAX = 116444736000000000 + 130 * 365 * 86400 * 10 ** 7  # ~2100
@@ -101,13 +106,6 @@ def filetime(v):
     return (epoch + datetime.timedelta(microseconds=v // 10)).isoformat() + "Z"
 
 
-def _lsn_offset(lsn, seq_bits):
-    """The file offset an LSN encodes (its low bits, in 8-byte units)."""
-    if not 0 < seq_bits < 64:
-        return None
-    return (lsn & ((1 << (64 - seq_bits)) - 1)) * 8
-
-
 # -- restart areas ----------------------------------------------------------------
 
 def parse_restart(page):
@@ -125,11 +123,15 @@ def parse_restart(page):
     (current_lsn, clients, free_list, in_use, flags, seq_bits, area_len,
      client_off, file_size, last_len, rec_hdr_len, data_off,
      open_count) = struct.unpack_from("<QHhhHIHHqIHHI", fixed, a)
+    if not 0 < seq_bits < 64:
+        return {"valid": False, "reason": _t("logfile.restart_bad_area")}
     out = {
         "valid": True, "chkdsk_lsn": chkdsk_lsn, "system_page_size": sys_page,
         "log_page_size": log_page, "version": "%d.%d" % (major, minor),
         "current_lsn": current_lsn, "clients": clients,
-        "clean_shutdown": bool(flags & 0x0002), "flags": flags,
+        # Closed: marked so, or with no client that still has it open.
+        "clean_shutdown": bool(flags & 0x0002) or in_use == -1,
+        "flags": flags,
         "seq_number_bits": seq_bits, "log_size": file_size,
         "last_lsn_data_length": last_len, "record_header_length": rec_hdr_len,
         "page_data_offset": data_off, "open_count": open_count,
@@ -152,27 +154,19 @@ def parse_restart(page):
 
 # -- log records -------------------------------------------------------------------
 
-def _file_name(buf, off, need_entry):
-    """(fields, bytes used) for a $FILE_NAME (or the index entry holding one)
-    at `off`, or None unless every length and time is plausible."""
-    key = off
-    ref = None
-    if need_entry:
-        if off + 16 > len(buf):
-            return None
-        ref, entry_len, key_len = struct.unpack_from("<QHH", buf, off)
-        if entry_len < 16 + key_len or off + entry_len > len(buf) \
-                or key_len < 66:
-            return None
-        key = off + 16
-    elif off + 66 > len(buf):
+def _index_entry(buf):
+    """What the index entry at the start of `buf` says of the file it names,
+    or None unless every length and time is plausible."""
+    if len(buf) < 16:
         return None
+    ref, entry_len, key_len = struct.unpack_from("<QHH", buf, 0)
+    if entry_len < 16 + key_len or entry_len > len(buf) or key_len < 66:
+        return None
+    key = 16
     parent, c, m, mm, a = struct.unpack_from("<QQQQQ", buf, key)
     name_len = buf[key + 64]
     end = key + 66 + 2 * name_len
-    if not name_len or end > len(buf):
-        return None
-    if need_entry and end > off + 16 + key_len:
+    if not name_len or end > key + key_len:
         return None
     if not all(v == 0 or _FILETIME_MIN <= v <= _FILETIME_MAX
                for v in (c, m, mm, a)):
@@ -180,34 +174,32 @@ def _file_name(buf, off, need_entry):
     name = buf[key + 66:end].decode("utf-16-le", "replace")
     if any(ord(ch) < 32 for ch in name) or "�" in name:
         return None
-    out = {"name": name, "namespace": buf[key + 65],
-           "parent_reference": parent & 0xFFFFFFFFFFFF,
-           "parent_sequence": parent >> 48,
-           "times": {"created": filetime(c), "modified": filetime(m),
-                     "mft_modified": filetime(mm), "accessed": filetime(a)}}
-    if ref is not None:
-        out["file_reference"] = ref & 0xFFFFFFFFFFFF
-        out["file_sequence"] = ref >> 48
-    return out
+    return {"name": name, "namespace": buf[key + 65],
+            "source": "index entry",
+            "file_reference": ref & 0xFFFFFFFFFFFF,
+            "file_sequence": ref >> 48,
+            "parent_reference": parent & 0xFFFFFFFFFFFF,
+            "parent_sequence": parent >> 48,
+            "times": {"created": filetime(c), "modified": filetime(m),
+                      "mft_modified": filetime(mm), "accessed": filetime(a)}}
 
 
-def _payload_name(op, data):
-    """Name fields from a redo/undo payload, where it is a plain index entry
-    (add/delete index entry) or $FILE_NAME (update file name); else None."""
-    if op in _INDEX_ENTRY_OPS:
-        got = _file_name(data, 0, True)
-        if got:
-            got["source"] = "index entry"
-        return got
-    if op in _FILE_NAME_OPS:
-        got = _file_name(data, 0, False)
-        if got:
-            got["source"] = "$FILE_NAME"
-        return got
-    return None
+def _names(data):
+    """The file names in a standard record's client data."""
+    if len(data) < 32:
+        return
+    redo_op, undo_op, redo_off, redo_len, undo_off, undo_len = \
+        struct.unpack_from("<6H", data, 0)
+    for which, op, off, length in (("redo", redo_op, redo_off, redo_len),
+                                   ("undo", undo_op, undo_off, undo_len)):
+        if op in _INDEX_ENTRY_OPS and off + length <= len(data):
+            got = _index_entry(data[off:off + length])
+            if got:
+                got["from"] = which
+                yield got
 
 
-def parse_record(buf, offset, stats, seq_bits):
+def parse_record(buf, offset, copied=False):
     """One log record from its full bytes (header and client data), as a
     dict."""
     (lsn, prev_lsn, undo_next, data_len, client_seq, client_idx, rtype, tx,
@@ -219,10 +211,8 @@ def parse_record(buf, offset, stats, seq_bits):
         "type": _TYPES.get(rtype, "unknown"), "transaction": tx,
         "flags": flags, "data_length": data_len,
     }
-    lsn_at = _lsn_offset(lsn, seq_bits)
-    if lsn_at is not None:
-        rec["lsn_offset"] = lsn_at
-        rec["lsn_position_matches"] = lsn_at == offset
+    if copied:
+        rec["copy"] = True
     data = buf[HEADER:HEADER + data_len]
     if rtype != STANDARD or len(data) < 32:
         return rec
@@ -239,87 +229,190 @@ def parse_record(buf, offset, stats, seq_bits):
     })
     if 0 < lcns <= MAX_LCNS and 32 + 8 * lcns <= len(data):
         rec["lcns"] = list(struct.unpack_from("<%dQ" % lcns, data, 32))
-    for which, op, off, length in (("redo", redo_op, redo_off, redo_len),
-                                   ("undo", undo_op, undo_off, undo_len)):
-        if not length or off + length > len(data):
-            continue
-        got = _payload_name(op, data[off:off + length])
-        if got:
-            got["from"] = which
-            rec.setdefault("names", []).append(got)
-            stats["names"] += 1
+    names = list(_names(data))
+    if names:
+        rec["names"] = names
     return rec
 
 
-class _Walker:
-    """Cuts the data areas of successive log pages into records, joining a
-    record that runs from one page into the next."""
+class Records:
+    """The records of a log in LSN order. A log of the usual 64 MB can hold
+    more than 400,000, so they are kept as they are in the log, and each is
+    made into a dict when it is asked for."""
 
-    def __init__(self, seq_bits, stats, sink):
-        self.seq_bits, self.stats, self.sink = seq_bits, stats, sink
-        self.pending = b""
-        self.pending_at = 0
-        self.need = 0
+    def __init__(self, found):
+        self._found = found             # [(LSN, offset, is a copy, bytes)]
 
-    def _emit(self, raw, at):
-        self.stats["records"] += 1
-        rec = parse_record(raw, at, self.stats, self.seq_bits)
-        self.sink(rec)
+    def __len__(self):
+        return len(self._found)
 
-    def _drop_pending(self):
-        if self.pending:
-            self.stats["incomplete"] += 1
-        self.pending = b""
-        self.need = 0
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [parse_record(raw, at, copied)
+                    for _lsn, at, copied, raw in self._found[i]]
+        _lsn, at, copied, raw = self._found[i]
+        return parse_record(raw, at, copied)
 
-    def feed(self, region, base):
-        """`region` is a page's data area; `base` its offset in the file."""
-        i = 0
-        while i < len(region):
-            if self.pending:
-                if len(self.pending) < HEADER:
-                    take = region[i:i + HEADER - len(self.pending)]
-                    self.pending += take
-                    i += len(take)
-                    if len(self.pending) < HEADER:
-                        return
-                    self.need = self._total(self.pending)
-                    if self.need is None:
-                        self.stats["stopped"] += 1
-                        self._drop_pending()
-                        return
-                take = region[i:i + self.need - len(self.pending)]
-                self.pending += take
-                i += len(take)
-                if len(self.pending) < self.need:
-                    return
-                self._emit(self.pending, self.pending_at)
-                self.pending, self.need = b"", 0
-                i = _align8(i)
-                continue
-            if len(region) - i < HEADER:
-                self.pending, self.pending_at = region[i:], base + i
-                return
-            total = self._total(region[i:i + HEADER])
-            if total is None:
-                self.stats["stopped"] += 1
-                return
-            if i + total <= len(region):
-                self._emit(region[i:i + total], base + i)
-                i += _align8(total)
-            else:
-                self.pending, self.pending_at = region[i:], base + i
-                self.need = total
-                return
+    def operations(self):
+        """The names of the operations that occur."""
+        codes = set()
+        for *_, raw in self._found:
+            codes.update(self._codes(raw))
+        return sorted({operation_name(c) for c in codes})
 
     @staticmethod
-    def _total(head):
-        lsn = struct.unpack_from("<Q", head, 0)[0]
-        data_len, _seq, _idx, rtype = struct.unpack_from("<IHHI", head, 24)
-        if not lsn or rtype not in (STANDARD, CHECKPOINT) \
-                or data_len > MAX_CLIENT_DATA:
+    def _codes(raw):
+        """The redo and undo operation, or nothing for a record without."""
+        if struct.unpack_from("<I", raw, 32)[0] != STANDARD \
+                or len(raw) < HEADER + 32:
+            return ()
+        return struct.unpack_from("<HH", raw, HEADER)
+
+    def search(self, text="", operation=""):
+        """The records with `text` in a file name or the name of an operation,
+        and with the operation `operation`."""
+        text = text.lower()
+        out = []
+        for one in self._found:
+            ops = [operation_name(c) for c in self._codes(one[3])]
+            if operation and operation not in ops:
+                continue
+            if text and not any(text in x.lower() for x in ops) and not (
+                    ops and any(text in n["name"].lower()
+                                for n in _names(one[3][HEADER:]))):
+                continue
+            out.append(one)
+        return Records(out)
+
+
+class _Page:
+    """One log page as it was found: where it is in the file (`at`), and where
+    in the log its content belongs (`home`), which is not the same for the
+    copies of the newest pages that are kept at the front of the log."""
+
+    __slots__ = ("at", "home", "data", "last", "ended", "starts", "end")
+
+    def __init__(self, at, data, last, ended):
+        self.at, self.data, self.last, self.ended = at, data, last, ended
+        self.home, self.starts, self.end = None, [], PAGE
+
+
+class _Log:
+    """The records of a set of log pages.
+
+    The low bits of a record's LSN are its place in the log, so a record is
+    known by standing where its own LSN says. That is what finds the first
+    record of a page whose beginning continues one from a page that has been
+    written over since. A header is never split: with less room than one takes
+    up left in a page, the next record starts on the next page."""
+
+    def __init__(self, seq_bits, data_off, stats):
+        self.bits = 64 - seq_bits
+        self.data_off, self.stats = data_off, stats
+        self.pages = {}                 # home: [_Page], the newest first
+
+    def _place(self, lsn):
+        """The file offset an LSN encodes (its low bits, in 8-byte units)."""
+        return (lsn & ((1 << self.bits) - 1)) * 8
+
+    def _header(self, page, at, home=None):
+        """(LSN, whole length) if a record starts at `at` in the page. With no
+        `home`, only the place inside the page is compared."""
+        if at + HEADER > PAGE:
             return None
-        return HEADER + data_len
+        lsn, = struct.unpack_from("<Q", page.data, at)
+        size, _seq, _idx, rtype = struct.unpack_from("<IHHI", page.data,
+                                                     at + 24)
+        if not lsn or rtype not in (STANDARD, CHECKPOINT) \
+                or not size or size > MAX_CLIENT_DATA or lsn > page.last:
+            return None
+        place = self._place(lsn)
+        if place % PAGE != at or home is not None and place != home + at:
+            return None
+        return lsn, HEADER + size
+
+    def add(self, at, data):
+        """Take in a page. False if it cannot be told where it belongs."""
+        head, _flags = struct.unpack_from("<QI", data, 8)
+        ended, = struct.unpack_from("<Q", data, 32)
+        # The header names the last record that starts in the page and the last
+        # that ends there. In an old log's copies the first is a file offset.
+        page = _Page(at, data, max(head, ended), ended)
+        for i in range(self.data_off, PAGE - HEADER + 1, 8):
+            got = self._header(page, i)
+            if got:
+                page.home = self._place(got[0]) - i
+                break
+        else:
+            # Only the middle of a long record, or nothing that can be read.
+            page.home = at
+            self.pages.setdefault(at, []).append(page)
+            return False
+        self._find_starts(page)
+        self.pages.setdefault(page.home, []).append(page)
+        return True
+
+    def _find_starts(self, page):
+        # Past the end of what was last written, a page can still hold
+        # records of the time before.
+        written, = struct.unpack_from("<H", page.data, 24)
+        i = self.data_off
+        while i + HEADER <= PAGE:
+            got = self._header(page, i, page.home)
+            if got is None:
+                i += 8
+                continue
+            if page.starts and i != page.end != written:
+                self.stats["gaps"] += 1
+            page.starts.append((i,) + got)
+            page.end = i = _align8(i + got[1])
+
+    def records(self):
+        """(offset in the file, whether that is a copy, bytes) of each
+        record, once."""
+        homes = sorted(self.pages)
+        after = dict(zip(homes, homes[1:] + homes[:1]))
+        ring = 1 << self.bits
+        for pages in self.pages.values():
+            pages.sort(key=lambda p: (-p.ended, p.at != p.home))
+        seen, cut = set(), set()
+        for home in homes:
+            for page in self.pages[home]:
+                for at, lsn, size in page.starts:
+                    if lsn in seen:
+                        continue
+                    raw = page.data[at:at + size]
+                    here = home
+                    while len(raw) < size:
+                        # The page after it has to be from the same time.
+                        then = after[here]
+                        if then == home or then != here + PAGE and \
+                                then != homes[0] and here != homes[-1]:
+                            break
+                        more = self._goes_on(then, lsn, size - len(raw), ring)
+                        if more is None:
+                            break
+                        raw += more
+                        here = then
+                    if len(raw) < size:
+                        cut.add(lsn)
+                        continue
+                    seen.add(lsn)
+                    yield page.at + at, page.at != home, raw
+        self.stats["incomplete"] = len(cut - seen)
+
+    def _goes_on(self, home, lsn, left, ring):
+        """What a page holds of a record that began before it."""
+        room = PAGE - self.data_off
+        for page in reversed(self.pages[home]):
+            if not lsn <= page.last < lsn + ring:
+                continue
+            first = page.starts[0] if page.starts else None
+            if first and (first[1] < lsn or
+                          first[0] < self.data_off + min(left, room)):
+                continue
+            return page.data[self.data_off:self.data_off + min(left, room)]
+        return None
 
 
 def parse(read, size, progress=None):
@@ -328,8 +421,9 @@ def parse(read, size, progress=None):
     page tally and the record counts; records are ordered by LSN."""
     stats = {"pages": 0, "restart_pages": 0, "log_pages": 0,
              "unused_pages": 0, "torn_pages": 0, "unrecognised_pages": 0,
-             "records": 0, "names": 0, "incomplete": 0, "stopped": 0,
-             "truncated": False, "position_matches": 0}
+             "records": 0, "names": 0, "incomplete": 0, "gaps": 0,
+             "copied_pages": 0, "pages_without_records": 0,
+             "truncated": False}
     findings = []
     restarts = []
     page_size = PAGE
@@ -359,17 +453,7 @@ def parse(read, size, progress=None):
     if not newest["clean_shutdown"]:
         findings.append(_t("logfile.not_clean"))
 
-    records = []
-
-    def sink(rec):
-        if len(records) >= MAX_RECORDS:
-            stats["truncated"] = True
-            return
-        if rec.get("lsn_position_matches"):
-            stats["position_matches"] += 1
-        records.append(rec)
-
-    walker = _Walker(newest["seq_number_bits"], stats, sink)
+    log = _Log(newest["seq_number_bits"], data_off, stats)
     total_pages = size // PAGE
     for n in range(RCRD_FIRST, total_pages):
         if progress and n % 256 == 0:
@@ -382,29 +466,37 @@ def parse(read, size, progress=None):
         magic = raw[:4]
         if magic == b"\xff\xff\xff\xff" or not any(raw[:64]):
             stats["unused_pages"] += 1
-            walker._drop_pending()
             continue
         if magic != b"RCRD":
             stats["unrecognised_pages"] += 1
-            walker._drop_pending()
             continue
         page = apply_fixups(raw)
         if page is None:
             stats["torn_pages"] += 1
-            walker._drop_pending()
             continue
         stats["log_pages"] += 1
-        flags = struct.unpack_from("<I", page, 16)[0]
-        next_off = struct.unpack_from("<H", page, 24)[0]
-        end = next_off if flags & 1 and data_off < next_off <= PAGE else PAGE
-        walker.feed(page[data_off:end], at + data_off)
-    walker._drop_pending()
-    records.sort(key=lambda r: (r["lsn"], r["offset"]))
-    if records:
-        stats["first_lsn"] = records[0]["lsn"]
-        stats["last_lsn"] = records[-1]["lsn"]
-    stats["transactions"] = len({r["transaction"] for r in records
-                                 if r["transaction"]})
+        if not log.add(at, page):
+            stats["pages_without_records"] += 1
+    found, busy = [], set()
+    for at, copied, raw in log.records():
+        lsn, = struct.unpack_from("<Q", raw)
+        rtype, tx = struct.unpack_from("<II", raw, 32)
+        stats["records"] += 1
+        if rtype == STANDARD:
+            stats["names"] += sum(1 for _ in _names(raw[HEADER:]))
+        if tx:
+            busy.add(tx)
+        found.append((lsn, at, copied, raw))
+    found.sort(key=lambda r: r[:2])
+    if len(found) > MAX_RECORDS:
+        stats["truncated"] = True
+        del found[:-MAX_RECORDS]
+    stats["copied_pages"] = sum(p.at != p.home for ps in log.pages.values()
+                                for p in ps)
+    if found:
+        stats["first_lsn"] = found[0][0]
+        stats["last_lsn"] = found[-1][0]
+    stats["transactions"] = len(busy)
     if stats["torn_pages"]:
         findings.append(_t("logfile.torn_pages") % stats["torn_pages"])
     if stats["unrecognised_pages"]:
@@ -415,7 +507,7 @@ def parse(read, size, progress=None):
     report = {"restart": [{k: v for k, v in r.items()} for r in restarts],
               "newest_restart": newest["page"], "stats": stats,
               "findings": findings, "size": size}
-    return report, records
+    return report, Records(found)
 
 
 def find(fs):
@@ -430,6 +522,25 @@ def find(fs):
         if not a.name:
             return a
     return None
+
+
+def closed(fs):
+    """Whether the log says that NTFS closed the volume: True, False, or None
+    where the log cannot say. An empty log, as a volume has before it is first
+    mounted, and one that chkdsk has emptied have nothing left to do."""
+    attr = find(fs)
+    if attr is None:
+        return None
+    raw = attr.body or b"" if attr.resident else \
+        fs.read_attr_range(attr, 0, RCRD_FIRST * PAGE)
+    pages = [raw[i:i + PAGE] for i in range(0, len(raw), PAGE)]
+    if not raw.strip(b"\xff") or not raw.strip(b"\0") or \
+            any(p[:4] == b"CHKD" for p in pages):
+        return True
+    usable = [r for r in map(parse_restart, pages) if r and r["valid"]]
+    if not usable:
+        return None
+    return max(usable, key=lambda r: r["current_lsn"])["clean_shutdown"]
 
 
 def read_volume(fs, attr, progress=None):

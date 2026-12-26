@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import imagebuild_ext4                                             # noqa: E402
+import imagebuild_logfile                                          # noqa: E402
 import imagebuild_luks                                             # noqa: E402
 import test_notes_api                                              # noqa: E402
 from test_notes_api import Client                                  # noqa: E402
@@ -115,6 +116,21 @@ class WholeVolume(unittest.TestCase):
         self.assertTrue(placed)
         self.c.call("POST", "/api/lock", {"part": 0})
         self.assertNotIn("displaced", self.layout()[0])
+
+    def test_the_note_on_the_file_system_inside(self):
+        """That a volume was not closed cleanly can be told once it is
+        unlocked."""
+        log = imagebuild_logfile.logfile([], log_pages=1, clean=False)[0]
+        self.data = imagebuild_luks.build_luks1(
+            "secret", imagebuild_logfile.ntfs_with_logfile(log))[0]
+        self.open()
+        before = self.layout()
+        self.assertNotIn("closed cleanly", before[0].get("note") or "")
+        got = self.task("/api/unlock", {"part": 0, "secret": "secret"})
+        self.assertIn("This NTFS volume was not closed cleanly",
+                      got["volumes"]["partitions"][0]["note"])
+        self.c.call("POST", "/api/lock", {"part": 0})
+        self.assertEqual(self.layout(), before)
 
     def test_a_mark_in_such_a_volume_says_which_volume(self):
         self.c.call("POST", "/api/bookmark", {

@@ -5248,7 +5248,7 @@ const leftLocked = new Set();
 // Unlocking a volume can bring the logical volumes inside it into the layout.
 function layoutChanged(volumes) {
   const now = v => JSON.stringify((v?.partitions || []).map(
-    p => [p.offset, !!p.displaced]));
+    p => [p.offset, !!p.displaced, p.note || null]));
   if (!volumes || now(volumes) === now(S.volumes)) {
     return false;
   }
@@ -5369,7 +5369,12 @@ async function maybeUnlock(part, asked = true) {
         dirCache.clear();
         walkCache.clear();
         S.encInfo = null;
-        layoutChanged(r.volumes);
+        if (layoutChanged(r.volumes)) {
+          // What there is to say of the file system inside can be new.
+          const now = S.volumes.partitions.find(
+            x => x.offset === part.offset);
+          if (now) showPartition(now);
+        }
         renderTree();
         previewRoot(part);
         return resolve(true);

@@ -231,6 +231,8 @@ def _volume_note(source, offset, size, detected):
         return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
+    if detected == "NTFS":
+        return _ntfs_note(source, offset, size)
     if (detected or "").startswith("UFS"):
         return _ufs_note(source, offset, size, detected)
     if detected in ("HFS+", "HFSX"):
@@ -309,6 +311,27 @@ def _xfs_note(source, offset, size):
         text += (" Part of the log is damaged and was not used, so some "
                  "changes can be missing.")
     return text
+
+def _ntfs_note(source, offset, size):
+    from . import logfile
+    from .ewf import OffsetReader
+    from .fs.ntfs import open_fs
+    try:
+        closed = logfile.closed(open_fs(OffsetReader(source, offset, size)))
+    except (ValueError, OSError, struct.error, AttributeError):
+        return None
+    if closed is None:
+        return ("The log of this NTFS volume ($LogFile) cannot be read, so it "
+                "cannot be told whether the volume was closed cleanly. If it "
+                "was not, its last changes can be missing here.")
+    if closed:
+        return None
+    return ("This NTFS volume was not closed cleanly: its log ($LogFile) says "
+            "that it was still in use. That is so after a power cut or a "
+            "crash, when the image was made while the system was running, and "
+            "when Windows was hibernated or shut down with Fast Startup. Its "
+            "last changes can be only in the log, which Strata does not "
+            "replay." + MISSING.replace("Linux", "Windows"))
 
 def _hfsplus_note(source, offset, size, detected):
     from .ewf import OffsetReader
@@ -1186,6 +1209,28 @@ def unlocked(layout, part, vault):
         _entry(layout, part)["displaced"] = True
 
 
+def note_inside(layout, part, source):
+    """Add to an unlocked volume's note what there is to say of the file
+    system inside, which could not be seen before."""
+    entry = _entry(layout, part)
+    if not entry or "outer_note" in entry:
+        return
+    detected = identify_fs(source, 0)
+    if detected == entry.get("detected"):
+        return
+    said = _volume_note(source, 0, source.size, detected)
+    if said:
+        entry["outer_note"] = entry.get("note")
+        entry["note"] = " ".join(n for n in (entry.get("note"), said) if n)
+
+
+def changed(layout, part):
+    """Whether unlocking `part` changed what is listed."""
+    entry = _entry(layout, part) or {}
+    return bool(holds(layout, part) or entry.get("displaced") or
+                "outer_note" in entry)
+
+
 def holds(layout, part):
     """What is listed of the inside of the unlocked volume `part`."""
     return [p for p in layout["partitions"] if p.get("inside") == part or
@@ -1194,7 +1239,12 @@ def holds(layout, part):
 
 def locked(layout, part):
     layout.vaults.pop(part, None)
-    _entry(layout, part).pop("displaced", None)
+    entry = _entry(layout, part)
+    entry.pop("displaced", None)
+    if "outer_note" in entry:
+        entry["note"] = entry.pop("outer_note")
+        if entry["note"] is None:
+            del entry["note"]
 
 
 MAX_RUNS = 20000

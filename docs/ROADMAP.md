@@ -270,10 +270,10 @@ recognised and refused by name today; these entries are about *reading* it.
 - [~] **`$LogFile`** — the log NTFS keeps for crash recovery. Restart areas
       and log records are read and shown as recorded: LSN, transaction,
       redo/undo operation (name and code), target attribute, and a file name
-      with its timestamps where the payload of an add/delete-index-entry or
-      update-file-name record is a plain `$FILE_NAME` that passes sanity
-      checks. Built from third-party format descriptions and tested on
-      synthetic logs only — no real `$LogFile` has been checked. Not done:
+      with its timestamps where the payload is an index entry that passes
+      sanity checks. Compared with ntfsrecover on logs that Windows wrote
+      (`tests/crosscheck_ntfslog.py`). A volume whose log says it was not
+      closed cleanly has a note that says so. Not done: replaying the log,
       deriving the target MFT record number, names from
       InitializeFileRecordSegment (whole MFT records) or other operations,
       and any reconstruction of what happened in order (deliberately left
