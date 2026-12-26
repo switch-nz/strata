@@ -111,7 +111,8 @@ class Devices(object):
 
 def across(paths, opener):
     """The volumes with more than one device among the images at `paths`, as
-    mdraid.sets returns them, and the names of the images with one."""
+    mdraid.sets returns them, the names of the images with one, and the
+    members that hold volumes with devices that are not here."""
     from .. import volume
     found, where, names = [], {}, set()
     for path in paths:
@@ -130,7 +131,11 @@ def across(paths, opener):
                     names.add(short)
         finally:
             getattr(img, "close", lambda: None)()
-    out = []
+    out, count = [], {}
+    for d in found:
+        count.setdefault(d.fsid, set()).add(d.devid)
+    incomplete = [{"path": path} for path in dict.fromkeys(
+        where[id(d)] for d in found if len(count[d.fsid]) < d.count)]
     for used, twice in groups(found):
         members = list(dict.fromkeys(where[id(d)] for d in sorted(
             used, key=lambda d: d.devid)))
@@ -158,4 +163,4 @@ def across(paths, opener):
             "definition": {"name": label[:80], "level": "btrfs",
                            "members": [{"path": m} for m in members]},
             "notes": notes, "members": []})
-    return out, names
+    return out, names, incomplete

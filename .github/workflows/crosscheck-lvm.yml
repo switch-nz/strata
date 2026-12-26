@@ -13,6 +13,7 @@ on:
       - "engine/raid.py"
       - "engine/volume.py"
       - "engine/luks.py"
+      - "engine/together.py"
       - "tests/crosscheck_lvm*.py"
       - "tests/lvmboot/**"
       - "tests/lvmraidboot/**"
@@ -46,7 +47,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q qemu-system-x86 busybox-static cpio zstd \
-            lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs
+            lvm2 thin-provisioning-tools cryptsetup-bin e2fsprogs btrfs-progs
       - name: Download the kernel
         # A release version, which stays in the archive.
         run: |

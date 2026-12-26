@@ -1,6 +1,8 @@
 """LZBITMAP streams, written by tests/imagebuild_lzbitmap.py. Those that macOS
 itself writes are read in tests/crosscheck_macos.py."""
 
+import base64
+import hashlib
 import os
 import random
 import sys
@@ -15,6 +17,16 @@ from engine import decmpfs, lzbitmap                          # noqa: E402
 
 with open(lzbitmap.__file__, "rb") as _fh:
     TEXT = _fh.read()
+# Written by the compression library of macOS 26: 300 bytes, the same again,
+# and 99 zeros.
+APPLE = base64.b64decode(
+    "WkJNCUEBALsCAPMAAAcBABcBACMhL3Vzci9iaW5lbnYgcHl0aG8zCiIiIkNoY2t3aGF0"
+    "IFN0cmF0YSByYWRzIGZyb20gQVBGUyBhZEhGUysgdm9sbWVzIGFnYWluc3RtYWNPUyBp"
+    "c2VsZgp0aGVtLiBSdW5zIG9uYSBNYWMsYXMgcm90ICh1ZG8pLCBzb3Rub3RoaWduIHZv"
+    "Cmlzb3V0IG9mY2g6CgogICAgdGVzdHMvcm9zc2NfbWFjb3MucHkgWy0tc3VsdHMgRklM"
+    "RV1rZXAgRElSXQoKSWtlc2RpayBpbWFnZXMsaGFzICMhL3UAAAAAAAAAABExRTU7eIxF"
+    "KjhplDzCyhG7LAEI++9v318PffeFL374Cx8/2wgQCBhIoTFaDhTBHRBXkYCWBoU7/y94"
+    "8wcA+PfHYQD94w8/AIYH3m8AAAYAAAAAAA==")
 RNG = random.Random(7)
 CASES = {
     "nothing": b"", "one byte": b"x", "eight": b"12345678",
@@ -30,6 +42,13 @@ class Streams(unittest.TestCase):
             self.assertEqual(lzbitmap.decode(build.encode(data), len(data)),
                              data, name)
         self.assertLess(len(build.encode(CASES["zeros"])), 2000)
+
+    def test_a_stream_that_macos_wrote(self):
+        got = lzbitmap.decode(APPLE, 699)
+        self.assertEqual(len(got), 699)
+        self.assertEqual(got[300:], got[:300] + bytes(99))
+        self.assertEqual(hashlib.sha256(got).hexdigest(),
+                         "35f66b668fd976becc02ddade16da64d7d061bd51db44a03cb4d1ac9271f449f")
 
     def test_a_stream_that_is_cut_short_is_refused(self):
         stream = build.encode(TEXT)

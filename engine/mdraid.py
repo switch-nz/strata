@@ -14,7 +14,7 @@ import struct
 
 from .raid import (FIVE_LAYOUTS, LINEAR, MAX_CHUNK, MAX_DEEP, MAX_MEMBERS,
                    MIN_CHUNK, SIX_DDF, TEN_LAYOUTS, RaidError, RaidImage,
-                   clean_definition)
+                   clean_definition, member_paths)
 
 MAGIC = 0xA92B4EFC
 SECTOR = 512
@@ -197,7 +197,7 @@ def _sum(d, order):
 
 def look(paths, opener=None):
     """The sets the images at `paths` belong to, and what was not found."""
-    from . import ctrlraid, ldm, lvm
+    from . import ctrlraid, ldm, lvm, together
     from .fs import btrfsdisks
     if opener is None:
         from .ewf import open_image as opener
@@ -234,12 +234,18 @@ def look(paths, opener=None):
     groups, on = lvm.across(paths, [s["definition"] for s in made
                                     if s["definition"]], opener)
     windows, dynamic = ldm.across(paths, opener)
-    spread, shared = btrfsdisks.across(paths, opener)
+    spread, shared, incomplete = btrfsdisks.across(paths, opener)
+    for one in groups:
+        incomplete += one.pop("incomplete", [])
+    known = [member_paths(s["definition"]) for s in groups + windows + spread
+             + made if s["definition"]]
+    locked, sealed = together.offer(paths, opener, known, incomplete)
     notes = ["%s holds no records of a RAID set, of LVM, of Windows "
              "dynamic disks or of a Btrfs volume over several disks." % short
-             for short in without if short not in on | dynamic | shared | {
+             for short in without if short not in on | dynamic | shared | sealed | {
                  p.replace("\\", "/").rsplit("/", 1)[-1] for p in controlled}]
-    return {"sets": groups + windows + spread + made, "notes": notes}
+    return {"sets": groups + windows + spread + made + locked,
+            "notes": notes}
 
 
 def _members(img):
