@@ -136,7 +136,7 @@ def share(path, kind, nth, of):
 
     img = ewf.open_image(path)
     found = [p for p in volume.scan(img)["partitions"]
-             if p.get("detected") == kind]
+             if (p.get("detected") or "").startswith(kind)]
     if not found:
         raise SystemExit("no volume of %s in %s: %s" % (
             kind, path, volume.scan(img)["partitions"]))
@@ -176,8 +176,10 @@ def share(path, kind, nth, of):
             "size": e["size"] if e["type"] == "file" else None,
             "mode": e.get("mode"), "uid": e.get("uid"), "gid": e.get("gid"),
             "modified": when, "content": content,
-            "xattrs": {k: base64.b64encode(v).decode()
-                       for k, v in attrs.items()}
+            # Linux does not give the ones on UFS.
+            "xattrs": None if kind == "UFS" else {
+                k: base64.b64encode(v).decode()
+                for k, v in attrs.items()}
             if e["type"] in ("file", "dir") else {}}
     return out, deleted, fs.info()
 
@@ -238,7 +240,15 @@ def main(argv):
     failed = 0
     for path in argv[3:]:
         with open(path, encoding="ascii") as fh:
-            same, bad, skipped = compare(ours, json.load(fh))
+            theirs = json.load(fh)
+        mine = ours
+        if argv[2] == "UFS" and all((v.get("modified") or 0) % 10 ** 6 == 0
+                                    for v in theirs.values()):
+            # Linux gives whole seconds for UFS1, which has nanoseconds.
+            mine = {n: dict(v, modified=(v["modified"] or 0)
+                             // 10 ** 6 * 10 ** 6)
+                    for n, v in ours.items()}
+        same, bad, skipped = compare(mine, theirs)
         print("%s: %d things agree, %d differ" % (
             os.path.basename(path), same, len(bad)))
         if skipped:

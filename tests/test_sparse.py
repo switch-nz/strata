@@ -313,6 +313,79 @@ class Android(Case):
             self.refused(name, "Android sparse image", text)
 
 
+class AndroidInParts(Case):
+    """An image of ten blocks: 0-3, 4-6 and 8 are in one part each."""
+
+    def parts(self, name="super.img_sparsechunk.%d", first=0, crc=()):
+        whole = [(b.RAW, 4, pattern(16384, 3)), (b.FILL, 3, b"wxyz"),
+                 (b.DONT_CARE, 1, b""), (b.RAW, 1, pattern(4096, 4)),
+                 (b.DONT_CARE, 1, b"")]
+        disk = b.android(whole)[1]
+        for n, i in enumerate((0, 1, 3)):
+            before = sum(c[1] for c in whole[:i])
+            chunks = [(b.DONT_CARE, before, b"")] if before else []
+            chunks += [whole[i],
+                       (b.DONT_CARE, 10 - before - whole[i][1], b"")]
+            if n in crc:
+                chunks.append((b.CRC, 0, b""))
+            self.write(name % (n + first), b.android(chunks)[0])
+        return disk
+
+    def test_any_part_opens_the_whole(self):
+        disk = self.parts()
+        for n in range(3):
+            img = self.open("super.img_sparsechunk.%d" % n)
+            self.reads(img, disk)
+            info = img.info()
+            self.assertEqual(info["segments"], [
+                "super.img_sparsechunk.%d" % i for i in range(3)])
+            self.assertEqual(len(info["findings"]), 1)
+            self.assertIn("8192 of the 40960 bytes", info["findings"][0])
+            self.assertIn("first at byte 28672", info["findings"][0])
+            self.assertIn("no acquisition hash", img.verify()["note"])
+
+    def test_parts_numbered_from_one_past_ten(self):
+        self.parts("system_%d.img", first=9)
+        img = self.open("system_10.img")
+        self.assertEqual(img.info()["segments"],
+                         ["system_9.img", "system_10.img", "system_11.img"])
+        self.assertIn("missing: 1, 2, 3, 4, 5, 6, 7, 8.", img.findings[0])
+
+    def test_a_part_that_is_missing_or_damaged(self):
+        disk = self.parts()
+        os.remove(os.path.join(self.dir, "super.img_sparsechunk.1"))
+        img = self.open("super.img_sparsechunk.2")
+        self.reads(img, disk[:16384] + bytes(12288) + disk[28672:])
+        self.assertIn("missing: 1.", img.findings[0])
+        self.write("super.img_sparsechunk.1",
+                   b.android([(b.FILL, 1, b"abcd")], block=4096)[0][:12])
+        img = self.open("super.img_sparsechunk.2")
+        self.assertIn("super.img_sparsechunk.1", img.findings[0])
+        self.assertIn("cannot be read", img.findings[0])
+
+    def test_the_checksums_of_the_parts(self):
+        self.parts(crc=(0, 2))
+        self.assertIn("2 of the 3 parts match",
+                      self.open("super.img_sparsechunk.0").verify()["note"])
+        path = os.path.join(self.dir, "super.img_sparsechunk.0")
+        with open(path, "r+b") as fh:
+            fh.seek(100)
+            fh.write(b"\xff\xff")
+        img = self.open("super.img_sparsechunk.0")
+        self.assertIn("does not match", img.verify()["note"])
+        self.assertIn("damaged or was changed", img.findings[-1])
+
+    def test_images_with_similar_names_are_not_joined(self):
+        for n in (1, 2):
+            self.write("userdata_%d.img" % n, b.android(
+                [(b.RAW, 1, pattern(4096, n)), (b.DONT_CARE, 1, b"")])[0])
+        self.write("userdata_3.img", b"not one")
+        img = self.open("userdata_2.img")
+        self.reads(img, pattern(4096, 2) + bytes(4096))
+        self.assertEqual(img.info()["segments"], ["userdata_2.img"])
+        self.assertEqual(len(img.findings), 1)
+
+
 class Names(unittest.TestCase):
     def test_offered_when_browsing_for_images(self):
         for end in (".sparseimage", ".asif", ".simg"):

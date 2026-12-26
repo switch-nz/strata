@@ -7,15 +7,29 @@ and where DOS and later systems place the next one, at every MiB of its first
 GiB, and at every GiB after that, up to 16 TiB. What starts there counts as a
 volume only if its first record fits the space and, unless it is encrypted or a
 container of other volumes, its root folder can be read. Volumes that start
-elsewhere are not found this way."""
+elsewhere are found by search(), which reads all of that space and so runs only
+when it is asked for."""
 
 import struct
 
 from . import lvm, mdraid
+from .fs import ufs
 
 MIB, GIB = 1 << 20, 1 << 30
 LEAST = 16 << 10
 FAR = 16 << 40          # an image can claim to be of any size
+
+# What the first record of a volume has, and how far from its start.
+SIGNS = ((b"NTFS    ", 3), (b"EXFAT   ", 3), (b"-FVE-FS-", 3),
+         (b"LUKS\xba\xbe", 0), (b"FAT12   ", 54), (b"FAT16   ", 54),
+         (b"FAT32   ", 82), (b"XFSB", 0), (b"\x53\xEF", 1080),
+         (b"H+\0\4", 1024), (b"HX\0\5", 1024), (b"NXSB", 32),
+         (b"CS\x01\0", 88), (b"LABELONE", 0), (b"LABELONE", 512),
+         (b"LABELONE", 1024), (b"LABELONE", 1536), (b"_BHRfS_M", 65600),
+         (b"\x54\x19\x01\0", 9564), (b"\0\x01\x19\x54", 9564),
+         (b"\x19\x01\x54\x19", 66908), (b"\x19\x54\x01\x19", 66908),
+         (b"\xfc\x4e\x2b\xa9", 0), (b"\xfc\x4e\x2b\xa9", 4096))
+CHUNK = 4 << 20
 
 NOTE = ("No partition table entry covers this volume. The partition may have "
         "been deleted, or be left from an earlier layout of the disk.")
@@ -113,6 +127,16 @@ def measure(src):
     d = src.read_at(65536, 512)
     if d[64:72] == b"_BHRfS_M" and d[48:56] == struct.pack("<Q", 65536):
         return struct.unpack_from("<Q", d, 209)[0] or None
+    got = ufs.find(src)
+    if got:
+        sb = got[0]
+        # Each group has a copy of the first record; the next record says
+        # which group it is.
+        group = src.read_at(sb.start(0) * sb.fragment
+                            + sb.group_at * sb.fragment, 16)
+        if group[4:8] == struct.pack(sb.order + "I", ufs.GROUP_MAGIC) and \
+                group[12:16] == bytes(4):
+            return sb.size
     return None
 
 
@@ -165,9 +189,51 @@ def _volume(source, at, end):
     return size, not size
 
 
-def find(source, start, end):
+def search(source, spans, progress=None):
+    """Where volumes start in `spans`, [(start, end)], at whatever sector.
+    All of it is read. A volume inside one that is found, such as a disk
+    image kept as a file, is left out."""
+    sector = getattr(source, "bytes_per_sector", 512) or 512
+    total = max(1, sum(hi - lo for lo, hi in spans))
+    out, done = [], 0
+    for lo, hi in spans:
+        at, covered = lo, lo
+        while at < hi:
+            raw = source.read_at(at, min(CHUNK, hi - at) + 7)
+            if not raw:
+                break
+            places = set()
+            for sign, off in SIGNS:
+                # The same byte of each sector, then the few that fit.
+                skip = off % sector
+                each = raw[skip::sector]
+                n = each.find(sign[:1])
+                while n >= 0:
+                    here = n * sector + skip
+                    where = at + here - off
+                    if where >= lo and here < CHUNK and \
+                            raw[here:here + len(sign)] == sign:
+                        places.add(where)
+                    n = each.find(sign[:1], n + 1)
+            for where in sorted(places):
+                if where < covered or where + LEAST > hi or where in out:
+                    continue
+                got = _volume(source, where, hi)
+                if got and got[0] <= hi - where:
+                    out.append(where)
+                    covered = where + max(got[0], sector)
+            step = min(CHUNK, hi - at)
+            at += step
+            done += step
+            if progress is not None:
+                progress(min(1.0, done / float(total)), count=len(out))
+    return out
+
+
+def find(source, start, end, more=()):
     """[(where, size, encrypted)] of the volumes between two places, in order,
-    and [(where, size)] of those that would end after it."""
+    and [(where, size)] of those that would end after it. `more`:
+    places to look at besides the usual ones."""
     sector = getattr(source, "bytes_per_sector", 512) or 512
     out, over, seen = {}, [], set()
 
@@ -188,6 +254,7 @@ def find(source, start, end):
         places = set(_places(lo, end, sector))
         if lo == start:
             places.update(range(start, start + MIB, sector))
+        places.update(at for at in more if lo <= at < end)
         here, lo = lo, None
         for at in sorted(places):
             got = look(at, end)
@@ -200,10 +267,10 @@ def find(source, start, end):
             # one and reach over it.
             for n in (63 * sector, 2048 * sector):
                 if here <= at < n < at + size:
-                    more = look(n, end)
-                    if more:
-                        out[n] = more
-                        lo = max(lo, n + (more[0] or sector))
+                    also = look(n, end)
+                    if also:
+                        out[n] = also
+                        lo = max(lo, n + (also[0] or sector))
             break
     rows = []
     places = sorted(out)

@@ -13,6 +13,39 @@ records, not how the code changed.
 
 ### Added
 
+- **UFS, the file system of FreeBSD, NetBSD and OpenBSD, is read**, both versions of
+  it, and with it the disks of firewalls and storage systems built on FreeBSD. So is
+  the partition table such systems keep inside one partition of the disk (a BSD
+  disklabel). Files, folders, links, flags, extended attributes and snapshot files
+  are shown, and names of deleted files that are still in their folder. UFS clears
+  where a deleted file's content was, so that is not shown, and Strata says so.
+  FreeBSD clears the names as well since July 2019 (11.3 and 12.1). A
+  volume whose first superblock is lost opens by one of its copies.
+  Compared with FreeBSD itself, and with Linux and Dissect on published disks of
+  FreeBSD, NetBSD and OpenBSD, with no differences.
+- **Snapshots kept inside a QCOW2 disk can be opened.** QEMU, Proxmox and libvirt can
+  keep earlier states of a virtual disk inside its own file. Strata said how many
+  there were but read only the current state. The disk's details now list each with
+  its name and the time it was taken, and a button opens it as an exhibit beside
+  the current disk, with its own digests. Compared byte for byte with QEMU's
+  reading. The memory a snapshot of a running machine also holds is not read,
+  and that is said.
+- **Android images that were split for flashing are read as one.** Opening any part
+  (`super.img_sparsechunk.0`, `.1` and so on) finds the others beside it by their
+  numbers. Each opened alone before, with zeros where the other parts belong. The
+  parts must follow one another, so files that only have similar names are not
+  joined. A part that is missing or damaged is named. Compared with Android's own
+  tools, with all the parts and with one gone.
+- **Unpartitioned space can be searched for lost volumes at every sector.** When an
+  image is opened only the places where volumes usually start are looked at. The
+  details of the unpartitioned space now have a button that reads all of it. What it
+  finds is listed as a "Lost volume", kept with the case, and the search is logged.
+  A volume whose first sectors are gone as well is not found this way.
+- **CD images of whole sectors (`.bin`) are read when data comes after sound**, as on
+  an enhanced music CD, and when the disc has several sessions or the image holds
+  only one track of it. The sectors say where on the disc they are, so the `.cue` is
+  not needed. A file whose content is in a session that the image does not hold is
+  refused, with that reason.
 - **BitLocker and LUKS2 volumes whose first sector or first header is lost are
   found and can be unlocked**, by the copies such volumes keep. The volume's entry
   says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by
@@ -28,7 +61,7 @@ records, not how the code changed.
   again, so the parts of the container that no file uses are gone through for
   them. This runs in the background. A block does not say which of a container's
   volumes it is from: where that cannot be told, it is left out and that is said.
-  Not on encrypted volumes.
+  On an encrypted volume they are listed once it is unlocked.
 - **More names of deleted files on NTFS**: those left at the end of a folder's own
   file record, where Windows keeps the index of a small folder. On a real Windows
   Vista disk 604 more names were found, next to 1,913 from the rest of the index.

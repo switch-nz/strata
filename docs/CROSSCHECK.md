@@ -420,6 +420,8 @@ disks, each holding only what changed from the one before, and write to them:
 QCOW2 over every format QEMU has, VMDK in one file, split and compressed, VDI
 and VHD, whole and with zeroed ranges. Each disk of each chain is read whole by
 the program that made it and by Strata, which has to find the parents itself.
+Snapshots kept inside a QCOW2 are compared with a copy that `qemu-img` has put
+back to each of them, and the list of them with the one QEMU gives.
 Snapshots as ESX writes them are built by the test and read by QEMU. The
 differencing VHDX and VHD disks among the test data of dfVFS, which Windows
 made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi
@@ -447,7 +449,9 @@ well. Five kinds are made encrypted too, with AES-128 and with AES-256, and
 must open with their password and with no other. In the bands of an encrypted
 sparse bundle, sectors that were never written show as noise, and macOS reads the
 same bytes there. On Linux, Android sparse images made by img2simg, and ones the test
-builds and simg2img reads, are compared in the same way, and two images made on
+builds and simg2img reads, are compared in the same way. Images that simg2simg
+split are compared with what simg2img makes of all the parts, and of all but
+one. Two images made on
 a Mac, among the test data of dfVFS, are compared with libmodi. The results are
 in [CROSSCHECK-APPLE-RESULTS.md](CROSSCHECK-APPLE-RESULTS.md).
 
@@ -558,12 +562,24 @@ were found on both.
 
 `tests/crosscheck_osimages.py` compares every file on disks that
 distributions publish for virtual machines (Rocky Linux with XFS, Fedora and
-openSUSE with Btrfs, FreeBSD with ZFS) and on a Windows Server installation
+openSUSE with Btrfs, FreeBSD with ZFS and with UFS, NetBSD and OpenBSD with
+UFS) and on a Windows Server installation
 disc (UDF) with what Linux's own drivers give: names, types, sizes,
 permissions, owners, times, links, extended attributes and the SHA-256 of all
 content. For ZFS that is OpenZFS, the same code that wrote the volume on
 FreeBSD. XFS and Btrfs are compared with Dissect too. The Operating system
 disks workflow runs it.
+
+## UFS
+
+`tests/crosscheck_ufs.py` boots FreeBSD in QEMU, which makes UFS1 and UFS2
+volumes on a whole disk, in GPT and in a BSD partition table inside a slice.
+FreeBSD writes down names, types, sizes, permissions, owners, links, flags,
+times, extended attributes and the SHA-256 of all content, of the volumes and
+of what they held when each snapshot was taken, and Strata has to give the
+same. Volumes of both byte orders, made by `makefs`, are compared with the
+folder they were made from. Results:
+[`CROSSCHECK-UFS-RESULTS.md`](CROSSCHECK-UFS-RESULTS.md).
 
 ## Damaged volumes
 

@@ -1,9 +1,9 @@
 name: Operating system disks
 
 # Reads published virtual machine disks of Rocky Linux (XFS), Fedora and
-# openSUSE (Btrfs) and FreeBSD (ZFS) with Strata, with the file system drivers
-# of Linux and with Dissect, and compares every file. See
-# tests/crosscheck_osimages.py. Any difference from Linux fails the job.
+# openSUSE (Btrfs), FreeBSD (ZFS and UFS), NetBSD and OpenBSD (UFS) with
+# Strata, with the file system drivers of Linux and with Dissect, and compares
+# every file. See tests/crosscheck_osimages.py. Any difference from Linux fails the job.
 
 on:
   push:
@@ -11,6 +11,8 @@ on:
       - "engine/fs/xfs.py"
       - "engine/fs/btrfs*.py"
       - "engine/fs/zfs*.py"
+      - "engine/fs/ufs.py"
+      - "engine/bsdlabel.py"
       - "tests/crosscheck_osimages.py"
       - ".github/workflows/crosscheck-osimages.yml"
   workflow_dispatch:
@@ -43,6 +45,18 @@ jobs:
           - name: FreeBSD 14.1 (ZFS)
             kind: ZFS
             url: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-zfs.raw.xz
+          - name: FreeBSD 14.1 (UFS)
+            kind: UFS
+            url: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-ufs.raw.xz
+          - name: FreeBSD 14.1 installer (UFS in a slice)
+            kind: UFS
+            url: https://archive.freebsd.org/old-releases/amd64/amd64/ISO-IMAGES/14.1/FreeBSD-14.1-RELEASE-amd64-mini-memstick.img.xz
+          - name: NetBSD 10.1 (UFS)
+            kind: UFS
+            url: https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/images/NetBSD-10.1-amd64-live.img.gz
+          - name: OpenBSD 7.8 installer (UFS)
+            kind: UFS
+            url: https://cdn.openbsd.org/pub/OpenBSD/7.8/amd64/install78.img
           - name: Windows Server 2022 disc (UDF)
             kind: UDF
             url: https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso
@@ -67,7 +81,7 @@ jobs:
           mkdir ~/d && cd ~/d
           curl -sSfL --retry 5 --retry-all-errors -o "$(basename "$URL")" "$URL"
           sha256sum -- *
-          case "$URL" in *.xz) unxz -T0 -- *.xz ;; esac
+          case "$URL" in *.xz) unxz -T0 -- *.xz ;; *.gz) gunzip -- *.gz ;; esac
       # The references read a raw copy, which Linux may bring up to date from
       # the file system's log. Strata reads the file as it was published.
       - name: Read it with Linux
@@ -97,6 +111,20 @@ jobs:
               how=ro; [ "$KIND" = XFS ] || how=ro,subvolid=5
               sudo mount -o $how "$part" /m
               sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json ;;
+            UFS)
+              [ -n "$part" ] || part=$loop
+              offset=$(($(cat /sys/class/block/"$(basename "$part")"/start || echo 0) * 512))
+              # Not every kernel here has the driver. Dissect reads all of them.
+              if sudo modprobe ufs || { sudo apt-get install -y -q \
+                  "linux-modules-extra-$(uname -r)" && sudo modprobe ufs; }; then
+                sudo mount -t ufs -o ro,ufstype=ufs2 "$part" /m ||
+                  sudo mount -t ufs -o ro,ufstype=44bsd "$part" /m
+                sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json
+              else
+                find /lib/modules -name 'ufs*'
+                echo "::warning::This kernel cannot read UFS."
+              fi
+              python3 tests/crosscheck_osimages.py dissect ~/disk.raw $offset ~/dissect.json ;;
             ZFS)
               pool=$(sudo zpool import -d "$part" | awk '$1 == "pool:" {print $2}')
               sudo zpool import -f -N -o readonly=on -d "$part" "$pool"
@@ -112,4 +140,4 @@ jobs:
       - name: Compare
         run: |
           python3 tests/crosscheck_osimages.py check ~/d/* "$KIND" \
-            ~/linux.json $(ls ~/dissect.json 2>/dev/null)
+            $(ls ~/linux.json ~/dissect.json 2>/dev/null)

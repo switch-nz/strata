@@ -4,6 +4,7 @@ zeros, compressed clusters are inflated, and disks that hold only a
 difference, are encrypted or use features Strata cannot read are refused
 rather than misread."""
 
+import hashlib
 import os
 import struct
 import sys
@@ -14,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import imagebuild_qcow2 as build                                 # noqa: E402
-from engine import ewf, qcow2                                     # noqa: E402
+from engine import ewf, qcow2, raid                               # noqa: E402
 
 CS = 4096
 
@@ -264,6 +265,94 @@ class Damaged(QcowCase):
                     img.read_at(0, img.size)
             finally:
                 img.close()
+
+
+class Snapshots(QcowCase):
+    def setUp(self):
+        QcowCase.setUp(self)
+        self.old, self.older = pattern(CS, 40), pattern(CS, 80)
+        self.now = pattern(CS, 1)
+        self.path = os.path.join(self.dir.name, "vm.qcow2")
+        self.write(build.build(
+            4 * CS, {0: self.now, 3: self.now}, version=3, snapshots=[
+                ("1", "before update", 1700000000, 2 * CS, 0,
+                 {0: self.older}),
+                ("2", "", 1700000100, None, 5000, {0: self.old, 1: "zero"})]))
+
+    def write(self, data):
+        with open(self.path, "wb") as fh:
+            fh.write(data)
+
+    def at(self, sid, path=None):
+        img = raid.RaidImage(raid.clean_definition(
+            {"name": "then", "level": "snapshot", "snapshot": sid,
+             "members": [{"path": path or self.path}]}))
+        self.addCleanup(img.close)
+        return img
+
+    def test_the_image_lists_them_and_reads_the_current_state(self):
+        img = ewf.open_image(self.path)
+        self.addCleanup(img.close)
+        info = img.info()
+        self.assertEqual(
+            [(s["id"], s["name"], s["taken"], s["size"], s["memory"])
+             for s in info["snapshots"]],
+            [("1", "before update", "2023-11-14T22:13:20Z", 2 * CS, 0),
+             ("2", "", "2023-11-14T22:15:00Z", 4 * CS, 5000)])
+        self.assertIn("exhibit of its own", " ".join(info["findings"]))
+        self.assertEqual(img.read_at(0, 4 * CS),
+                         self.now + bytes(2 * CS) + self.now)
+
+    def test_each_is_read_as_the_disk_was(self):
+        one, two = self.at("1"), self.at("2")
+        self.assertEqual(one.size, 2 * CS)
+        self.assertEqual(one.read_at(0, 9 * CS), self.older + bytes(CS))
+        self.assertEqual(two.size, 4 * CS)
+        self.assertEqual(two.read_at(0, 9 * CS), self.old + bytes(3 * CS))
+        info = one.info()
+        self.assertEqual(info["acquisition"]["snapshot"], "before update")
+        self.assertNotIn("snapshots", info)
+        self.assertNotIn("not read", " ".join(info["findings"]))
+        self.assertIn("5000 bytes", " ".join(two.info()["findings"]))
+
+    def test_the_digests_are_of_the_snapshot(self):
+        r = self.at("1").verify()
+        self.assertEqual(r["computed_md5"],
+                         hashlib.md5(self.older + bytes(CS)).hexdigest())
+        self.assertIn("no checksum of a snapshot", r["note"])
+
+    def test_an_unknown_one_and_other_images_are_refused(self):
+        with self.assertRaises(raid.RaidError) as cm:
+            self.at("3")
+        self.assertIn("id 3", str(cm.exception))
+        raw = os.path.join(self.dir.name, "plain.raw")
+        with open(raw, "wb") as fh:
+            fh.write(bytes(8192))
+        with self.assertRaises(raid.RaidError):
+            self.at("1", raw)
+        for wrong in ({"snapshot": ""}, {"snapshot": 1}, {"members": []}):
+            d = {"name": "x", "level": "snapshot", "snapshot": "1",
+                 "members": [{"path": raw}]}
+            d.update(wrong)
+            with self.assertRaises(ValueError):
+                raid.clean_definition(d)
+
+    def test_a_damaged_list_says_so(self):
+        with open(self.path, "rb") as fh:
+            data = bytearray(fh.read())
+        at, = struct.unpack_from(">Q", data, 64)
+        struct.pack_into(">H", data, at + 40 + 16 + 1 + 13 + 2 + 12, 65535)
+        self.write(bytes(data))
+        img = ewf.open_image(self.path)
+        self.addCleanup(img.close)
+        self.assertEqual(len(img.snapshots), 1)
+        self.assertIn("Only the first 1", " ".join(img.info()["findings"]))
+        struct.pack_into(">Q", data, 64, 1 << 50)
+        self.write(bytes(data))
+        img = ewf.open_image(self.path)
+        self.addCleanup(img.close)
+        self.assertIn("cannot be read", " ".join(img.info()["findings"]))
+        self.assertEqual(img.read_at(0, CS), self.now)
 
 
 class WholeDisk(QcowCase):

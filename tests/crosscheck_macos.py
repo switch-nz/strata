@@ -393,9 +393,21 @@ def moment(ns, seconds):
     return (t.replace(microsecond=0) if seconds else t).isoformat() + "Z"
 
 
+PASSWORD = "a password for the test"
+
+
+def opened(img, layout, part):
+    fs = open_fs(volume.region(img, layout, part))
+    if getattr(fs, "encrypted", False):
+        got = fs.unlock(PASSWORD)
+        if not got["unlocked"]:
+            raise RuntimeError("not unlocked: %s" % got["reason"])
+    return fs
+
+
 def compare(c, area, img, layout, part, truth, hfs):
     at = part["offset"]
-    fs = open_fs(volume.region(img, layout, part))
+    fs = opened(img, layout, part)
     found = {}
     for path, e in walk(fs):
         c.add(area, "each path once", path not in found, repr(path))
@@ -504,7 +516,8 @@ def content(c, area, img, layout, at, fs, name, e, info, row, st):
         n = rng.randrange(1, 100000)
         good &= fs.read_range(e, a, n) == data[a:a + n]
     c.add(area, "contents read in ranges", good, name)
-    if e.get("compression") or not st.st_size:
+    if e.get("compression") or not st.st_size \
+            or getattr(fs, "encrypted", False):
         return
     out = bytearray()
     for r in volume.place_runs(layout, at, info.get("runs") or []):
@@ -519,8 +532,11 @@ def content(c, area, img, layout, at, fs, name, e, info, row, st):
 # -- the run -----------------------------------------------------------------
 
 def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
-    """`more`: further volumes in the container, as (name, kind). It takes
-    512 MB for each."""
+    """`more`: further volumes in the container, as (name, kind) or (name,
+    kind, True) for an encrypted one. It takes 512 MB for each. Files are
+    deleted on the encrypted one, or else on the first."""
+    locked = [m[0] for m in more if len(m) > 2]
+    emptied = (locked or [title])[0]
     hfs = "HFS" in kind
     image = os.path.join(tmp, title.replace(" ", "-") + ".sparseimage")
     run("hdiutil", "create", "-size", "2g" if more else "160m", "-fs", kind,
@@ -528,17 +544,18 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
     disk = Attached(image)
     try:
         roots = [(title, next(iter(disk.mounts)))]
-        for name, how in more:
+        for name, how in (m[:2] for m in more):
             container = run("diskutil", "info", "-plist", roots[0][1])
             container = plistlib.loads(container)[
                 "APFSContainerReference"]
-            run("diskutil", "apfs", "addVolume", container, how, name)
+            run("diskutil", "apfs", "addVolume", container, how, name,
+                *(["-passphrase", PASSWORD] if name in locked else []))
             roots.append((name, "/Volumes/" + name))
         for n, (_name, root) in enumerate(roots):
             run("mdutil", "-i", "off", root)
             fill(root, n + 1, not hfs)
         run("sync")
-        gone = delete(roots[0][1])
+        gone = delete(dict(roots)[emptied])
     finally:
         disk.detach()
     disk = Attached(image, "-readonly")
@@ -546,6 +563,13 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
     try:
         truths = []
         for name, root in roots:
+            if name in locked:
+                info = plistlib.loads(run("diskutil", "apfs", "list",
+                                          "-plist"))
+                run("diskutil", "apfs", "unlockVolume", [
+                    v["DeviceIdentifier"] for k in info["Containers"]
+                    for v in k["Volumes"] if v["Name"] == name][0],
+                    "-passphrase", PASSWORD)
             got = plistlib.loads(run("diskutil", "info", "-plist", root))
             truths.append((name, listing(root), got))
         # Block for block, from the disk the image is attached as.
@@ -565,9 +589,9 @@ def one_disk(c, tmp, keep, title, kind, layout_name="GPTSPUD", more=()):
                    layout["partitions"]]))
         if part:
             compare(c, area, img, layout, part[0], truth, hfs)
-            if part[0]["label"] == title or hfs:
-                compare_deleted(c, area, open_fs(volume.region(
-                    img, layout, part[0])), gone, hfs)
+            if part[0]["label"] == emptied or hfs:
+                compare_deleted(c, area, opened(img, layout, part[0]),
+                                gone, hfs)
     img.close()
     if keep:
         shutil.copy(raw, os.path.join(keep, title + ".raw"))
@@ -614,6 +638,8 @@ def main():
         for job in (("Mac first", "APFS", "GPTSPUD",
                      (("Mac second", "APFS"),
                       ("Mac third", "Case-sensitive APFS"))),
+                    ("Mac open", "APFS", "GPTSPUD",
+                     (("Mac secret", "APFS", True),)),
                     ("Mac case", "Case-sensitive APFS"),
                     ("Mac plus", "HFS+J"),
                     ("Mac plus case", "Case-sensitive Journaled HFS+")):

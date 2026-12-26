@@ -197,6 +197,27 @@ def _btrfs(src):
     return None
 
 
+def _ufs(src):
+    from .fs import ufs
+    raw = src.read_at(0, 512 << 10)
+    for magic in (b"\x54\x19\x01\0", b"\0\x01\x19\x54",
+                  b"\x19\x01\x54\x19", b"\x19\x54\x01\x19"):
+        end = raw.find(magic, 1372)
+        while end >= 0:
+            at = end - 1372
+            try:
+                sb = ufs.Super(raw[at:at + ufs.SB_SIZE])
+                if sb.super_at * sb.fragment == at and \
+                        sb.size <= src.size + sb.block:
+                    first = 65536 if sb.two else 8192
+                    if at != first:
+                        return [(first, sb.raw)], "%d KB" % (at >> 10)
+            except ValueError:
+                pass
+            end = raw.find(magic, end + 1)
+    return None
+
+
 def _luks(src):
     got = luks.second_header(src)
     if got is None:
@@ -217,7 +238,7 @@ def _bitlocker(src):
 
 KINDS = ((_ntfs, "boot sector"), (_exfat, "boot sector"),
          (_fat32, "boot sector"), (_hfsplus, "volume header"),
-         (_ext, "superblock"), (_xfs, "superblock"),
+         (_ext, "superblock"), (_xfs, "superblock"), (_ufs, "superblock"),
          (_btrfs, "superblock"), (_apfs, "container superblock"),
          (_luks, "first header"), (_bitlocker, None))
 

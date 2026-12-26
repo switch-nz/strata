@@ -8,7 +8,8 @@
                  say where each part of the disk lies, and for a part written
                  only here and there, which of its sectors were.
   Android sparse the form in which Android partitions are shipped and flashed:
-                 a list of chunks that are stored, filled or left out.
+                 a list of chunks that are stored, filled or left out. A large
+                 one may come in parts, each with a stretch of the whole.
 
 None of them stores a hash of the disk. All are read as they lie; a band
 or chunk that the image does not hold reads as zeros."""
@@ -19,6 +20,7 @@ import hashlib
 import io
 import os
 import plistlib
+import re
 import stat
 import struct
 import threading
@@ -43,6 +45,7 @@ MAX_TABLES = 1 << 10
 MAX_PLIST = 1 << 20
 MAX_HANDLES = 64
 MAX_NAMED = 8
+MAX_PARTS = 256
 
 
 class SparseError(Exception):
@@ -700,14 +703,32 @@ class AndroidSparse(_OneFile):
                 self.findings.append(
                     "The chunks describe %d of the disk's %d bytes; the rest "
                     "reads as zeros." % (done * block, self.size))
-        self._left_out = left_out
+        self._left_out, self.left_out = left_out, ""
         if left_out:
-            self.findings.append(
+            self.left_out = (
                 "The image leaves %d of its %d bytes unspecified: whoever "
                 "made it marked them as not needed. They are shown as zeros, "
                 "which is not evidence that the device held zeros there. If "
                 "the image came in several parts, each part leaves out what "
                 "the others hold." % (left_out, self.size))
+            self.findings.append(self.left_out)
+
+    def held(self):
+        """[(from, to)] of what the image does specify, in order."""
+        out = []
+        for start, (kind, size, _body, _fill) in zip(self._starts,
+                                                     self._chunks):
+            if kind == DONT_CARE:
+                continue
+            if out and out[-1][1] == start:
+                out[-1] = (out[-1][0], start + size)
+            else:
+                out.append((start, start + size))
+        return out
+
+    @property
+    def checked(self):
+        return bool(self._checksum or self._crcs)
 
     def _piece(self, offset, length):
         i = bisect.bisect_right(self._starts, offset) - 1
@@ -748,5 +769,164 @@ class AndroidSparse(_OneFile):
                 "%s: %d" % (name, self._kinds[kind]) for kind, name in (
                     (RAW, "stored"), (FILL, "filled"),
                     (DONT_CARE, "left out")) if self._kinds[kind]),
+            "bytes left out": self._left_out,
+        })
+
+
+def _numbered(path):
+    """[(number, path)] of the files that are named as `path` is but for the
+    last number in the name, itself included, in order."""
+    folder, name = os.path.split(os.path.abspath(path))
+    got = re.match(r"(.*?)(\d{1,6})(\D*)$", name, re.S)
+    if not got:
+        return []
+    before, _, after = (g.lower() for g in got.groups())
+    out = {}
+    try:
+        names = names_in(folder)
+    except OSError:
+        return []
+    for other in names:
+        m = re.match(r"(.*?)(\d{1,6})(\D*)$", other, re.S)
+        if not m or m.group(1).lower() != before \
+                or m.group(3).lower() != after:
+            continue
+        full = path if other == name else beside(folder, other)
+        if full is None or _regular(full) is None and other != name:
+            continue
+        if out.setdefault(int(m.group(2)), full) != full:
+            return []                   # part 1 and part 01
+    return sorted(out.items()) if path in out.values() else []
+
+
+def android(path, fh):
+    """The Android sparse image at `path`, together with the other parts of
+    it where it is one part of an image that was split for flashing."""
+    one = AndroidSparse(path, fh)
+    parts, damaged = [], []
+    named = _numbered(path)
+    if not 1 < len(named) <= MAX_PARTS:
+        return one
+    for number, other in named:
+        if other == path:
+            parts.append((number, one))
+            continue
+        try:
+            with open(other, "rb") as f:
+                if not looks_like_android(f.read(8)):
+                    continue
+            parts.append((number, AndroidSparse(other, open(other, "rb"))))
+        except (SparseError, OSError) as exc:
+            damaged.append("%s (%s)" % (
+                os.path.basename(other), getattr(exc, "message", None)
+                or getattr(exc, "strerror", None) or type(exc).__name__))
+    # Parts follow one another: each holds what comes after the one before.
+    # Files that only have similar names overlap, as each begins at the start.
+    at, follow = 0, len(parts) > 1
+    for _number, part in parts:
+        held = part.held()
+        if part.block != one.block or not held or held[0][0] < at:
+            follow = False
+            break
+        at = held[-1][1]
+    if follow:
+        return AndroidParts(path, parts, damaged)
+    for _number, part in parts:
+        if part is not one:
+            part.close()
+    if damaged:
+        one.findings.append(
+            "Next to it are files that may be other parts of the same image "
+            "but cannot be read: %s." % "; ".join(damaged[:MAX_NAMED]))
+    return one
+
+
+class AndroidParts(_Image):
+    """An image that was split for flashing. Each part is a sparse image of
+    the whole that leaves out what the others hold."""
+
+    def __init__(self, path, parts, damaged):
+        self._start(path)
+        self.parts = [part for _number, part in parts]
+        self.segment_paths = [p.path for p in self.parts]
+        self.size = max(p.size for p in self.parts)
+        self._runs = [(a, b, p) for p in self.parts for a, b in p.held()]
+        self._ends = [b for _a, b, _p in self._runs]
+        self._left_out = self.size - sum(b - a for a, b, _p in self._runs)
+        numbers = [number for number, _part in parts]
+        gone = [n for n in range(min(numbers[0], 1), numbers[-1])
+                if n not in numbers]
+        if damaged:
+            self.findings.append(
+                "Parts of the image cannot be read: %s. What they hold reads "
+                "as zeros." % "; ".join(damaged[:MAX_NAMED]))
+        elif gone:
+            self.findings.append(
+                "By their numbers, parts of the image are missing: %s%s. What "
+                "they hold reads as zeros." % (
+                    ", ".join(str(n) for n in gone[:MAX_NAMED]),
+                    " and %d more" % (len(gone) - MAX_NAMED)
+                    if len(gone) > MAX_NAMED else ""))
+        if self._left_out:
+            self.findings.append(
+                "The %d parts together leave %d of the %d bytes unspecified, "
+                "the first at byte %d. They are shown as zeros, which is not "
+                "evidence that the device held zeros there. A last part that "
+                "is missing would also show only as this." % (
+                    len(self.parts), self._left_out, self.size,
+                    self._first_gap()))
+        for part in self.parts:
+            self.findings += ["%s: %s" % (os.path.basename(part.path), f)
+                              for f in part.findings if f != part.left_out]
+
+    def _first_gap(self):
+        at = 0
+        for a, b, _part in self._runs:
+            if a > at:
+                break
+            at = b
+        return at
+
+    def _piece(self, offset, length):
+        i = bisect.bisect_right(self._ends, offset)
+        if i == len(self._runs):
+            return b"", length
+        a, b, part = self._runs[i]
+        if offset < a:
+            return b"", min(length, a - offset)
+        return part._piece(offset, min(length, b - offset))
+
+    def _verified(self, _crc):
+        wrong = []
+        checked = [p for p in self.parts if p.checked]
+        for part in checked:
+            crc = at = 0
+            while at < part.size:
+                data = part.read_at(at, 1 << 20)
+                crc = zlib.crc32(data, crc)
+                at += len(data)
+            before = len(part.findings)
+            part._verified(crc & 0xFFFFFFFF)
+            wrong += part.findings[before:]
+        if not checked:
+            return _NO_HASH
+        if wrong:
+            self._note_once("crc", (
+                "The checksum stored in a part does not match what was read "
+                "from it, so the file is damaged or was changed. "
+                + " ".join(wrong)))
+            return "A checksum stored in the image does not match."
+        return ("The checksums stored in %d of the %d parts match. They show "
+                "damage, not deliberate change."
+                % (len(checked), len(self.parts)))
+
+    def close(self):
+        for part in self.parts:
+            part.close()
+
+    def info(self):
+        return self._info("Android sparse image, in parts", {
+            "parts": len(self.parts),
+            "block size": self.parts[0].block,
             "bytes left out": self._left_out,
         })

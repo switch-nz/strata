@@ -16,6 +16,7 @@ import argparse
 import base64
 import hashlib
 import html
+import json
 import os
 import random
 import re
@@ -34,7 +35,7 @@ sys.path.insert(0, HERE)
 
 import imagebuild_vhdx  # noqa: E402
 import imagebuild_vmdk  # noqa: E402
-from engine import ewf, vhdx  # noqa: E402
+from engine import ewf, raid, vhdx  # noqa: E402
 
 MIB = 1 << 20
 STEP = 4 * MIB
@@ -52,12 +53,15 @@ class Check:
         return [r for r in self.rows if not r[2]]
 
 
-def compare(c, area, item, path, raw, parents):
+def compare(c, area, item, path, raw, parents, snapshot=None):
     """Strata's reading of `path` against the raw file `raw`: every byte, the
     same at positions that do not start on a boundary, and the parents it
     found."""
     try:
-        img = ewf.open_image(path)
+        img = ewf.open_image(path) if snapshot is None else \
+            raid.RaidImage(raid.clean_definition(
+                {"name": item[:80], "level": "snapshot", "snapshot": snapshot,
+                 "members": [{"path": path}]}))
     except Exception as exc:
         c.add(area, item, False, "not opened: %s" % exc)
         return
@@ -115,6 +119,63 @@ def qemu_write(path, fmt, r, size, writes, zero=0):
 
 def qemu_raw(path, fmt, out):
     run("qemu-img", "convert", "-f", fmt, "-O", "raw", path, out)
+
+
+def kept_inside(c, folder):
+    """Snapshots kept inside a QCOW2, each against QEMU's reading of it."""
+    area = "Snapshots inside a QCOW2, by QEMU"
+    size = 32 * MIB
+    for seed, (name, opts, backed, grows) in enumerate((
+            ("version 3", ["compat=1.1"], False, True),
+            ("version 2", ["compat=0.10"], False, False),
+            ("small clusters", ["cluster_size=512"], False, False),
+            ("over a backing file", ["compat=1.1"], True, False)), 60):
+        d = folder("inside, " + name)
+        r = random.Random(seed)
+        disk = os.path.join(d, "disk.qcow2")
+        cmd = ["qemu-img", "create", "-q", "-f", "qcow2"]
+        for o in opts:
+            cmd += ["-o", o]
+        if backed:
+            base = os.path.join(d, "base.qcow2")
+            run("qemu-img", "create", "-q", "-f", "qcow2", base, str(size))
+            qemu_write(base, "qcow2", r, size, 60)
+            cmd += ["-b", "base.qcow2", "-F", "qcow2"]
+        run(*(cmd + [disk, str(size)]))
+        names = ["first", "", "third \u00e9t\u00e9", "after growing"]
+        for n, label in enumerate(names):
+            qemu_write(disk, "qcow2", r, size, 40, 5)
+            if n == 3 and grows:
+                run("qemu-img", "resize", "-q", "-f", "qcow2", disk,
+                    str(size + 5 * MIB))
+            run("qemu-img", "snapshot", "-c", label or "x", disk)
+        run("qemu-img", "snapshot", "-d", "x", disk)
+        qemu_write(disk, "qcow2", r, size, 40, 5)
+        listed = json.loads(subprocess.check_output(
+            ["qemu-img", "info", "--output=json", disk]))["snapshots"]
+        img = ewf.open_image(disk)
+        got = [(s["id"], s["name"], s["taken"], s["memory"])
+               for s in img.info()["snapshots"]]
+        img.close()
+        want = [(s["id"], s["name"], time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["date-sec"])),
+            s["vm-state-size"]) for s in listed]
+        c.add(area, name + ": the list", got == want,
+              "%s, not %s" % (got, want))
+        raw = os.path.join(d, "raw")
+        parents = ["base.qcow2"] if backed else []
+        for s in listed:
+            # A copy put back to it: `convert -l` gives every snapshot the
+            # size the disk has now.
+            back = os.path.join(d, "back.qcow2")
+            shutil.copyfile(disk, back)
+            run("qemu-img", "snapshot", "-a", s["id"], back)
+            qemu_raw(back, "qcow2", raw)
+            compare(c, area, "%s, %s" % (name, s["name"]), disk, raw,
+                    parents, s["id"])
+        qemu_raw(disk, "qcow2", raw)
+        compare(c, area, name + ", now", disk, raw, parents)
+        os.remove(raw)
 
 
 def qemu_cases(c, work):
@@ -187,6 +248,7 @@ def qemu_cases(c, work):
     compare(c, q, "described in JSON", top, os.path.join(d, "raw"),
             ["base.qcow2"])
 
+    kept_inside(c, folder)
     m = "VMDK snapshots and split disks, by QEMU"
 
     def vm(sub, *more):

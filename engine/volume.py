@@ -1,6 +1,7 @@
 import binascii
 import struct
 import uuid
+from . import bsdlabel
 from . import entropy as entropy_mod
 
 MBR_TYPES = {
@@ -8,7 +9,8 @@ MBR_TYPES = {
     0x06: "FAT16", 0x07: "NTFS / exFAT / HPFS", 0x0B: "FAT32 CHS",
     0x0C: "FAT32 LBA", 0x0E: "FAT16 LBA", 0x0F: "Extended LBA",
     0x11: "Hidden FAT12", 0x42: "Windows dynamic disk",
-    0x82: "Linux swap", 0x83: "Linux", 0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA8: "Apple UFS",
+    0x82: "Linux swap", 0x83: "Linux", 0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA6: "OpenBSD", 0xA8: "Apple UFS",
+    0xA9: "NetBSD",
     0xAF: "Apple HFS/HFS+", 0xEE: "GPT protective", 0xEF: "EFI System",
     0xFD: "Linux RAID",
 }
@@ -29,6 +31,9 @@ GPT_GUIDS = {
     "516e7cb4-6ecf-11d6-8ff8-00022d09712b": "FreeBSD data",
     "516e7cb5-6ecf-11d6-8ff8-00022d09712b": "FreeBSD swap",
     "516e7cb6-6ecf-11d6-8ff8-00022d09712b": "FreeBSD UFS",
+    "49f48d32-b10e-11dc-b99b-0019d1879648": "NetBSD swap",
+    "49f48d5a-b10e-11dc-b99b-0019d1879648": "NetBSD FFS (UFS)",
+    "824cc7a0-36a8-11e3-890a-952519ad3f61": "OpenBSD data (UFS)",
     "516e7cba-6ecf-11d6-8ff8-00022d09712b": "FreeBSD ZFS",
     # Named after Solaris's /usr; ZFS on Linux, macOS and NASes uses it.
     "6a898cc3-1dd2-11b2-99a6-080020736631": "ZFS (Solaris /usr)",
@@ -189,6 +194,9 @@ def volume_label(source, offset, detected):
         if fs == "ZFS":
             return _clean_label(_zfs(source, offset, max(
                 0, getattr(source, "size", 0) - offset)).pool.name)
+        if fs.startswith("UFS"):
+            from .fs import ufs
+            return _clean_label(ufs.find(source, offset)[0].label)
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -220,6 +228,8 @@ def _volume_note(source, offset, size, detected):
         return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
+    if (detected or "").startswith("UFS"):
+        return _ufs_note(source, offset, detected)
     if detected == "UDF":
         from .ewf import OffsetReader
         from .fs import udf
@@ -293,6 +303,20 @@ def _xfs_note(source, offset, size):
     if did["damaged"]:
         text += (" Part of the log is damaged and was not used, so some "
                  "changes can be missing.")
+    return text
+
+def _ufs_note(source, offset, detected):
+    from .fs import ufs
+    sb = ufs.find(source, offset)[0]
+    if sb.is_clean & 1:
+        return None
+    text = ("This %s volume was not unmounted cleanly. It is shown as it is "
+            "on disk, before the check that its own system would make."
+            % detected)
+    if sb.flags & ufs.F_GJOURNAL:
+        text += (" Its last changes can be in a journal (gjournal), which "
+                 "Strata does not read, so recent files, renames and "
+                 "deletions can be missing here.")
     return text
 
 def _btrfs_note(source, offset, size):
@@ -397,7 +421,7 @@ def probe_vbr(source, offset):
     if len(d) < 512:
         return None
     from . import bitlocker, lvm
-    from .fs import iso9660, udf, zfs
+    from .fs import iso9660, udf, ufs, zfs
     if zfs.on_top(source, offset):
         return "ZFS"
     # A BitLocker To Go drive starts as a plain FAT volume, which holds only
@@ -441,6 +465,9 @@ def probe_vbr(source, offset):
         return "Btrfs"
     if zfs.detect(source, offset):
         return "ZFS"
+    kind = ufs.detect(source, offset)
+    if kind:
+        return kind
     if udf.detect(source, offset):
         return "UDF"
     if iso9660.detect(source, offset):
@@ -1099,11 +1126,11 @@ def locked(layout, part):
 MAX_RUNS = 20000
 
 
-def scan(source):
+def scan(source, places=None):
     """The volumes of an image, those inside Linux RAID mirrors and LVM
-    included."""
+    included. `places` is what leftover.search() found, once it was run."""
     if getattr(source, "joined", None):
-        return _joined(source)
+        return _joined(source, places)
     disc = _raw_sectors(source)
     if disc is not None:
         return disc
@@ -1112,7 +1139,7 @@ def scan(source):
         open_ldm(source, layout)
         open_md(source, layout)
         open_lost(source, layout)
-        open_leftover(source, layout)
+        open_leftover(source, layout, places)
         open_md(source, layout, lost=True)
         open_apfs(source, layout)
         open_lvm(source, layout)
@@ -1138,7 +1165,51 @@ def say_controller(source, layout):
                 if n)
 
 
-def _joined(source):
+def unclaimed(layout):
+    """[(start, end)] of the space that no partition covers, and of a disk on
+    which nothing is recognised."""
+    out = []
+    for p in layout["partitions"]:
+        if p["slot"] == "Whole image" and not p.get("detected") \
+                and not p.get("container") \
+                or p.get("allocated") is False and p["slot"].split(
+                    ": ")[-1] == "Gap" and not p.get("md") \
+                and not p.get("ldm"):
+            out.append((p["offset"], p["offset"] + p["size"]))
+    return out
+
+
+def grow(layout, now):
+    """Take from `now`, a later scan of the same image, the volumes that
+    `layout` does not have. What was unlocked in it since stays so."""
+    was = {p["offset"]: p for p in layout["partitions"]
+           if p.get("allocated") is not False}
+    out, new = [], 0
+    for p in now["partitions"]:
+        old = was.pop(p["offset"], None) \
+            if p.get("allocated") is not False else None
+        if old is not None and (old.get("detected") or not p.get("detected")):
+            out.append(old)
+            continue
+        out.append(p)
+        if p.get("allocated") is not False:
+            new += 1
+            if p["offset"] in now.regions:
+                layout.regions[p["offset"]] = now.regions[p["offset"]]
+    for p in was.values():              # found inside an unlocked volume
+        if p["slot"] != "Whole image":
+            at = next((i + 1 for i, q in enumerate(out)
+                       if q["offset"] == p.get("inside")), len(out))
+            out.insert(at, p)
+    layout["partitions"] = out
+    layout["findings"] = list(now.get("findings") or []) + [
+        f for f in layout.get("findings") or []
+        if f not in (now.get("findings") or [])
+        and "no partition table entry covers" not in f]
+    return new
+
+
+def _joined(source, places=None):
     """The layout of several disks read as one image: each disk's own, one
     after another, and the volumes of LVM or of Windows dynamic disks over
     all of them, or a Btrfs volume that they share."""
@@ -1148,7 +1219,8 @@ def _joined(source):
     for n, (base, image, name) in enumerate(source.joined, 1):
         one = Layout(_scan(image))
         open_md(image, one)
-        open_leftover(image, one)
+        open_leftover(image, one, None if places is None else [
+            at - base for at in places])
         layout["findings"] += ["Disk %d (%s): %s" % (n, name, f)
                                for f in one.get("findings") or []]
         for p in one["partitions"]:
@@ -1170,39 +1242,52 @@ def _raw_sectors(source):
     from . import cdsectors
     if getattr(source, "memory", False) or getattr(source, "logical", False):
         return None
-    t = cdsectors.track(source)
+    t = cdsectors.disc(source)
     if t is None:
         return None
+    ss = getattr(source, "bytes_per_sector", 512) or 512
     detected = identify_fs(t, 0)
-    left = source.size - t.count * t.width
     notes = ["Each sector is kept whole, in %d bytes, of which %d are its "
              "data. The volume is read from those, and places in the image "
              "are given sector by sector." % (t.width, cdsectors.DATA)]
-    if t.mode == 2:
+    if any(mode == 2 for _here, _n, _at, mode in t.tracks):
         notes.append("Sectors that hold video or sound in this kind of track "
                      "have more data than that; it can be seen only in the "
                      "whole image.")
-    if t.first > 0:
+    if t.tracks[0][2] == 0 and (t.first or t.tracks[0][0]) > 0:
         notes.append("The image starts at sector %d of the disc, not at its "
-                     "beginning." % t.first)
+                     "beginning." % (t.first or t.tracks[0][0]))
+    if len(t.tracks) > 1:
+        notes.append("The disc has %d data tracks, read as the one disc they "
+                     "are, each at the place its sectors name."
+                     % len(t.tracks))
     notes += [_volume_note(t, 0, t.size, detected)]
-    ss = getattr(source, "bytes_per_sector", 512) or 512
-    layout = Layout({
-        "scheme": "Disc, whole sectors", "findings": [], "partitions": [{
-            "scheme": "-", "slot": "Track 1", "type": "Data track (mode %d)"
-            % t.mode, "detected": detected, "type_id": "-",
-            "label": volume_label(t, 0, detected), "start_sector": 0,
-            "sector_count": t.size // ss, "offset": 0, "size": t.size,
-            "allocated": True, "pieces": t.count,
-            "note": " ".join(n for n in notes if n)}]})
-    layout.regions[0] = t
-    if left >= t.width:
-        at = t.count * t.width
-        layout["partitions"].append({
-            "scheme": "-", "slot": "Rest", "type": "Sound, or not a data "
-            "track", "detected": None, "type_id": "-", "label": None,
-            "start_sector": at // ss, "sector_count": left // ss,
-            "offset": at, "size": left, "allocated": False})
+    parts, at = [], 0
+    ends = [(first, first + count) for _here, count, first, _mode in t.tracks]
+    for n, (lo, hi) in enumerate(ends + [(source.size // t.width,) * 2]):
+        if lo > at:
+            parts.append({
+                "scheme": "-", "slot": "Rest", "type": "Sound, or not a data "
+                "track", "detected": None, "type_id": "-", "label": None,
+                "start_sector": at * t.width // ss,
+                "sector_count": (lo - at) * t.width // ss,
+                "offset": at * t.width, "size": (lo - at) * t.width,
+                "allocated": False})
+        if n == 0:
+            parts.append({
+                "scheme": "-", "slot": "Data", "type": "Data track (mode %d)"
+                % t.tracks[0][3] if len(t.tracks) == 1 else "Data tracks",
+                "detected": detected, "type_id": "-",
+                "label": volume_label(t, 0, detected),
+                "start_sector": lo * t.width // ss,
+                "sector_count": t.count * cdsectors.DATA // ss,
+                "offset": lo * t.width, "size": t.size,
+                "allocated": True, "pieces": t.count,
+                "note": " ".join(x for x in notes if x)})
+        at = max(at, hi)
+    layout = Layout({"scheme": "Disc, whole sectors", "findings": [],
+                     "partitions": parts})
+    layout.regions[ends[0][0] * t.width] = t
     return layout
 
 
@@ -1312,9 +1397,10 @@ def open_lost(source, layout):
                  note=" ".join(n for n in notes if n))
 
 
-def open_leftover(source, layout):
+def open_leftover(source, layout, places=None):
     """List the volumes in the space that no partition table entry covers, or
-    on a disk that has no table and is not a volume itself."""
+    on a disk that has no table and is not a volume itself. `places`: where
+    a search of all of it found some."""
     from . import leftover, mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     out, found, over = [], 0, []
@@ -1326,7 +1412,7 @@ def open_leftover(source, layout):
             out.append(p)
             continue
         cursor, end = p["offset"], p["offset"] + p["size"]
-        rows, more = leftover.find(source, cursor, end)
+        rows, more = leftover.find(source, cursor, end, places or ())
         over += more
         if not rows:
             out.append(p)
@@ -1367,9 +1453,11 @@ def open_leftover(source, layout):
     layout["partitions"] = out
     if found:
         layout.setdefault("findings", []).append(
-            "%d volume%s found that no partition table entry covers. The "
-            "usual places were looked at, not every sector." % (
-                found, "" if found == 1 else "s"))
+            "%d volume%s found that no partition table entry covers. %s" % (
+                found, "" if found == 1 else "s",
+                "The usual places were looked at, not every sector."
+                if places is None else
+                "All of the space outside the partitions was searched."))
     for at, size in over:
         layout.setdefault("findings", []).append(
             "At sector %d, outside the partitions, is the first record of a "
@@ -2090,6 +2178,11 @@ def _scan(source):
                     "This disk also carries an Apple Partition Map, of %d "
                     "partitions, as hybrid CD and USB images do; the MBR "
                     "layout is shown." % len(apm_parts))
+            parts, said = bsdlabel.partitions(source, parts, ss)
+            gpt_findings += said
+        if not parts:
+            parts = bsdlabel.whole(source, ss)
+            scheme = "BSD disklabel" if parts else scheme
         if scheme == "GPT protective":
             gpt_findings.append(
                 "This disk carries a protective MBR, which means it was "
@@ -2142,6 +2235,9 @@ def _scan(source):
         if detected and detected not in p["type"] \
                 and p["type"] not in GENERIC_TYPES \
                 and not (detected in ("ISO 9660", "UDF") and not p["offset"]) \
+                and not (detected.startswith("UFS") and
+                         ("UFS" in p["type"] or p["type"] in
+                          bsdlabel.SLICES.values())) \
                 and not (detected.startswith("FAT") and
                          p["type"] == "EFI System") \
                 and (detected, p["type"]) != ("LVM2", "Linux LVM"):

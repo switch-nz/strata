@@ -62,9 +62,10 @@ recognised and refused by name today; these entries are about *reading* it.
       (VMFSSPARSE, SESPARSE) were built by the test and read by QEMU, not
       taken from an ESXi host. The log of a VHDX that was in use when it
       was copied is applied in memory, as QEMU does it; one that Hyper-V left
-      so still needs checking. Not read: a SESPARSE that was not closed
-      cleanly, snapshots kept inside a QCOW2, encrypted QCOW2,
-      external data files, subcluster (extended L2) tables and zstd.
+      so still needs checking. The snapshots kept inside a QCOW2 are listed,
+      and each can be opened as an exhibit; the memory of the running machine
+      that one may hold is not read. Not read: a SESPARSE that was not closed
+      cleanly, encrypted QCOW2, external data files, subcluster (extended L2) tables and zstd.
 - [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA,
       LZFSE and ADC chunks, in one file or several; sparse images, sparse
       bundles and ASIF. The checksums an image stores are compared. Compared with
@@ -73,7 +74,7 @@ recognised and refused by name today; these entries are about *reading* it.
       encrypted only to a certificate, the encryption used before Mac OS X
       10.5, and an encrypted image that was split into several files.
 - [x] **Android sparse images**, compared with img2simg and simg2img. The parts
-      of an image that was split for flashing are opened one by one.
+      of an image that was split for flashing are read as one.
 - [~] **AFF4** — a Map over one or more ImageStreams, or a bare ImageStream,
       is read; stored, zlib/Deflate, Snappy or LZ4 chunks, a damaged chunk or
       bevy index reading as zeros and reported rather than failing the
@@ -117,9 +118,9 @@ recognised and refused by name today; these entries are about *reading* it.
       metadata partition included (`tests/crosscheck_knownudf.py`). UDF's
       virtual and sparable partitions are checked only on built volumes. Not
       done: earlier versions of a UDF disc written once. Images of whole
-      2352-byte sectors are read when they start with a data track
-      (`engine/cdsectors.py`); a later data track, which only the `.cue`
-      places, is not, and their error codes are not checked.
+      2352-byte sectors are read by the places the sectors themselves
+      name (`engine/cdsectors.py`), so data after sound and later sessions
+      are found without the `.cue`; their error codes are not checked.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
@@ -162,9 +163,9 @@ recognised and refused by name today; these entries are about *reading* it.
       the container's own allocation map.
 - [x] **Deleted files on APFS** — from the older copies of catalog blocks that
       are left in the space no file uses (`engine/fs/apfsgone.py`). Checked on
-      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). Not
-      done: encrypted volumes, whose old blocks look like any other
-      ciphertext.
+      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). On an
+      encrypted volume they are looked for once it is unlocked. Not done:
+      what was deleted before a volume was encrypted.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a
@@ -181,14 +182,20 @@ recognised and refused by name today; these entries are about *reading* it.
       entries. Not done: deleted inodes with no
       name left for them, names in the log from folders too large to be kept
       in their inode, and files on a real-time device.
+- [~] **UFS, what is left** — UFS1 and UFS2 are read and compared with
+      FreeBSD itself (`tests/crosscheck_ufs.py`) and, on published disks of
+      FreeBSD, NetBSD and OpenBSD, with Linux's driver. Not done: the
+      journals of gjournal and of NetBSD (WAPBL), files on a volume that was
+      in use as of its last change (soft updates need no replay, but numbers
+      of free blocks can be old), opening a snapshot file as a volume with
+      one click, and Solaris's own form of UFS.
 - [~] **Btrfs, what is left** — volumes on one device or several, spread
       in every way Linux has (mirrors, stripes, RAID 10, 5 and 6), are read
       and checked against Linux itself (`tests/crosscheck_btrfs.py`), also
       with devices missing. A log left by lost power is
       replayed in memory. Not done: devices that are each encrypted, volumes
-      with a raid stripe tree (zoned disks), seed devices, checking file content against the volume's own checksums, which could
-      also say whether a deleted file's content is intact, and deleted files
-      whose folder is no longer known.
+      with a raid stripe tree (zoned disks), seed devices, and
+      deleted files whose folder is no longer known.
 - [~] **ZFS, what is left** — pools on one device or several, with
       stripes, mirrors, RAID-Z1 to 3 and dRAID, are read and checked against
       Linux itself (docs/CROSSCHECK-KNOWNZFS-RESULTS.md,

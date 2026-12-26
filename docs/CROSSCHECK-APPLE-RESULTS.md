@@ -6,6 +6,7 @@
 |---|---|---|---|
 | Android, made by img2simg | 9 | 9 | 0 |
 | Android, read by simg2img | 30 | 30 | 0 |
+| Android, split by simg2simg | 36 | 36 | 0 |
 | Apple, encrypted by macOS | 50 | 50 | 0 |
 | Apple, made and read by macOS | 37 | 37 | 0 |
 | Apple, written and read by macOS | 25 | 25 | 0 |

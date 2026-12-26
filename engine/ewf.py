@@ -1521,7 +1521,7 @@ def _open_image(path, password=None):
                  "Apple sparse image"),
                 (sparse_mod.looks_like_asif, sparse_mod.AsifImage,
                  "Apple sparse image (ASIF)"),
-                (sparse_mod.looks_like_android, sparse_mod.AndroidSparse,
+                (sparse_mod.looks_like_android, sparse_mod.android,
                  "Android sparse image")):
             if looks(head):
                 try:

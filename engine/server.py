@@ -76,6 +76,7 @@ from . import pluginlock as pluginlock_mod
 from . import plugins as plugins_mod
 from . import casepref as casepref_mod
 from . import raid as raid_mod
+from . import leftover as leftover_mod
 from . import sparse as sparse_mod
 from . import mdraid as mdraid_mod
 from . import structure as structure_mod
@@ -607,6 +608,14 @@ class Evidence:
         self.memory_store = None
         self.memory_mods = None
 
+    def regrow(self, places):
+        """List the volumes at `places` too, which a search found. Returns
+        how many of them are new."""
+        if not places:
+            return 0
+        return volume_mod.grow(self.volumes, volume_mod.scan(
+            self.image, places))
+
     def brief(self):
         return {
             "evidence_id": self.evidence_id, "path": self.path,
@@ -867,6 +876,7 @@ class Session:
                 and isinstance(again.image, raid_mod.RaidImage):
             # The same set opened twice: the earlier assembly is replaced.
             again.image.close()
+        item.regrow(self._found_store(item)[0]())
         self.items[ev_id] = item
         self.active_id = ev_id
         # Remembered after the exhibit is closed: its segments and parents
@@ -1051,6 +1061,43 @@ class Session:
                                        "stands." % exc]}
         report["summary"] = reglog_mod.summarise(report)
         return (new or data), report
+
+    def _found_store(self, ev):
+        """(read, write) of where a search of an exhibit's unpartitioned
+        space found volumes. Kept with the case's caches."""
+        cache = self.case.cache_dir(create=True) if self.case else None
+        parents_of = getattr(ev.image, "parent_paths", None)
+        want = treecache_mod.stamp(
+            getattr(ev.image, "stamp_path", None) or ev.path, 0,
+            parents=parents_of() if callable(parents_of) else (),
+            extra=getattr(ev.image, "stamp_extra", ""))
+        if not cache or not want:
+            return (lambda: None), (lambda found: None)
+        path = os.path.splitext(treecache_mod.path_for(
+            cache, ev.path, 0))[0] + "-volumes.json"
+
+        def read():
+            kept = treecache_mod.load_lost(path, want)
+            return None if kept is None else [at for at, _n in kept]
+        return read, lambda found: treecache_mod.save_lost(
+            path, [(at, 0) for at in found], want)
+
+    def search_volumes(self, ev, progress):
+        """Read all of the space outside an exhibit's partitions for volumes,
+        and list those it finds."""
+        spans = volume_mod.unclaimed(ev.volumes)
+        known = [p["offset"] for p in ev.volumes["partitions"]
+                 if p.get("lost")]
+        places = leftover_mod.search(ev.image, spans, progress)
+        with self.lock:
+            new = ev.regrow(sorted(set(places + known)))
+        self._found_store(ev)[1](sorted(set(places + known)))
+        size = sum(hi - lo for lo, hi in spans)
+        self.case.log("volumes.search", {
+            "evidence_id": ev.evidence_id, "searched_bytes": size,
+            "found": new})
+        return {"volumes": ev.volumes, "found": new, "searched": size,
+                "evidence_id": ev.evidence_id}
 
     def ensure_index(self, offset, fs, ev=None):
         ev = ev or self.current
@@ -5552,6 +5599,16 @@ class Handler(BaseHTTPRequestHandler):
                 "source": tz.get("source"), "confidence": tz.get("confidence")})
             return self._send(200, {"applied": tz})
 
+        if path == "/api/volumes/search":
+            ev = s.evidence(body.get("evidence"))
+            if ev is None:
+                return self._send(409, {
+                    "error": _t("server.case_peek.evidence_open")})
+            return self._send(200, s.start_task(
+                "volumes", lambda progress: s.search_volumes(ev, progress),
+                label="Searching for lost volumes",
+                detail="All of the space that no partition covers."))
+
         if path == "/api/lock":
             part = int(body.get("part") or 0)
             if s.current is not None:
@@ -6107,7 +6164,8 @@ def _entry_from_body(fs, body):
     fsname = (fs.name or "").upper()
     if fsname.startswith("NTFS"):
         entry["mft"] = n
-    elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS", "UDF")):
+    elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS", "UDF",
+                            "UFS")):
         entry["inode"] = n
     elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
         entry["oid"] = n

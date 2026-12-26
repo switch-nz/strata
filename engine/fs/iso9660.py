@@ -697,7 +697,26 @@ class Iso9660:
         return [dict(r, length=r["used"]) for r in self.runs(entry)]
 
     def _stored(self, entry, off, length):
-        return read_runs(self.source, self._pieces(entry), off, length)
+        pieces = self._pieces(entry)
+        if self._elsewhere(pieces, off, length):
+            raise ValueError(_t("iso.elsewhere"))
+        return read_runs(self.source, pieces, off, length)
+
+    def _elsewhere(self, pieces, off=0, length=None):
+        """Whether some of a file is in a part of the disc that the image
+        does not have (engine/cdsectors.py)."""
+        absent, at = getattr(self.source, "absent", None), 0
+        if absent is None:
+            return False
+        end = None if length is None else off + length
+        for r in pieces:
+            where, size = r["offset"], r["length"]
+            a = max(off, at)
+            b = at + size if end is None else min(end, at + size)
+            if b > a and absent(where + a - at, b - a):
+                return True
+            at += size
+        return False
 
     def _zisofs(self, e, off, length):
         """A file kept compressed, block by block, as Linux gives it."""
@@ -763,6 +782,8 @@ class Iso9660:
                 if self.size and any(r["offset"] + r["used"] > self.size
                                      for r in runs):
                     notes.append(_t("iso.past_end"))
+                elif self._elsewhere(self._pieces(e)):
+                    notes.append(_t("iso.elsewhere"))
         if e.get("stored_size"):
             notes.append(_t("iso.compressed") % e["stored_size"])
         if e.get("boot_image"):

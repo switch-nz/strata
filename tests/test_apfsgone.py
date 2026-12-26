@@ -15,6 +15,7 @@ import imagebuild_apfs as b                                # noqa: E402
 from engine import filesearch, volume as volume_mod        # noqa: E402
 from engine.fs import apfs, apfsgone                       # noqa: E402
 from engine.fs.ntfs import open_fs                         # noqa: E402
+from imagebuild_filevault import xts_encrypt               # noqa: E402
 from test_fs_fat import BytesImage                         # noqa: E402
 
 SIZE = b.BLOCK_SIZE
@@ -256,6 +257,58 @@ class Volumes(unittest.TestCase):
         again.lost_store = (lambda: kept, None)
         self.assertEqual(listed(again), first)
         self.assertEqual(again._unplaced, 1)
+
+
+class Encrypted(unittest.TestCase):
+    KEYS = bytes(range(16)), bytes(range(16, 32))
+
+    def image(self, leaves, data):
+        """A container whose one volume is encrypted, and so are `leaves` and
+        `data` after it."""
+        out, first = container(leaves, data)
+        out = bytearray(out)
+        fs = open_fs(BytesImage(bytes(out)))
+        used = {hit[0] for hit in fs.omap.values()}
+        blocks = sorted(used) + list(range(first, len(out) // SIZE))
+        for n in blocks:
+            block = bytearray(out[n * SIZE:(n + 1) * SIZE])
+            if block[24] in (2, 3) and block[28] == FSTREE:
+                block[27] = 0x10            # the type says so, as macOS does
+                out[n * SIZE:(n + 1) * SIZE] = b.seal(
+                    bytes(8) + bytes(block[8:]))
+            for at in range(n * SIZE, (n + 1) * SIZE, 512):
+                out[at:at + 512] = xts_encrypt(
+                    self.KEYS[0], self.KEYS[1], at // 512,
+                    bytes(out[at:at + 512]))
+        return bytes(out), first
+
+    def test_once_unlocked(self):
+        data, _first = self.image([(b.CATALOG_OID, 9, FILE)], DATA)
+        fs = open_fs(BytesImage(data))
+        for v in fs.omap:
+            hit = list(fs.omap[v])
+            hit[3] |= fs.OMAP_VAL_ENCRYPTED
+            fs.omap[v] = tuple(hit)
+        fs.encrypted = True
+        fs._keys_lost()
+        self.assertEqual(fs.find_lost(), {})
+        fs.set_keys(*self.KEYS)
+        kept = []
+        fs.lost_store = (lambda: None, kept.extend)
+        got = listed(fs)
+        self.assertEqual(list(got), ["/gone.txt"])
+        e = got["/gone.txt"]
+        self.assertIn("older copy of a catalog", fs.stat(e)["recovery"])
+        # The place that a block of content was encrypted for is in its
+        # extent.
+        for x in fs._more["extent"][20]:
+            x["crypto_id"] = x["phys"]
+        self.assertEqual(fs.read_file(e), TEXT)
+        fs.lost_store = (lambda: kept, None)
+        fs.set_keys(*self.KEYS)
+        self.assertEqual(list(listed(fs)), ["/gone.txt"])
+        fs.set_keys(bytes(16), bytes(16))
+        self.assertEqual(listed(fs), {})
 
 
 class Elsewhere(unittest.TestCase):

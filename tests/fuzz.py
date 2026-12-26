@@ -507,7 +507,27 @@ def run_vdi(data):
 
 
 def run_qcow2(data):
+    from engine import ewf, qcow2
     run_ewf(data, name="disk.qcow2")
+    with tempfile.TemporaryDirectory(prefix="strata-fuzz-") as folder:
+        path = os.path.join(folder, "disk.qcow2")
+        with open(path, "wb") as fh:
+            fh.write(data)
+        try:
+            img = ewf.open_image(path)
+        except ewf.UnsupportedContainer:
+            return
+        try:
+            for s in list(getattr(img, "snapshots", []))[:8]:
+                try:
+                    img.open_snapshot(s["id"])
+                except qcow2.QcowError:
+                    continue
+                img.read_at(0, 65536)
+                img.read_at(max(img.size - 5000, 0), 4096)
+                img.info()
+        finally:
+            img.close()
 
 
 def _vdi_seed():
@@ -522,7 +542,9 @@ def _qcow2_seed():
     return imagebuild_qcow2.build(
         5 * 4096, {0: bytes(range(256)) * 16, 2: ("z", b"\xA5" * 4096),
                    3: "zero", 4: ("z", b"strata " * 500)},
-        version=3, pack=True)
+        version=3, pack=True, snapshots=[
+            ("1", "one", 1700000000, 4 * 4096, 0, {1: b"\x11" * 4096}),
+            ("2", "two", 1700000001, None, 9, {0: ("z", b"old " * 900)})])
 
 
 def run_mdraid(data):
@@ -973,6 +995,22 @@ def _docx_seed():
     return buf.getvalue()
 
 
+def _ufs_seed(version, order):
+    import imagebuild_ufs as b
+    v = b.Volume(version, order, block=4096, group_blocks=64, inodes=32)
+    v.file("a", b"x" * 60000, xattrs=b.attributes([(1, b"n", b"v")], order))
+    v.gone("gone")
+    v.link("link", b"a")
+    v.link("long", b"y" * 200)
+    for i in range(9):
+        v.file("file %d" % i, b"%d" % i, v.folder("folder %d" % i))
+    out = bytearray(v.finish())
+    rows = [(7, 200, 4096), (0, 0, 9999), (1, 5000, 100)]
+    label = b.disklabel(rows, order)
+    out[512:512 + len(label)] = label
+    return bytes(out)
+
+
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
@@ -988,6 +1026,8 @@ def _seeds_fs():
         "ext4": imagebuild_ext4.build_ext4,
         "ext4-replay": imagebuild_ext4.build_ext4_needs_replay,
         "ext2": imagebuild_ext4.build_ext2_legacy,
+        "ufs1": lambda: _ufs_seed(1, ">"),
+        "ufs2": lambda: _ufs_seed(2, "<"),
         "xfs": lambda: imagebuild_xfs.with_attributes()[0],
         # With a checksum Strata does not check, or every change to a tree
         # block would only show that it is refused.
