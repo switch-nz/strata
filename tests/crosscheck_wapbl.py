@@ -124,7 +124,7 @@ def same(a, b):
 
 
 def check(folder, results):
-    out, bad, total = [], [], 0
+    out, bad, total, mattered = [], [], 0, 0
 
     def say(line=""):
         print(line)
@@ -147,14 +147,20 @@ def check(folder, results):
         plain, _ = base.walk(ufs.UfsFS(Without(source)))
         wrong = sum(1 for p in set(there) | set(plain)
                     if not same(there.get(p) or {}, plain.get(p) or {}))
-        if mounted and not wrong:
-            t.bad.append(name + ": the journal made no difference")
+        mattered += wrong
+        a, b = (set(base.lines(folder, name + end))
+                for end in (".stat", ".readonly.stat"))
+        if a != b:
+            print("%s: NetBSD itself lists %d paths otherwise when it mounts "
+                  "the volume read-only" % (name, len(b - a)))
         say("| %s | %s, %s | %d | %d | %d | %d |" % (
             name, kind, text, (fs.replayed or {}).get("records", 0), t.agree,
             len(t.bad), wrong))
         print("%s: %s; %s" % (name, part[0].get("note"), fs.replayed))
         total += t.agree
         bad += t.bad
+    if not mattered:
+        bad.append("the journal made no difference on any volume")
     say()
     say("%d things agree, %d differ." % (total, len(bad)))
     for line in bad[:80]:

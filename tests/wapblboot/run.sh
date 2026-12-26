@@ -4,8 +4,8 @@
 #
 #   run.sh make DIR   makes the volumes, puts files on them, changes them once
 #                     more, and leaves them mounted for the plug to be pulled
-#   run.sh say DIR    mounts them read-only, as they were then left, and writes
-#                     down what NetBSD says of every file
+#   run.sh say DIR    mounts them as they were then left, and writes down what
+#                     NetBSD says of every file
 OUT=$2
 DEV=/mnt/dev
 VOLUMES="1:old 2:new 3:attributes 4:end 5:closed"
@@ -72,22 +72,30 @@ busy() {
     while :; do
         i=$((i + 1))
         mkdir "$1/last/round $i"
-        for k in 1 2 3 4 5 6 7 8; do
-            echo "$i $k" > "$1/last/round $i/$k"
+        # Folders are spread over the volume, so many places change.
+        for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            mkdir "$1/last/round $i/$k"
+            echo "$i $k" > "$1/last/round $i/$k/file"
         done
         mv "$1/many/a file with number $((i + 100))" "$1/last/round $i/moved"
-        rm "$1/last/round $((i - 1))/3"
+        rm -r "$1/last/round $((i - 1))/3"
         echo "$i" >> "$1/size100"
         sqlite3 "$1/last/database" \
             "create table if not exists t (a); insert into t values ($i);"
     done >/dev/null 2>&1
 }
 
-say() {
+stats() {
     cd "$1" || exit 1
     find -x . ! -type s | sort | while read -r f; do
         stat -f '%i|%Sp|%l|%u|%g|%z|%Fm|%FB|%f|%N' "$f"
     done > "$OUT/$2.stat"
+    cd /
+}
+
+say() {
+    stats "$1" "$2"
+    cd "$1" || exit 1
     find -x . -type f -print0 | xargs -0 sha256 -n |
         sed 's/  */ /' > "$OUT/$2.sha256"
     find -x . -type l | sort | while read -r f; do
@@ -142,7 +150,12 @@ else
     for v in $VOLUMES; do
         n=${v%%:*} name=${v#*:}
         mkdir -p "/mnt/v/$name"
+        # Read-only, NetBSD keeps the journal in memory; what it says then is
+        # written down too. Mounted for writing it puts it in its places.
         mount -t ffs -r "$DEV/ld${n}d" "/mnt/v/$name" || exit 1
+        stats "/mnt/v/$name" "$name.readonly"
+        umount "/mnt/v/$name" || exit 1
+        mount -t ffs "$DEV/ld${n}d" "/mnt/v/$name" || exit 1
         say "/mnt/v/$name" "$name"
     done
     uname -a > "$OUT/uname"
