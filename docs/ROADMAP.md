@@ -109,9 +109,9 @@ recognised and refused by name today; these entries are about *reading* it.
       RAID 5 volumes are listed from the disks' own database (`engine/ldm.py`)
       and read from one disk or from the images of several. Checked against
       Linux and libldm on disks that Windows Server made
-      (`tests/crosscheck_ldm.py`). Not checked: disks from Windows 8 or later,
-      and system disks that are dynamic. Storage Spaces disks are
-      named, not read.
+      (`tests/crosscheck_ldm.py`), and against Windows on disks that Windows
+      11 made (`tests/crosscheck_knownstorage.py`). Not checked: system disks
+      that are dynamic. Storage Spaces disks are named, not read.
 - [~] **Disc images** — ISO 9660 with Joliet and Rock Ridge is read, earlier
       sessions included (`engine/fs/iso9660.py`), and UDF
       (`engine/fs/udf.py`), checked against Linux (`tests/crosscheck_iso.py`,
