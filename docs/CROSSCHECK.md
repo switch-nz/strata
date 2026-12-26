@@ -404,7 +404,8 @@ disks only. The results are in
 
 `tests/crosscheck_super.py` compares the logical partitions Strata finds in the
 "super" partition of Google's Android emulator images with those 7-Zip finds:
-their names, sizes and the SHA-256 of all their bytes.
+their names, sizes and the SHA-256 of all their bytes. The results are in
+[CROSSCHECK-SUPER-RESULTS.md](CROSSCHECK-SUPER-RESULTS.md).
 
 ## macOS volumes
 
