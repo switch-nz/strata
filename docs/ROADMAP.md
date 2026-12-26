@@ -163,9 +163,9 @@ recognised and refused by name today; these entries are about *reading* it.
       the container's own allocation map.
 - [x] **Deleted files on APFS** — from the older copies of catalog blocks that
       are left in the space no file uses (`engine/fs/apfsgone.py`). Checked on
-      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). Not
-      done: encrypted volumes, whose old blocks look like any other
-      ciphertext.
+      volumes macOS made and deleted from (`tests/crosscheck_macos.py`). On an
+      encrypted volume they are looked for once it is unlocked. Not done:
+      what was deleted before a volume was encrypted.
 - [~] **APFS snapshots** — snapshots are listed and can be opened as a
       read-only view of the volume. Tested on synthetic images only so far.
 - [~] **ext4, what is left** — live files, deleted files by name and a

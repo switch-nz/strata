@@ -12,7 +12,12 @@ The volumes of a container share its space, and a block does not say which it
 belongs to. It counts for a volume when the volume's map has the block's own
 number, or when it holds something that is still on the volume as well, or when
 such a block leads to it: another state of the same block, the same file or
-name in both, or a file in one and its name in the other."""
+name in both, or a file in one and its name in the other.
+
+The catalog of an encrypted volume is encrypted too, and a block's place is
+part of how. Once such a volume is unlocked, the start of each block is
+decrypted with its key, and those that come out as a catalog block are its
+own."""
 
 import calendar
 import struct
@@ -20,12 +25,13 @@ import threading
 import time
 from collections import ChainMap, defaultdict
 
-from . import fatlost
+from . import apfskeys, fatlost
 
 NAME = fatlost.NAME
 NODE = fatlost.NODE
 LEAF = b"\x00\x00\x00\x0e\x00\x00\x00"          # after the lowest type byte
 KINDS = (2, 3)
+NOTHING = bytes(32)
 READ = 4 << 20
 MOST = 20000            # old blocks that are held to tell whose they are
 
@@ -65,13 +71,22 @@ def _free_spans(vol):
     yield at, end
 
 
+def _plain(vol, block, raw):
+    """A block of the volume's catalog as it was before it was encrypted, or
+    the start of one."""
+    if not vol.encrypted:
+        return raw
+    return apfskeys.decrypt_sectors(vol.keys[0], vol.keys[1], block
+                                    * (vol.block_size // apfskeys.SECTOR), raw)
+
+
 def _old_blocks(vol, progress):
     """(block, its bytes) of catalog blocks that no volume uses now. Where
     they are is kept with the image: they are the same for every volume of
     the container."""
     source, size = vol.source, vol.block_size
     keep = None
-    if getattr(source, "over", None) is None and hasattr(source, "offset"):
+    if not vol.encrypted and getattr(source, "over", None) is None and hasattr(source, "offset"):
         keep = getattr(source, "source", None)
     known = getattr(keep, "_apfs_old", None) or {}
     if keep is not None and source.offset in known:
@@ -103,20 +118,34 @@ def _look(vol, progress):
             raw = vol.source.read_at(lo, min(READ, hi - lo))
             if not raw:
                 break
-            n = raw.find(LEAF, 25)
-            while n >= 0:
-                at = n - 25
-                if at % size == 0 and raw[at + 24] in KINDS \
-                        and at + size <= len(raw) \
-                        and (lo + at) // size not in now:
-                    block = raw[at:at + size]
+            for at in _starts(vol, lo, raw):
+                if at + size <= len(raw) and (lo + at) // size not in now:
+                    block = _plain(vol, (lo + at) // size, raw[at:at + size])
                     if block[32] & 2 and any(block[:8]) and _object_ok(block):
                         yield (lo + at) // size, block
-                n = raw.find(LEAF, n + 1)
             lo += len(raw)
             done += len(raw)
             if progress is not None:
                 progress(min(1.0, done / float(total)))
+
+
+def _starts(vol, lo, raw):
+    """Where in `raw`, which is at `lo`, a block starts as a leaf of a catalog
+    does."""
+    size = vol.block_size
+    if vol.encrypted:
+        for at in range(0, len(raw) - 31, size):
+            head = raw[at:at + 32]
+            if head != NOTHING:
+                head = _plain(vol, (lo + at) // size, head)
+                if head[25:] == LEAF and head[24] in KINDS:
+                    yield at
+        return
+    n = raw.find(LEAF, 25)
+    while n >= 0:
+        if (n - 25) % size == 0 and raw[n - 1] in KINDS:
+            yield n - 25
+        n = raw.find(LEAF, n + 1)
 
 
 def _empty():
@@ -201,8 +230,14 @@ class Lost(object):
 
     def _init_lost(self):
         self._lost_lock = threading.Lock()
-        if self.encrypted:
-            self._lost = {}     # its old blocks cannot be told from others
+        self._keys_lost()
+
+    def _keys_lost(self):
+        """Nothing can be told of a volume that is locked. Called again when
+        its keys are set."""
+        self._lost = {} if self.encrypted and self.keys is None else None
+        self._more = None
+        self.__dict__.pop("_live_spans", None)
 
     def find_lost(self, progress=None):
         with self._lost_lock:
@@ -213,8 +248,8 @@ class Lost(object):
                     blocks = _old_blocks(self, progress)
                 else:
                     self._unplaced = sum(1 for _b, use in kept if not use)
-                    blocks = ((b, self.source.read_at(
-                        b * self.block_size, self.block_size))
+                    blocks = ((b, _plain(self, b, self.source.read_at(
+                        b * self.block_size, self.block_size)))
                         for b, use in kept if use)
                 self._read_old(blocks, kept if fresh else ())
             return self._lost
@@ -236,7 +271,7 @@ class Lost(object):
             number, xid = node.hdr.oid, node.hdr.xid
             if xid > self.c.nx["next_xid"]:
                 continue
-            if kept is None and others:
+            if kept is None and others and not self.encrypted:
                 if number not in self.omap and not _is_ours(live, recs):
                     if not any(number in v.omap for v in others):
                         unplaced.append(block)

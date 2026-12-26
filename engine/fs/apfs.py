@@ -571,6 +571,7 @@ class ApfsVolume(apfsgone.Lost):
         self._raw_keys = bytes(k1) + bytes(k2)
         self._records = None
         self.__dict__.pop("_compressed", None)
+        self._keys_lost()
 
     def export_key(self):
         return getattr(self, "_raw_keys", None)
@@ -587,6 +588,7 @@ class ApfsVolume(apfsgone.Lost):
             return True
         self.keys = prev
         self._records = None
+        self._keys_lost()
         return False
 
     def _catalog(self):

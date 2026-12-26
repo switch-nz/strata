@@ -48,7 +48,7 @@ records, not how the code changed.
   again, so the parts of the container that no file uses are gone through for
   them. This runs in the background. A block does not say which of a container's
   volumes it is from: where that cannot be told, it is left out and that is said.
-  Not on encrypted volumes.
+  On an encrypted volume they are listed once it is unlocked.
 - **More names of deleted files on NTFS**: those left at the end of a folder's own
   file record, where Windows keeps the index of a small folder. On a real Windows
   Vista disk 604 more names were found, next to 1,913 from the rest of the index.
