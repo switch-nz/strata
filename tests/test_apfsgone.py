@@ -271,6 +271,11 @@ class Encrypted(unittest.TestCase):
         used = {hit[0] for hit in fs.omap.values()}
         blocks = sorted(used) + list(range(first, len(out) // SIZE))
         for n in blocks:
+            block = bytearray(out[n * SIZE:(n + 1) * SIZE])
+            if block[24] in (2, 3) and block[28] == FSTREE:
+                block[27] = 0x10            # the type says so, as macOS does
+                out[n * SIZE:(n + 1) * SIZE] = b.seal(
+                    bytes(8) + bytes(block[8:]))
             for at in range(n * SIZE, (n + 1) * SIZE, 512):
                 out[at:at + 512] = xts_encrypt(
                     self.KEYS[0], self.KEYS[1], at // 512,

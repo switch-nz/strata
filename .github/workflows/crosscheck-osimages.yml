@@ -112,15 +112,18 @@ jobs:
               sudo mount -o $how "$part" /m
               sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json ;;
             UFS)
-              # The driver for it is in the package with the rest of them.
-              sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" >/dev/null
-              sudo modprobe ufs
               [ -n "$part" ] || part=$loop
-              sudo dmesg | tail -20
-              sudo mount -t ufs -o ro,ufstype=ufs2 "$part" /m ||
-                sudo mount -t ufs -o ro,ufstype=44bsd "$part" /m
-              sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json
               offset=$(($(cat /sys/class/block/"$(basename "$part")"/start || echo 0) * 512))
+              # Not every kernel here has the driver. Dissect reads all of them.
+              if sudo modprobe ufs || { sudo apt-get install -y -q \
+                  "linux-modules-extra-$(uname -r)" && sudo modprobe ufs; }; then
+                sudo mount -t ufs -o ro,ufstype=ufs2 "$part" /m ||
+                  sudo mount -t ufs -o ro,ufstype=44bsd "$part" /m
+                sudo python3 tests/crosscheck_osimages.py mount /m ~/linux.json
+              else
+                find /lib/modules -name 'ufs*'
+                echo "::warning::This kernel cannot read UFS."
+              fi
               python3 tests/crosscheck_osimages.py dissect ~/disk.raw $offset ~/dissect.json ;;
             ZFS)
               pool=$(sudo zpool import -d "$part" | awk '$1 == "pool:" {print $2}')
@@ -137,4 +140,4 @@ jobs:
       - name: Compare
         run: |
           python3 tests/crosscheck_osimages.py check ~/d/* "$KIND" \
-            ~/linux.json $(ls ~/dissect.json 2>/dev/null)
+            $(ls ~/linux.json ~/dissect.json 2>/dev/null)

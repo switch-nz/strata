@@ -138,7 +138,9 @@ def _starts(vol, lo, raw):
             head = raw[at:at + 32]
             if head != NOTHING:
                 head = _plain(vol, (lo + at) // size, head)
-                if head[25:] == LEAF and head[24] in KINDS:
+                # Its type says that it is encrypted.
+                if head[24] in KINDS and head[27] in (0, 0x10) and \
+                        head[25:27] + b"\0" + head[28:] == LEAF:
                     yield at
         return
     n = raw.find(LEAF, 25)
