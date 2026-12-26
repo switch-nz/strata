@@ -566,23 +566,29 @@ class HfsPlus:
             return extents
         cnid = entry.get("_content_cnid", entry.get("cnid"))
         wanted_type = 0xFF if rsrc else 0x00
+        more = []
         for node in self.extents.walk_leaves():
             for off in self.extents.records(node):
                 if off + 12 > len(node):
                     continue
                 key_len = struct.unpack_from(">H", node, off)[0]
                 fork_type = node[off + 2]
-                rec_cnid = struct.unpack_from(">I", node, off + 4)[0]
+                rec_cnid, start = struct.unpack_from(">II", node, off + 4)
                 if rec_cnid != cnid or fork_type != wanted_type:
                     continue
                 data_off = off + 2 + key_len
                 data_off += data_off & 1
-                for i in range(8):
-                    if data_off + 8 * (i + 1) > len(node):
-                        break
-                    s, c = struct.unpack_from(">II", node, data_off + i * 8)
-                    if c:
-                        extents.append((s, c))
+                got = [struct.unpack_from(">II", node, data_off + i * 8)
+                       for i in range(8)
+                       if data_off + 8 * (i + 1) <= len(node)]
+                more.append((start, [x for x in got if x[1]]))
+        # Each record says which block of the file it goes on from. After a
+        # record that is lost, the rest would be put in the wrong place.
+        for start, got in sorted(more):
+            if start != total:
+                break
+            extents += got
+            total += sum(c for _s, c in got)
         return extents
 
     def _decompressed(self, entry):

@@ -113,6 +113,19 @@ recognised file system starts there. It is now opened.
   ZFS. Such files are named among those that could not be hashed. **Look again at
   hashes of files on damaged volumes** where many files share the hash of an empty
   file (MD5 `d41d8cd98f00b204e9800998ecf8427e`). Sound volumes are not affected.
+- **A file whose list of blocks is damaged is no longer read with zeros, or with
+  later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
+  part that a damaged list described read as zeros, with a note on the file. On HFS+
+  and APFS what came after a lost record was joined to what came before it, with no
+  note. Such a file is now refused from that part on, with the reason, so it gets no
+  hash that is not its own. The parts whose place is known can still be read.
+  **Look again at hashes and exports of files on damaged volumes** of these kinds.
+- **Btrfs: content is checked against the checksums the volume keeps.** Where a part
+  of a file does not match, and there is no other copy that does, the volume's
+  damage list names the file and the place, and the content is given as it is on
+  the disk. Where another copy matches, that one is read. Before, damaged content was
+  given with no word of it, also where a good copy was there. Volumes made with
+  xxHash checksums now have their records checked too.
 - **Linux memory: part of a program's title is no longer shown as an environment
   variable.** A program can write a title over its own command line, as the SSH
   server does, and a long one goes on into its environment. The end of the title

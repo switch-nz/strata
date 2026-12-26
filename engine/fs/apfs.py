@@ -1,5 +1,5 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import known, read_runs
 from .damage import Damage, no_record, short_read
 from . import apfskeys
 from .. import decmpfs
@@ -859,8 +859,19 @@ class ApfsVolume:
             oid = self._stream_id(oid, recs)
         ext = sorted(recs["extent"].get(oid, []), key=lambda e: e["logical"])
         out = []
-        remaining = size
+        remaining, at = size, 0
         for e in ext:
+            if e["logical"] < at:
+                continue                # a damaged record: nothing overlaps
+            if e["logical"] > at:
+                # A hole has a record of its own here, so this is lost.
+                n = e["logical"] - at
+                out.append({"offset": 0, "length": n, "block": 0,
+                            "blocks": max(1, n // self.block_size),
+                            "logical": at, "sparse": True, "unknown": True,
+                            "used": max(0, min(n, remaining))})
+                remaining -= n
+            at = e["logical"] + e["length"]
             out.append({
                 "offset": e["phys"] * self.block_size,
                 "length": e["length"],
@@ -893,6 +904,7 @@ class ApfsVolume:
             if len(out) >= limit:
                 break
             take = min(r["length"], limit - len(out))
+            known(r, len(out))
             if r["sparse"]:
                 out += b"\x00" * take
             else:

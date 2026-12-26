@@ -55,9 +55,24 @@ listed and gave no content though they have some, over all the pages.
 | NTFS, Windows 11 | 40 | not measured | 0 | 194 |
 
 On small HFS+, APFS and UDF volumes a file with a lost record was not listed at
-all, which the volume says. A file whose list of blocks is damaged, and not its
-own record, is still read on ext, with zeros for what is missing and a note on
-the file.
+all, which the volume says.
+
+A file whose list of blocks is damaged, and not its own record, was read on ext
+and XFS with zeros for the part that list describes, with a note on the file. It is
+now refused from that part on, and the rest can still be read. On 30 pages of the
+ext2 volume, files read with other content than they have went from 34 to 12. Those
+seen at the 12 are pages that hold content themselves, for which ext2 has no
+checksum.
+
+## Content that does not match its checksum on Btrfs
+
+Four volumes of 30 files were made with `mkfs.btrfs` 6.6.3, one for each kind of
+checksum it writes (CRC-32C, xxHash, SHA-256, BLAKE2). Every file read as it was
+put in, and nothing was said of damage. One bit was then changed in five files on
+each. Strata named those five files and no other, and `btrfs check
+--check-data-csum` found the same number of damaged places. On mirrored and
+RAID 5 and 6 volumes built for the unit tests, a changed copy is passed over for one
+that matches.
 
 ## The first sectors lost
 

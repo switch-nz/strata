@@ -1,5 +1,5 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import known, read_runs
 from .damage import Damage, no_record
 from . import extgone
 from ..vhdx import crc32c
@@ -53,11 +53,12 @@ BAD_INODE = ("A file or folder is named, but its inode is damaged or empty: "
 WRONG_INODE = ("An inode's checksum is wrong: what is shown of the file it "
                "describes may be wrong.")
 BAD_MAP = ("A block that says where a file's content is is damaged: the part "
-           "of the file it describes reads as zeros here.")
+           "of the file it describes cannot be read, and is not given as "
+           "zeros.")
 BAD_FOLDER_MAP = ("A block that says where a folder's names are is damaged: "
                   "files and folders are missing from it here.")
 OUTSIDE = ("A file's content is said to be outside the volume: that part "
-           "reads as zeros here.")
+           "cannot be read, and is not given as zeros.")
 BAD_FOLDER = ("A block of a folder's names is damaged: files and folders "
               "are missing from it here.")
 WRONG_FOLDER = ("A block of a folder's names has a wrong checksum: names in "
@@ -130,6 +131,7 @@ class Inode:
         self.num = num
         self.raw = raw
         self.fs = fs
+        self.unmapped = False   # whether a part of its map is damaged
         (self.mode, self.uid, size_lo, self.dtime, self.gid,
          self.links) = struct.unpack("<HHI12xIHH", raw[0:28])
         # Owner and group are 32 bits, kept in two halves.
@@ -552,6 +554,7 @@ class Ext4FS:
     def _bad_map(self, ino, text=None):
         self.damage.add(text or (BAD_FOLDER_MAP if ino.is_dir else BAD_MAP),
                         "inode %d" % ino.num, "ext:%d" % ino.num)
+        ino.unmapped = True
 
     def _extent_runs(self, block_area, depth_guard=0, want_depth=None,
                      seen=None, read_block=None, ino=None):
@@ -663,9 +666,9 @@ class Ext4FS:
         size_blocks = (ino.size + self.block_size - 1) // self.block_size
         if ino.uses_extents:
             if ino.block_area[0:2] != b"\x0A\xF3":
-                if told and ino.size:
-                    self._bad_map(ino)
-                return []
+                if not told or not ino.size:
+                    return []
+                self._bad_map(ino)
             ext = self._extent_runs(ino.block_area, read_block=read_block,
                                     ino=told)
             if told and any(phys + n > self.blocks_count
@@ -685,6 +688,7 @@ class Ext4FS:
         # Directories are never sparse in ext4, and listing reads them
         # whole, so a hole there is corruption and is not filled.
         holes = not ino.is_dir
+        lost = told is not None and ino.unmapped
         expected = 0
         for logical, phys, count, initialised in ext:
             if holes and logical > expected:
@@ -703,6 +707,8 @@ class Ext4FS:
         for r in out:
             r["used"] = max(0, min(r["length"], remaining))
             remaining -= r["length"]
+            if lost and r["sparse"]:
+                r["unknown"] = True     # a hole, or what the map has lost
         return out
 
     def read_inode_data(self, ino, max_bytes=None):
@@ -717,6 +723,7 @@ class Ext4FS:
             if len(out) >= limit:
                 break
             take = min(r["length"], limit - len(out))
+            known(r, len(out))
             if r["sparse"] or not r.get("initialised", True):
                 out += b"\x00" * take
             else:
