@@ -20,6 +20,12 @@ records, not how the code changed.
   the current disk, with its own digests. Compared byte for byte with QEMU's
   reading. The memory a snapshot of a running machine also holds is not read,
   and that is said.
+- **Android images that were split for flashing are read as one.** Opening any part
+  (`super.img_sparsechunk.0`, `.1` and so on) finds the others beside it by their
+  numbers. Each opened alone before, with zeros where the other parts belong. The
+  parts must follow one another, so files that only have similar names are not
+  joined. A part that is missing or damaged is named. Compared with Android's own
+  tools, with all the parts and with one gone.
 - **BitLocker and LUKS2 volumes whose first sector or first header is lost are
   found and can be unlocked**, by the copies such volumes keep. The volume's entry
   says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by

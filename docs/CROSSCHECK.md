@@ -449,7 +449,9 @@ well. Five kinds are made encrypted too, with AES-128 and with AES-256, and
 must open with their password and with no other. In the bands of an encrypted
 sparse bundle, sectors that were never written show as noise, and macOS reads the
 same bytes there. On Linux, Android sparse images made by img2simg, and ones the test
-builds and simg2img reads, are compared in the same way, and two images made on
+builds and simg2img reads, are compared in the same way. Images that simg2simg
+split are compared with what simg2img makes of all the parts, and of all but
+one. Two images made on
 a Mac, among the test data of dfVFS, are compared with libmodi. The results are
 in [CROSSCHECK-APPLE-RESULTS.md](CROSSCHECK-APPLE-RESULTS.md).
 

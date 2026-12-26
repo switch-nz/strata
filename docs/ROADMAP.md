@@ -74,7 +74,7 @@ recognised and refused by name today; these entries are about *reading* it.
       encrypted only to a certificate, the encryption used before Mac OS X
       10.5, and an encrypted image that was split into several files.
 - [x] **Android sparse images**, compared with img2simg and simg2img. The parts
-      of an image that was split for flashing are opened one by one.
+      of an image that was split for flashing are read as one.
 - [~] **AFF4** — a Map over one or more ImageStreams, or a bare ImageStream,
       is read; stored, zlib/Deflate, Snappy or LZ4 chunks, a damaged chunk or
       bevy index reading as zeros and reported rather than failing the
