@@ -127,7 +127,7 @@ recognised and refused by name today; these entries are about *reading* it.
       Not read: the snapshots of an update in progress.
 - [x] **EROFS** — the file system of newer Android system partitions is read
       (`engine/fs/erofs.py`), compared with Linux's own driver on volumes of
-      every form mkfs.erofs 1.7.1 writes (`tests/crosscheck_erofs.py`). Not
+      16 forms that mkfs.erofs 1.7.1 and 1.9.1 write (`tests/crosscheck_erofs.py`). Not
       read: volumes with the 48-bit addresses and metadata boxes of Linux
       6.15 and later, and parts of files on a second device; both are
       refused, with the reason. Zstandard is checked on built volumes only.

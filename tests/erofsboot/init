@@ -20,7 +20,8 @@ while read name device; do
     if [ -L "$f" ]; then h=$(readlink "$f"); elif [ -f "$f" ]; then h=$(sha256sum < "$f" | cut -d' ' -f1); fi
     echo "ENTRY $name|$(stat -c '%i|%f|%s|%Y|%u|%g|%h' "$f")|$h|${f#./}"
   done
-  getfattr -R -P -h -d -m - -e hex . 2>/dev/null | while read -r line; do
+  # By its full name: newer versions of busybox have one with other options.
+  /usr/sbin/getfattr -R -P -h -d -m - -e hex . 2>&1 | while read -r line; do
     [ -n "$line" ] && echo "ATTR $name|$line"
   done
   cd /; umount /mnt
