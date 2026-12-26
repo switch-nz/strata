@@ -36,7 +36,6 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import imagebuild_decmpfs as dc  # noqa: E402
-import imagebuild_lzbitmap  # noqa: E402
 from engine import ewf, filesearch, lzbitmap, volume  # noqa: E402
 from engine.fs.ntfs import open_fs  # noqa: E402
 
@@ -153,7 +152,7 @@ def lzbitmap_file(path, kind, data):
 
 
 def lzbitmap_streams(c):
-    """Streams that macOS writes, and what it reads from ours."""
+    """Streams that macOS writes, read by Strata."""
     rng = random.Random(11)
     with open(__file__, "rb") as fh:
         text = fh.read()
@@ -175,11 +174,8 @@ def lzbitmap_streams(c):
               "%d bytes: %s; %s" % (
                   size, got if isinstance(got, str) else "other bytes",
                   stream[:300].hex()))
-        c.add("LZBITMAP", "written by the tests, read by macOS", apple_codec(
-            "compression_decode_buffer", imagebuild_lzbitmap.encode(data),
-            size + 1) == data, "%d bytes" % size)
-    print("LZBITMAP of 200 bytes of this script:",
-          apple_lzbitmap(text[:200]).hex())
+    print("LZBITMAP of 300 bytes of this script, twice, and 99 zeros:",
+          apple_lzbitmap(text[:300] * 2 + bytes(99)).hex())
 
 
 def clone(a, b):

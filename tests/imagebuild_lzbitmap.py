@@ -1,5 +1,6 @@
 """Writes LZBITMAP streams, for tests. It uses everything the format has
-rather than aim for size: `plain` chunks hold their bytes as they are."""
+rather than aim for size: `plain` chunks hold their bytes as they are. Linux's
+driver reads all of them; macOS, which writes other ones, refuses some."""
 
 from engine import lzbitmap
 
