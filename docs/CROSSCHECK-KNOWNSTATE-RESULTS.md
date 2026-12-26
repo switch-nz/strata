@@ -9,7 +9,7 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 | sample | 1 | 0 | 0 |
 | kernel | 2 | 0 | 0 |
 | compressed store | 2 | 0 | 5 |
-| compressed store (self-check) | 0 | 1 | 0 |
+| compressed store (self-check) | 1 | 0 | 0 |
 | processes | 378 | 0 | 0 |
 | command lines | 78 | 0 | 2 |
 | helpers | 5 | 0 | 0 |
@@ -22,7 +22,6 @@ Sample: Microsoft Windows 11 Pro, version 10.0.26300 (build 26300, 64-bit), kern
 
 ## Differences, and what is noted but not counted
 
-- DIFFERS: compressed store (self-check) user pages read: 8940 of 12889: {'store_pages': 12889, 'read': 8940, 'not_read': {'decompress': 335, 'region': 783, 'resident': 220, 'key': 1868, 'record': 743}}, pinned {'store_pages': 13094, 'read': 8944, 'not_read': {'key': 2068, 'region': 783, 'record': 743, 'decompress': 337, 'resident': 219}}
 - noted: compressed store 335 pages not read: its compressed data did not decompress to one page
 - noted: compressed store 1868 pages not read: not in the store's index
 - noted: compressed store 743 pages not read: its page record could not be read

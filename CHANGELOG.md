@@ -46,8 +46,15 @@ Each is described below.
   compare with; they were checked on volumes whose content was known.
 - **Deleted files whose folder is gone** are looked for on NTFS, FAT and exFAT, not
   yet on ext2/3/4, HFS+ or APFS.
-- **On ext2/3/4 a file whose list of blocks is damaged**, and not its own record, is
-  still read, with zeros for what is missing and a note on the file.
+- **A file on a damaged volume whose list of blocks is damaged**, and not its own
+  record, can still be read wrongly, so its hash is not that of the file. On
+  ext2/3/4 and XFS there are zeros for what is missing, and a note on the file. On
+  HFS+ and APFS what comes after a lost record is joined to what came before it,
+  with no note. That was found by reading the code and shown on volumes built for
+  the tests, not on a real one.
+- **On Btrfs, content that does not match the volume's own checksum** is given
+  without saying so, also where another copy that matches is there. The volume's
+  own records are checked, except on volumes made with xxHash checksums.
 - **The Windows memory corrections** were measured on one Windows 11 capture.
 - The other limits named in the notes of 0.21.0 still hold.
 
