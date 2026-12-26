@@ -22,9 +22,12 @@ fill() {   # device, name, count
   q mount -t ext4 $1 /mnt
   i=0
   while [ $i -lt $3 ]; do
-    mkdir -p /mnt/folder$((i % 7))
-    dd if=/dev/urandom of=/mnt/folder$((i % 7))/file$i bs=4k count=$((i * 37 % 90 + 1)) 2>/dev/null
-    echo "FILE $2 folder$((i % 7))/file$i $(sha256sum < /mnt/folder$((i % 7))/file$i | cut -d' ' -f1)"
+    mkdir -p /mnt/folder$((i % 17))
+    dd if=/dev/urandom of=/mnt/folder$((i % 17))/file$i bs=4k count=$((i * 37 % 90 + 1)) 2>/dev/null
+    # Written now, so that the next folder is not beside the last: where the
+    # images do not say the order of the disks, folders in many places do.
+    sync
+    echo "FILE $2 folder$((i % 17))/file$i $(sha256sum < /mnt/folder$((i % 17))/file$i | cut -d' ' -f1)"
     i=$((i + 1))
   done
   umount /mnt
@@ -45,7 +48,7 @@ array() {   # name, the disks in order or the container, mdadm's options
   settle
   # Linux says itself which disk is at which place.
   echo "MEMBERS $name $(mdadm --detail /dev/md$n | awk '$4 ~ /^[0-9]+$/ && $NF ~ /^\/dev/ {print $NF}' | tr '\n' ' ')"
-  fill /dev/md$n $name 12
+  fill /dev/md$n $name 30
   names="$names $name:$n"
   n=$((n + 1))
 }

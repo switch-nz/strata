@@ -500,10 +500,10 @@ def _intel_sets(group, opener):
         places = dict(known)
         places.update(zip(unknown, order))
         sets = made(places)
-        sample = b"".join(_sample(s["definition"], opener) for s in sets)
-        if not sample or sample in seen:
+        order_key = tuple(_order(s["definition"]) for s in sets)
+        if not any(order_key) or order_key in seen:
             continue                    # nothing to read, or read the same
-        seen.add(sample)
+        seen.add(order_key)
         tried.append((sum(_readable(s["definition"], opener) for s in sets),
                       len(tried), sets))
     if not tried:
@@ -539,21 +539,21 @@ def _opened(definition, opener):
         return None
 
 
-def _sample(definition, opener):
-    """A digest of parts of a set, to tell whether two orders differ."""
-    import hashlib
-    img = _opened(definition, opener) if definition else None
-    if img is None:
-        return b""
-    try:
-        h = hashlib.sha256()
-        step = max(img.chunk or 1 << 16, 4096)
-        for n in range(64):
-            h.update(img.read_at(n * step, 4096))
-            h.update(img.read_at(img.size // 64 * n // 4096 * 4096, 4096))
-        return h.digest()
-    finally:
-        img.close()
+def _order(definition):
+    """What of the order of the disks matters to what is read: two disks that
+    hold the same can stand in for each other. Told from the layout alone, not
+    from the content, which in two orders can be the same in many places and
+    differ in others."""
+    if not definition:
+        return None
+    disks = [m.get("path") or "" for m in definition["members"]]
+    if definition["level"] == 1:
+        return tuple(sorted(disks))
+    if definition["level"] == 10 and definition["layout"] == "near=2" \
+            and len(disks) % 2 == 0:
+        return tuple(tuple(sorted(disks[n:n + 2]))
+                     for n in range(0, len(disks), 2))
+    return tuple(disks)
 
 
 def _readable(definition, opener):

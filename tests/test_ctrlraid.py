@@ -241,6 +241,17 @@ class Intel(unittest.TestCase):
         self.assertIsNone(s["definition"])
         self.assertIn("by hand", s["notes"][-1])
 
+    def test_orders_that_read_alike_in_most_places_are_told_apart(self):
+        data = bytearray(200 * C)
+        data[105 * C + C // 2 + 200:106 * C] = b"x" * (C // 2 - 200)
+        parts = imagebuild_raid.split(bytes(data), 0, 2, C)
+        said = [(b"A", 99999, 2), (b"B", 99999, 2)]
+        volumes = [(b"V", 0, [0, 1], 0, len(data) // 512, C // 512)]
+        s, = look({n: intel_disk(p, volumes, said)
+                   for n, p in zip("ba", parts)})["sets"]
+        self.assertIsNone(s["definition"])
+        self.assertIn("by hand", s["notes"][-1])
+
     def test_a_disk_being_rebuilt_is_not_used(self):
         data = os.urandom(8 * C)
         said = [(b"A", (len(data) + 65536) // 512, 2),
