@@ -230,13 +230,19 @@ def apsb(oid, xid, omap_oid, root_tree_oid, snap_meta_oid, label=LABEL):
     return seal(buf[:BLOCK_SIZE].ljust(BLOCK_SIZE, b"\x00"))
 
 
-def inode_value(oid, parent, size, is_dir=False, mode=None, bsd_flags=0):
+def inode_value(oid, parent, size, is_dir=False, mode=None, bsd_flags=0,
+                name=None):
     if mode is None:
         mode = (0o40755 if is_dir else 0o100644)
     xnum = 1
     xfields = struct.pack("<HH", xnum, 4 + 16)       # num entries, bytes used
     entry = struct.pack("<BBH", 8, 0, 16)            # type 8 = size, 16 bytes
     data = struct.pack("<QQ", size, size + BLOCK_SIZE)
+    if name is not None:                             # type 4, before the size
+        raw = name.encode() + b"\0"
+        entry = struct.pack("<BBH", 4, 2, len(raw)) + entry
+        data = raw + b"\0" * (-len(raw) % 8) + data
+        xfields = struct.pack("<HH", 2, len(entry) + len(data))
     head = struct.pack("<QQ", parent, oid)           # parent, private_id
     head += struct.pack("<QQQQ", SNAP_TIME_NS, SNAP_TIME_NS,
                         SNAP_TIME_NS, SNAP_TIME_NS)

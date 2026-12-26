@@ -22,9 +22,9 @@ FSTREE = 0x0E
 TEXT = b"what the deleted file held. ".ljust(6000, b".")
 
 
-def inode(oid, parent, size=0, is_dir=False):
+def inode(oid, parent, size=0, is_dir=False, name=None):
     return (struct.pack("<Q", b.TYPE_INODE << 60 | oid),
-            b.inode_value(oid, parent, size, is_dir=is_dir))
+            b.inode_value(oid, parent, size, is_dir=is_dir, name=name))
 
 
 def name(parent, text, oid, kind=8):
@@ -209,6 +209,22 @@ class Volumes(unittest.TestCase):
         for fs in (one, two):
             top = next(e for e in fs.listdir() if e.get("made"))
             self.assertIn("not known", fs.stat(top)["note"])
+
+    def test_by_the_blocks_that_lead_to_it(self):
+        folder = inode(30, 2, is_dir=True, name="Old")
+        one, two = self.open([
+            # The folder's name is beside something that is still there; the
+            # folder is in one more block, and its files are in others.
+            (0x777, 9, [name(2, "Old", 30, 4), LIVE_NAME]),
+            (0x778, 9, [folder, name(30, "in it", 31)]),
+            (0x779, 9, [inode(31, 30, 0)]),
+            (0x779, 7, [inode(32, 30, 0)]),
+            # The same numbers and names, made at another time.
+            (0x780, 9, [name(30, "whose", 34)])])
+        # A record without a name in it is only led to by its block's number.
+        self.assertEqual(set(listed(one)), {"/Old", "/Old/in it"})
+        self.assertEqual(listed(two), {})
+        self.assertGreater(one._unplaced, 0)
 
     def test_the_container_is_gone_through_once(self):
         data, _first = container([
