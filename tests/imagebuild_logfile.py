@@ -150,7 +150,8 @@ def logfile(specs, log_pages=6, seq=7, clean=True, tear_page=None,
         lsn = lsn_for(seq, offset) + spec.get("lsn_shift", 0)
         raw = record(lsn, data, tx=spec.get("tx", 0),
                      rtype=2 if kind == "checkpoint" else 1,
-                     prev=spec.get("prev", 0))
+                     prev=spec.get("prev", 0),
+                     undo_next=spec.get("undo_next", 0))
         while True:
             if page >= first + log_pages:
                 raise ValueError("records do not fit in %d pages" % log_pages)
@@ -178,17 +179,22 @@ def logfile(specs, log_pages=6, seq=7, clean=True, tear_page=None,
     if restarts_lsn is None:
         restarts_lsn = lsn_for(seq, starts[-1] if starts else 0)
     log[:2 * PAGE] = restart_page(restarts_lsn, clean=clean, major=version[0],
-                                  minor=version[1]) * 2
+                                  minor=version[1],
+                                  log_size=max(8 * PAGE, len(log))) * 2
     return bytes(log), starts
 
 
 def ntfs_with_logfile(log):
     """A synthetic NTFS volume whose $LogFile (record 2) holds `log`, in
-    free clusters 101 onward."""
+    free clusters 101 onward. The volume is longer if the log needs it."""
     img = bytearray(ntfs.build_ntfs())
     clusters = -(-len(log) // ntfs.CLUSTER)
     first = 101
-    assert first + clusters < ntfs.TOTAL_CLUSTERS - 1
+    longer = first + clusters + 2 - ntfs.TOTAL_CLUSTERS
+    if longer > 0:
+        img += bytes(longer * ntfs.CLUSTER)
+        struct.pack_into("<Q", img, 40, len(img) // SECTOR - 1)
+        img[-SECTOR:] = img[:SECTOR]
     img[first * ntfs.CLUSTER:first * ntfs.CLUSTER + len(log)] = log
     rec, _fn = ntfs._named_file(2, "$LogFile", 5, [ntfs.nonresident_attr(
         0x80, [(first, clusters)], len(log))])

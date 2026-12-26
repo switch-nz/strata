@@ -273,10 +273,11 @@ recognised and refused by name today; these entries are about *reading* it.
       with its timestamps where the payload is an index entry that passes
       sanity checks. Compared with ntfsrecover on logs that Windows wrote
       (`tests/crosscheck_ntfslog.py`). A volume whose log says it was not
-      closed cleanly has a note that says so. Not done: replaying the log,
-      deriving the target MFT record number, names from
-      InitializeFileRecordSegment (whole MFT records) or other operations,
-      and any reconstruction of what happened in order (deliberately left
+      closed cleanly has a note that says so, and is read with the changes
+      that are only in its log in place, as Windows would recover it
+      (`engine/fs/ntfsreplay.py`; in memory). Not done: deriving the target
+      MFT record number, names from InitializeFileRecordSegment (whole MFT
+      records) or other operations, and any reconstruction of what happened in order (deliberately left
       out: the log is a ring and an inferred story could mislead).
 - [x] **Browser disk cache** — Chromium blockfile (what Chrome and Edge on
       Windows write for web content), Chromium Simple Cache and Firefox cache2

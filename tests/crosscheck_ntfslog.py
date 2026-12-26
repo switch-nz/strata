@@ -17,6 +17,12 @@ and it does not get through some logs at all.
 
 Whether a volume was closed cleanly must be what ntfs-3g.probe says.
 
+The changes in the log are made as engine/fs/ntfsreplay.py makes them, and the
+volume itself says whether that is right: a file record or index block that the
+log has from its beginning on must come out as Windows wrote it to the disk, if
+the change it was last written after is the last one the log has for it. What
+the log does not have, the content of some small files, is not counted.
+
 The tools get a file with the log and the volume's own tables in their
 places and nothing else, so that they run on any image format and in little
 space. Exits with 1 when anything differs. Needs ntfs-3g (apt)."""
@@ -24,6 +30,7 @@ space. Exits with 1 when anything differs. Needs ntfs-3g (apt)."""
 import argparse
 import collections
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,7 +40,7 @@ sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import crosscheck_public as public                            # noqa: E402
 from engine import ewf, logfile, volume                       # noqa: E402
-from engine.fs import ntfs                                    # noqa: E402
+from engine.fs import ntfs, ntfsreplay as replay              # noqa: E402
 
 TABLES = 12                 # file records of the volume's own files
 STEP = 1 << 22
@@ -71,6 +78,86 @@ def skeleton(source, fs, path):
                     if lcn is not None and left > 0:
                         copy(lcn * size, min(left, count * size))
                     left -= count * size
+
+
+def unlogged(buf, differ):
+    """Whether the places that differ are all in the content of small files."""
+    if buf[:4] != b"FILE":
+        return False
+    fine = set()
+    at, = struct.unpack_from("<H", buf, 20)
+    while struct.unpack_from("<I", buf, at)[0] != 0xFFFFFFFF:
+        kind, length = struct.unpack_from("<II", buf, at)
+        if kind == ntfs.DATA and not buf[at + 8]:
+            fine.update(range(at + struct.unpack_from("<H", buf, at + 20)[0],
+                              at + length))
+        at += length
+    return fine.issuperset(differ)
+
+
+def followed(source, fs, attr):
+    """Counts of what became of the file records and index blocks that the log
+    has from their beginning on."""
+    log = replay._Reader(lambda at, n: fs.read_attr_range(attr, at, n),
+                         attr.real_size, everything=True)
+    order = sorted(log.records)
+    at = len(order) - 1
+    while at > 0 and log.after(order[at - 1]) == order[at]:
+        at -= 1
+    now, last, out = {}, {}, collections.Counter()
+    for lsn in order[max(at, 0):]:
+        if log.kind(lsn) != replay.STANDARD:
+            continue
+        r = replay._Record(log.records[lsn])
+        op, data, _size, _other = r.side()
+        if not r.lcns:
+            continue
+        place = r.lcns[0] * fs.cluster_size + r.index * 512
+        begins = data and not r.at + r.offset
+        if op in replay.ON_FILE:
+            change, check, size = (replay.change_file, replay._attributes,
+                                   fs.record_size)
+            begins = begins and op == 2 and data[:4] == b"FILE"
+        elif op in replay.ON_INDEX or op == replay.UPDATE_VALUE and begins \
+                and data[:4] == b"INDX":
+            change, check, size = (replay.change_index, replay._entries_fit,
+                                   fs.index_size)
+            begins = begins and op == replay.UPDATE_VALUE
+        else:
+            continue
+        if begins:
+            buf = now.get(place) or bytearray(size)
+            buf[:len(data)] = data
+            now[place] = buf
+        elif now.get(place) is None:
+            continue
+        else:
+            try:
+                change(now[place], r)
+                check(now[place])
+            except replay._Refused:
+                out["refused"] += 1
+                now[place] = None
+                continue
+        if op not in (0x13, 0x14):      # these leave the LSN as it was
+            last[place] = lsn
+    for place, buf in now.items():
+        if buf is None:
+            continue
+        disk = source.read_at(place, len(buf))
+        disk = logfile.apply_fixups(disk) if disk[:4] == bytes(buf[:4]) \
+            else None
+        if disk is None or struct.unpack_from("<Q", disk, 8)[0] != last[place]:
+            out["other"] += 1
+            continue
+        end = struct.unpack_from("<I", buf, 24)[0] if buf[:4] == b"FILE" \
+            else 24 + struct.unpack_from("<I", buf, 28)[0]
+        usa, count = struct.unpack_from("<HH", buf, 4)
+        differ = [i for i in range(16, end) if buf[i] != disk[i]
+                  and not usa <= i < usa + 2 * count]
+        out["same" if not differ else "unlogged" if unlogged(buf, differ)
+            else "differ"] += 1
+    return out
 
 
 def theirs(path, version):
@@ -157,6 +244,17 @@ def compare(path, name):
                 if len(report["restart"]) > 1 \
                 else report["restart"][0]["version"]
             them, doubted, end = theirs(only, version)
+        try:
+            made = followed(fs.disk, fs, attr)
+            bad += made["differ"] + made["refused"]
+            print("%s: changes followed to the end: %d file records and index "
+                  "blocks are as on the disk, %d DIFFER, %d changes did not "
+                  "fit; %d differ only in content the log leaves out; %d are "
+                  "in another state on the disk" % (
+                      where, made["same"], made["differ"], made["refused"],
+                      made["unlogged"], made["other"]))
+        except replay.NotUsable as exc:
+            print("%s: changes not followed: %s" % (where, exc))
         seen, differ = set(), []
         for r in records:
             t = them.get(r["lsn"])

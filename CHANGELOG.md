@@ -13,6 +13,15 @@ records, not how the code changed.
 
 ### Added
 
+- **NTFS volumes that were not closed cleanly are read as Windows would recover them.** After a
+  power cut, a crash, Fast Startup or when a running system is imaged, the last changes
+  can be only in the volume's log (`$LogFile`). Strata now makes those changes in
+  memory and undoes the ones that were not finished, so files made, renamed or deleted
+  shortly before are shown as they were. The evidence is not changed. The volume's note
+  says how many changes were made and what could not be. A log with a gap in the part
+  that is needed is not used, and small files whose content is not in the log are
+  marked. On a Windows 11 volume whose power was cut, all 325 files are now as Windows
+  recovered them; 74 of them were missing or different before.
 - **More kinds of QEMU disk (QCOW2) are read**: encrypted ones, with their password (LUKS,
   and QEMU's older encryption, for which nothing can show that a password is wrong);
   clusters compressed with Zstandard; clusters stored in parts (extended L2 entries);
