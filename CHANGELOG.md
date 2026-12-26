@@ -11,6 +11,48 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-26
+
+This release is mostly corrections. Strata's results were compared with those of
+other tools on public disks, registries and memory captures, and what was wrong is
+put right here.
+
+**Look again at these, if read with 0.21.0 or earlier:**
+
+- **Opened folders (shellbags)**, on every version of Windows: when a folder was
+  last opened, and folders that were missing or had no proper name.
+- **Windows XP and Vista user activity**: the programs under UserAssist, and on XP
+  most of the opened folders, were not listed.
+- **The hostname in the registry report**, where it was missing.
+- **Event logs that were cleared**: records left over in the file were listed as if
+  they were current.
+- **Windows memory captures**: DLLs, handles, memory regions (also those listed as
+  possible injected code), and programs exported from memory.
+- **Linux memory captures**: the environment variables of programs that change
+  their own title, such as the SSH server.
+- **Computers where Internet Explorer, or Edge before 2020, was used**: Strata does
+  not read that history, and did not say so.
+- **Disks of FreeBSD with ZFS** that were said to have no recognised file system.
+- **Hashes of files on damaged volumes** that equal the hash of an empty file.
+- **Formatted FAT and exFAT media**, such as memory cards, where names or times of
+  earlier files matter.
+
+Each is described below.
+
+**Known limits:**
+
+- **No independent check exists for some results.** ZFS could be compared with
+  OpenZFS only. For deleted files on XFS and Btrfs there is no accepted tool to
+  compare with; they were checked on volumes whose content was known.
+- **Deleted files whose folder is gone** are looked for on NTFS, FAT and exFAT, not
+  yet on ext2/3/4, HFS+ or APFS.
+- **On ext2/3/4 a file whose list of blocks is damaged**, and not its own record, is
+  still read, with zeros for what is missing and a note on the file.
+- **The Windows memory corrections** were measured on one Windows 11 capture.
+- The other limits named in the notes of 0.21.0 still hold.
+
+### Look again, in detail
+
 **Look again at shellbags (the list of opened folders) read with 0.21.0 or
 earlier.** The time shown as "last opened" was the time the folder's own registry
 key was written, which is also written when a folder inside it is opened. A folder
