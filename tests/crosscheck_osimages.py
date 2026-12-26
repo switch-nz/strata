@@ -240,7 +240,14 @@ def main(argv):
     failed = 0
     for path in argv[3:]:
         with open(path, encoding="ascii") as fh:
-            same, bad, skipped = compare(ours, json.load(fh))
+            theirs = json.load(fh)
+        mine = ours
+        if argv[2] == "UFS" and all((v.get("modified") or 0) % 10 ** 6 == 0
+                                    for v in theirs.values()):
+            # Linux gives whole seconds for UFS1, which has nanoseconds.
+            mine = {n: dict(v, modified=v["modified"] // 10 ** 6 * 10 ** 6)
+                    for n, v in ours.items()}
+        same, bad, skipped = compare(mine, theirs)
         print("%s: %d things agree, %d differ" % (
             os.path.basename(path), same, len(bad)))
         if skipped:
