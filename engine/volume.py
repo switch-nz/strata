@@ -1112,6 +1112,7 @@ def scan(source):
         open_md(source, layout)
         open_lost(source, layout)
         open_leftover(source, layout)
+        open_md(source, layout, lost=True)
         open_apfs(source, layout)
         open_lvm(source, layout)
         open_btrfs(source, layout)
@@ -1191,9 +1192,10 @@ def partitions(source):
     return _scan(source)["partitions"]
 
 
-def open_md(source, layout):
+def open_md(source, layout, lost=False):
     """Say which partitions are members of a Linux RAID set, and list what a
-    member of a mirror holds, which is all of the set, after it."""
+    member of a mirror holds, which is all of the set, after it. `lost`: only
+    of the volumes no partition table entry covers."""
     from . import mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     used = {p["offset"] for p in layout["partitions"]}
@@ -1201,7 +1203,8 @@ def open_md(source, layout):
     for p in layout["partitions"]:
         out.append(p)
         m = None
-        if p.get("allocated") is not False and not p.get("container"):
+        if p.get("allocated") is not False and not p.get("container") \
+                and bool(p.get("lost")) == lost:
             m = mdraid.superblock(source, p["offset"], p["size"])
         if m is None:
             continue
@@ -1293,7 +1296,7 @@ def open_lost(source, layout):
 def open_leftover(source, layout):
     """List the volumes in the space that no partition table entry covers, or
     on a disk that has no table and is not a volume itself."""
-    from . import leftover
+    from . import leftover, mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     out, found, over = [], 0, []
     for p in layout["partitions"]:
@@ -1353,7 +1356,9 @@ def open_leftover(source, layout):
             "At sector %d, outside the partitions, is the first record of a "
             "volume (%s) of %d bytes, more than there is room for. It is "
             "probably left from an earlier layout of the disk and is not "
-            "opened." % (at // ss, identify_fs(source, at) or "unknown",
+            "opened." % (at // ss, identify_fs(source, at)
+                         or mdraid.superblock(source, at) and "Linux RAID"
+                         or "unknown",
                          size))
 
 

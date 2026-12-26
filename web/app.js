@@ -11097,18 +11097,20 @@ const RAID_CHUNKS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288,
                      1048576];
 const RAID_LAYOUTS = ['left-symmetric', 'left-asymmetric', 'right-symmetric',
                       'right-asymmetric'];
+const RAID_5_LAYOUTS = [...RAID_LAYOUTS, 'parity-last', 'parity-first'];
 const RAID_10_LAYOUTS = ['near', 'far', 'offset'].flatMap(
   k => [2, 3, 4].map(n => `${k}=${n}`));
 const RAID = { members: [], focus: 0, primary: 0, dir: '/', add: false,
                zones: null };
 
 const raidBlank = () => ({ path: '', offset: '', missing: false });
-const raidLevel = () => (raidOwnWord($('#raid-level').value)
+const raidLevel = () => (Number.isNaN(+$('#raid-level').value)
   ? $('#raid-level').value : +$('#raid-level').value);
 // These say on each disk how they go together, so only the images are asked.
 const raidJoined = level => ['lvm', 'ldm', 'btrfs'].includes(level);
 const raidOwnWord = level => level === 'zfs' || raidJoined(level);
-const raidMin = level => ({ zfs: 1, lvm: 1, ldm: 1, btrfs: 1, 5: 3, 6: 4 })[level] || 2;
+const raidNoneMissing = level => [0, 'linear'].includes(level) || raidOwnWord(level);
+const raidMin = level => ({ zfs: 1, lvm: 1, ldm: 1, btrfs: 1, 4: 3, 5: 3, 6: 4 })[level] || 2;
 
 function raidDialog() {
   const dlg = $('#dlg-raid');
@@ -11148,19 +11150,23 @@ function raidDialog() {
 // 5, 6 and 10 have a layout, and a set needs enough members for its level.
 function raidSync() {
   const level = raidLevel();
-  $('#raid-chunk-field').hidden = level === 1 || raidOwnWord(level);
+  $('#raid-chunk-field').hidden = ![0, 4, 5, 6, 10].includes(level);
   $('#raid-layout-field').hidden = ![5, 6, 10].includes(level);
-  const layouts = level === 10 ? RAID_10_LAYOUTS : RAID_LAYOUTS;
-  if (!layouts.includes($('#raid-layout').value)) {
+  const layouts = level === 10 ? RAID_10_LAYOUTS
+    : level === 5 ? RAID_5_LAYOUTS : RAID_LAYOUTS;
+  if ($('#raid-layout').options.length !== layouts.length
+      || !layouts.includes($('#raid-layout').value)) {
+    const was = $('#raid-layout').value;
     $('#raid-layout').innerHTML = layouts.map(l => `<option value="${l}">${
       esc(level === 10 ? l : txt('ui.raid.layout_' + l))}</option>`).join('');
+    if (layouts.includes(was)) $('#raid-layout').value = was;
   }
   $('#raid-chunk-custom').hidden = $('#raid-chunk').value !== 'other';
   $('#raid-layout-hint').textContent = txt('ui.raid.layout_hint_' + level);
   while (RAID.members.length < raidMin(level)) RAID.members.push(raidBlank());
-  if (level === 0 || raidOwnWord(level)) RAID.members.forEach(m => { m.missing = false; });
-  // Only a volume group can have a whole RAID set as one of its disks.
-  if (level !== 'lvm') RAID.members = RAID.members.map(m => (m.set ? raidBlank() : m));
+  if (raidNoneMissing(level)) RAID.members.forEach(m => { m.missing = false; });
+  // A volume group or a RAID set can have a whole RAID set as one of its disks.
+  if (level !== 'lvm' && raidOwnWord(level)) RAID.members = RAID.members.map(m => (m.set ? raidBlank() : m));
 }
 
 function raidPicked(path) {
@@ -11188,7 +11194,7 @@ function renderRaidMembers() {
     <div class="raid-row${i === RAID.focus ? ' is-focus' : ''}" data-i="${i}">
       <span class="raid-slot">${esc(txt('ui.raid.member', { n: i + 1 }))}</span>
       <input type="text" data-k="path" value="${esc(m.set ? txt('ui.raid.member_set', { name: m.set.name,
-          members: m.set.members.map(x => (x.path || '')
+          members: m.set.members.map(x => (x.set ? x.set.name : x.path || '')
             .replace(/^.*[\\/]/, '')).filter(Boolean).join(', ') }) : m.path)}"
         aria-label="${esc(txt('ui.raid.member_path'))}"
         ${m.missing || m.set ? 'disabled' : ''}>
@@ -11196,7 +11202,7 @@ function renderRaidMembers() {
         ${raidJoined(level) ? 'hidden' : ''}
         placeholder="${level === 'zfs' ? esc(txt('ui.raid.offset_found')) : 0}" title="${esc(txt('ui.raid.member_offset_title'))}"
         aria-label="${esc(txt('ui.raid.member_offset'))}">
-      ${level !== 0 && !raidOwnWord(level) ? `<label class="check" title="${
+      ${!raidNoneMissing(level) ? `<label class="check" title="${
         esc(txt('ui.raid.missing_title'))}"><input type="checkbox"
         data-k="missing" ${m.missing ? 'checked' : ''}><span>${
         esc(txt('ui.raid.missing'))}</span></label>` : ''}
@@ -11269,7 +11275,11 @@ function raidDefinition() {
   const level = raidLevel();
   const members = [];
   for (const [i, m] of RAID.members.entries()) {
-    if (m.set) { members.push({ set: m.set }); continue; }
+    if (m.set) {
+      members.push({ set: m.set, offset: raidJoined(level) || !m.offset.trim()
+        ? 0 : tplNumber(m.offset), ...(m.length ? { length: m.length } : {}) });
+      continue;
+    }
     const path = m.missing ? null : m.path.trim();
     if (raidOwnWord(level) && !path) continue;
     if (!m.missing && !path) {
@@ -11281,7 +11291,7 @@ function raidDefinition() {
                    ...(path && m.length ? { length: m.length } : {}) });
   }
   const d = { name: $('#raid-name').value, level, members };
-  if ([0, 5, 6, 10].includes(level)) {
+  if ([0, 4, 5, 6, 10].includes(level)) {
     d.chunk = $('#raid-chunk').value === 'other'
       ? tplNumber($('#raid-chunk-custom').value) : +$('#raid-chunk').value;
   }
@@ -11298,8 +11308,9 @@ function raidDefinition() {
 // the form for the examiner to check.
 async function raidReadSets() {
   const box = $('#raid-check');
-  const paths = [...new Set(RAID.members.flatMap(m => (m.set
-    ? m.set.members.map(x => x.path) : [m.path.trim()])).filter(Boolean))];
+  const inside = m => (m.set ? m.set.members.flatMap(inside)
+    : [(m.path || '').trim()]);
+  const paths = [...new Set(RAID.members.flatMap(inside).filter(Boolean))];
   if (!paths.length) {
     box.innerHTML = `<p class="is-warn">${esc(txt('ui.raid.no_paths'))}</p>`;
     return;
@@ -11329,11 +11340,11 @@ function raidUseSet(d) {
     $('#raid-chunk-custom').value = listed ? '' : String(d.chunk);
   }
   RAID.members = d.members.map(m => ({
-    path: m.path || '', offset: m.path ? String(m.offset || 0) : '',
+    path: m.path || '', offset: m.path || m.set ? String(m.offset || 0) : '',
     missing: !m.path && !m.set, length: m.length || null, set: m.set || null }));
   RAID.zones = d.zones || null;
   RAID.focus = 0;
-  RAID.primary = Math.max(0, d.members.findIndex(m => m.path));
+  RAID.primary = Math.max(0, d.members.findIndex(m => m.path || m.set));
   raidSync();
   if (d.layout) $('#raid-layout').value = d.layout;
   renderRaidMembers();
@@ -11367,6 +11378,10 @@ async function raidCheck() {
   return got.definition;
 }
 
+// The first image of a set, inside the sets it is made of too.
+const raidFirst = def => def.members.map(m => (m.set ? raidFirst(m.set) : m))
+  .find(m => m && m.path);
+
 async function raidAssemble() {
   const def = await raidCheck();
   if (!def) return;
@@ -11374,7 +11389,7 @@ async function raidAssemble() {
   if (!RAID.add) {
     casePath = $('#raid-case').value.trim();
     if (!casePath) {
-      const first = def.members.find(m => m.path);
+      const first = raidFirst(def);
       casePath = first.path.replace(/[\\/][^\\/]*$/, '') + '/'
         + (def.name.replace(/[^\w.-]+/g, '_') || 'raid') + '.strata';
       $('#raid-case').value = casePath;

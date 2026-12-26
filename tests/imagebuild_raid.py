@@ -20,6 +20,10 @@ def parity_and_data(layout, row, n):
     elif layout == "right-asymmetric":
         pd = row % n
         order = [d for d in range(n) if d != pd]
+    elif layout == "parity-last":
+        pd, order = n - 1, list(range(n - 1))
+    elif layout == "parity-first":
+        pd, order = 0, list(range(1, n))
     else:
         raise ValueError(layout)
     return pd, order

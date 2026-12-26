@@ -12,14 +12,15 @@ definitions for engine/raid.py, with what does not fit said."""
 
 import struct
 
-from .raid import (LAYOUTS, MAX_CHUNK, MAX_MEMBERS, MIN_CHUNK, TEN_LAYOUTS,
+from .raid import (FIVE_LAYOUTS, LINEAR, MAX_CHUNK, MAX_DEEP, MAX_MEMBERS,
+                   MIN_CHUNK, TEN_LAYOUTS, RaidError, RaidImage,
                    clean_definition)
 
 MAGIC = 0xA92B4EFC
 SECTOR = 512
 BY_NUMBER = ("left-asymmetric", "right-asymmetric", "left-symmetric",
-             "right-symmetric")
-assert set(BY_NUMBER) == set(LAYOUTS)
+             "right-symmetric", "parity-first", "parity-last")
+assert set(BY_NUMBER) == set(FIVE_LAYOUTS)
 SPARE, FAULTY, JOURNAL = "spare", "faulty", "journal"
 RECOVERING, RESHAPING = 0x2, 0x4                # feature bits
 
@@ -38,11 +39,15 @@ class Member(object):
         self.events = self.updated = 0
         self.recovered = None           # bytes, of a member being rebuilt
         self.reshaping = False
+        self.at = 0                     # where it is written on the member
 
     @property
     def title(self):
-        return "RAID %s" % self.level if self.level is not None \
-            and self.level >= 0 else "linear"
+        if self.level == -1:
+            return "linear RAID"
+        if self.level == -4:
+            return "multipath"
+        return "RAID %s" % self.level
 
     def describe(self):
         text = "%s set%s of %d" % (self.title, " " + self.name
@@ -64,9 +69,19 @@ def superblock(source, offset=0, size=None):
     for at in (8, 0, (sectors - 16) & ~7):
         got = _one(source.read_at(offset + at * SECTOR, 4096), at, size)
         if got:
+            got.at = at * SECTOR
             return got
     at = (sectors & ~127) - 128
-    return _ninety(source.read_at(offset + at * SECTOR, 4096), at)
+    got = _ninety(source.read_at(offset + at * SECTOR, 4096), at)
+    if got:
+        got.at = at * SECTOR
+    return got
+
+
+def at_start(source):
+    """Whether a member's superblock is where a member starts."""
+    magic = struct.pack("<2I", MAGIC, 1)
+    return magic in (source.read_at(0, 8), source.read_at(4096, 8))
 
 
 def _one(d, at, size):
@@ -100,6 +115,8 @@ def _one(d, at, size):
     if m.level == 0 and m.chunk:
         m.length -= m.length % m.chunk
         m.zones = {1: "original", 2: "alternate"}.get(layout, "unsaid")
+    elif m.level == -1 and m.chunk:
+        m.length -= m.length % m.chunk      # rounded for a linear set
     else:
         m.layout = _layout(m.level, layout)
     if features & RECOVERING:
@@ -135,7 +152,7 @@ def _ninety(d, at):
     m.length = at * SECTOR
     if m.level in (1, 4, 5, 6, 10) and w[8]:
         m.length = min(m.length, w[8] * 1024)
-    if m.level == 0 and m.chunk:
+    if m.level in (0, -1) and m.chunk:
         m.length -= m.length % m.chunk
         m.zones = "unsaid"
     m.layout = _layout(m.level, w[64])
@@ -155,7 +172,8 @@ def _layout(level, number):
     """A layout's name in engine/raid.py, or None for one it does not
     read."""
     if level in (5, 6):
-        return BY_NUMBER[number] if number < 4 else None
+        return BY_NUMBER[number] if number < (6 if level == 5 else 4) \
+            else None
     if level == 10:
         near, far, rest = number & 0xFF, number >> 8 & 0xFF, number >> 16
         name = "near=%d" % near if far == 1 and not rest else \
@@ -187,17 +205,24 @@ def look(paths, opener=None):
             raise ValueError("%s could not be read: %s" % (
                 short, getattr(exc, "message", None) or exc))
         try:
-            mine = [(path, p["offset"], p["size"],
-                     superblock(img, p["offset"], p["size"]))
-                    for p in volume.partitions(img)
-                    if p.get("allocated") is not False]
+            mine = [(path,) + row for row in _members(img)]
         finally:
             getattr(img, "close", lambda: None)()
-        mine = [r for r in mine if r[3] is not None]
         if not mine:
             without.append(short)
         found += mine
     made = sets(found)
+    # A set can be made of other sets: what the ones found hold is asked too.
+    seen = 0
+    for _ in range(MAX_DEEP - 1):
+        inside = []
+        for one in made[seen:]:
+            if one["definition"]:
+                inside += _within(one["definition"], opener)
+        seen = len(made)
+        made += sets(inside)
+        if not inside:
+            break
     groups, on = lvm.across(paths, [s["definition"] for s in made
                                     if s["definition"]], opener)
     windows, dynamic = ldm.across(paths, opener)
@@ -208,9 +233,45 @@ def look(paths, opener=None):
     return {"sets": groups + windows + spread + made, "notes": notes}
 
 
+def _members(img):
+    """[(where it starts, size, Member)] of the members of sets on an image:
+    partitions, volumes that no partition table entry covers, and the image
+    as a whole."""
+    from . import volume
+    table = [p for p in volume.partitions(img)
+             if p.get("allocated") is not False]
+    lost = [p for p in volume.scan(img)["partitions"] if p.get("lost")]
+    out = [(p["offset"], p["size"],
+            superblock(img, p["offset"], p["size"])) for p in table + lost]
+    out = [r for r in out if r[2] is not None]
+    whole = superblock(img, 0, img.size)
+    if whole and whole.at not in [at + m.at for at, _, m in out]:
+        out.append((0, img.size, whole))
+    return out
+
+
+def _within(definition, opener):
+    """The members of other sets that a set holds."""
+    try:
+        img = RaidImage(definition, opener)
+    except (RaidError, ValueError):
+        return []
+    try:
+        return [(definition,) + row for row in _members(img)]
+    finally:
+        img.close()
+
+
+def _short(place):
+    """A member's place in words: an image's name, or a set's."""
+    if isinstance(place, dict):
+        return "the set " + place["name"]
+    return place.replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def sets(found):
-    """The sets among `found`, [(path, offset of the member in it, size,
-    Member)], each {"title", "definition" (None if it cannot be read),
+    """The sets among `found`, [(path, or the definition of the set it is on,
+    offset of the member in it, size, Member)], each {"title", "definition" (None if it cannot be read),
     "notes"}."""
     groups = {}
     for row in found:
@@ -222,9 +283,10 @@ def _set(rows):
     newest = max(rows, key=lambda r: (r[3].events, r[3].updated))[3]
     notes = []
     out = {"title": newest.describe(), "definition": None, "notes": notes,
-           "members": [{"path": path, "offset": at, "role": m.role,
+           "members": [{"path": path if isinstance(path, str) else None,
+                        "offset": at, "role": m.role,
                         "events": m.events} for path, at, _, m in rows]}
-    if newest.level not in (0, 1, 5, 6, 10):
+    if newest.level not in (-1, 0, 1, 4, 5, 6, 10):
         notes.append("Strata does not put together %s sets." % newest.title)
         return out
     if newest.reshaping:
@@ -234,29 +296,29 @@ def _set(rows):
     if newest.level in (5, 6, 10) and not newest.layout:
         notes.append("Strata does not read the layout of this set.")
         return out
-    if not 1 <= newest.devices <= MAX_MEMBERS or newest.level != 1 and (
-            not MIN_CHUNK <= newest.chunk <= MAX_CHUNK):
+    if not 1 <= newest.devices <= MAX_MEMBERS or \
+            newest.level not in (-1, 1) and \
+            not MIN_CHUNK <= newest.chunk <= MAX_CHUNK:
         notes.append("What the members say of the set does not add up.")
         return out
     slots = [None] * newest.devices
     old = {}
     for path, at, _, m in rows:
-        name = "%s (at 0x%X)" % (path.replace("\\", "/").rsplit("/", 1)[-1],
-                                 at)
+        name = "%s (at 0x%X)" % (_short(path), at)
         if not isinstance(m.role, int) or m.role >= newest.devices:
             notes.append("%s is a %s disk of the set and holds none of its "
                          "data." % (name, m.role if isinstance(m.role, str)
                                     else "spare"))
             continue
         # Linux itself takes a member one event behind the rest.
-        if newest.level != 0 and m.events + 1 < newest.events:
+        if newest.level > 0 and m.events + 1 < newest.events:
             notes.append(
                 "%s is out of date: it left the set before the others were "
                 "last written (%d events against %d), so it is not used."
                 % (name, m.events, newest.events))
             old[m.role] = name
             continue
-        if m.recovered is not None and newest.level != 0 and \
+        if m.recovered is not None and newest.level > 0 and \
                 m.recovered < m.length:
             notes.append("%s was still being rebuilt, so it is not used."
                          % name)
@@ -275,23 +337,28 @@ def _set(rows):
             "s" if len(gone) > 1 else "", ", ".join(map(str, gone)),
             "are" if len(gone) > 1 else "is", " in a state to be used"
             if old else ""))
-    if len(gone) > {0: 0, 5: 1, 6: 2}.get(newest.level, newest.devices - 1):
+    spare = {-1: 0, 0: 0, 4: 1, 5: 1, 6: 2}
+    if len(gone) > spare.get(newest.level, newest.devices - 1):
         notes.append("The set cannot be read without %s." % (
             "them" if len(gone) > 1 else "it"))
         return out
-    if len({s[0] for s in slots if s}) < sum(1 for s in slots if s):
+    on = [s[0] for s in slots if s]
+    if any(p in on[:i] for i, p in enumerate(on)):
         notes.append("Two members are in one image, which Strata does not "
                      "put together.")
         return out
-    if newest.devices < 2 or newest.level == 5 and newest.devices < 3:
+    if newest.devices < 2 or newest.level in (4, 5) and \
+            newest.devices < 3:
         notes.append("A set of so few disks is read from the disk itself.")
         return out
     members = [{"path": None, "offset": 0} if s is None else
-               {"path": s[0], "offset": s[1] + s[3].offset, "length": s[2]}
+               {"path" if isinstance(s[0], str) else "set": s[0],
+                "offset": s[1] + s[3].offset, "length": s[2]}
                for s in slots]
     d = {"name": (newest.name or "md-" + newest.uuid[:8])[:80],
-         "level": newest.level, "members": members}
-    if newest.level != 1:
+         "level": LINEAR if newest.level == -1 else newest.level,
+         "members": members}
+    if newest.level not in (-1, 1):
         d["chunk"] = newest.chunk
     if newest.layout:
         d["layout"] = newest.layout

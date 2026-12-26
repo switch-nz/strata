@@ -116,6 +116,54 @@ q lvextend -l +6 shr/volume_1 /dev/md25
 q lvextend -l +3 shr/volume_1 /dev/md24
 fill /dev/shr/volume_1 shr/volume_1 30
 
+# RAID 4, and RAID 5 laid out like it.
+array four 27 "b a c" --level=4 --raid-devices=3 --chunk=64
+fill /dev/md26 four 10
+array fourless 28 "a missing c" --level=4 --raid-devices=3 --chunk=16
+fill /dev/md27 fourless 10
+array fivelast 29 "c a b d" --level=5 --raid-devices=4 --chunk=16 --layout=parity-last
+fill /dev/md28 fivelast 10
+array fivefirst 30 "a b c d" --level=5 --raid-devices=4 --chunk=16 --layout=parity-first
+fill /dev/md29 fivefirst 10
+
+# Sets made of sets: a stripe over mirrors, a stripe over two RAID 5, and a
+# mirror of stripes.
+over() {   # name, the sets it is made of, mdadm's options
+  name=$1 members=$2
+  shift 2
+  q mdadm --create /dev/md$n --run --homehost=nas --name=$name "$@" $members
+  settle
+  echo "ARRAY $name $n"
+  echo "MEMBERS $name $members"
+  names="$name:$n $names"
+  n=$((n + 1))
+}
+array m1 31 "a b" --level=1 --raid-devices=2
+array m2 32 "d c" --level=1 --raid-devices=2
+array f1 33 "a b c" --level=5 --raid-devices=3 --chunk=16
+array f2 34 "d c b" --level=5 --raid-devices=3 --chunk=16
+array s1 35 "a b" --level=0 --raid-devices=2 --chunk=64
+array s2 36 "c d" --level=0 --raid-devices=2 --chunk=64
+over tenof "/dev/md30 /dev/md31" --level=0 --raid-devices=2 --chunk=64
+fill /dev/md36 tenof 20
+over fifty "/dev/md33 /dev/md32" --level=0 --raid-devices=2 --chunk=64
+fill /dev/md37 fifty 20
+over mirrored "/dev/md34 /dev/md35" --level=1 --raid-devices=2 --bitmap=none
+fill /dev/md38 mirrored 20
+
+# Whole disks, with a partition table in the set and not on the disks.
+over whole "/dev/vde /dev/vdf" --level=1 --raid-devices=2 --metadata=1.0 --bitmap=none
+printf 'o\nn\np\n1\n2048\n\nw\n' | fdisk /dev/md39 > /dev/null 2>&1
+fill /dev/md39p1 whole 10
+over wholestripe "/dev/vdh /dev/vdg" --level=0 --raid-devices=2 --chunk=64
+fill /dev/md40 wholestripe 10
+
+# Members one after another, which Linux 6.8 to 6.13 do not have.
+if [ -e /modules/linear.ko ]; then
+  array linear 37 "b a c" --level=linear --raid-devices=3
+  fill /dev/md41 linear 20
+fi
+
 sync
 echo 3 > /proc/sys/vm/drop_caches
 for x in $names; do
@@ -127,7 +175,7 @@ for x in nas/volume_1:vg1 shr/volume_1:shr; do
   echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
 done
 q vgchange -an vg1 shr
-for p in /dev/vd[a-d][0-9]*; do
+for p in /dev/vd[a-d][0-9]* /dev/vd[e-h] /dev/md3[0-5]; do
   mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
   echo
 done

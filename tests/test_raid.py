@@ -99,7 +99,7 @@ class Definition(unittest.TestCase):
                          {"path": os.path.abspath("/x/m0.img"), "offset": 0})
 
     def test_levels_chunks_and_layouts_are_checked(self):
-        for level in (2, 4, 7, "5", None, True, 5.0 + 0.5):
+        for level in (2, 3, 7, "5", None, True, 5.0 + 0.5):
             self.bad(self.good(level=level), "level")
         for chunk in (None, 0, 100, 4097, 511, 1 << 27, "64k", 1.5, True):
             self.bad(self.good(chunk=chunk), "chunk")

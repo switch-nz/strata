@@ -1,7 +1,8 @@
 """Check what Strata reads from Linux RAID sets against what Linux read.
 
 A distribution's kernel is booted in QEMU with four empty disks, each with a
-partition for every set, as the disks of a NAS have. Linux's own md and mdadm
+partition for every set, as the disks of a NAS have, and four that are used
+whole. Linux's own md and mdadm
 make the sets (tests/mdboot/init), files are put on them, and the machine
 writes to its console the digest of every set and file as it reads them, and
 what mdadm says is written on each member.
@@ -34,13 +35,15 @@ from engine import mdraid, raid, volume                       # noqa: E402
 from engine.fs import ntfs                                     # noqa: E402
 
 DISKS = "abcd"
-SETS = 26
+WHOLE = "efgh"
+WHOLE_MB = 48
+SETS = 37
 PART_MB = 40
-LARGER = {("a", 12): 24}                    # MB more, for a set of two zones
-SIZE_MB = 2 + SETS * PART_MB + 24 + 2
-MODULES = ("libcrc32c", "raid6_pq", "xor", "async_tx", "async_memcpy",
+LARGER = {("a", 12): 24, ("a", 37): 24}     # MB more, for a set of two zones
+SIZE_MB = 2 + SETS * PART_MB + 48 + 2
+MODULES = ("virtio_blk", "libcrc32c", "raid6_pq", "xor", "async_tx", "async_memcpy",
            "async_xor", "async_pq", "async_raid6_recov", "raid0", "raid1",
-           "raid10", "raid456")
+           "raid10", "raid456", "linear")
 LINUX_RAID = uuid.UUID("a19d880f-05fc-4d3b-a006-743f0f84911e")
 
 
@@ -83,6 +86,14 @@ def gpt(disk, fh):
     fh.write(entries + header(sectors - 1, 1, sectors - 33).ljust(512, b"\0"))
 
 
+def place(dev):
+    """(disk, partition) of a member's device; ("md", n) for one that is a
+    set itself."""
+    if dev.startswith("/dev/md"):
+        return "md", int(dev[7:])
+    return dev[7], int(dev[8:] or 0)
+
+
 def truth(folder):
     t = lvmcheck.truth(folder)
     t["members"], t["examine"] = {}, {}
@@ -91,7 +102,7 @@ def truth(folder):
             if x.startswith("MEMBERS "):
                 words = x.split()
                 t["members"][words[1]] = [
-                    None if w == "missing" else (w[7], int(w[8:]))
+                    None if w == "missing" else place(w)
                     for w in words[2:]]
             elif x.startswith("EXAMINE "):
                 _, dev, rest = x.split(" ", 2)
@@ -100,16 +111,20 @@ def truth(folder):
                 this = re.search(r"this\s+(?:\d+\s+){3}(\d+)", rest)
                 if this:
                     e["Device Role"] = "Active device " + this.group(1)
-                t["examine"][dev[2], int(dev[3:])] = e
+                if "Raid Level" in e:
+                    t["examine"][place("/dev/" + dev)] = e
     return t
 
 
 def make(kernel, modules, out):
     def prepare(d, fh):
+        if d in WHOLE:
+            fh.truncate(WHOLE_MB << 20)
+            return
         fh.truncate(SIZE_MB << 20)
         gpt(d, fh)
 
-    lvmcheck.boot(kernel, modules, out, "mdboot", DISKS, prepare, MODULES,
+    lvmcheck.boot(kernel, modules, out, "mdboot", DISKS + WHOLE, prepare, MODULES,
                   ["mdadm"])
     truth(out)
 
@@ -137,13 +152,35 @@ def said(e):
     m = re.search(r"Active device (\d+)", e.get("Device Role", ""))
     return {
         "uuid": (e.get("Array UUID") or e.get("UUID")).replace(":", ""),
-        "level": int(e["Raid Level"].strip()[4:]),
+        "level": -1 if e["Raid Level"].strip() == "linear"
+        else int(e["Raid Level"].strip()[4:]),
         "devices": int(e["Raid Devices"]),
-        "chunk": int(re.match(r"(\d*)", e.get("Chunk Size", "0")).group(1))
-        * 1024,
+        # Of a set that has none it is what mdadm calls the rounding.
+        "chunk": int(re.match(r"(\d*)", e["Chunk Size"]).group(1)) * 1024
+        if "Chunk Size" in e else None,
         "offset": int(e.get("Data Offset", "0").split()[0]) * 512,
         "events": int(e["Events"]),
         "role": int(m.group(1)) if m else None}
+
+
+class NoTable(object):
+    """A disk whose partition table was wiped."""
+
+    bytes_per_sector = 512
+
+    def __init__(self, image):
+        self.image, self.path, self.size = image, image.path, image.size
+
+    def read_at(self, at, n):
+        d = bytearray(self.image.read_at(at, n))
+        for a, b in ((0, 34 * 512), (self.size - 33 * 512, self.size)):
+            a, b = max(a - at, 0), min(b - at, len(d))
+            if a < b:
+                d[a:b] = bytes(b - a)
+        return bytes(d)
+
+    def close(self):
+        pass
 
 
 def check_files(c, name, source, t):
@@ -157,7 +194,7 @@ def check_files(c, name, source, t):
 def check(folder):
     t = truth(folder)
     c = lvmcheck.Check()
-    images = {d: Image("%s/%s.raw" % (folder, d)) for d in DISKS}
+    images = {d: Image("%s/%s.raw" % (folder, d)) for d in DISKS + WHOLE}
     where = {im.path: d for d, im in images.items()}
 
     def opener(path):
@@ -165,27 +202,37 @@ def check(folder):
 
     # What each member says, against mdadm.
     for (d, n), e in sorted(t["examine"].items()):
-        at, size = (x * 512 for x in partitions(d)[n - 1])
+        if d == "md":
+            continue
+        at, size = (0, images[d].size) if d in WHOLE else (x * 512 for x in partitions(d)[n - 1])
         m = mdraid.superblock(images[d], at, size)
-        name = "disk %s, partition %d" % (d, n)
+        name = "disk %s, partition %d" % (d, n) if n else "disk " + d
         c.add("superblocks", name, "is found", m is not None)
         for k, v in said(e).items():
             if m is not None and v is not None:
                 c.eq("superblocks", name, k, getattr(m, k), v)
 
     # Each set, put together from the disks in an order of no meaning.
-    got = mdraid.look([images[d].path for d in "dbca"], opener)
+    got = mdraid.look([images[d].path for d in "hdbegcaf"], opener)
     c.eq("sets", "the disks", "say nothing is missing", got["notes"], [])
     groups = [s for s in got["sets"] if s["title"].startswith("LVM")]
     made = [s for s in got["sets"] if s not in groups]
-    c.eq("sets", "the disks", "sets found", len(made), SETS)
+    c.eq("sets", "the disks", "sets found", len(made),
+         len(t["members"]))
     by_place = {}
     for s in made:
         for m in s["members"]:
-            by_place[where[m["path"]], m["offset"]] = s
+            if m["path"]:
+                by_place[where[m["path"]], m["offset"]] = s
+    numbered = {}
     for name, members in t["members"].items():
         first = next(m for m in members if m)
-        s = by_place[first[0], partitions(first[0])[first[1] - 1][0] * 512]
+        if first[0] == "md":
+            s = next(s for s in made if ":%s of" % name in s["title"])
+        else:
+            s = by_place[first[0], partitions(first[0])[first[1] - 1][0] * 512
+                         if first[1] else 0]
+        numbered[len(numbered)] = s["definition"]
         notes = " ".join(s["notes"])
         c.add("sets", name, "is put together", s["definition"], notes)
         if not s["definition"]:
@@ -194,19 +241,25 @@ def check(folder):
         # one, and rebuilt it there.
         want = [None] * len(members)
         for m in filter(None, members):
-            want[said(t["examine"][m])["role"]] = images[m[0]].path
+            want[said(t["examine"][m])["role"]] = \
+                numbered[m[1]]["name"] if m[0] == "md" else images[m[0]].path
         if name == "stale":
             want[1] = None
             c.add("sets", name, "says which disk is out of date",
                   "b.raw (at" in notes and "out of date" in notes, notes)
         c.eq("sets", name, "members in order",
-             [m["path"] for m in s["definition"]["members"]], want)
+             [m["path"] or m.get("set", {}).get("name")
+              for m in s["definition"]["members"]], want)
         r = raid.RaidImage(s["definition"], opener)
         size, sha = t["volumes"][name]
         c.eq("contents", name, "size", r.size, size)
         c.eq("contents", name, "SHA-256", lvmcheck.digest(r), sha)
         if name in t["files"]:
-            check_files(c, name, r, t)
+            layout = volume.scan(r)
+            inner = [p for p in layout["partitions"]
+                     if p.get("detected") == "ext4"]
+            check_files(c, name, volume.region(r, layout, inner[0])
+                        if len(inner) == 1 and inner[0]["offset"] else r, t)
         r.check_consistency()
         if r.consistency["kind"] == "parity":
             c.eq("contents", name, "rows whose parity does not match",
@@ -214,6 +267,20 @@ def check(folder):
         elif r.consistency["kind"] and None not in members:
             c.eq("contents", name, "copies that differ",
                  r.consistency["differing_ranges"], 0)
+
+    # The same from disks whose partition table was wiped: a superblock near
+    # the start of a member still says where it is.
+    bare = {im.path: NoTable(im) if d in DISKS else im
+            for d, im in images.items()}
+    after = mdraid.look(sorted(bare), bare.get)["sets"]
+    for name, members in t["members"].items():
+        first = next(m for m in members if m)
+        if t["examine"][first]["Version"].strip() not in ("1.1", "1.2") \
+                or first[0] in "md" + WHOLE and first[0] != "d":
+            continue
+        s = by_place[first[0], partitions(first[0])[first[1] - 1][0] * 512]
+        c.add("without a partition table", name, "is found the same",
+              s["definition"] in [x["definition"] for x in after])
 
     # A volume over two sets, from the same disks.
     c.eq("a volume over two sets", "the disks", "volume groups found",
@@ -272,8 +339,9 @@ def write_results(path, c, t):
         e = next(t["examine"][m] for m in members if m)
         lines.append("| %s | %d | %s |" % (name, t["volumes"][name][0], ", ".join(
             x for x in (
-                "RAID " + e["Raid Level"].strip()[4:],
-                "%d disks" % len(members)
+                e["Raid Level"].strip().replace("raid", "RAID "),
+                "%d %s" % (len(members), "sets" if any(
+                    m and m[0] == "md" for m in members) else "disks")
                 + (", %d missing" % members.count(None)
                    if None in members else ""),
                 e.get("Layout", "").strip(),
