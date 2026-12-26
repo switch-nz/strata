@@ -64,8 +64,9 @@ recognised and refused by name today; these entries are about *reading* it.
       was copied is applied in memory, as QEMU does it; one that Hyper-V left
       so still needs checking. The snapshots kept inside a QCOW2 are listed,
       and each can be opened as an exhibit; the memory of the running machine
-      that one may hold is not read. Not read: a SESPARSE that was not closed
-      cleanly, encrypted QCOW2, external data files, subcluster (extended L2) tables and zstd.
+      that one may hold is not read. QCOW2 with subclusters, Zstandard, an
+      external data file or encryption are read. Not read: a SESPARSE that was
+      not closed cleanly, and the snapshots inside an encrypted QCOW2.
 - [~] **DMG** (Apple UDIF) — read, with raw, zero-fill, zlib, bzip2, LZMA,
       LZFSE and ADC chunks, in one file or several; sparse images, sparse
       bundles and ASIF. The checksums an image stores are compared. Compared with

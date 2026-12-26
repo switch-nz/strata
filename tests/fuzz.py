@@ -585,6 +585,11 @@ def _qcow2_seed():
             ("2", "two", 1700000001, None, 9, {0: ("z", b"old " * 900)})])
 
 
+def _qcow2_packed_seed():
+    import qcow2data
+    return qcow2data.file("parts0.qcow2")
+
+
 def run_mdraid(data):
     """A RAID member's superblock, its checksum put right again, and the set
     that follows from it with itself as every member that is there."""
@@ -1263,6 +1268,12 @@ def _chain_files(kind, _made={}):
             "base.img": raw, "top.qcow2": b.build(
                 n + 4096, {1: raw[:4096], 2: "zero", 9: ("z", raw[:4096])},
                 version=3, backing=b"base.img", backing_format=b"raw")}
+    elif kind in ("qcow2-parts", "qcow2-own"):
+        import qcow2data
+        got = ("parts1.qcow2", {n: qcow2data.file(n) for n in (
+            "parts0.qcow2", "parts1.qcow2")}) if kind == "qcow2-parts" else (
+            "own.qcow2", {n: qcow2data.file(n) for n in (
+                "own.data", "own.qcow2")})
     elif kind == "vdi-diff":
         import imagebuild_vdi as b
         base, uid = b.build(n, {i: raw[:4096] for i in range(0, 40, 3)})
@@ -1368,7 +1379,8 @@ def targets():
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
     out["vdi"] = (_vdi_seed, run_vdi)
     out["qcow2"] = (_qcow2_seed, run_qcow2)
-    for kind in ("qcow2-backing", "vdi-diff", "vhdx-diff", "vmdk-descriptor",
+    out["qcow2-packed"] = (_qcow2_packed_seed, run_qcow2)
+    for kind in ("qcow2-backing", "qcow2-parts", "qcow2-own", "vdi-diff", "vhdx-diff", "vmdk-descriptor",
                  "vmdk-cow", "vmdk-sesparse"):
         out[kind] = (_chain_seed(kind), run_chain(kind))
     out["vmdk-stream"] = (lambda: imagebuild_vmdk.build_stream_optimized()[0],

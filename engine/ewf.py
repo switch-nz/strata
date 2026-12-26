@@ -1313,8 +1313,8 @@ class UnsupportedContainer(Exception):
 class PasswordNeeded(UnsupportedContainer):
     """An encrypted image, opened without its password or with a wrong one."""
 
-    def __init__(self, wrong=False):
-        super().__init__(ENCRYPTED_IMAGE, _t("ewf.password_wrong") if wrong
+    def __init__(self, wrong=False, fmt=None):
+        super().__init__(fmt or ENCRYPTED_IMAGE, _t("ewf.password_wrong") if wrong
                          else _t("ewf.password_needed"))
         self.wrong = wrong
 
@@ -1328,7 +1328,7 @@ def identify_unsupported(head):
             return fmt, advice
     return None
 
-def _open_owning(path, fh, head, tail=b"", chain=None):
+def _open_owning(path, fh, head, tail=b"", chain=None, password=None):
     """VDI, QCOW2 and DMG: the reader takes over `fh` and closes it, also
     when it refuses the file."""
     if dmg_mod.looks_like_dmg(tail):
@@ -1344,7 +1344,9 @@ def _open_owning(path, fh, head, tail=b"", chain=None):
             raise UnsupportedContainer(_t("ewf.virtualbox_vdi") % exc.message,
                                        exc.advice)
     try:
-        return qcow2_mod.Qcow2Image(path, fh, chain)
+        return qcow2_mod.Qcow2Image(path, fh, chain, password)
+    except qcow2_mod.WrongPassword as exc:
+        raise PasswordNeeded(exc.wrong, qcow2_mod.ENCRYPTED)
     except qcow2_mod.QcowError as exc:
         raise UnsupportedContainer(_t("ewf.qemu_qcow2") % exc.message,
                                    exc.advice)
@@ -1397,14 +1399,14 @@ def _note_later_changes(img, path):
     chain_mod.note_children(img, path, endings, made)
 
 
-def open_disk(path, chain):
+def open_disk(path, chain, password=None):
     """A file that another disk reads through: a virtual disk, or a raw one.
-    `chain` holds the disks above it."""
+    `chain` holds the disks above it, and `password` is what opened those."""
     with open(path, "rb") as fh:
         head = fh.read(128)
         if vdi_mod.looks_like_vdi(head) or qcow2_mod.looks_like_qcow(head):
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
-                                head, chain=chain)
+                                head, chain=chain, password=password)
         if vmdk_mod.looks_like_vmdk(head):
             return vmdk_mod.VmdkImage(
                 path, os.fdopen(os.dup(fh.fileno()), "rb"), chain)
@@ -1515,7 +1517,7 @@ def _open_image(path, password=None):
             # it, also when they refuse the file) rather than opening the
             # path again; each seeks before every read.
             return _open_owning(path, os.fdopen(os.dup(fh.fileno()), "rb"),
-                                head, tail)
+                                head, tail, password=password)
         for looks, reader, name in (
                 (sparse_mod.looks_like_sparseimage, sparse_mod.SparseImage,
                  "Apple sparse image"),

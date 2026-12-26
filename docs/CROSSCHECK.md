@@ -439,6 +439,9 @@ and VHD, whole and with zeroed ranges. Each disk of each chain is read whole by
 the program that made it and by Strata, which has to find the parents itself.
 Snapshots kept inside a QCOW2 are compared with a copy that `qemu-img` has put
 back to each of them, and the list of them with the one QEMU gives.
+The ways a QCOW2 can store its clusters are compared too, each alone and under
+a second disk of its kind: with subclusters, compressed with Zstandard, in a
+data file of their own, and encrypted with LUKS or as QEMU did before.
 Snapshots as ESX writes them are built by the test and read by QEMU. The
 differencing VHDX and VHD disks among the test data of dfVFS, which Windows
 made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi

@@ -13,6 +13,12 @@ records, not how the code changed.
 
 ### Added
 
+- **More kinds of QEMU disk (QCOW2) are read**: encrypted ones, with their password (LUKS,
+  and QEMU's older encryption, for which nothing can show that a password is wrong);
+  clusters compressed with Zstandard; clusters stored in parts (extended L2 entries);
+  and disks whose content is in a second file, which has to be beside them. They were
+  refused before. Compared with QEMU, with no differences. The snapshots inside an
+  encrypted disk are listed and cannot be opened.
 - **Volumes spread over several disks that are encrypted, all or some, are read.** Systems are
   often set up with every disk encrypted by itself (LUKS) and one LVM volume group or
   one Btrfs volume over all of them. Choose the images in Assemble RAID set and ask

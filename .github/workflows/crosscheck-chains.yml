@@ -10,11 +10,13 @@ on:
     paths:
       - "engine/chain.py"
       - "engine/ewf.py"
+      - "engine/luks.py"
       - "engine/qcow2.py"
       - "engine/vdi.py"
       - "engine/vhd.py"
       - "engine/vhdx.py"
       - "engine/vmdk.py"
+      - "engine/zstd.py"
       - "tests/crosscheck_chains.py"
       - "tests/imagebuild_vhdx.py"
       - "tests/imagebuild_vmdk.py"
