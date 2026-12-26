@@ -32,6 +32,10 @@ def checksum(data):
     return c ^ 0xFFFFFFFF
 
 
+def _is(data, stored):
+    return checksum(data) == stored
+
+
 class _Stop(Exception):
     """A list that cannot be used. `torn` if its header is as it was written,
     and starts a transaction: the one before is known to be whole then."""
@@ -94,7 +98,7 @@ class Journal(object):
             raise _Stop()
         most, count, _used, stored, flags = struct.unpack_from(
             self.order + "HHIII", raw)
-        if checksum(raw[:8] + bytes(4) + raw[12:LIST_HEADER]) != stored:
+        if not _is(raw[:8] + bytes(4) + raw[12:LIST_HEADER], stored):
             raise _Stop()
         if not 0 < count <= most or 16 * (count + 1) > self.list_size:
             raise _Stop()
@@ -112,7 +116,7 @@ class Journal(object):
                     raise _Stop()
                 if flags & CHECK_BLOCKS and stored:
                     data = self.read(pos, length)
-                    if len(data) < length or checksum(data) != stored:
+                    if len(data) < length or not _is(data, stored):
                         raise _Stop(bool(flags & FIRST))
                 blocks.append((place * self.unit, pos, length))
             pos = self._wrap(pos + length)

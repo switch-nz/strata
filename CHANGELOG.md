@@ -44,6 +44,14 @@ records, not how the code changed.
   Strata now replays the journal in memory, as macOS does when it mounts the
   volume, and says so. It says as well if the journal is damaged, or if another
   system used the volume since. The evidence is not changed.
+- **The partitions inside an Android "super" partition are listed and open.** Since
+  Android 10, system, vendor and product are kept as logical partitions inside one
+  partition, which Strata showed as unknown. Each is now listed by its name, also
+  where it is in several pieces, and the space that belongs to none is shown apart.
+  If the descriptions for the two slots differ, both are listed and that is said.
+  Damaged descriptions are read from their second copy. Changes that an update
+  keeps in snapshots outside the partition are not read, and EROFS, the file system
+  of many newer system partitions, is named but not read.
 - **Unpartitioned space can be searched for lost volumes at every sector.** When an
   image is opened only the places where volumes usually start are looked at. The
   details of the unpartitioned space now have a button that reads all of it. What it

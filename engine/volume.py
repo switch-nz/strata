@@ -1178,6 +1178,7 @@ def scan(source, places=None):
     if not getattr(source, "memory", False):
         open_ldm(source, layout)
         open_md(source, layout)
+        open_super(source, layout)
         open_lost(source, layout)
         open_leftover(source, layout, places)
         open_md(source, layout, lost=True)
@@ -1413,6 +1414,147 @@ def open_md(source, layout, lost=False):
                 "%s holds %s and the records of a Linux RAID set. One of them "
                 "is left over from earlier use." % (p["slot"], found))
         p["note"] = " ".join(n for n in (p.get("note"), note) if n)
+    layout["partitions"] = out
+
+
+def open_super(source, layout):
+    """List the logical partitions of an Android "super" partition after it.
+    """
+    from . import androidsuper, lvm
+    ss = getattr(source, "bytes_per_sector", 512) or 512
+    rows = layout["partitions"]
+    used = {p["offset"] for p in rows}
+    out = []
+    for p in rows:
+        out.append(p)
+        if p.get("allocated") is False or p.get("container") or \
+                p.get("detected") or p.get("scheme") in ("LVM", "Linux RAID"):
+            continue
+        got = androidsuper.read(source, p["offset"])
+        if got is None:
+            continue
+        end = p["offset"] + p["size"]
+        notes = ["An Android super partition. The partitions it holds are "
+                 "listed after it."] + got.findings
+        added, covered, seen, more = [], [], {}, []
+
+        def home(name, index):
+            """(start, end) of the partition a part is in. On phones that got
+            this with an update, older partitions serve as further room."""
+            if index == 0 or name == p.get("name"):
+                return p["offset"], end
+            return next(((q["offset"], q["offset"] + q["size"]) for q in rows
+                         if q.get("name") == name
+                         and q.get("allocated") is not False), None)
+
+        for slot in got.slots:
+            for part in slot.partitions:
+                if not part.size:
+                    continue
+                where = "slot %s" % androidsuper.letter(slot.number)
+                pieces, at, why = [], 0, None
+                for sectors, device, first in part.extents:
+                    length, start = sectors * androidsuper.SECTOR, None
+                    if device is not None:
+                        name = slot.devices[device][0]
+                        room = home(name, device)
+                        if room is None:
+                            why = ("a part of it is in the partition %s, "
+                                   "which is not here" % name)
+                            break
+                        start = room[0] + first * androidsuper.SECTOR
+                        if start + length > room[1]:
+                            why = "it goes on past the end of %s" % (
+                                name or "the partition")
+                            break
+                    if length:
+                        pieces.append((at, start, length))
+                    at += length
+                if why:
+                    more.append("%s (%s) is not listed: %s." % (
+                        part.name, where, why))
+                    continue
+                key = tuple(pieces)
+                if key in seen:
+                    if part.name not in seen[key]["names"]:
+                        seen[key]["names"].append(part.name)
+                    continue
+                spans = [(b, b + n) for _a, b, n in pieces if b is not None]
+                if not spans:
+                    continue
+                reader = lvm.PieceReader(source, pieces, part.name)
+                detected = identify_fs(reader, 0)
+                said = []
+                if len(pieces) > 1:
+                    said.append(_pieces_note(pieces, None))
+                if any(a < hi and b > lo for a, b in spans
+                       for lo, hi in covered):
+                    said.append("The description for %s gives it this place, "
+                                "and that for another slot gives a part of it "
+                                "to something else. Only one of them holds "
+                                "for what is there now." % where)
+                if part.attributes & androidsuper.UPDATED:
+                    said.append("Android was updating it: its newest content "
+                                "can be in snapshots outside this partition, "
+                                "which Strata does not read.")
+                if part.attributes & androidsuper.DISABLED:
+                    said.append("Android has it switched off.")
+                if not detected:
+                    said.append("It holds an EROFS file system, which Strata "
+                                "does not read." if reader.read_at(1024, 4)
+                                == b"\xE2\xE1\xF5\xE0" else
+                                "No filesystem Strata knows starts here.")
+                said += [_short_fat_note(reader, 0, reader.size, detected),
+                         _volume_note(reader, 0, reader.size, detected)]
+                place = pieces[0][1]
+                plain = len(pieces) == 1
+                if place is None or place in used:
+                    place = (min(spans)[0] if place is None else place)
+                    while place in used:
+                        place += ss
+                    plain = False
+                    if len(pieces) == 1:
+                        said.append(
+                            "It starts at 0x%X, where another that is listed "
+                            "there starts." % pieces[0][1])
+                used.add(place)
+                entry = {
+                    "scheme": "Android", "slot": part.name, "name": part.name,
+                    "type_id": "-", "type": "Android logical partition",
+                    "detected": detected, "android": True,
+                    "label": volume_label(reader, 0, detected),
+                    "start_sector": place // ss, "offset": place,
+                    "sector_count": reader.size // ss, "size": reader.size,
+                    "allocated": True, "names": [part.name],
+                    "note": " ".join(n for n in said if n) or None}
+                if not plain:
+                    entry["pieces"] = max(2, len(pieces))
+                    entry["shared"] = True
+                layout.regions[place] = reader
+                covered += spans
+                seen[key] = entry
+                added.append(entry)
+        for entry in added:
+            others = entry.pop("names")[1:]
+            if others:
+                entry["note"] = " ".join(n for n in (
+                    entry["note"], "For another slot it is called %s."
+                    % ", ".join(others)) if n)
+        here = _merged([(p["offset"], min(end, p["offset"] + got.records))]
+                       + [(a, b) for a, b in covered if p["offset"] <= a < end])
+        for lo, hi in _less((p["offset"], end), here):
+            if hi - lo > ss:
+                added.append({
+                    "scheme": "-", "slot": "Gap", "type_id": "-",
+                    "type": "In no Android partition", "label": None,
+                    "offset": lo, "size": hi - lo, "start_sector": lo // ss,
+                    "sector_count": (hi - lo) // ss, "allocated": False,
+                    "android": True})
+        p["detected"] = "Android super"
+        if got.slots:
+            p["container"] = True
+        p["note"] = " ".join(n for n in [p.get("note")] + notes + more if n)
+        out += sorted(added, key=lambda e: e["offset"])
     layout["partitions"] = out
 
 

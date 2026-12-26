@@ -1,0 +1,55 @@
+name: Android super partitions
+
+# The disks of Google's Android emulator have a "super" partition with the
+# system partitions in it. What Strata finds in it is compared with what 7-Zip
+# does. tests/crosscheck_super.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/androidsuper.py"
+      - "tests/crosscheck_super.py"
+      - ".github/workflows/crosscheck-super.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: super-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  super:
+    name: Android super partitions against 7-Zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install 7-Zip
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q 7zip >/dev/null
+          (7zz i || 7z i) | grep -i "7-Zip\| LP " || true
+      - name: Images of the Android emulator
+        run: |
+          for api in 30 34; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+              "system-images;android-$api;default;x86_64" >/dev/null || true
+            d="$ANDROID_HOME/system-images/android-$api/default/x86_64"
+            ls -l "$d"
+            mkdir -p ~/images/android-$api
+            sudo mv "$d/system.img" ~/images/android-$api/
+          done
+          sudo chown -R "$USER" ~/images
+      - name: Check
+        run: |
+          python3 tests/crosscheck_super.py ~/images/*/system.img --results /tmp/results.md
+      - name: Result
+        if: always()
+        run: cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"

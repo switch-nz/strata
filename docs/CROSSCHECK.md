@@ -400,6 +400,12 @@ makers are those util-linux knows them by, and have been checked on built
 disks only. The results are in
 [CROSSCHECK-CTRL-RESULTS.md](CROSSCHECK-CTRL-RESULTS.md).
 
+## Android super partitions
+
+`tests/crosscheck_super.py` compares the logical partitions Strata finds in the
+"super" partition of Google's Android emulator images with those 7-Zip finds:
+their names, sizes and the SHA-256 of all their bytes.
+
 ## macOS volumes
 
 `tests/crosscheck_macos.py` runs on a Mac. macOS makes disk images with APFS
@@ -408,7 +414,10 @@ case-sensitive names, and writes files of every shape to them: cloned,
 exchanged with another, with holes, in many pieces, compressed, hard-linked,
 with extended attributes and resource forks, with odd names and times. Each
 image is attached again read-only; what macOS lists and reads is compared with
-what Strata reads from the same bytes. Files are also deleted on each before it
+what Strata reads from the same bytes. Disks are also
+copied while macOS writes to them. macOS then mounts each copy, which replays
+its journal, and what it lists is compared with what Strata reads from the copy
+as it was. Files are also deleted on each before it
 is detached; Strata has to list each with its name and folder, and give its
 content or say that its place is in use again. The results are in
 [CROSSCHECK-MACOS-RESULTS.md](CROSSCHECK-MACOS-RESULTS.md).
