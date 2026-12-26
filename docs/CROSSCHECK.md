@@ -384,7 +384,8 @@ ignores. Review what you share from a real image before sharing it.
 `tests/crosscheck_md.py` does for RAID sets what the next section says of LVM:
 Linux's own md and mdadm make sets of each level and layout in a virtual
 machine, some with disks missing or out of date, one over disks of different
-sizes, one with LVM on it as a NAS has, and three made of other sets. Strata is given the disks in no
+sizes, one with LVM on it as a NAS has, three made of other sets, and three
+RAID 6 sets laid out as RAID 5 with one more disk. Strata is given the disks in no
 particular order, and what it works out from them, the sets it puts together
 and the files on them are compared with what mdadm says and Linux read. Each
 disk of a mirror is also read by itself, and the sets are looked for again on
@@ -502,6 +503,16 @@ that: contents, files, the position on the disk given for each file, that every
 byte of the disk is listed once, and that a volume it cannot read is named with
 the reason. The results are in
 [CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
+
+`tests/crosscheck_lvmraid.py` does the same for LVM's own RAID, in every layout
+it makes, and for volumes with a cache in front of them. Among them are volumes
+whose layout was changed, a mirror that had only begun to be copied, volumes one
+of whose disks failed while they were written to, and thin volumes in a pool on
+RAID and over a volume outside their pool. The machine is switched off with
+nearly all of them open. Strata then reads each group with all of its disks, and
+again without each one and each two of them: a volume must read the same, or be
+named with the reason. The results are in
+[CROSSCHECK-LVMRAID-RESULTS.md](CROSSCHECK-LVMRAID-RESULTS.md).
 
 ## Deleted files
 

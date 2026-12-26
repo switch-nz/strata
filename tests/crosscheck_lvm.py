@@ -39,14 +39,16 @@ PASSWORD = "known-lvm"                          # what lvmboot/init uses
 # In the order they are loaded: each after the ones it uses.
 MODULES = ("libcrc32c", "raid6_pq", "xor", "async_tx", "async_memcpy",
            "async_xor", "async_pq", "async_raid6_recov", "raid1", "raid10",
+           "raid0",
            "raid456", "dm-bufio", "dm-log", "dm-region-hash", "dm-mirror",
            "dm-raid", "dm-bio-prison", "dm-persistent-data", "dm-thin-pool",
            "dm-snapshot", "dm-crypt")
 LVM_COMMANDS = ("pvcreate", "vgcreate", "lvcreate", "lvextend", "lvremove",
-                "lvchange",
+                "lvchange", "lvconvert",
                 "vgchange")
 LVM_CONF = ('devices { scan="/dev" use_devicesfile=0 '
             'obtain_device_list_from_udev=0 } '
+            'global { cache_check_executable="" } '
             'activation { udev_sync=0 udev_rules=0 monitoring=0 }\n')
 
 # Volumes Strata must not read, and a word of the reason it must give.
@@ -288,7 +290,7 @@ def check_disk(c, folder, d, t):
             # What a snapshot or thin volume reads is in its store or pool.
             if not p.get("container") and not p.get("shared"):
                 r = layout.regions.get(p["offset"])
-                spans += [(b, b + n) for _, b, n in r.pieces] if r else \
+                spans += volume.spans(r) if r else \
                     [(p["offset"], p["offset"] + p["size"])]
         spans.sort()
         twice = [a for a, b in zip(spans, spans[1:]) if a[1] > b[0]]

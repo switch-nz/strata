@@ -2,18 +2,20 @@ name: Linux LVM
 
 # Boots a kernel from Ubuntu's own packages in QEMU, has Linux's LVM make
 # volumes of each kind on empty disks, and compares what Strata reads from
-# the disks with what Linux read. tests/crosscheck_lvm.py. Any difference
-# fails the job.
+# the disks with what Linux read. tests/crosscheck_lvm.py, and
+# tests/crosscheck_lvmraid.py for LVM's own RAID and cached volumes. Any
+# difference fails the job.
 
 on:
   push:
     paths:
-      - "engine/lvm.py"
+      - "engine/lvm*.py"
       - "engine/raid.py"
       - "engine/volume.py"
       - "engine/luks.py"
-      - "tests/crosscheck_lvm.py"
+      - "tests/crosscheck_lvm*.py"
       - "tests/lvmboot/**"
+      - "tests/lvmraidboot/**"
       - ".github/workflows/crosscheck-lvm.yml"
   workflow_dispatch:
 
@@ -57,12 +59,17 @@ jobs:
           PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_lvm.py make \
             --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
             --modules ~/kernel/extra.deb --out ~/disks
+          PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_lvmraid.py make \
+            --kernel ~/kernel/image.deb --modules ~/kernel/modules.deb \
+            --modules ~/kernel/extra.deb --out ~/raid
       - name: Check
         id: compare
         run: |
           set +e
           python3 tests/crosscheck_lvm.py check ~/disks --results /tmp/results.md
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
-          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+          one=$?
+          python3 tests/crosscheck_lvmraid.py check ~/raid --results /tmp/raid.md
+          echo "rc=$((one + $?))" >> "$GITHUB_OUTPUT"
+          cat /tmp/results.md /tmp/raid.md >> "$GITHUB_STEP_SUMMARY"
       - name: Result
         run: test "${{ steps.compare.outputs.rc }}" = 0

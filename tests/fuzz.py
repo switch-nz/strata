@@ -269,6 +269,21 @@ def run_lvm_kept(data):
     run_lvm(bytes(out))
 
 
+def run_lvm_layered(data):
+    """RAID, caches and a thin volume over another, the checksums of the
+    caches' and the pool's records put right again."""
+    import imagebuild_lvm as b
+    out = bytearray(data)
+    for first, sums in ((b.LAYERED[0], (9031977, 121107, 595846735)),
+                        (b.LAYERED[2], (160774,) + (121107,) * 3)):
+        for i, xor in enumerate(sums):
+            at = b.PE_START * b.SECTOR + (first + i) * b.EXTENT
+            if at + b.EXTENT <= len(out):
+                out[at:at + b.EXTENT] = b.thin_sum(
+                    bytes(out[at + 4:at + b.EXTENT]), xor)
+    run_lvm(bytes(out))
+
+
 def run_volume(data):
     from engine import volume
     volume.scan(BytesImage(data))
@@ -1257,6 +1272,7 @@ def targets():
     out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)
+    out["lvm-layered"] = (imagebuild_lvm.build_layered, run_lvm_layered)
     out["aff4"] = (_aff4_seed, run_aff4)
     out["ex01"] = (_ex01_seed, run_ex01)
     out["vhdx"] = (_vhdx_seed, run_vhdx)

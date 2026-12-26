@@ -37,7 +37,7 @@ from engine.fs import ntfs                                     # noqa: E402
 DISKS = "abcd"
 WHOLE = "efgh"
 WHOLE_MB = 48
-SETS = 37
+SETS = 40
 PART_MB = 40
 LARGER = {("a", 12): 24, ("a", 37): 24}     # MB more, for a set of two zones
 SIZE_MB = 2 + SETS * PART_MB + 48 + 2

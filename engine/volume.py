@@ -1816,8 +1816,9 @@ def open_lvm(source, layout, inside=None, base=0):
                     refused.append("%s (%s)" % (title, exc))
                 continue
             reader = lvm.PieceReader(source, pieces, title)
+            ruled = any(isinstance(b, lvm.Spot) for _, b, _ in pieces)
             if records is None:
-                covered.extend((b, b + n) for _, b, n in pieces)
+                covered.extend(lvm.spans(pieces))
             detected = identify_fs(reader, 0)
             notes = []
             if origin is not None:
@@ -1836,12 +1837,16 @@ def open_lvm(source, layout, inside=None, base=0):
                 notes.append("Linux was putting a snapshot back over this "
                              "volume. What is read here is what is on the "
                              "disk, part from before and part from after.")
-            if len(pieces) > 1:
+            if ruled:
+                notes.append(_ruled_note(segs, pieces))
+            elif len(pieces) > 1:
                 notes.append(_pieces_note(pieces, where))
             if segs & {"mirror", "raid1"}:
                 notes.append("LVM keeps more than one copy of this volume; "
-                             "the first is read, and the others are listed "
-                             "as space Strata does not read.")
+                             "%s is read, and the others are listed as space "
+                             "Strata does not read." % (
+                                 "one" if g.notes.get(name) else "the first"))
+            notes += g.notes.get(name, [])
             if not detected:
                 notes.append("Linux swap space." if reader.read_at(
                     4086, 10) in (b"SWAPSPACE2", b"SWAP-SPACE")
@@ -1853,9 +1858,18 @@ def open_lvm(source, layout, inside=None, base=0):
                      "detected": detected, "lvm": True,
                      "label": volume_label(reader, 0, detected),
                      "note": " ".join(n for n in notes if n) or None}
-            if len(pieces) > 1 or records is not None:
-                entry["pieces"] = len(pieces)
+            if len(pieces) > 1 or records is not None or ruled:
+                entry["pieces"] = max(len(pieces), 2 if ruled else 1)
             at = pieces[0][1]
+            if ruled and records is None:
+                # Its first byte can be in a cache, or on a missing disk.
+                at = reader.position(0)
+                first = min(lvm.spans(pieces))[0]
+                if at is None or segs & {"cache", "writecache"}:
+                    at = first
+                    entry["shared"] = True
+            if ruled:
+                put_together |= g.held_in(name)
             if records is not None:
                 entry["shared"] = True
                 put_together |= g.held_in(name)
@@ -1954,6 +1968,21 @@ def _merged(ranges):
         else:
             out.append([a, b])
     return [tuple(r) for r in out]
+
+
+def spans(reader):
+    """[(from, to)] in the image of all that a volume of `layout.regions` is
+    kept in."""
+    from . import lvm
+    return lvm.spans(reader.pieces)
+
+
+def _ruled_note(kinds, pieces):
+    how = "in chunks over several places on the disks"
+    if kinds & {"cache", "writecache"}:
+        how = "partly in its cache"
+    return ("This volume is kept %s, so a position on the disk cannot be had "
+            "by adding to where it starts." % how)
 
 
 def _pieces_note(pieces, where):

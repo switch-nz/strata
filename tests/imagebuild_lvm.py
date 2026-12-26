@@ -218,3 +218,101 @@ def build_kept(valid=1, store=None, metadata=None):
     put(pv, 4, store)
     put(pv, 10, metadata)
     return bytes(pv)
+
+
+# -- RAID and caches -----------------------------------------------------------
+
+NEVER = (1 << 64) - 1
+
+
+def raid_record(position, devices, events=5, failed=0, recovered=NEVER,
+                synced=NEVER, flags=0, start=0):
+    """What the kernel keeps in the extent of its own of a part of a set."""
+    d = bytearray(EXTENT)
+    struct.pack_into("<4I4Q", d, 0, 0x64526D44, 1, devices, position, events,
+                     failed, recovered, synced)
+    struct.pack_into("<I", d, 60, flags)
+    struct.pack_into("<2Q", d, 96, start, start)
+    return bytes(d)
+
+
+def raid_volumes(name, kind, count, legs, first=0, extra=""):
+    """The descriptions of a RAID volume of `count` extents with a part on
+    each of the `legs` disks: from extent `first`, one of records and then
+    its data."""
+    each = {"raid1": count, "raid10": count // max(1, legs // 2)}.get(
+        kind) or count // (legs - (2 if kind[4] == "6" else 1))
+    names, hidden = [], []
+    for i in range(legs):
+        meta, data = "%s_rmeta_%d" % (name, i), "%s_rimage_%d" % (name, i)
+        names.append('"%s", "%s"' % (meta, data))
+        hidden += [volume(meta, [linear(0, 1, "pv%d" % i, first)], False),
+                   volume(data, [linear(0, each, "pv%d" % i, first + 1)],
+                          False)]
+    return [volume(name, [segment(
+        count, kind, "device_count = %d\nstripe_size = 2\n%sraids = [\n%s\n]"
+        % (legs, extra, ",\n".join(names)))])] + hidden
+
+
+def cache_metadata(held, blocks, sectors=8, version=2):
+    """The records of dm-cache: `held` is {block of the cache: block of the
+    volume}."""
+    top = bytearray(4092)
+    struct.pack_into("<I", top, 28, 0o6142003)
+    struct.pack_into("<I", top, 36, version)
+    struct.pack_into("<Q", top, 188, 1)
+    struct.pack_into("<3I", top, 228, sectors, 8, blocks)
+    values = [held[i] << 16 | 3 if i in held else 0 for i in range(blocks)]
+    body = struct.pack("<3IQ%dQ" % blocks, 508, blocks, 8, 2, *values)
+    return thin_sum(bytes(top), 9031977) + thin_node(1, [(0, 2)]) + \
+        thin_sum(body.ljust(4092, b"\0"), 595846735)
+
+
+def writecache(entries, now, blocks):
+    """A dm-writecache of `blocks` blocks of 4 KB: `entries` is
+    [(sector of the volume or None, number, data)]."""
+    head = struct.pack("<4I2Q", 0x23489321, 1, 4096, 0, blocks,
+                       now).ljust(64, b"\0")
+    for sector, number, _ in entries:
+        head += struct.pack("<2Q", NEVER if sector is None else sector,
+                            number)
+    head += struct.pack("<2Q", NEVER, 0) * (blocks - len(entries))
+    return head.ljust(4096, b"\0") + b"".join(
+        data.ljust(4096, b"\0") for _, _, data in entries).ljust(
+            blocks * 4096, b"\0")
+
+
+def build_layered():
+    """A disk with a RAID 5, a volume behind dm-cache, one behind
+    dm-writecache, and a thin one over an outside volume."""
+    vols = [
+        volume("five", [segment(4, "raid5_ls", "stripe_size = 2\nraids = [\n"
+                                + ",\n".join('"m%d", "d%d"' % (i, i)
+                                             for i in range(3)) + "\n]")]),
+        volume("slow", [segment(4, "cache", 'cache_pool = "p"\n'
+                                'origin = "o"')]),
+        volume("p", [segment(3, "cache-pool", 'data = "pd"\n'
+                             'metadata = "pm"\nchunk_size = 8\n'
+                             'cache_mode = "writeback"')], False),
+        volume("late", [segment(4, "writecache", 'origin = "o2"\n'
+                                'writecache = "w"')]),
+        volume("thin", [segment(5, "thin", 'thin_pool = "pool"\n'
+                                'device_id = 1\nexternal_origin = "o"')]),
+        volume("pool", [segment(2, "thin-pool", 'metadata = "tm"\n'
+                                'pool = "td"')], False)]
+    at = 0
+    for name, count in [("m0", 1), ("d0", 2), ("m1", 1), ("d1", 2),
+                        ("m2", 1), ("d2", 2), ("pm", 3), ("w", 5),
+                        ("tm", 4), ("o", 4), ("pd", 3), ("td", 2), ("o2", 4)]:
+        vols.append(volume(name, [linear(0, count, "pv0", at)], False))
+        at += count
+    pv = physical(0, describe(vols, [0], at), at)
+    for i in range(3):
+        put(pv, 3 * i, raid_record(i, 3))
+    put(pv, LAYERED[0], cache_metadata({0: 2, 2: 1}, 3))
+    put(pv, LAYERED[1], writecache([(8, 3, b"a"), (8, 5, b"b")], 9, 4))
+    put(pv, LAYERED[2], thin_metadata({1: [[(1, 1), (4, 0)]]}))
+    return bytes(pv)
+
+
+LAYERED = (9, 12, 17)               # where the records in it are, in extents

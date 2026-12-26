@@ -23,6 +23,9 @@ BY_NUMBER = ("left-asymmetric", "right-asymmetric", "left-symmetric",
 assert set(BY_NUMBER) == set(FIVE_LAYOUTS)
 SIX_BY_NUMBER = dict(enumerate(BY_NUMBER[:4]))
 SIX_BY_NUMBER.update(zip((8, 9, 10), SIX_DDF))
+SIX_BY_NUMBER.update({5: "parity-last-6", 20: "parity-first-6"})
+SIX_BY_NUMBER.update((16 + i, name + "-6")
+                     for i, name in enumerate(BY_NUMBER[:4]))
 SPARE, FAULTY, JOURNAL = "spare", "faulty", "journal"
 RECOVERING, RESHAPING = 0x2, 0x4                # feature bits
 

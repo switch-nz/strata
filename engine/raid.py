@@ -17,9 +17,10 @@ Layout names and formulas follow Linux md:
   right-asymmetric parity as above; data fills the other members in order
   parity-last      parity always on the last member, as in RAID 4
   parity-first     parity always on the first member
-RAID 6 has the first four, with its second parity on the member after the first,
-and the three of the DDF standard ("ddf-..."), which weigh the chunks for it in
-another way. RAID 10 keeps copies of each chunk "near" (on the members after it),
+RAID 6 has the first four, with its second parity on the member after the first;
+the three of the DDF standard ("ddf-..."), which weigh the chunks for it in
+another way; and all six with "-6" after the name, which are RAID 5 with the
+second parity on a last member of its own. RAID 10 keeps copies of each chunk "near" (on the members after it),
 "far" (one member on, in the next part of each disk) or "offset" (one member
 on, in the next row).
 Hardware controllers name these differently; the chunk placement is what
@@ -56,8 +57,11 @@ LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
 # RAID 6 as the DDF standard for controllers has it, by the names of mdadm.
 SIX_DDF = ("ddf-zero-restart", "ddf-N-restart", "ddf-N-continue")
-SIX_LAYOUTS = LAYOUTS + SIX_DDF
 FIVE_LAYOUTS = LAYOUTS + ("parity-last", "parity-first")
+# RAID 5 with the second parity on a member of its own, the last: what Linux
+# has while a RAID 5 becomes a RAID 6, or is left as.
+SIX_AS_FIVE = tuple(name + "-6" for name in FIVE_LAYOUTS)
+SIX_LAYOUTS = LAYOUTS + SIX_DDF + SIX_AS_FIVE
 DEFAULT_LAYOUT = "left-symmetric"
 TEN_LAYOUTS = tuple("%s=%d" % (kind, n) for kind in ("near", "far", "offset")
                     for n in (2, 3, 4))
@@ -314,6 +318,8 @@ def data_disk(layout, row, k, n):
 
 def six_parity(layout, row, n):
     """The members that hold P and Q in a row of RAID 6."""
+    if layout in SIX_AS_FIVE:
+        return parity_disk(layout[:-2], row, n - 1), n - 1
     if layout == "ddf-N-continue":
         p = n - 1 - row % n
         return p, (p - 1) % n
@@ -326,6 +332,8 @@ def six_parity(layout, row, n):
 
 def six_data(layout, row, k, n):
     """The member that holds data chunk `k` of a row of RAID 6."""
+    if layout in SIX_AS_FIVE:
+        return data_disk(layout[:-2], row, k, n - 1)
     p, q = six_parity(layout, row, n)
     if layout in ("left-symmetric", "right-symmetric"):
         return (p + 2 + k) % n
@@ -334,8 +342,10 @@ def six_data(layout, row, k, n):
     return [i for i in range(n) if i not in (p, q)][k]
 
 
-def six_power(layout, i, q, n):
+def six_power(layout, i, p, q, n):
     """Which power of 2 the chunk of member `i` is multiplied by for Q."""
+    if layout in SIX_AS_FIVE:           # counted without the member with P
+        return i - (i > p)
     return i if layout in SIX_DDF else (i - q - 1) % n
 
 
@@ -662,7 +672,7 @@ class RaidImage:
         counted from the member after Q."""
         n = self._n
         p, q = six_parity(self.layout, row, n)
-        power = {i: _EXP[six_power(self.layout, i, q, n)] for i in range(n)
+        power = {i: _EXP[six_power(self.layout, i, p, q, n)] for i in range(n)
                  if i not in (p, q)}
         other = next((i for i in power
                       if i != x and self._members[i] is None), None)
@@ -691,51 +701,46 @@ class RaidImage:
         return both.to_bytes(length, "big").translate(
             _times(_over(1, power[x] ^ power[other])))
 
-    def _segment(self, v, length):
-        """(bytes, consumed) for the array's bytes at `v`, from one chunk of
-        one member."""
+    def find(self, v):
+        """(member, where in its part of the set, how many bytes follow it
+        there, the row) of the array's byte at `v`."""
         if self.level == 1:
-            n = min(length, self._per - v)
-            if n <= 0:
-                return b"", length
-            i = self.definition["primary"]
-            return self._read_member(i, v, n), n
+            return self.definition["primary"], v, self._per - v, 0
         if self.level == LINEAR:
             i, (start, end) = next(z for z in enumerate(self._zones)
                                    if v < z[1][1])
-            n = min(length, end - v)
-            return self._read_member(i, v - start, n), n
+            return i, v - start, end - v, 0
         c = self.chunk
         s, within = divmod(v, c)
-        n = min(length, c - within)
+        n = c - within
         if self.level == 0 and self._zones:
             start, _, below, on = next(z for z in self._zones if v < z[1])
             row = (v - start) // (c * len(on))
             turn = s if self.definition["zones"] == "original" else \
                 (v - start) // c
-            return self._read_member(on[turn % len(on)],
-                                     below + row * c + within, n), n
+            return on[turn % len(on)], below + row * c + within, n, row
         if self.level == 0:
             row, disk = divmod(s, self._n)
-            return self._read_member(disk, row * c + within, n), n
-        if self.level == 10:
+        elif self.level == 10:
             disk, at = next((d, at) for d, at in self._copies(s)
                             if self._members[d] is not None)
-            return self._read_member(disk, at + within, n), n
-        if self.level == 6:
+            return disk, at + within, n, 0
+        elif self.level == 6:
             row, k = divmod(s, self._n - 2)
             disk = six_data(self.layout, row, k, self._n)
-            at = row * c + within
-            if self._members[disk] is None:
-                return self._rebuild(at, n, disk, row), n
-            return self._read_member(disk, at, n), n
-        nd = self._n - 1
-        row, k = divmod(s, nd)
-        disk = data_disk(self.layout, row, k, self._n)
-        at = row * c + within
-        if disk == self._missing:
-            return self._rebuild(at, n, disk), n
-        return self._read_member(disk, at, n), n
+        else:
+            row, k = divmod(s, self._n - 1)
+            disk = data_disk(self.layout, row, k, self._n)
+        return disk, row * c + within, n, row
+
+    def _segment(self, v, length):
+        """(bytes, consumed) for the array's bytes at `v`, from one chunk of
+        one member."""
+        i, at, n, row = self.find(v)
+        n = min(n, length)
+        if self._members[i] is None:
+            return self._rebuild(at, n, i, row), n
+        return self._read_member(i, at, n), n
 
     def read_at(self, offset, length):
         if offset < 0 or offset >= self.size or length <= 0:
@@ -903,7 +908,7 @@ class RaidImage:
         for i in range(n):
             if i not in (p, q):
                 acc ^= int.from_bytes(d[i].translate(
-                    _times(_EXP[six_power(self.layout, i, q, n)])), "big")
+                    _times(_EXP[six_power(self.layout, i, p, q, n)])), "big")
         return acc == int.from_bytes(d[q], "big")
 
     def _check_parity(self, progress):

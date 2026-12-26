@@ -11099,7 +11099,7 @@ const RAID_LAYOUTS = ['left-symmetric', 'left-asymmetric', 'right-symmetric',
                       'right-asymmetric'];
 const RAID_5_LAYOUTS = [...RAID_LAYOUTS, 'parity-last', 'parity-first'];
 const RAID_6_LAYOUTS = [...RAID_LAYOUTS, 'ddf-zero-restart', 'ddf-N-restart',
-                         'ddf-N-continue'];
+                         'ddf-N-continue', ...RAID_5_LAYOUTS.map(l => `${l}-6`)];
 const RAID_10_LAYOUTS = ['near', 'far', 'offset'].flatMap(
   k => [2, 3, 4].map(n => `${k}=${n}`));
 const RAID = { members: [], focus: 0, primary: 0, dir: '/', add: false,

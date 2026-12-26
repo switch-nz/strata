@@ -140,8 +140,10 @@ class ThinPool:
                 last = k
                 yield k, v
 
-    def pieces(self, device, size):
-        """Pieces of the thin volume `device`, `size` bytes long."""
+    def pieces(self, device, size, under=None):
+        """Pieces of the thin volume `device`, `size` bytes long. Blocks that
+        were never written are as in `under`, the pieces of the volume it was
+        made over, if there is one."""
         root = self.devices.get(device)
         if root is None:
             raise Refused("its thin pool has no record of it")
@@ -156,13 +158,25 @@ class ThinPool:
             if place + n > self.data_size:
                 raise Refused("a block of it lies past the end of its pool")
             if start > at:
-                _add(out, (at, None, start - at))
+                self._gap(out, at, start, under)
             for p in _shift(cut(self.data, place, n), start):
                 _add(out, p)
             at = start + n
         if at < size:
-            _add(out, (at, None, size - at))
+            self._gap(out, at, size, under)
         return out
+
+    @staticmethod
+    def _gap(out, at, end, under):
+        if under is not None:
+            have = under[-1][0] + under[-1][2]
+            if at < have:
+                n = min(end, have) - at
+                for p in _shift(cut(under, at, n), at):
+                    _add(out, p)
+                at += n
+        if at < end:
+            _add(out, (at, None, end - at))
 
 
 def _add(out, piece):
