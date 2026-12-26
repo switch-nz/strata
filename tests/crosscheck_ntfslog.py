@@ -22,6 +22,7 @@ places and nothing else, so that they run on any image format and in little
 space. Exits with 1 when anything differs. Needs ntfs-3g (apt)."""
 
 import argparse
+import collections
 import os
 import subprocess
 import sys
@@ -74,18 +75,23 @@ def skeleton(source, fs, path):
 
 def theirs(path, version):
     """({LSN: fields}, LSNs that ntfsrecover itself doubts, its last words if
-    it gave up)."""
-    said = tempfile.TemporaryFile()
-    ran = subprocess.run(
+    it gave up). A log that is full all round it reads again and again without
+    an end, so it is stopped when it comes to a page for the third time."""
+    ran = subprocess.Popen(
         ["ntfsrecover", "-n", "-b", "-v"] +
         (["-k"] if version.startswith("2.") else []) + [path],
-        stdout=said, stderr=subprocess.PIPE)
-    said.seek(0)
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     out, doubted, now, bad = {}, set(), None, False
-    last = b""
-    for line in said:
+    last, pages, round_again = b"", collections.Counter(), False
+    for line in ran.stdout:
         if line.strip():
             last = line
+        if line.startswith(b"* block "):
+            pages[line] += 1
+            if pages[line] == 3:
+                round_again = True
+                ran.kill()
+                break
         if line.startswith(b"** Bad first record"):
             bad = True
         cells = line.split(None, 2)
@@ -101,8 +107,9 @@ def theirs(path, version):
                 now = out.setdefault(lsn, {})
         elif now is not None and name in FIELDS and name not in now:
             now[name] = int(cells[1], 16)
-    text = (ran.stderr or last).decode("latin-1").strip().splitlines()
-    return out, doubted, text[-1] if ran.returncode and text else ""
+    ran.stdout.close()
+    failed = ran.wait() and not round_again
+    return out, doubted, last.decode("latin-1").strip() if failed else ""
 
 
 def compare(path, name):
