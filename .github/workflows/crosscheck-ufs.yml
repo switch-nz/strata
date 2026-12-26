@@ -9,9 +9,12 @@ on:
   push:
     paths:
       - "engine/fs/ufs.py"
+      - "engine/fs/wapbl.py"
       - "engine/bsdlabel.py"
       - "tests/crosscheck_ufs.py"
       - "tests/ufsboot/**"
+      - "tests/crosscheck_wapbl.py"
+      - "tests/wapblboot/**"
       - ".github/workflows/crosscheck-ufs.yml"
   workflow_dispatch:
 
@@ -75,4 +78,34 @@ jobs:
       - name: Check
         run: |
           python3 tests/crosscheck_ufs.py check ~/disks --results /tmp/results.md
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+
+  wapbl:
+    name: UFS journals against NetBSD
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q qemu-system-x86 >/dev/null
+      - name: Download NetBSD
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o ~/netbsd.img.gz \
+            https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/images/NetBSD-10.1-amd64-live.img.gz
+          sha256sum ~/netbsd.img.gz
+          gunzip ~/netbsd.img.gz
+      - name: Make the disks
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 tests/crosscheck_wapbl.py make --image ~/netbsd.img --out ~/disks
+      - name: Check
+        run: |
+          python3 tests/crosscheck_wapbl.py check ~/disks --results /tmp/results.md
           cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"

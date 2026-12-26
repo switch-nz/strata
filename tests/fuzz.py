@@ -611,6 +611,11 @@ def _raw_sector_seed():
     return raw(_iso_seed(), 2, 0, 2)
 
 
+def _udf_once_seed():
+    import test_fs_udf as t
+    return t.b.written_once([t.FIRST, t.SECOND, t.THIRD])[0]
+
+
 def _udf_seed():
     import imagebuild_udf as b
     meta = struct.pack("<BB2x", 2, 64) + b.regid(b"*UDF Metadata Partition") \
@@ -1035,6 +1040,14 @@ def _ufs_seed(version, order):
     return bytes(out)
 
 
+def _wapbl_seed():
+    import test_ufs as t
+    import imagebuild_ufs as b
+    old, new = t.WaitingJournal().pair()
+    return b.with_journal(old, new, blocks=200, start=150,
+                          extra=[(1000, 4)])
+
+
 def _seeds_fs():
     import imagebuild_apfs
     import imagebuild_ext4
@@ -1313,6 +1326,7 @@ def targets():
     out["vhd-diff"] = (_vhd_diff_seed, run_vhd_diff)
     out["cdsectors"] = (_raw_sector_seed, run_layout)
     out["udf"] = (_udf_seed, run_fs)
+    out["udfonce"] = (_udf_once_seed, run_fs)
     out["iso9660"] = (_iso_seed, run_fs)
     out["mdraid"] = (_mdraid_seed, run_mdraid)
     out["raid-definition"] = (_raid_definition_seed, run_raid_definition)
@@ -1337,6 +1351,7 @@ def targets():
         "engine.androidsuper", run_volume))
     out["hfsjournal"] = (_hfsjournal_seed, run_unsealed(
         "engine.fs.hfsjournal", run_volume))
+    out["wapbl"] = (_wapbl_seed, run_volume)
     out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)

@@ -479,7 +479,9 @@ Linux finds there. The results are in
 `tests/crosscheck_udf.py` does the same for UDF: Linux's own driver writes,
 changes and deletes files on volumes that mkudffs formatted for each kind of
 medium, and reads a DVD image that genisoimage wrote. The results are in
-[CROSSCHECK-UDF-RESULTS.md](CROSSCHECK-UDF-RESULTS.md).
+[CROSSCHECK-UDF-RESULTS.md](CROSSCHECK-UDF-RESULTS.md). Discs written
+once, in six parts, are built by the test; Linux reads each earlier state of them
+as well, by being told where the disc ended then.
 
 `tests/crosscheck_knownudf.py` compares two volumes that Windows 11 made, of
 UDF 2.01 and 2.50, with what Windows read from them: names, times, contents,
@@ -590,6 +592,12 @@ of what they held when each snapshot was taken, and Strata has to give the
 same. Volumes of both byte orders, made by `makefs`, are compared with the
 folder they were made from. Results:
 [`CROSSCHECK-UFS-RESULTS.md`](CROSSCHECK-UFS-RESULTS.md).
+
+`tests/crosscheck_wapbl.py` does the same with NetBSD and its journal. NetBSD
+makes the volumes and changes them, and the machine is switched off at once, so
+the last changes are in the journal alone. NetBSD is then started again, mounts
+the disks as they were left and says what is on them. Strata reads the disks as
+they were left.
 
 ## Damaged volumes
 

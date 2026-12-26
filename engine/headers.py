@@ -200,8 +200,7 @@ def _btrfs(src):
 def _ufs(src):
     from .fs import ufs
     raw = src.read_at(0, 512 << 10)
-    for magic in (b"\x54\x19\x01\0", b"\0\x01\x19\x54",
-                  b"\x19\x01\x54\x19", b"\x19\x54\x01\x19"):
+    for magic in ufs.MAGICS:
         end = raw.find(magic, 1372)
         while end >= 0:
             at = end - 1372

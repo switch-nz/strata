@@ -229,7 +229,7 @@ def _volume_note(source, offset, size, detected):
     if detected == "XFS":
         return _xfs_note(source, offset, size)
     if (detected or "").startswith("UFS"):
-        return _ufs_note(source, offset, detected)
+        return _ufs_note(source, offset, size, detected)
     if detected in ("HFS+", "HFSX"):
         return _hfsplus_note(source, offset, size, detected)
     if detected == "UDF":
@@ -345,9 +345,25 @@ def _hfsplus_note(source, offset, size, detected):
                  "changes can be missing.")
     return text
 
-def _ufs_note(source, offset, detected):
+def _ufs_note(source, offset, size, detected):
+    from .ewf import OffsetReader
     from .fs import ufs
     sb = ufs.find(source, offset)[0]
+    try:
+        did = ufs.UfsFS(OffsetReader(source, offset, size)).replayed
+    except (ValueError, OSError, struct.error):
+        did = None
+    if did and did["damaged"]:
+        return ("This %s volume was not unmounted cleanly: its last changes "
+                "are in a journal that Strata could not read." % detected
+                + MISSING.replace("Linux", "NetBSD"))
+    if did:
+        return ("This %s volume was not unmounted cleanly: its last changes "
+                "are in the journal and were never written to their places. "
+                "Strata has replayed the journal in memory (%d records, %d "
+                "sectors), as NetBSD does when it mounts the volume. The "
+                "evidence is not changed, and the raw bytes are shown "
+                "without them." % (detected, did["records"], did["blocks"]))
     if sb.is_clean & 1:
         return None
     text = ("This %s volume was not unmounted cleanly. It is shown as it is "

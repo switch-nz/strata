@@ -17,6 +17,7 @@ import datetime
 import stat as statmod
 import struct
 
+from . import hfsjournal, wapbl
 from ..vhdx import crc32c
 from .damage import Damage, no_record
 from .ext4 import (BAD_FOLDER, BAD_FOLDER_MAP, BAD_INODE, BAD_MAP, BAD_XATTR,
@@ -26,11 +27,15 @@ from .streams import UnsupportedStream
 
 PLACES = (65536, 8192, 0, 262144)       # where a superblock can be
 MAGIC1, MAGIC2 = 0x011954, 0x19540119
+MAGIC2EA = 0x19012038                   # NetBSD's, with extended attributes
+MAGICS = tuple(struct.pack(order + "I", magic)
+               for magic in (MAGIC1, MAGIC2, MAGIC2EA) for order in "<>")
 SB_SIZE = 1376
 GROUP_MAGIC = 0x090255
 
 F_UPDATED = 0x80                        # fs_old_flags: the 64-bit fields count
 F_SUJ, F_GJOURNAL = 0x08, 0x40
+F_WAPBL = 0x100                         # NetBSD; NFSv4 lists on FreeBSD
 F_CHECKED = 0x200                       # what fs_metackhash lists has checksums
 CHECKED_INODES = 0x4
 SNAPSHOT = 0x200000                     # an inode's flag SF_SNAPSHOT
@@ -77,11 +82,12 @@ class Super(object):
             raise ValueError("No UFS superblock.")
         for order in "<>":
             magic, = struct.unpack_from(order + "I", raw, 1372)
-            if magic in (MAGIC1, MAGIC2):
+            if magic in (MAGIC1, MAGIC2, MAGIC2EA):
                 break
         else:
             raise ValueError("No UFS superblock.")
-        self.order, self.two = order, magic == MAGIC2
+        self.order, self.two = order, magic != MAGIC1
+        self.netbsd = magic == MAGIC2EA
 
         def get(form, where):
             return struct.unpack_from(order + form, raw, where)[0]
@@ -114,6 +120,8 @@ class Super(object):
         self.short_link = get("i", 1320)
         self.new_folders = self.two or get("i", 1324) >= 2
         self.inode_size = 256 if self.two else 128
+        self.journal = raw[864], raw[865], struct.unpack_from(
+            order + "4Q", raw, 872)
         if not (512 <= self.fragment <= self.block <= 65536
                 and self.block >= 4096
                 and not self.block & self.block - 1
@@ -154,8 +162,7 @@ def find(source, offset=0):
     """(Super, where) of the volume at `offset`, or None."""
     for at in PLACES:
         raw = source.read_at(offset + at, SB_SIZE)
-        if raw[1372:1376] in (b"\x54\x19\x01\0", b"\0\x01\x19\x54",
-                              b"\x19\x01\x54\x19", b"\x19\x54\x01\x19"):
+        if raw[1372:1376] in MAGICS:
             try:
                 return Super(raw, at), at
             except ValueError:
@@ -220,6 +227,8 @@ class UfsFS(object):
         if got is None:
             raise ValueError("No UFS superblock that makes sense.")
         self.sb, self.sb_offset = got
+        self.disk, self.replayed = source, None
+        self._replay()
         sb = self.sb
         self.name = "UFS2" if sb.two else "UFS1"
         self.version = 2 if sb.two else 1
@@ -233,6 +242,33 @@ class UfsFS(object):
             at = self.inode_offset(ROOT)
             self._sums = any(self._sum_ok(source.read_at(
                 at + n * sb.inode_size, sb.inode_size)) for n in range(3))
+
+    def _replay(self):
+        """Reads the volume with the changes waiting in NetBSD's journal in
+        their places. `replayed` is then what was done, and stays None if
+        none waits."""
+        sb = self.sb
+        self.journal = wapbl.Journal(self.disk, sb.order, sb.journal, sb.size)
+        # Without the first the flag is another system's, for something else.
+        self.netbsd = sb.netbsd or self.journal.recorded
+        if not sb.flags & F_WAPBL or not self.journal.recorded:
+            return
+        if self.journal.valid and not self.journal.waiting:
+            return
+        self.replayed = {"records": 0, "blocks": 0, "damaged": True}
+        if not self.journal.valid:
+            return
+        try:
+            sectors = self.journal.replay()
+            over = hfsjournal.Overlay(self.disk, self.journal, sectors)
+            got = find(over)
+        except wapbl.Damaged:
+            return
+        if got is None or got[1] != self.sb_offset:
+            return
+        self.source, self.sb = over, got[0]
+        self.replayed = {"records": self.journal.records,
+                         "blocks": len(sectors), "damaged": False}
 
     # --- places -----------------------------------------------------------------
 
@@ -676,10 +712,12 @@ class UfsFS(object):
             "features": [name for bit, name in (
                 (0x2, "soft updates"), (F_SUJ, "soft updates journal"),
                 (0x10, "POSIX access lists"), (F_GJOURNAL, "journal (gjournal)"),
-                (0x100, "NFSv4 access lists"), (F_CHECKED, "checksums"))
+                (0x100, "journal (WAPBL)" if self.netbsd
+                 else "NFSv4 access lists"), (F_CHECKED, "checksums"))
                 if sb.flags & bit],
             "last_mounted_on": sb.mounted_on, "clean": self.clean(),
             "last_written": _iso(sb.time),
+            "journal_replayed": self.replayed,
             "damage": self.damage_texts(),
         }
 

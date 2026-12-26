@@ -150,6 +150,12 @@ class Damaged(ValueError):
 # the ISO 9660 volume on the same disc.
 LOST = 1 << 50
 OTHER = 1 << 51
+# On a disc that is written once, an entry as it was in an earlier state of the
+# disc: which one, counted back from the present, in steps of this.
+STATE = 1 << 40
+EARLIER = 1023 * STATE
+MOST_STATES = 1000
+MOST_EARLIER = 200000
 
 
 class Udf:
@@ -162,6 +168,8 @@ class Udf:
         self._known = {}            # node -> parsed file entry
         self._names = {}            # node -> entry
         self._lost = None           # entries that no name leads to
+        self.older = []             # (time, table) of the states before
+        self.states = None          # those that differ, once looked at
         got = _anchor(source, 0, self.size)
         if got is None:
             raise ValueError(_t("udf.no_anchor"))
@@ -229,6 +237,11 @@ class Udf:
                                            count * self.block)
         self.integrity = self._integrity(logical)
         self._maps(logical)
+        # A disc that is written once leaves that as it was when it was new.
+        if self.integrity is not None and not any(
+                m and m[0] == "virtual" for m in self.maps) and \
+                struct.unpack_from("<I", self.integrity, 28)[0] == 0:
+            self._say(_t("udf.open"), False)
         self.set_at = self._long(logical, 248)
 
     def _integrity(self, logical):
@@ -249,8 +262,6 @@ class Udf:
                 at += 1
         if last is not None:
             self.written = when(last[16:28])
-            if struct.unpack_from("<I", last, 28)[0] == 0:
-                self._say(_t("udf.open"), False)
         return last
 
     def _maps(self, logical):
@@ -318,29 +329,49 @@ class Udf:
             at = end - n * self.block_size
             if at < start:
                 break
-            d = self.source.read_at(at, self.block_size)
-            where = (at - start) // self.block_size
-            if tag(d, where) not in (FILE_ENTRY, EXTENDED) or \
-                    len(d) < self.block_size:
+            got = self._table(below, start, (at - start) // self.block_size)
+            if got is None:
                 continue
-            icb = self._parse(d, below)
-            if d[16 + 11] == 248:                      # UDF 2.00 onwards
-                data = self._content(icb, 0, min(icb["size"], 64 << 20))
-                head, = struct.unpack_from("<H", data, 0) if len(data) > 2 \
-                    else (0,)
-                data = data[head:]
-            elif d[16 + 11] == 0:                      # UDF 1.50
-                data = self._content(icb, 0, min(icb["size"], 64 << 20))
-                if data[-36 + 1:-36 + 24].rstrip(b"\0") != \
-                        b"*UDF Virtual Alloc Tbl":
-                    continue
-                data = data[:-36]
-            else:
-                continue
-            table = struct.unpack("<%dI" % (len(data) // 4),
-                                  data[:len(data) // 4 * 4])
-            return ("virtual", below, table)
+            # Each table says where the one before it is.
+            back, seen = got[2], set()
+            while back != 0xFFFFFFFF and back not in seen and \
+                    len(seen) < MOST_STATES:
+                seen.add(back)
+                old = self._table(below, start, back)
+                if old is None:
+                    self._say(_t("udf.states_end"), False)
+                    break
+                self.older.append(old[:2])
+                back = old[2]
+            self.written = got[0] or self.written
+            return ("virtual", below, got[1])
         return None
+
+    def _table(self, below, start, where):
+        """(when it was written, the table, where the one before is) of the
+        virtual table whose file entry is in a block, or None."""
+        d = self.source.read_at(start + where * self.block_size,
+                                self.block_size)
+        if tag(d, where) not in (FILE_ENTRY, EXTENDED) or \
+                len(d) < self.block_size or d[16 + 11] not in (0, 248):
+            return None
+        icb = self._parse(d, below)
+        data = self._content(icb, 0, min(icb["size"], 64 << 20))
+        back = 0xFFFFFFFF
+        if d[16 + 11] == 248:                          # UDF 2.00 onwards
+            head, = struct.unpack_from("<H", data, 0) if len(data) > 2 \
+                else (0,)
+            if 136 <= head <= len(data):
+                back, = struct.unpack_from("<I", data, 132)
+            data = data[head:]
+        else:                                          # UDF 1.50
+            if data[-36 + 1:-36 + 24].rstrip(b"\0") != \
+                    b"*UDF Virtual Alloc Tbl":
+                return None
+            back, = struct.unpack("<I", data[-4:])
+            data = data[:-36]
+        return icb["modified"], struct.unpack(
+            "<%dI" % (len(data) // 4), data[:len(data) // 4 * 4]), back
 
     def _metadata(self, number, m):
         below = self._beneath(number)
@@ -745,10 +776,145 @@ class Udf:
                 "accessed": None, "changed": None, "attributes": [],
                 "virtual": True, "id": "udf:%d" % LOST}
 
+    # --- earlier states of a disc that is written once --------------------------
+
+    def _tree(self):
+        """(path, node, whether it is a folder, where its file entry is) of
+        all that names lead to, a folder after what it holds."""
+        stack, seen = [("", self.root_node, None)], set()
+        while stack:
+            path, node, last = stack.pop()
+            if last is not None:
+                yield path, node, True, last
+                continue
+            if node in seen:
+                continue
+            seen.add(node)
+            try:
+                icb = self._icb(node)
+            except Damaged:
+                continue
+            at = self.place(icb["node"] >> 32, icb["node"] & 0xFFFFFFFF)
+            if icb["kind"] != 4:
+                yield path, node, False, at
+                continue
+            stack.append((path, node, at))
+            stack.extend((path + "/" + text(raw), child, None)
+                         for flags, raw, child in self._identifiers(icb)
+                         if not flags & 12)
+
+    def _states(self):
+        """Fill `states`: for each earlier state with something that no later
+        one has, (when, the volume as it was, the nodes to show)."""
+        if self.states is not None:
+            return self.states
+        self.states = []
+        if not self.older:
+            return self.states
+        at = next(n for n, m in enumerate(self.maps)
+                  if m and m[0] == "virtual")
+        blocks = set(self.maps[at][2])
+        rows = list(self._tree())
+        places, self._now = {r[3] for r in rows}, {r[0] for r in rows}
+        paths, count = set(self._now), 0
+        for stamp, table in self.older:
+            if blocks.issuperset(table):
+                continue
+            blocks.update(table)
+            view = Udf.__new__(Udf)
+            view.__dict__.update(self.__dict__)
+            view.maps = list(self.maps)
+            view.maps[at] = ("virtual", self.maps[at][1], table)
+            view._known, view._names, view._lost = {}, {}, []
+            view.older, view.states = [], []
+            view.findings, view.damage = [], Damage()
+            try:
+                view._set()
+            except ValueError:
+                continue
+            keep, holds, new = set(), set(), []
+            for path, node, folder, place in view._tree():
+                new.append((path, place))
+                if (path not in paths or path in holds) if folder else \
+                        place not in places:
+                    keep.add(node)
+                    count += 1
+                    if path:
+                        holds.add(path.rpartition("/")[0])
+            places.update(p for _n, p in new)
+            paths.update(n for n, _p in new)
+            if keep:
+                self.states.append((stamp, view, keep))
+            if count > MOST_EARLIER:
+                self._say(_t("udf.states_many"), False)
+                break
+        return self.states
+
+    def _made_up(self, name, node, path, stamp=None):
+        return {"name": name, "path": path.rstrip("/") + "/" + name,
+                "inode": node, "is_dir": True, "deleted": False,
+                "type": "dir", "size": 0, "created": None, "modified": stamp,
+                "accessed": None, "changed": None, "attributes": [],
+                "virtual": True, "id": "udf:%d" % node}
+
+    def _state_folder(self, n, path):
+        stamp = self._states()[n][0]
+        name = _t("udf.state_name") % (n + 1, (stamp or "").replace(
+            ":", ".").replace("T", " ")[:19] or _t("udf.state_no_time"))
+        return self._made_up(name, (n + 1) * STATE + STATE - 1, path, stamp)
+
+    def _was(self, node):
+        """(number of the state, the volume then, the node in it) of an entry
+        of an earlier state, or None."""
+        if node is None or not STATE <= node < EARLIER:
+            return None
+        n, inner = divmod(node, STATE)
+        if n > len(self._states()):
+            return None
+        return n - 1, self.states[n - 1][1], inner
+
+    def _list_state(self, node, path):
+        got = self._was(node)
+        if got is None:
+            return []
+        n, view, inner = got
+        keep, out = self.states[n][2], []
+        if inner == STATE - 1:
+            inner = view.root_node
+        for e in view.listdir(inner, path):
+            if e["deleted"] or e["inode"] not in keep:
+                continue
+            node = (n + 1) * STATE + e["inode"]
+            e = dict(e, inode=node, id="udf:%d" % node, deleted=True)
+            self._names[node] = e
+            out.append(e)
+        return out
+
+    def _stat_state(self, entry, got):
+        n, view, inner = got
+        if inner == STATE - 1:
+            return {"filesystem": self.name, "note": _t("udf.state_note")}
+        info = view.stat(dict(entry, inode=inner, deleted=False))
+        # The path below the folders made for the state.
+        was = "/" + (entry.get("path") or "").lstrip("/").partition(
+            "/")[2].partition("/")[2]
+        info["recovery"] = _t("udf.state_file") % (
+            self.states[n][0] or _t("udf.state_no_time"),
+            _t("udf.state_replaced" if was in self._now else
+               "udf.state_gone"))
+        return info
+
+    # --- folders as they are listed ---------------------------------------------
+
     def listdir(self, node=None, path="/"):
         node = self.root_node if node is None else node
         if node < 0:
             return []
+        if node == EARLIER:
+            return [self._state_folder(n, path)
+                    for n in range(len(self._states()))]
+        if STATE <= node < EARLIER:
+            return self._list_state(node, path)
         if node == LOST:
             if self._lost is None:
                 self._look()
@@ -781,13 +947,16 @@ class Udf:
                 self._look()
             if self._lost:
                 out.insert(0, self._lost_folder(path))
+            if self._states():
+                out.insert(0, self._made_up(_t("udf.states_folder"), EARLIER,
+                                            path))
         return out
 
     # --- the reader's interface -------------------------------------------------
 
     def _of(self, entry):
         node = entry.get("inode")
-        if node is None or node < 0:
+        if node is None or node < 0 or node >= STATE:
             return None
         try:
             return self._icb(node)
@@ -797,8 +966,20 @@ class Udf:
     def entry_by_node(self, node):
         if node == LOST:
             return self._lost_folder("/")
+        if node == EARLIER:
+            return self._made_up(_t("udf.states_folder"), EARLIER, "/") \
+                if self._states() else None
         if node in self._names:
             return dict(self._names[node])
+        got = self._was(node)
+        if got is not None or node >= STATE:
+            if got is None:
+                return None
+            if got[2] == STATE - 1:
+                return self._state_folder(
+                    got[0], "/" + _t("udf.states_folder"))
+            e = got[1].entry_by_node(got[2])
+            return e and dict(e, inode=node, id="udf:%d" % node, deleted=True)
         try:
             icb = self._icb(node)
         except Damaged:
@@ -808,12 +989,19 @@ class Udf:
         return {k: v for k, v in e.items() if v is not None}
 
     def runs(self, entry):
+        got = self._was(entry.get("inode"))
+        if got is not None:
+            return got[1].runs(dict(entry, inode=got[2]))
         icb = self._of(entry)
         if icb is None or icb["flags"] & 7 == 3:
             return []
         return self._runs(icb)
 
     def read_range(self, entry, off, length, stream=""):
+        got = self._was(entry.get("inode"))
+        if got is not None:
+            return got[1].read_range(dict(entry, inode=got[2]), off, length,
+                                     stream)
         icb = self._of(entry)
         if stream:
             named = self._streams(icb) if icb else {}
@@ -827,6 +1015,10 @@ class Udf:
         return self._content(icb, off, length)
 
     def read_file(self, entry, max_bytes=None, stream=""):
+        got = self._was(entry.get("inode"))
+        if got is not None:
+            return got[1].read_file(dict(entry, inode=got[2]), max_bytes,
+                                    stream)
         icb = self._of(entry)
         size = icb["size"] if icb else 0
         if stream and icb:
@@ -848,6 +1040,12 @@ class Udf:
         if entry.get("inode") == LOST:
             info["note"] = _t("udf.lost_note")
             return info
+        if entry.get("inode") == EARLIER:
+            info["note"] = _t("udf.states_note")
+            return info
+        got = self._was(entry.get("inode"))
+        if got is not None:
+            return self._stat_state(entry, got)
         icb, notes = self._of(entry), []
         if icb is None:
             info["note"] = _t("udf.only_name")
@@ -896,6 +1094,7 @@ class Udf:
             "created": self.recorded, "modified": self.written,
             "partitions": [{"offset": a, "size": n} for a, n in
                            self.partitions.values()],
+            "states": len(self.older) + 1 if self.older else None,
             "findings": list(self.findings),
             "damage": self.damage_texts(),
         }

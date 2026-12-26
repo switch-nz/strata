@@ -11,6 +11,30 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Earlier states of UDF discs written once are listed.** Nothing on a CD-R or DVD-R is
+  erased: when files are changed or deleted on one written as a UDF drive, as
+  Windows does with "like a USB flash drive", the disc gets a new table of where
+  everything is, and the tables before it stay. Strata read the last alone. A folder
+  "$Earlier states of the disc" now lists for each earlier table the files that no
+  later one has the same, with their contents and when the table was written.
+  Compared with Linux, which can be told to read a disc as it ended before, on
+  discs built for the test.
+- **The journal of NetBSD's UFS volumes is replayed.** On a volume that was not closed
+  cleanly, the last changes can be in the journal alone. Strata applies them in
+  memory and says so. The other form of the file system that NetBSD makes, with
+  extended attributes, is read too.
+
+### Fixed
+
+- **UFS volumes of a NetBSD that crashed, or that were imaged while in use,** could be
+  shown as they were before their last changes. Strata said that the volume was not
+  closed cleanly, but not that its journal held more.
+- **Discs written once are no longer all reported as not closed.** Such a disc keeps a mark
+  from when it was new, which says nothing of its state. When it was last written to
+  is now taken from its last table.
+
 ## [0.23.0] - 2026-12-26
 
 This release puts right the known limits that the notes of 0.22.0 named for damaged

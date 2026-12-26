@@ -182,6 +182,118 @@ class Deleted(unittest.TestCase):
         self.assertEqual(fs.read_file(e), b"")
 
 
+class WaitingJournal(unittest.TestCase):
+    """What NetBSD's journal holds and the volume does not have yet."""
+
+    def pair(self, version=2, order="<"):
+        """The volume before and after some changes."""
+        def make(after):
+            v = build.Volume(version, order, group_blocks=192)
+            v.file("stays", pattern(9000, 1))
+            v.file("removed", b"old") if not after else v.gone("removed")
+            v.file("grows", pattern(20000 if after else 300, 2))
+            if after:
+                sub = v.folder("new folder")
+                v.file("inside", pattern(700, 3), sub)
+            return v.finish()
+        return make(False), make(True)
+
+    def check(self, raw, new):
+        fs = ufs.UfsFS(Mem(raw))
+        self.assertFalse(fs.replayed["damaged"])
+        got, want = named(fs), named(ufs.UfsFS(Mem(new)))
+        self.assertEqual({n: (e["size"], e["deleted"])
+                          for n, e in got.items()},
+                         {n: (e["size"], e["deleted"])
+                          for n, e in want.items()})
+        self.assertEqual(fs.read_file(got["grows"]), pattern(20000, 2))
+        inside = named(fs, got["new folder"]["inode"], "/new folder")
+        self.assertEqual(fs.read_file(inside["inside"]), pattern(700, 3))
+        self.assertIn("journal (WAPBL)", fs.info()["features"])
+        return fs
+
+    def test_the_last_changes_are_shown(self):
+        for version in (1, 2):
+            for order in "<>":
+                for at_end in (False, True):
+                    for turn in (0, 1):
+                        with self.subTest(version=version, order=order,
+                                          at_end=at_end, turn=turn):
+                            old, new = self.pair(version, order)
+                            raw = build.with_journal(
+                                old, new, order, version, 200, at_end,
+                                turn=turn)
+                            self.check(raw, new)
+
+    def test_a_journal_that_has_come_round(self):
+        old, new = self.pair()
+        for start in (150, 190, 197):
+            for size in (512, 1024):
+                with self.subTest(start=start, size=size):
+                    raw = build.with_journal(old, new, blocks=200,
+                                             start=start, size=size)
+                    self.check(raw, new)
+
+    def test_a_place_that_was_revoked_keeps_its_content(self):
+        old, new = self.pair()
+        v = ufs.UfsFS(Mem(old))
+        e = named(v)["stays"]
+        at = v.runs(v.inode(e["inode"]))[0]["offset"]
+        raw = build.with_journal(old, new, blocks=200,
+                                 extra=[(at // 512, 4)])
+        fs = self.check(raw, new)
+        self.assertEqual(fs.read_file(named(fs)["stays"]), pattern(9000, 1))
+
+    def test_the_note_on_the_volume(self):
+        old, new = self.pair()
+        raw = build.with_journal(old, new, blocks=200)
+        note = volume.scan(Mem(raw))["partitions"][0]["note"]
+        self.assertIn("replayed the journal in memory", note)
+        self.assertIn("NetBSD", note)
+
+    def test_a_damaged_journal_is_not_used(self):
+        old, new = self.pair()
+        whole = build.with_journal(old, new, blocks=200)
+        at = len(old) - 200 * 512
+        for what, where, value in (
+                ("the last record", None, b"\xFF" * 4),
+                ("a length", at + 2 * 512 + 4, b"\xFF" * 4),
+                ("both headers", at, bytes(1024))):
+            with self.subTest(what):
+                raw = bytearray(whole)
+                if where is None:
+                    where = raw.rindex(struct.pack("<I", 0x5741424F))
+                raw[where:where + len(value)] = value
+                fs = ufs.UfsFS(Mem(raw))
+                self.assertTrue(fs.replayed["damaged"])
+                self.assertEqual(fs.read_file(named(fs)["removed"]), b"old")
+                note = volume.scan(Mem(raw))["partitions"][0]["note"]
+                self.assertIn("could not read", note)
+
+    def test_an_empty_journal_and_another_systems_flag(self):
+        old, _ = self.pair()
+        raw = bytearray(build.with_journal(old, old, blocks=200))
+        at = len(old) - 200 * 512
+        raw[at + 512:at + 1024] = raw[at:at + 512]
+        fs = ufs.UfsFS(Mem(raw))
+        self.assertIsNone(fs.replayed)
+        fs = ufs.UfsFS(Mem(build.Volume(flags=0x100).finish()))
+        self.assertIsNone(fs.replayed)
+        self.assertIn("NFSv4 access lists", fs.info()["features"])
+
+    def test_netbsds_volume_with_attributes(self):
+        v = build.Volume()
+        v.file("a", b"content", xattrs=build.attributes([(1, b"n", b"v")]))
+        raw = v.finish().replace(struct.pack("<I", 0x19540119),
+                                 struct.pack("<I", 0x19012038))
+        part = volume.scan(Mem(raw))["partitions"][0]
+        self.assertEqual(part["detected"], "UFS2")
+        fs = ntfs.open_fs(Mem(raw))
+        e = named(fs)["a"]
+        self.assertEqual(fs.read_file(e), b"content")
+        self.assertEqual(fs.stat(e)["xattrs"][0]["name"], "user.n")
+
+
 class Damaged(unittest.TestCase):
 
     def test_a_block_list_that_leads_outside(self):
