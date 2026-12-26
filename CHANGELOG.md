@@ -13,6 +13,13 @@ records, not how the code changed.
 
 ### Added
 
+- **UFS, the file system of FreeBSD, NetBSD and OpenBSD, is read**, both versions of
+  it, and with it the disks of firewalls and storage systems built on FreeBSD. So is
+  the partition table such systems keep inside one partition of the disk (a BSD
+  disklabel). Files, folders, links, flags, extended attributes and snapshot files
+  are shown, and names of deleted files that are still in their folder. UFS clears
+  where a deleted file's content was, so that is not shown, and Strata says so. A
+  volume whose first superblock is lost opens by one of its copies.
 - **Snapshots kept inside a QCOW2 disk can be opened.** QEMU, Proxmox and libvirt can
   keep earlier states of a virtual disk inside its own file. Strata said how many
   there were but read only the current state. The disk's details now list each with

@@ -1,0 +1,68 @@
+name: FreeBSD UFS
+
+# Boots FreeBSD's own published disk image in QEMU, has it make UFS volumes on
+# empty disks, delete files and take snapshots, and compares what Strata reads
+# from the disks with what FreeBSD said of every file.
+# tests/crosscheck_ufs.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/fs/ufs.py"
+      - "engine/bsdlabel.py"
+      - "tests/crosscheck_ufs.py"
+      - "tests/ufsboot/**"
+      - ".github/workflows/crosscheck-ufs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ufs-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-ufs.raw.xz
+
+jobs:
+  ufs:
+    name: UFS volumes against FreeBSD
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install QEMU and makefs
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q qemu-system-x86 ovmf mtools fdisk makefs >/dev/null
+      - name: Volumes of both byte orders, by makefs
+        run: |
+          mkdir ~/made && cd ~/made
+          cp -r /usr/share/doc/python3* /etc/alternatives tree 2>/dev/null ||
+            { mkdir tree; cp -r /etc/alternatives /etc/ssl/certs tree/; }
+          mkdir tree/sub && head -c 30000000 /dev/urandom > tree/sub/large
+          for v in 1 2; do for b in le be; do
+            makefs -t ffs -B $b -o version=$v,bsize=8192,fsize=1024 -b 10% u$v$b.img tree
+            makefs -t ffs -B $b -o version=$v,bsize=32768,fsize=4096 -b 10% w$v$b.img tree
+          done; done
+          cd "$GITHUB_WORKSPACE"
+          python3 tests/crosscheck_ufs.py tree ~/made/tree ~/made/*.img
+      - name: Download FreeBSD
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors "$IMAGE" -o ~/freebsd.raw.xz
+          sha256sum ~/freebsd.raw.xz
+          unxz -T0 ~/freebsd.raw.xz
+      - name: Make the disks
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 tests/crosscheck_ufs.py make --image ~/freebsd.raw --out ~/disks
+      - name: Check
+        run: |
+          python3 tests/crosscheck_ufs.py check ~/disks --results /tmp/results.md
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"

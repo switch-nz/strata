@@ -1,6 +1,7 @@
 import binascii
 import struct
 import uuid
+from . import bsdlabel
 from . import entropy as entropy_mod
 
 MBR_TYPES = {
@@ -8,7 +9,8 @@ MBR_TYPES = {
     0x06: "FAT16", 0x07: "NTFS / exFAT / HPFS", 0x0B: "FAT32 CHS",
     0x0C: "FAT32 LBA", 0x0E: "FAT16 LBA", 0x0F: "Extended LBA",
     0x11: "Hidden FAT12", 0x42: "Windows dynamic disk",
-    0x82: "Linux swap", 0x83: "Linux", 0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA8: "Apple UFS",
+    0x82: "Linux swap", 0x83: "Linux", 0x8E: "Linux LVM", 0xA5: "FreeBSD", 0xA6: "OpenBSD", 0xA8: "Apple UFS",
+    0xA9: "NetBSD",
     0xAF: "Apple HFS/HFS+", 0xEE: "GPT protective", 0xEF: "EFI System",
     0xFD: "Linux RAID",
 }
@@ -29,6 +31,9 @@ GPT_GUIDS = {
     "516e7cb4-6ecf-11d6-8ff8-00022d09712b": "FreeBSD data",
     "516e7cb5-6ecf-11d6-8ff8-00022d09712b": "FreeBSD swap",
     "516e7cb6-6ecf-11d6-8ff8-00022d09712b": "FreeBSD UFS",
+    "49f48d32-b10e-11dc-b99b-0019d1879648": "NetBSD swap",
+    "49f48d5a-b10e-11dc-b99b-0019d1879648": "NetBSD FFS (UFS)",
+    "824cc7a0-36a8-11e3-890a-952519ad3f61": "OpenBSD data (UFS)",
     "516e7cba-6ecf-11d6-8ff8-00022d09712b": "FreeBSD ZFS",
     # Named after Solaris's /usr; ZFS on Linux, macOS and NASes uses it.
     "6a898cc3-1dd2-11b2-99a6-080020736631": "ZFS (Solaris /usr)",
@@ -189,6 +194,9 @@ def volume_label(source, offset, detected):
         if fs == "ZFS":
             return _clean_label(_zfs(source, offset, max(
                 0, getattr(source, "size", 0) - offset)).pool.name)
+        if fs.startswith("UFS"):
+            from .fs import ufs
+            return _clean_label(ufs.find(source, offset)[0].label)
         if fs.startswith("EXFAT"):
             return _exfat_label(source, offset)
         if fs.startswith("FAT"):
@@ -220,6 +228,8 @@ def _volume_note(source, offset, size, detected):
         return _zfs_note(source, offset, size)
     if detected == "XFS":
         return _xfs_note(source, offset, size)
+    if (detected or "").startswith("UFS"):
+        return _ufs_note(source, offset, detected)
     if detected == "UDF":
         from .ewf import OffsetReader
         from .fs import udf
@@ -293,6 +303,20 @@ def _xfs_note(source, offset, size):
     if did["damaged"]:
         text += (" Part of the log is damaged and was not used, so some "
                  "changes can be missing.")
+    return text
+
+def _ufs_note(source, offset, detected):
+    from .fs import ufs
+    sb = ufs.find(source, offset)[0]
+    if sb.is_clean & 1:
+        return None
+    text = ("This %s volume was not unmounted cleanly. It is shown as it is "
+            "on disk, before the check that its own system would make."
+            % detected)
+    if sb.flags & ufs.F_GJOURNAL:
+        text += (" Its last changes can be in a journal (gjournal), which "
+                 "Strata does not read, so recent files, renames and "
+                 "deletions can be missing here.")
     return text
 
 def _btrfs_note(source, offset, size):
@@ -397,7 +421,7 @@ def probe_vbr(source, offset):
     if len(d) < 512:
         return None
     from . import bitlocker, lvm
-    from .fs import iso9660, udf, zfs
+    from .fs import iso9660, udf, ufs, zfs
     if zfs.on_top(source, offset):
         return "ZFS"
     # A BitLocker To Go drive starts as a plain FAT volume, which holds only
@@ -441,6 +465,9 @@ def probe_vbr(source, offset):
         return "Btrfs"
     if zfs.detect(source, offset):
         return "ZFS"
+    kind = ufs.detect(source, offset)
+    if kind:
+        return kind
     if udf.detect(source, offset):
         return "UDF"
     if iso9660.detect(source, offset):
@@ -2090,6 +2117,11 @@ def _scan(source):
                     "This disk also carries an Apple Partition Map, of %d "
                     "partitions, as hybrid CD and USB images do; the MBR "
                     "layout is shown." % len(apm_parts))
+            parts, said = bsdlabel.partitions(source, parts, ss)
+            gpt_findings += said
+        if not parts:
+            parts = bsdlabel.whole(source, ss)
+            scheme = "BSD disklabel" if parts else scheme
         if scheme == "GPT protective":
             gpt_findings.append(
                 "This disk carries a protective MBR, which means it was "
@@ -2142,6 +2174,9 @@ def _scan(source):
         if detected and detected not in p["type"] \
                 and p["type"] not in GENERIC_TYPES \
                 and not (detected in ("ISO 9660", "UDF") and not p["offset"]) \
+                and not (detected.startswith("UFS") and
+                         ("UFS" in p["type"] or p["type"] in
+                          bsdlabel.SLICES.values())) \
                 and not (detected.startswith("FAT") and
                          p["type"] == "EFI System") \
                 and (detected, p["type"]) != ("LVM2", "Linux LVM"):

@@ -562,12 +562,24 @@ were found on both.
 
 `tests/crosscheck_osimages.py` compares every file on disks that
 distributions publish for virtual machines (Rocky Linux with XFS, Fedora and
-openSUSE with Btrfs, FreeBSD with ZFS) and on a Windows Server installation
+openSUSE with Btrfs, FreeBSD with ZFS and with UFS, NetBSD and OpenBSD with
+UFS) and on a Windows Server installation
 disc (UDF) with what Linux's own drivers give: names, types, sizes,
 permissions, owners, times, links, extended attributes and the SHA-256 of all
 content. For ZFS that is OpenZFS, the same code that wrote the volume on
 FreeBSD. XFS and Btrfs are compared with Dissect too. The Operating system
 disks workflow runs it.
+
+## UFS
+
+`tests/crosscheck_ufs.py` boots FreeBSD in QEMU, which makes UFS1 and UFS2
+volumes on a whole disk, in GPT and in a BSD partition table inside a slice.
+FreeBSD writes down names, types, sizes, permissions, owners, links, flags,
+times, extended attributes and the SHA-256 of all content, of the volumes and
+of what they held when each snapshot was taken, and Strata has to give the
+same. Volumes of both byte orders, made by `makefs`, are compared with the
+folder they were made from. Results:
+[`CROSSCHECK-UFS-RESULTS.md`](CROSSCHECK-UFS-RESULTS.md).
 
 ## Damaged volumes
 

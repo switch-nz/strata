@@ -12,6 +12,7 @@ elsewhere are not found this way."""
 import struct
 
 from . import lvm, mdraid
+from .fs import ufs
 
 MIB, GIB = 1 << 20, 1 << 30
 LEAST = 16 << 10
@@ -113,6 +114,16 @@ def measure(src):
     d = src.read_at(65536, 512)
     if d[64:72] == b"_BHRfS_M" and d[48:56] == struct.pack("<Q", 65536):
         return struct.unpack_from("<Q", d, 209)[0] or None
+    got = ufs.find(src)
+    if got:
+        sb = got[0]
+        # Each group has a copy of the first record; the next record says
+        # which group it is.
+        group = src.read_at(sb.start(0) * sb.fragment
+                            + sb.group_at * sb.fragment, 16)
+        if group[4:8] == struct.pack(sb.order + "I", ufs.GROUP_MAGIC) and \
+                group[12:16] == bytes(4):
+            return sb.size
     return None
 
 

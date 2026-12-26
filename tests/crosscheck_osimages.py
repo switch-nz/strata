@@ -136,7 +136,7 @@ def share(path, kind, nth, of):
 
     img = ewf.open_image(path)
     found = [p for p in volume.scan(img)["partitions"]
-             if p.get("detected") == kind]
+             if (p.get("detected") or "").startswith(kind)]
     if not found:
         raise SystemExit("no volume of %s in %s: %s" % (
             kind, path, volume.scan(img)["partitions"]))
@@ -176,8 +176,10 @@ def share(path, kind, nth, of):
             "size": e["size"] if e["type"] == "file" else None,
             "mode": e.get("mode"), "uid": e.get("uid"), "gid": e.get("gid"),
             "modified": when, "content": content,
-            "xattrs": {k: base64.b64encode(v).decode()
-                       for k, v in attrs.items()}
+            # Linux does not give the ones on UFS.
+            "xattrs": None if kind == "UFS" else {
+                k: base64.b64encode(v).decode()
+                for k, v in attrs.items()}
             if e["type"] in ("file", "dir") else {}}
     return out, deleted, fs.info()
 
