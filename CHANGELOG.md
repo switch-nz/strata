@@ -33,6 +33,11 @@ records, not how the code changed.
   parts must follow one another, so files that only have similar names are not
   joined. A part that is missing or damaged is named. Compared with Android's own
   tools, with all the parts and with one gone.
+- **CD images of whole sectors (`.bin`) are read when data comes after sound**, as on
+  an enhanced music CD, and when the disc has several sessions or the image holds
+  only one track of it. The sectors say where on the disc they are, so the `.cue` is
+  not needed. A file whose content is in a session that the image does not hold is
+  refused, with that reason.
 - **BitLocker and LUKS2 volumes whose first sector or first header is lost are
   found and can be unlocked**, by the copies such volumes keep. The volume's entry
   says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by

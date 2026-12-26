@@ -1197,39 +1197,52 @@ def _raw_sectors(source):
     from . import cdsectors
     if getattr(source, "memory", False) or getattr(source, "logical", False):
         return None
-    t = cdsectors.track(source)
+    t = cdsectors.disc(source)
     if t is None:
         return None
+    ss = getattr(source, "bytes_per_sector", 512) or 512
     detected = identify_fs(t, 0)
-    left = source.size - t.count * t.width
     notes = ["Each sector is kept whole, in %d bytes, of which %d are its "
              "data. The volume is read from those, and places in the image "
              "are given sector by sector." % (t.width, cdsectors.DATA)]
-    if t.mode == 2:
+    if any(mode == 2 for _here, _n, _at, mode in t.tracks):
         notes.append("Sectors that hold video or sound in this kind of track "
                      "have more data than that; it can be seen only in the "
                      "whole image.")
-    if t.first > 0:
+    if t.tracks[0][2] == 0 and (t.first or t.tracks[0][0]) > 0:
         notes.append("The image starts at sector %d of the disc, not at its "
-                     "beginning." % t.first)
+                     "beginning." % (t.first or t.tracks[0][0]))
+    if len(t.tracks) > 1:
+        notes.append("The disc has %d data tracks, read as the one disc they "
+                     "are, each at the place its sectors name."
+                     % len(t.tracks))
     notes += [_volume_note(t, 0, t.size, detected)]
-    ss = getattr(source, "bytes_per_sector", 512) or 512
-    layout = Layout({
-        "scheme": "Disc, whole sectors", "findings": [], "partitions": [{
-            "scheme": "-", "slot": "Track 1", "type": "Data track (mode %d)"
-            % t.mode, "detected": detected, "type_id": "-",
-            "label": volume_label(t, 0, detected), "start_sector": 0,
-            "sector_count": t.size // ss, "offset": 0, "size": t.size,
-            "allocated": True, "pieces": t.count,
-            "note": " ".join(n for n in notes if n)}]})
-    layout.regions[0] = t
-    if left >= t.width:
-        at = t.count * t.width
-        layout["partitions"].append({
-            "scheme": "-", "slot": "Rest", "type": "Sound, or not a data "
-            "track", "detected": None, "type_id": "-", "label": None,
-            "start_sector": at // ss, "sector_count": left // ss,
-            "offset": at, "size": left, "allocated": False})
+    parts, at = [], 0
+    ends = [(first, first + count) for _here, count, first, _mode in t.tracks]
+    for n, (lo, hi) in enumerate(ends + [(source.size // t.width,) * 2]):
+        if lo > at:
+            parts.append({
+                "scheme": "-", "slot": "Rest", "type": "Sound, or not a data "
+                "track", "detected": None, "type_id": "-", "label": None,
+                "start_sector": at * t.width // ss,
+                "sector_count": (lo - at) * t.width // ss,
+                "offset": at * t.width, "size": (lo - at) * t.width,
+                "allocated": False})
+        if n == 0:
+            parts.append({
+                "scheme": "-", "slot": "Data", "type": "Data track (mode %d)"
+                % t.tracks[0][3] if len(t.tracks) == 1 else "Data tracks",
+                "detected": detected, "type_id": "-",
+                "label": volume_label(t, 0, detected),
+                "start_sector": lo * t.width // ss,
+                "sector_count": t.count * cdsectors.DATA // ss,
+                "offset": lo * t.width, "size": t.size,
+                "allocated": True, "pieces": t.count,
+                "note": " ".join(x for x in notes if x)})
+        at = max(at, hi)
+    layout = Layout({"scheme": "Disc, whole sectors", "findings": [],
+                     "partitions": parts})
+    layout.regions[ends[0][0] * t.width] = t
     return layout
 
 

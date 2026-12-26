@@ -545,6 +545,7 @@
   "iso.folder_session": "$Session %d, since replaced or removed",
   "iso.folder_boot": "$Boot images",
   "iso.folder_note": "This folder is not on the disc. Strata made it, to show what the disc holds and a drive would not list.",
+  "iso.elsewhere": "Part of this file is in a session or track of the disc that this image does not hold, so it cannot be read.",
   "iso.past_end": "Part of this file lies past the end of the image, so it cannot be read whole.",
   "iso.compressed": "Kept compressed on the disc (zisofs), in %d bytes. It is shown decompressed, as Linux gives it; the runs are of the compressed data.",
   "iso.compressed_damaged": "Part of the compressed file listed at byte %d could not be decompressed and reads as zeros.",
