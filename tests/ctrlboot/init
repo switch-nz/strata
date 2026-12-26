@@ -28,7 +28,15 @@ settle() {   # until nothing is being built or synced
   while grep -qE "resync|recovery|DELAYED|PENDING" /proc/mdstat; do
     sleep 1
     t=$((t + 1))
-    [ $((t % 60)) -ne 0 ] || { echo "STILL SYNCING after $t s"; cat /proc/mdstat; ps; }
+    [ $((t % 10)) -ne 0 ] || ! grep -q "(read-only)" /proc/mdstat || {
+      # mdmon, which has to let a new array start, can miss that it is there,
+      # and then it never does. Asked again, it does.
+      echo "WAKING mdmon after $t s"
+      mdadm --wait-clean /dev/md$n > /tmp/log 2>&1
+      sleep 2
+      ! grep -q "(read-only)" /proc/mdstat || { cat /tmp/log; echo "NOT WOKEN"; q mdadm --readwrite /dev/md$n; }
+    }
+    [ $((t % 60)) -ne 0 ] || { echo "STILL SYNCING after $t s"; cat /proc/mdstat; }
   done
 }
 
