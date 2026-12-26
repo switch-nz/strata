@@ -166,6 +166,14 @@ recognised file system starts there. It is now opened.
   happened, and lists only the variables the title left. Command lines, and the
   environments of other programs, were right.
 
+### Validation
+
+- **Examiner validation pack for 0.21.0**
+  ([docs/validation/0.21.0.md](docs/validation/0.21.0.md)). New in it: deleted
+  files, damaged volumes, virtual machine disks, Apple and Android disk images,
+  Windows dynamic disks, Btrfs over several disks, and shadow copies compared with
+  Windows.
+
 ## [0.21.0] - 2026-12-26
 
 **Look again at these, if read with 0.20.0 or earlier:**

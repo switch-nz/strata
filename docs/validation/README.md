@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.21.0 (2026-12-26) | [0.21.0.md](0.21.0.md) | [0.21.0-test-data.md](0.21.0-test-data.md) |
 | 0.20.0 (2026-12-25) | [0.20.0.md](0.20.0.md) | [0.20.0-test-data.md](0.20.0-test-data.md) |
 | 0.19.0 (2026-12-25) | [0.19.0.md](0.19.0.md) | [0.19.0-test-data.md](0.19.0-test-data.md) |
 | 0.18.0 (2026-12-25) | [0.18.0.md](0.18.0.md) | [0.18.0-test-data.md](0.18.0-test-data.md) |
@@ -63,7 +64,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.20.0      (or the tag of the release you use)
+    git checkout v0.21.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -80,7 +81,7 @@ environment so they do not touch your system Python:
         libevtx-python python-evtx dissect.eventlog \
         libscca-python liblnk-python libpff-python olefile libolecf-python
     # Debian or Ubuntu, for the container, decryption, HFS and carving references:
-    sudo apt-get install qemu-utils dislocker testdisk foremost scalpel hfsutils
+    sudo apt-get install qemu-utils dislocker testdisk foremost scalpel hfsutils sleuthkit
 
 Eric Zimmerman's tools are built from source at pinned commits by
 `sh tests/eztools_build.sh` (needs the .NET 10 SDK; they run on Linux
@@ -163,7 +164,10 @@ left byte-identical and that writes onto evidence are refused, run with:
    `crosscheck-knownlinux.yml` (known state), `crosscheck-dumps.yml` and
    `crosscheck-linuxboot.yml` (memory), `crosscheck-lvm.yml`,
    `crosscheck-md.yml` and `crosscheck-iso.yml` (made by Linux in the run),
-   `crosscheck-knownudf.yml`, and `crosscheck-macos.yml` (on a Mac),
+   `crosscheck-btrfs.yml`, `crosscheck-ldm.yml` and `crosscheck-chains.yml`,
+   `crosscheck-knownudf.yml`, `crosscheck-knownshadow.yml` and
+   `crosscheck-knownvhdx.yml`, and `crosscheck-macos.yml` and
+   `crosscheck-apple.yml` (on a Mac),
    each dispatched by hand on the release tag, and `tests/crosscheck_hashverify.py` and
    `tests/crosscheck_memory.py` run by hand.
 2. Write the test data appendix from the manifests at the release commit:
