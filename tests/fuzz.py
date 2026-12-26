@@ -215,6 +215,30 @@ def run_ldm(data):
             _read_lvm(img, volume.scan(img))
 
 
+def run_unsealed(module, run):
+    """`run` with the checksums that `module` checks taken as right, so that
+    what is behind them is reached."""
+    def go(data):
+        import importlib
+        mod = importlib.import_module(module)
+        was, mod._is = mod._is, lambda raw, stored: True
+        try:
+            run(data)
+        finally:
+            mod._is = was
+    return go
+
+
+def _super_seed():
+    import test_androidsuper as t
+    return bytes(t.sb.build([[t.SYSTEM, t.VENDOR]] * 2, t.CONTENT, t.END))
+
+
+def _hfsjournal_seed():
+    import test_hfsjournal as t
+    return bytes(t.waiting(lists=t.in_parts))
+
+
 def run_btrfs_disks(data):
     """The first of three devices of a Btrfs volume with parity, with the
     second, and with both others."""
@@ -1309,6 +1333,10 @@ def targets():
     import imagebuild_lvm
     out["lvm"] = (imagebuild_lvm.build, run_lvm)
     out["ldm"] = (_ldm_seed, run_ldm)
+    out["super"] = (_super_seed, run_unsealed(
+        "engine.androidsuper", run_volume))
+    out["hfsjournal"] = (_hfsjournal_seed, run_unsealed(
+        "engine.fs.hfsjournal", run_volume))
     out["btrfs-disks"] = (_btrfs_disks_seed, run_btrfs_disks)
     out["lvm-disks"] = (_lvm_disks_seed, run_lvm_disks)
     out["lvm-kept"] = (imagebuild_lvm.build_kept, run_lvm_kept)

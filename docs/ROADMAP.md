@@ -121,6 +121,10 @@ recognised and refused by name today; these entries are about *reading* it.
       2352-byte sectors are read by the places the sectors themselves
       name (`engine/cdsectors.py`), so data after sound and later sessions
       are found without the `.cue`; their error codes are not checked.
+- [x] **Android "super" partitions** — the logical partitions of Android 10
+      and later are listed and opened (`engine/androidsuper.py`), compared
+      with 7-Zip on Google's emulator images (`tests/crosscheck_super.py`).
+      Not read: EROFS, and the snapshots of an update in progress.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes

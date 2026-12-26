@@ -36,6 +36,22 @@ records, not how the code changed.
   parts must follow one another, so files that only have similar names are not
   joined. A part that is missing or damaged is named. Compared with Android's own
   tools, with all the parts and with one gone.
+- **The last changes to an HFS+ volume that was not closed cleanly are shown.** On a
+  Mac that crashed, or a disk imaged while in use, the last changes can be in the
+  volume's journal alone. Strata showed such a volume as it was before them, so
+  recent files could be missing and deleted ones listed as present. The volume's
+  details mentioned the journal, but nothing was said where the volumes are listed.
+  Strata now replays the journal in memory, as macOS does when it mounts the
+  volume, and says so. It says as well if the journal is damaged, or if another
+  system used the volume since. The evidence is not changed.
+- **The partitions inside an Android "super" partition are listed and open.** Since
+  Android 10, system, vendor and product are kept as logical partitions inside one
+  partition, which Strata showed as unknown. Each is now listed by its name, also
+  where it is in several pieces, and the space that belongs to none is shown apart.
+  If the descriptions for the two slots differ, both are listed and that is said.
+  Damaged descriptions are read from their second copy. Changes that an update
+  keeps in snapshots outside the partition are not read, and EROFS, the file system
+  of many newer system partitions, is named but not read.
 - **Unpartitioned space can be searched for lost volumes at every sector.** When an
   image is opened only the places where volumes usually start are looked at. The
   details of the unpartitioned space now have a button that reads all of it. What it
@@ -112,6 +128,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- **A Mac volume with case-sensitive names (HFSX) is no longer reported as at odds with
+  the partition table.** The table has one type for both kinds of HFS+.
 - **A Linux memory image with damaged page tables could use up the computer's memory**
   while the kernel's symbols were looked for. They are now looked for in parts.
 - **A file whose list of blocks is damaged is no longer read with zeros, or with

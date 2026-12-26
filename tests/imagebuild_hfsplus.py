@@ -473,3 +473,97 @@ def build(entries, block_size=4096, node_size=4096, name="TESTVOL",
     img[1024:1536] = vh
     img[len(img) - 1024:len(img) - 512] = vh
     return bytes(img)
+
+
+# -- a journal ----------------------------------------------------------------
+
+JOURNAL_BLOCKS = 80
+
+
+def journal_files():
+    """The two files that a volume with a journal has."""
+    return [File(".journal_info_block", bytes(4096), cnid=17),
+            File(".journal", bytes(JOURNAL_BLOCKS * 4096), cnid=16)]
+
+
+def with_journal(after, before, lists=None, start=512, order="<", flags=1,
+                 by=b"HFSJ", header_end=None, list_size=4096):
+    """The volume `before`, with what makes it `after` waiting in its journal.
+    Both are images of the same layout with journal_files() in them. `lists`
+    cuts the change up: a function from [(sector, bytes)] to a list of lists,
+    each (number of the transaction, whether it starts one, the changes)."""
+    size = 4096
+    data, after = bytearray(before), bytearray(after)
+    places = _named(before)
+    at, end = places[".journal"], JOURNAL_BLOCKS * size
+    for image in (data, after):
+        image[1024 + 8:1024 + 12] = by
+        struct.pack_into(">I", image, 1024 + 4, 1 << 13)
+        struct.pack_into(">I", image, 1024 + 12,
+                         places[".journal_info_block"] // size)
+    struct.pack_into(">I", data, places[".journal_info_block"], flags)
+    struct.pack_into(">QQ", data, places[".journal_info_block"] + 36, at, end)
+    changed = [(n // 512, bytes(after[n:n + 512]))
+               for n in range(0, len(data) - 1024, 512)
+               if data[n:n + 512] != after[n:n + 512]
+               and not at <= n < at + end
+               and n // size != places[".journal_info_block"] // size]
+    pos, ends = start, []
+
+    def put(raw):
+        nonlocal pos
+        for i in range(0, len(raw), 512):
+            data[at + pos:at + pos + 512] = raw[i:i + 512]
+            pos += 512
+            if pos >= end:
+                pos = 512
+    for number, first, changes in (lists or whole)(changed):
+        head = bytearray(list_size)
+        struct.pack_into(order + "HHIII", head, 0, list_size // 16 - 1,
+                         len(changes) + 1,
+                         list_size + sum(len(b) for _n, b in changes), 0,
+                         1 | (2 if first else 0))
+        struct.pack_into(order + "I", head, 28, number)
+        for i, (sector, raw) in enumerate(changes):
+            struct.pack_into(order + "QII", head, 32 + 16 * i, sector,
+                             len(raw), journal_sum(raw))
+        struct.pack_into(order + "I", head, 8, journal_sum(head[:32]))
+        put(head)
+        for _sector, raw in changes:
+            put(raw)
+        ends.append(pos)
+    head = struct.pack(order + "IIQQQIIII", 0x4A4E4C78, 0x12345678, start,
+                       ends[-1 if header_end is None else header_end],
+                       end, list_size, 0, 512, 9)
+    head = bytearray(head)
+    struct.pack_into(order + "I", head, 36, journal_sum(head[:44]))
+    data[at:at + len(head)] = head
+    return data
+
+
+def whole(changed):
+    return [(5, True, changed)]
+
+
+def journal_sum(data):
+    c = 0
+    for b in data:
+        c = ((c << 8) ^ (c + b)) % (1 << 32)
+    return c ^ 0xFFFFFFFF
+
+
+def _named(image):
+    """{name: place} of the files of the root folder that have content."""
+    from engine.fs import hfsplus
+    from io import BytesIO
+
+    class Source(object):
+        size, bytes_per_sector = len(image), 512
+
+        def read_at(self, offset, length):
+            fh = BytesIO(image)
+            fh.seek(offset)
+            return fh.read(length)
+    return {e["name"]: e["_data_extents"][0][0] * 4096
+            for e in hfsplus.HfsPlus(Source()).listdir()
+            if not e["is_dir"] and e["size"]}
