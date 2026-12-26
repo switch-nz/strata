@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import threading
+import time
 import zlib
 
 from .inflate import inflate_ended
@@ -39,6 +40,10 @@ _CLUSTER_CACHE = 16
 _MIN_BITS, _MAX_BITS = 9, 21
 
 
+MAX_SNAPSHOTS = 1024
+MAX_L1 = 1 << 22                       # entries, as QEMU allows
+
+
 class QcowError(Exception):
 
     def __init__(self, message, advice=""):
@@ -69,7 +74,8 @@ def parse_header(raw):
         "version": version, "backing_off": backing_off,
         "backing_len": backing_len, "cluster_bits": cluster_bits,
         "size": size, "crypt": crypt, "l1_size": l1_size, "l1_off": l1_off,
-        "snapshots": nb_snaps, "incompatible": 0, "compression": 0,
+        "snapshots": nb_snaps, "snapshots_off": snaps_off,
+        "incompatible": 0, "compression": 0,
         "header_len": 72,
     }
     if version == 3:
@@ -202,34 +208,103 @@ class Qcow2Image(chain_mod.Child):
         self.size = info["size"]
         span = self._cluster * self._l2_entries
         needed = -(-self.size // span)
-        n = min(info["l1_size"], needed)
         if info["l1_size"] < needed:
             self.findings.append(
                 "The L1 table holds %d entries, covering %d bytes of the "
                 "%d-byte disk the header declares; the rest reads as zeros."
                 % (info["l1_size"], info["l1_size"] * span, self.size))
-        if info["l1_off"] % self._cluster or info["l1_off"] + 8 * n > file_size:
-            raise QcowError(_t("qcow2.l1_unreadable"))
-        raw = self._file_read(info["l1_off"], 8 * n)
-        if len(raw) < 8 * n:
-            raise QcowError(_t("qcow2.l1_unreadable"))
-        table = array.array("Q")
-        table.frombytes(raw)
-        if sys.byteorder == "little":
-            table.byteswap()
-        self._l1 = table
+        self._l1 = self._l1_table(info["l1_off"],
+                                  min(info["l1_size"], needed))
         self._l2 = {}
         self._clusters = {}
         self._noted = set()
+        self.snapshot = None
+        self.snapshots = self._snapshot_table(info)
         if info["snapshots"]:
             self.findings.append(
-                "The image holds %d internal snapshot(s). Only the current "
-                "state of the disk is read, not the snapshots."
-                % info["snapshots"])
+                "The image holds %d internal snapshot(s): earlier states of "
+                "the disk. What is read here is the current state. Each "
+                "snapshot can be opened as an exhibit of its own."
+                % info["snapshots"] if self.snapshots else
+                "The image says it holds %d internal snapshot(s), but the "
+                "list of them cannot be read." % info["snapshots"])
+            if 0 < len(self.snapshots) < info["snapshots"]:
+                self.findings.append(
+                    "Only the first %d of the list of snapshots can be read."
+                    % len(self.snapshots))
         self.bytes_per_sector = 512
         self.backing_format = None
         if info["backing_off"] and info["backing_len"]:
             self._open_backing(info)
+
+    def _l1_table(self, offset, entries):
+        if offset % self._cluster or offset + 8 * entries > self._file_size:
+            raise QcowError(_t("qcow2.l1_unreadable"))
+        table = array.array("Q")
+        table.frombytes(self._file_read(offset, 8 * entries))
+        if len(table) < entries:
+            raise QcowError(_t("qcow2.l1_unreadable"))
+        if sys.byteorder == "little":
+            table.byteswap()
+        return table
+
+    def _snapshot_table(self, info):
+        """What the image lists of its internal snapshots."""
+        out, at = [], info["snapshots_off"]
+        if at < self._cluster or at % self._cluster:
+            return out
+        for _ in range(min(info["snapshots"], MAX_SNAPSHOTS)):
+            head = self._file_read(at, 40)
+            if len(head) < 40:
+                break
+            l1_off, l1_size, id_len, name_len, taken, _nanos, _ran, \
+                state, extra_len = struct.unpack(">QIHHIIQII", head)
+            if extra_len > 1024:
+                break
+            rest = self._file_read(at + 40, extra_len + id_len + name_len)
+            if len(rest) < extra_len + id_len + name_len:
+                break
+            size = self.size
+            if extra_len >= 8:          # the size of the memory, in full
+                state, = struct.unpack_from(">Q", rest)
+            if extra_len >= 16:
+                size, = struct.unpack_from(">Q", rest, 8)
+            names = rest[extra_len:]
+            out.append({
+                "id": names[:id_len].decode("utf-8", "replace"),
+                "name": names[id_len:].decode("utf-8", "replace"),
+                "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                       time.gmtime(taken)),
+                "size": size,
+                "memory": state,
+                "l1_off": l1_off, "l1_size": l1_size})
+            at += (40 + len(rest) + 7) // 8 * 8
+        return out
+
+    def open_snapshot(self, wanted):
+        """Read the disk as it was at the snapshot with the id `wanted`."""
+        found = [s for s in self.snapshots if s["id"] == wanted]
+        if len(found) != 1:
+            raise QcowError(_t("qcow2.snapshot_unknown") % wanted)
+        s = found[0]
+        span = self._cluster * self._l2_entries
+        needed = -(-s["size"] // span)
+        if min(needed, s["l1_size"]) > MAX_L1:
+            raise QcowError(_t("qcow2.l1_unreadable"))
+        table = self._l1_table(s["l1_off"], min(needed, s["l1_size"]))
+        self._l1, self._l2, self._clusters = table, {}, {}
+        self.size, self.snapshot = s["size"], s
+        self.findings = [f for f in self.findings
+                         if "internal snapshot(s)" not in f]
+        if s["l1_size"] < needed:
+            self.findings.append(
+                "The snapshot's L1 table covers %d bytes of its %d; the rest "
+                "reads as zeros." % (s["l1_size"] * span, s["size"]))
+        if s["memory"]:
+            self.findings.append(
+                "The snapshot also holds the state of the running machine, "
+                "its memory included (%d bytes). That is not read."
+                % s["memory"])
 
     def _open_backing(self, info):
         name = self._file_read(info["backing_off"],
@@ -448,5 +523,8 @@ class Qcow2Image(chain_mod.Child):
             "bytes_per_sector": self.bytes_per_sector,
             "chunk_size": self._cluster,
             "acquisition": acquisition,
+            "snapshots": [
+                {k: s[k] for k in ("id", "name", "taken", "size", "memory")}
+                for s in self.snapshots] if self.snapshot is None else [],
             "findings": list(self.findings) + extra,
         }

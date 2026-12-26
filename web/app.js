@@ -1834,6 +1834,11 @@ function kv(pairs) {
 
 // What a RAID set is made of, as the inspector lists it.
 function raidRows(a) {
+  if (a['snapshot id']) {
+    return [[txt('ui.kv.snapshot'), esc(a.snapshot)],
+            [txt('ui.kv.snapshot_taken'), fmt.time(a['snapshot taken'])],
+            [txt('ui.kv.snapshot_in'), esc(a['member 1'])]];
+  }
   const rows = [[txt('ui.kv.raid_level'), esc(a.level || '')]];
   if (a['chunk size']) rows.push([txt('ui.kv.raid_chunk'), fmt.bytes(a['chunk size'])]);
   if (a.layout) rows.push([txt('ui.kv.raid_layout'), esc(a.layout)]);
@@ -1842,6 +1847,24 @@ function raidRows(a) {
     rows.push([k.replace('member', txt('ui.kv.raid_member')), esc(a[k])]);
   }
   return rows;
+}
+
+// The states of the disk that its image keeps inside it, each with a button
+// that opens it as an exhibit beside this one.
+function snapshotRows(img) {
+  if (!(img.snapshots || []).length) return '';
+  return `<h3>${esc(txt('ui.snapshots.title'))}</h3>
+    ${kv(img.snapshots.map((s, i) => [esc(s.name || s.id),
+      `${fmt.time(s.taken)} <button type="button" class="ghost" data-inner="${i}">${
+        esc(txt('ui.snapshots.open'))}</button>`]))}`;
+}
+
+async function openInnerSnapshot(img, s, path) {
+  const name = txt('ui.snapshots.name', { image: img.segments[0],
+                                          snapshot: s.name || s.id });
+  await openDefinition({ name: name.slice(0, 80), level: 'snapshot',
+                         snapshot: s.id, members: [{ path }] },
+                       { add: true, examiner: examinerName() });
 }
 
 // A memory image's container facts: how much was captured, and what the
@@ -2543,6 +2566,7 @@ function showPartition(p) {
           && [txt('ui.kv.parent_found_by'), esc(a['parent found by'])],
         ...(S.image.raid ? raidRows(a) : []),
       ])}
+      ${snapshotRows(S.image)}
       ${S.image.memory ? memoryRows(S.image) + '<div id="mem-ident"></div>' : ''}
       <h3>${txt('ui.stored_hashes')}</h3>
       ${kv([
@@ -2556,6 +2580,10 @@ function showPartition(p) {
         <button class="ghost" id="btn-verify">${txt('ui.verify_hashes')}</button>
       </div>`;
     $('#btn-verify')?.addEventListener('click', runVerify);
+    const img = S.image;
+    const file = S.exhibits.find(x => x.evidence_id === S.activeId)?.path;
+    $$('#inspect [data-inner]').forEach(b => b.addEventListener('click',
+      () => openInnerSnapshot(img, img.snapshots[+b.dataset.inner], file)));
     if (S.image.memory) loadMemIdent();
     return;
   }
@@ -11405,12 +11433,17 @@ async function raidAssemble() {
   }
   const examiner = $('#raid-examiner').value.trim() || examinerName();
   $('#dlg-raid').close();
-  busy.open(txt('ui.raid.assembling'), def.name);
-  busy.waiting(txt('ui.raid.assembling_detail'));
+  await openDefinition(def, { examiner, casePath, add: RAID.add,
+                              detail: txt('ui.raid.assembling_detail') });
+}
+
+async function openDefinition(def, { examiner, casePath = null, add, detail }) {
+  busy.open(txt(detail ? 'ui.raid.assembling' : 'ui.adding_evidence'), def.name);
+  busy.waiting(detail || txt('ui.reading_container'));
   let r;
   try {
     r = await api.post('raid/open', { definition: def, examiner,
-                                      case: casePath, add: RAID.add });
+                                      case: casePath, add });
     if (r.error) return toast(r.error);
     adoptOpened(r);
     for (const [label, fn] of OPEN_STAGES) {

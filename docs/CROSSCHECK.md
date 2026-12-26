@@ -420,6 +420,8 @@ disks, each holding only what changed from the one before, and write to them:
 QCOW2 over every format QEMU has, VMDK in one file, split and compressed, VDI
 and VHD, whole and with zeroed ranges. Each disk of each chain is read whole by
 the program that made it and by Strata, which has to find the parents itself.
+Snapshots kept inside a QCOW2 are compared with a copy that `qemu-img` has put
+back to each of them, and the list of them with the one QEMU gives.
 Snapshots as ESX writes them are built by the test and read by QEMU. The
 differencing VHDX and VHD disks among the test data of dfVFS, which Windows
 made, are compared with libvhdi, dissect.hypervisor and VirtualBox. libvhdi

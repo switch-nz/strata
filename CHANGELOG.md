@@ -13,6 +13,13 @@ records, not how the code changed.
 
 ### Added
 
+- **Snapshots kept inside a QCOW2 disk can be opened.** QEMU, Proxmox and libvirt can
+  keep earlier states of a virtual disk inside its own file. Strata said how many
+  there were but read only the current state. The disk's details now list each with
+  its name and the time it was taken, and a button opens it as an exhibit beside
+  the current disk, with its own digests. Compared byte for byte with QEMU's
+  reading. The memory a snapshot of a running machine also holds is not read,
+  and that is said.
 - **BitLocker and LUKS2 volumes whose first sector or first header is lost are
   found and can be unlocked**, by the copies such volumes keep. The volume's entry
   says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by

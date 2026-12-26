@@ -49,10 +49,12 @@ ZFS = "zfs"
 LVM = "lvm"
 LDM = "ldm"
 BTRFS = "btrfs"
+SNAPSHOT = "snapshot"           # a state of a disk kept inside its own image
 JOINED = (LVM, LDM, BTRFS)             # read one after another, as one image
-OWN_WORD = (ZFS,) + JOINED           # these say themselves how they go together
+OWN_WORD = (ZFS, SNAPSHOT) + JOINED           # these say themselves how they go together
 LINEAR = "linear"
-LEVELS = (0, 1, 4, 5, 6, 10, LINEAR, ZFS, LVM, LDM, BTRFS)
+LEVELS = (0, 1, 4, 5, 6, 10, LINEAR, ZFS, LVM, LDM, BTRFS,
+          SNAPSHOT)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
 # RAID 6 as the DDF standard for controllers has it, by the names of mdadm.
@@ -155,7 +157,10 @@ def clean_definition(d, inner=0):
         raw = [m for m in raw if not isinstance(m, dict) or
                m.get("path") not in (None, "") or m.get("set") is not None]
     least = {0: 2, 1: 2, LINEAR: 2, 4: 3, 5: 3, 6: 4, 10: 2, ZFS: 1, LVM: 1, LDM: 1,
-             BTRFS: 1}[level]
+             BTRFS: 1, SNAPSHOT: 1}[level]
+    if level == SNAPSHOT and (len(raw) != 1 or not isinstance(
+            d.get("snapshot"), str) or not 0 < len(d["snapshot"]) <= 256):
+        _bad("raid.snapshot_bad")
     if not least <= len(raw) <= MAX_MEMBERS:
         if level == ZFS:
             _bad("raid.zfs_member_count", MAX_MEMBERS)
@@ -188,7 +193,7 @@ def clean_definition(d, inner=0):
             off = _whole(0 if off is None else off, "offset (member %d)" % i)
         if off is not None and not 0 <= off <= MAX_OFFSET:
             _bad("raid.offset_range", i, MAX_OFFSET)
-        if level in JOINED:
+        if level in JOINED or level == SNAPSHOT:
             off = 0                     # the whole disk is read
         if path in (None, ""):
             path = None
@@ -235,6 +240,8 @@ def clean_definition(d, inner=0):
         if d["zones"] not in ZONES:
             _bad("raid.layout_unknown", d["zones"])
         out["zones"] = d["zones"]
+    if level == SNAPSHOT:
+        out["snapshot"] = d["snapshot"]
     if d.get("size") is not None and level not in OWN_WORD:
         out["size"] = _whole(d["size"], "size")
         if out["size"] <= 0:
@@ -489,6 +496,24 @@ class RaidImage:
         self._per = None
         self._missing = None
 
+    def _go_back(self):
+        """To the snapshot of the disk that the definition names."""
+        img = self._members[0]
+        name = os.path.basename(self.definition["members"][0]["path"])
+        go = getattr(img, "open_snapshot", None)
+        if go is None:
+            raise RaidError(_t("raid.no_snapshots") % name)
+        try:
+            go(self.definition["snapshot"])
+        except Exception as exc:
+            if isinstance(exc, MemoryError):
+                raise
+            raise RaidError(_t("raid.member_unreadable") % (
+                1, name, getattr(exc, "message", None) or str(exc)))
+        self.size = img.size
+        self._per = None
+        self._missing = None
+
     def _read_joined(self, offset, length):
         out = bytearray()
         for at, img, _ in self.joined:
@@ -507,6 +532,8 @@ class RaidImage:
             return self._pool()
         if self.level in JOINED:
             return self._join()
+        if self.level == SNAPSHOT:
+            return self._go_back()
         d = self.definition
         n = len(self._members)
         self._n = n
@@ -748,6 +775,8 @@ class RaidImage:
         length = min(length, self.size - offset)
         if self.level == ZFS:
             return self.zfs_disks.read_at(offset, length)
+        if self.level == SNAPSHOT:
+            return self._members[0].read_at(offset, length)
         if self.level in JOINED:
             return self._read_joined(offset, length)
         out = bytearray()
@@ -785,7 +814,11 @@ class RaidImage:
     def parent_paths(self):
         """The files this exhibit reads through: the case records them, and
         the saved file listing is checked against them."""
-        return list(self.segment_paths)
+        out = list(self.segment_paths)
+        if self.level == SNAPSHOT:
+            out += [p for p in self._members[0].parent_paths()
+                    if p not in out]
+        return out
 
     # -- what the members hold, as observed --------------------------------
 
@@ -806,6 +839,7 @@ class RaidImage:
             r = self._check_parity(progress)
         else:
             r = {"kind": None, "summary": _t(
+                "raid.snapshot_checked" if self.level == SNAPSHOT else
                 "raid.zfs_checked" if self.level == ZFS else
                 "raid.lvm_checked" if self.level in JOINED else
                 "raid.nothing_to_compare")}
@@ -949,7 +983,8 @@ class RaidImage:
                 progress(0.5 * pos / float(self.size))
         r = self.check_consistency(
             (lambda f: progress(0.5 + 0.5 * f)) if progress else None)
-        note = _t("raid.stores_no_hash") + " " + r["summary"]
+        note = r["summary"] if self.level == SNAPSHOT else \
+            _t("raid.stores_no_hash") + " " + r["summary"]
         return verdict_mod.attach(
             {"computed_md5": md5.hexdigest(),
              "computed_sha1": sha1.hexdigest(),
@@ -959,6 +994,8 @@ class RaidImage:
 
     def _title(self):
         n = len(self._members)
+        if self.level == SNAPSHOT:
+            return "Snapshot in a %s" % self._members[0].info()["format"]
         if self.level == ZFS:
             return "ZFS pool %s (%s)" % (
                 self.zfs_disks.name, "; ".join(self.zfs_disks.describe()))
@@ -982,6 +1019,8 @@ class RaidImage:
                else "Windows dynamic disks" if self.level == LDM
                else "Btrfs volume" if self.level == BTRFS
                else "linear" if self.level == LINEAR
+               else "a snapshot kept inside a disk image"
+               if self.level == SNAPSHOT
                else "RAID %d" % self.level,
                "members": len(d["members"]),
                "members present": sum(1 for m in d["members"]
@@ -994,12 +1033,20 @@ class RaidImage:
             acq["read from"] = "member %d" % (d["primary"] + 1)
         if self.level == ZFS:
             acq["layout"] = "; ".join(self.zfs_disks.describe())
+        elif self.level == SNAPSHOT:
+            s = self._members[0].snapshot
+            acq["snapshot"] = s["name"] or s["id"]
+            acq["snapshot id"] = s["id"]
+            acq["snapshot taken"] = s["taken"]
         elif self.level not in JOINED and self.level != LINEAR:
             acq["size per member used"] = self._per
         for i, m in enumerate(d["members"], 1):
             if self.level == ZFS:
                 acq["member %d" % i] = "%s (data starts at %d)" % (
                     m["path"], self._starts[i - 1])
+                continue
+            if self.level == SNAPSHOT:
+                acq["member 1"] = m["path"]
                 continue
             if self.level in JOINED:
                 acq["member %d" % i] = "%s (starts at 0x%X here)" % (
@@ -1016,6 +1063,8 @@ class RaidImage:
         if self.level in (4, 5, 6) and None in self._members:
             acq["bytes rebuilt from parity so far"] = self._reconstructed
         findings = list(self.findings)
+        if self.level == SNAPSHOT:
+            findings += self._members[0].info()["findings"]
         if self.consistency:
             findings.append(self.consistency["summary"])
         return {
