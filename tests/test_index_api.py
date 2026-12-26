@@ -32,6 +32,10 @@ class IndexApi(unittest.TestCase):
             "STRATA_CONFIG_DIR": os.path.join(self.dir, "cfg")})
         patch.start()
         self.addCleanup(patch.stop)
+        # Which address requests must name; other tests have their own.
+        bound = mock.patch.dict(server._BOUND)
+        bound.start()
+        self.addCleanup(bound.stop)
         self.httpd = server._Server(("127.0.0.1", 0), server.Handler)
         server.set_bound_address("127.0.0.1", self.httpd.server_address[1])
         threading.Thread(target=self.httpd.serve_forever,
