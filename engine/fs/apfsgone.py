@@ -10,11 +10,15 @@ that was deleted.
 The parts of the container that no file uses are gone through for such blocks.
 The volumes of a container share its space, and a block does not say which it
 belongs to. It counts for a volume when the volume's map has the block's own
-number, or when it holds something that is still on the volume as well."""
+number, or when it holds something that is still on the volume as well, or when
+such a block leads to it: another state of the same block, the same file or
+name in both, or a file in one and its name in the other."""
 
+import calendar
 import struct
 import threading
-from collections import ChainMap
+import time
+from collections import ChainMap, defaultdict
 
 from . import fatlost
 
@@ -23,6 +27,7 @@ NODE = fatlost.NODE
 LEAF = b"\x00\x00\x00\x0e\x00\x00\x00"          # after the lowest type byte
 KINDS = (2, 3)
 READ = 4 << 20
+MOST = 20000            # old blocks that are held to tell whose they are
 
 NOTE = ("This folder is not on the volume. It lists deleted files and folders "
         "that were in a folder whose own record was not found.")
@@ -136,6 +141,53 @@ def _is_ours(live, recs):
     return False
 
 
+def _second(when):
+    try:
+        return calendar.timegm(time.strptime(when[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _traces(number, recs):
+    """What ties a block to others of its volume: its own number, which no
+    two volumes share, and the files and names it holds with their times. A
+    file's record and its name agree on the number, the folder and the name,
+    and are from the same moment where it was made there."""
+    out = {("block", number)}
+    links = [(oid, ino.get("parent"), ino.get("xname"), ino.get("created"))
+             for oid, ino in recs["inode"].items()]
+    for oid, parent, _name, made in links:
+        if oid > 3 and made:
+            out.add(("file", oid, parent, made))
+    for parent, names in recs["drec"].items():
+        for d in names:
+            if parent != 1 and d["added"]:
+                out.add(("name", parent, d["name"], d["file_id"], d["added"]))
+                links.append((d["file_id"], parent, d["name"], d["added"]))
+    for oid, parent, name, made in links:
+        when = _second(made)
+        if oid > 3 and name and when is not None:
+            # Two moments within a second share one of these.
+            out.update(("link", oid, parent, name, when + n) for n in (0, 1))
+    return out
+
+
+def _led_to(ours, others):
+    """Those of `others`, {block: traces}, that the traces `ours` lead to,
+    from one to the next."""
+    held = defaultdict(list)
+    for block, traces in others.items():
+        for t in traces:
+            held[t].append(block)
+    out, queue = set(), list(ours)
+    while queue:
+        for block in held.pop(queue.pop(), ()):
+            if block not in out:
+                out.add(block)
+                queue += others[block]
+    return out
+
+
 class Lost(object):
     """What ApfsVolume has of this. It is looked for once the volume is walked
     or the folder is opened, as fatlost.Lost does."""
@@ -173,6 +225,7 @@ class Lost(object):
         others = [v for v in self.c.volumes() if v.oid != self.oid]
         gone, ages = _empty(), {}
         used, unplaced = [], []
+        ours, unsure = set(), {}
         for block, raw in blocks:
             recs = _empty()
             try:
@@ -183,13 +236,27 @@ class Lost(object):
             number, xid = node.hdr.oid, node.hdr.xid
             if xid > self.c.nx["next_xid"]:
                 continue
-            if kept is None and others and number not in self.omap \
-                    and not _is_ours(live, recs):
-                if not any(number in v.omap for v in others):
-                    unplaced.append(block)
-                continue
+            if kept is None and others:
+                if number not in self.omap and not _is_ours(live, recs):
+                    if not any(number in v.omap for v in others):
+                        unplaced.append(block)
+                        if len(unsure) < MOST:
+                            unsure[block] = _traces(number, recs)
+                    continue
+                if len(ours) < 1 << 20:
+                    ours |= _traces(number, recs)
             if self._add(live, gone, ages, recs, xid):
                 used.append(block)
+        led = _led_to(ours, unsure) if unsure else ()
+        for block in sorted(led):
+            raw, recs = self.source.read_at(
+                block * self.block_size, self.block_size), _empty()
+            node = BTreeNode(raw, self.block_size)
+            self._read_leaf(node, recs)
+            if self._add(live, gone, ages, recs, node.hdr.xid):
+                used.append(block)
+        if led:
+            unplaced = [b for b in unplaced if b not in led]
         if kept is None:
             self._unplaced = len(unplaced)
             if self.lost_store:
