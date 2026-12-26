@@ -1089,6 +1089,7 @@ class Layout(dict):
         self.regions = {}
         self.locked = {}        # {offset: the entry before it was unlocked}
         self.vaults = {}        # {offset: what reads it, now unlocked}
+        self.over = {}          # {offset: the together.Joined it is in}
 
 
 def region(source, layout, part):
@@ -1128,8 +1129,10 @@ def _locate(layout, part, offset):
     if here is None or here[0] is None:
         return here
     at, left = here[0], min(left, here[1])
-    if p.get("inside") is not None:
-        here = _locate(layout, p["inside"], at)
+    over = getattr(layout, "over", {}).get(part)
+    if over is not None or p.get("inside") is not None:
+        here = _locate(layout, p["inside"], at) if over is None \
+            else over.place(at)
         if here is None:
             return None
         at, left = here[0], min(left, here[1])
@@ -1178,6 +1181,12 @@ def unlocked(layout, part, vault):
     if hasattr(vault, "place") and _entry(layout, part):
         layout.vaults[part] = vault
         _entry(layout, part)["displaced"] = True
+
+
+def holds(layout, part):
+    """What is listed of the inside of the unlocked volume `part`."""
+    return [p for p in layout["partitions"] if p.get("inside") == part or
+            part in (p.get("across") or ())]
 
 
 def locked(layout, part):
@@ -1928,34 +1937,7 @@ def open_btrfs(source, layout):
     for used, twice in btrfsdisks.groups(found):
         first = used[0]
         reader = btrfsdisks.Devices(used, first.title)
-        listed = ", ".join("%s (device %d)" % (d.title, d.devid)
-                           for d in sorted(used, key=lambda d: d.devid))
-        notes = ["This Btrfs volume is spread over %d devices, and is read "
-                 "from the %d here: %s." % (first.count, len(used), listed)]
-        if len(used) < first.count:
-            notes.append(
-                "Files that need a device that is not here cannot be read, "
-                "and some can be missing from the folders without a word, "
-                "unless the volume keeps a copy or parity of them elsewhere.")
-        old = [d for d in used if d.devid in reader.stale]
-        if old:
-            notes.append(
-                "%s %s not written when the volume last was (change %d; the "
-                "volume is at %d), so what only %s can be out of date." % (
-                    ", ".join(d.title for d in old),
-                    "was" if len(old) == 1 else "were",
-                    max(d.generation for d in old), first.generation,
-                    "it has" if len(old) == 1 else "they have"))
-        if twice:
-            notes.append("%s %s of a device that is here already, and %s not "
-                         "used." % (
-                             ", ".join(d.title for d in twice),
-                             "is another copy" if len(twice) == 1 else
-                             "are other copies",
-                             "is" if len(twice) == 1 else "are"))
-        log = _btrfs_log_note(reader, 0, reader.size)
-        if log:
-            notes.append(log)
+        notes = btrfs_notes(used, twice, reader)
         for d in used[1:] + twice:
             # Not a volume to open or search: that is the one listed first.
             d.part.update({"container": True, "detected": None, "label": None,
@@ -1972,6 +1954,40 @@ def open_btrfs(source, layout):
             "size": reader.size, "sector_count": reader.size // ss,
             "pieces": len(used), "note": " ".join(notes),
             "label": volume_label(reader, 0, "Btrfs")})
+
+
+def btrfs_notes(used, twice, reader):
+    """What to say of a Btrfs volume read from several of its devices."""
+    first = used[0]
+    listed = ", ".join("%s (device %d)" % (d.title, d.devid)
+                       for d in sorted(used, key=lambda d: d.devid))
+    notes = ["This Btrfs volume is spread over %d devices, and is read "
+             "from the %d here: %s." % (first.count, len(used), listed)]
+    if len(used) < first.count:
+        notes.append(
+            "Files that need a device that is not here cannot be read, "
+            "and some can be missing from the folders without a word, "
+            "unless the volume keeps a copy or parity of them elsewhere.")
+    old = [d for d in used if d.devid in reader.stale]
+    if old:
+        notes.append(
+            "%s %s not written when the volume last was (change %d; the "
+            "volume is at %d), so what only %s can be out of date." % (
+                ", ".join(d.title for d in old),
+                "was" if len(old) == 1 else "were",
+                max(d.generation for d in old), first.generation,
+                "it has" if len(old) == 1 else "they have"))
+    if twice:
+        notes.append("%s %s of a device that is here already, and %s not "
+                     "used." % (
+                         ", ".join(d.title for d in twice),
+                         "is another copy" if len(twice) == 1 else
+                         "are other copies",
+                         "is" if len(twice) == 1 else "are"))
+    log = _btrfs_log_note(reader, 0, reader.size)
+    if log:
+        notes.append(log)
+    return notes
 
 
 def _less(span, others):
@@ -2027,15 +2043,21 @@ def _ldm_note(g, v, reader, places):
     return " ".join(out)
 
 
-def open_lvm(source, layout, inside=None, base=0):
+def open_lvm(source, layout, inside=None, base=0, together=False):
     """List the logical volumes of the LVM2 physical volumes in `layout`
     after the one each starts on. With `inside`, a partition that has been
     unlocked, the physical volume is what `source`, its decrypted bytes,
-    holds, and those start at `base` in the image. True if any were added."""
+    holds, and those start at `base` in the image. With `together`, `source`
+    is the together.Joined of several such. True if any were added."""
     from . import lvm
     from .ewf import OffsetReader
 
-    if inside is None:
+    if together:
+        homes = {at: i.part for at, i in zip(source.starts, source.inners)}
+        places = [(at, i.size) for at, i in zip(source.starts,
+                                                source.inners)]
+        where, inside = source.position, True
+    elif inside is None:
         homes = {p["offset"]: p for p in layout["partitions"]
                  if p.get("detected") == "LVM2"}
         places = [(p["offset"], p["size"]) for p in homes.values()]
@@ -2075,7 +2097,10 @@ def open_lvm(source, layout, inside=None, base=0):
             "scheme": "LVM", "type_id": "-", "label": None, "detected": None,
             "start_sector": on_image // ss, "sector_count": size // ss,
             "offset": on_image, "size": size, "allocated": True}, **entry)
-        if inside is not None:
+        if together:
+            entry["across"] = [i.offset for i in source.inners]
+            layout.over[on_image] = source
+        elif inside is not None:
             entry["inside"] = inside["offset"]
         if reader is not None:
             layout.regions[on_image] = reader
@@ -2220,6 +2245,11 @@ def open_lvm(source, layout, inside=None, base=0):
                     text += (" Its volumes can be read with the images of "
                              "all its disks: \"LVM disks\" in the RAID "
                              "dialog.")
+                else:
+                    text += (" If they are encrypted too, unlock them as "
+                             "well; if they are other disks, open the images "
+                             "of all of them as one first: \"LVM disks\" in "
+                             "the RAID dialog.")
             if refused:
                 text += " Not read: %s." % "; ".join(refused)
             _lvm_home(h, inside, " ".join([text] + p.findings))

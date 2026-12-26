@@ -131,6 +131,29 @@ echo mine > /mnt/folder/in-the-snapshot; umount /mnt
 echo "REMOVED vg4/data folder/file2"; echo "REMOVED vg4/one folder/file1"
 for v in data first second one two one-then; do now vg4/$v; done
 
+# vg5 and a Btrfs volume: each over two disks that are encrypted by themselves.
+for d in g h i j; do
+  q cryptsetup luksFormat -q --type luks$([ $d = g ] && echo 1 || echo 2) --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /tmp/key /dev/vd$d
+  q cryptsetup open --key-file /tmp/key /dev/vd$d crypt-$d
+done
+q pvcreate -y /dev/mapper/crypt-g /dev/mapper/crypt-h
+q vgcreate -y vg5 /dev/mapper/crypt-g /dev/mapper/crypt-h
+q lvcreate -y -n across -l 5 vg5 /dev/mapper/crypt-h
+q lvextend -l +6 vg5/across /dev/mapper/crypt-g
+q lvcreate -y -n striped -i 2 -I 16k -l 10 vg5
+fill vg5/across 10; fill vg5/striped 20
+q mkfs.btrfs -q -f -L spread -d raid0 -m raid1 /dev/mapper/crypt-i /dev/mapper/crypt-j
+btrfs device scan > /dev/null 2>&1
+q mount -t btrfs -o compress=no /dev/mapper/crypt-i /mnt
+mkdir /mnt/folder
+i=0
+while [ $i -lt 30 ]; do
+  dd if=/dev/urandom of=/mnt/folder/file$i bs=4k count=$((i * 37 % 200 + 1)) 2>/dev/null
+  echo "FILE spread folder/file$i $(sha256sum < /mnt/folder/file$i | cut -d' ' -f1)"
+  i=$((i + 1))
+done
+umount /mnt
+
 sync
 echo 3 > /proc/sys/vm/drop_caches
 for v in $(lvm lvs --noheadings -o lv_full_name 2>/dev/null); do
@@ -142,6 +165,7 @@ lvm lvs -a --noheadings --separator '|' -o lv_full_name,segtype,seg_start_pe,seg
 q vgchange -an vg2
 q cryptsetup close crypt
 q vgchange -an
+for d in g h i j; do q cryptsetup close crypt-$d; done
 sync
 echo TRUTH-END
 poweroff -f

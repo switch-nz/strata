@@ -524,7 +524,8 @@ volumes among them, inside LUKS too, and the machine writes down the digest of
 every volume and file as it reads them, and where each volume lies. Strata's reading of the disks is then compared with
 that: contents, files, the position on the disk given for each file, that every
 byte of the disk is listed once, and that a volume it cannot read is named with
-the reason. The results are in
+the reason. A volume group and a Btrfs volume, each over two disks that are
+encrypted by themselves, are compared the same way. The results are in
 [CROSSCHECK-LVM-RESULTS.md](CROSSCHECK-LVM-RESULTS.md).
 
 `tests/crosscheck_lvmraid.py` does the same for LVM's own RAID, in every layout

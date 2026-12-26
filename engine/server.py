@@ -80,6 +80,7 @@ from . import leftover as leftover_mod
 from . import sparse as sparse_mod
 from . import mdraid as mdraid_mod
 from . import structure as structure_mod
+from . import together as together_mod
 from . import volume as volume_mod
 from . import logical as logical_mod
 from . import casedb as casedb_mod
@@ -1299,41 +1300,57 @@ class Session:
         return v
 
     def close_volume(self, offset):
-        """Forget an unlocked volume, and the logical volumes inside it."""
+        """Forget an unlocked volume, and the volumes inside it."""
         ev = self.current
-        inner = [p["offset"] for p in ev.volumes["partitions"]
-                 if p.get("inside") == offset] if ev is not None else []
-        for at in inner:
-            self.close_volume(at)
-            ev.volumes.regions.pop(at, None)
-            if REGISTRY is not None:
-                REGISTRY.drop_shared("fs", ev.path, at)
-                REGISTRY.drop_shared("vault", ev.path, at)
-        was = ev.volumes.locked.pop(offset, None) if ev is not None else None
-        if was is not None:
-            ev.volumes["partitions"] = [
-                was if p["offset"] == offset else p
-                for p in ev.volumes["partitions"]
-                if p.get("inside") != offset]
+        others = self._close_inside(offset, ev) if ev is not None else ()
         if ev is not None:
             volume_mod.locked(ev.volumes, offset)
         for cache in (self.unlocked, self.vault_cache, self.fs_cache,
                       self.reader_cache):
             cache.pop(offset, None)
         self._structures = None
+        for at in others:               # what they hold without this one
+            if at in ev.unlocked:
+                self.open_lvm(at, ev)
+
+    def _close_inside(self, offset, ev):
+        """Forget the volumes inside an unlocked one. Returns the other
+        unlocked volumes that some of them were also in."""
+        layout, others = ev.volumes, set()
+        inner = volume_mod.holds(layout, offset)
+        for p in inner:
+            others.update(p.get("across") or ())
+        for p in inner:
+            at = p["offset"]
+            self.close_volume(at)
+            layout.regions.pop(at, None)
+            layout.over.pop(at, None)
+            if REGISTRY is not None:
+                REGISTRY.drop_shared("fs", ev.path, at)
+                REGISTRY.drop_shared("vault", ev.path, at)
+        gone = {id(p) for p in inner}
+        was = {at: layout.locked.pop(at) for at in others | {offset}
+               if at in layout.locked}
+        layout["partitions"] = [was.get(p["offset"], p)
+                                for p in layout["partitions"]
+                                if id(p) not in gone]
+        return sorted(others - {offset})
 
     def open_lvm(self, offset, ev):
         """List the logical volumes on an LVM2 physical volume inside a
         partition that has just been unlocked, which is how Linux's
-        installers encrypt a system."""
+        installers encrypt a system. Where it is one of several unlocked
+        volumes that hold something together, that is listed."""
         volume_mod.unlocked(ev.volumes, offset, ev.unlocked[offset])
         part = next((p for p in ev.volumes["partitions"]
                      if p["offset"] == offset), None)
         src = part and self.reader(offset, part["size"], part["slot"], ev=ev)
-        if not src or any(p.get("inside") == offset
-                          for p in ev.volumes["partitions"]):
+        if not src or volume_mod.holds(ev.volumes, offset):
             return False
         try:
+            shared = self._together(offset, ev)
+            if shared is not None:
+                return shared
             return volume_mod.open_lvm(
                 src, ev.volumes, part,
                 getattr(ev.unlocked[offset], "payload_offset", 0))
@@ -1342,6 +1359,26 @@ class Session:
                 "The LVM2 volumes inside %s could not be listed: %s" % (
                     part["slot"], exc))
             return False
+
+    def _together(self, offset, ev):
+        """List what the volume at `offset` holds together with others that
+        are unlocked; None if there is nothing like that."""
+        def inner(at):
+            p = next((p for p in ev.volumes["partitions"]
+                      if p["offset"] == at), None)
+            got = p and self.reader(at, p["size"], p["slot"], ev=ev)
+            return together_mod.Inner(ev.volumes, p, got) if got else None
+
+        new = inner(offset)
+        if new is None or new.group is None:
+            return None
+        found = [i for i in map(inner, sorted(ev.unlocked)) if i]
+        found = [i.offset for i in together_mod.of_one_group(found, new)]
+        if not found:
+            return together_mod.say_alone(ev.volumes, new) or None
+        for at in found:
+            self._close_inside(at, ev)
+        return together_mod.open_all(ev.volumes, [inner(at) for at in found])
 
     def _note_unlock(self, offset, vault, ev):
         if self.case is None:
@@ -2501,9 +2538,9 @@ class Handler(BaseHTTPRequestHandler):
             info["part"] = part
             # In a ZFS pool there can be more to unlock after the first.
             info["unlocked"] = part in s.unlocked and not info.get("locked")
-            if any(p.get("inside") == part or
-                   p["offset"] == part and p.get("displaced")
-                   for p in s.volumes["partitions"]):
+            if volume_mod.holds(s.volumes, part) or any(
+                    p["offset"] == part and p.get("displaced")
+                    for p in s.volumes["partitions"]):
                 info["volumes"] = s.volumes
             if isinstance(v, (bitlocker_mod.BitLocker, luks_mod.Luks)):
                 # Keys found in the case's memory images this session.
@@ -4744,9 +4781,8 @@ class Handler(BaseHTTPRequestHandler):
                        else ([s.current] if s.current else []))
 
             def holds_others(ev, p):
-                return p.get("container") or any(
-                    q.get("inside") == p["offset"]
-                    for q in ev.volumes["partitions"])
+                return p.get("container") or \
+                    volume_mod.holds(ev.volumes, p["offset"])
 
             def run(progress):
                 filesystems, regions, findings = [], [], []
@@ -5073,9 +5109,9 @@ class Handler(BaseHTTPRequestHandler):
                     s.case.log("volume.unlock.failed", dict(
                         {"part": part}, **({"method": how} if how else {})))
                 r["part"] = part
-                if any(p.get("inside") == part or
-                       p["offset"] == part and p.get("displaced")
-                       for p in s.volumes["partitions"]):
+                if volume_mod.holds(s.volumes, part) or any(
+                        p["offset"] == part and p.get("displaced")
+                        for p in s.volumes["partitions"]):
                     r["volumes"] = s.volumes
                 if origin:
                     r["from_system"] = origin
