@@ -84,8 +84,8 @@ reachable throughout, and deleted entries where the table says so.
 | Filesystem | What is read |
 |---|---|
 | **NTFS** | MFT records and attributes, resident and non-resident; data runs; LZNT1-compressed, sparse and encrypted attributes; valid data length (bytes past it read as zeros, as Windows returns them); alternate data streams; `$STANDARD_INFORMATION` and `$FILE_NAME` timestamps separately; the directory index; deleted records, those whose folder is gone in `$OrphanFiles`; names of deleted files left in folder indexes |
-| **FAT12/16/32** | boot parameter block, cluster chains, long filenames (checked against their short name's checksum), Windows NT's lower-case flags on short names, deleted entries with the first character recovered from a surviving long name, file slack, allocated-extent map |
-| **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, slack |
+| **FAT12/16/32** | boot parameter block, cluster chains, long filenames (checked against their short name's checksum), Windows NT's lower-case flags on short names, deleted entries with the first character recovered from a surviving long name, folders that nothing names any more in `$OrphanFiles`, file slack, allocated-extent map |
+| **exFAT** | allocation bitmap, up-case table, cluster chains including contiguous (NoFatChain) streams, deleted entries, folders that nothing names any more in `$OrphanFiles`, slack |
 | **ext2/3/4** | inodes, extent trees and legacy block maps, inline data, symlinks, and **jbd2 journal recovery** — superseded metadata recovered from the journal is reported as such. Deleted files are listed by name for as long as the journal keeps them, those whose folder is gone by their inode, and a volume that lost power is shown with its journal replayed in memory |
 | **XFS** (versions 4 and 5) | inodes, extent lists and trees, folders of every form, symlinks, extended attributes; deleted files by name for as long as their folder or the volume's log has the name, with the blocks they were in, and as long as the log has them, with their size, owner and times. The log of a volume that lost power is replayed in memory |
 | **Btrfs** (one device or several) | subvolumes and snapshots, extents, inline files, zlib, LZO and Zstandard compression, symlinks, extended attributes; deleted files, folders and subvolumes from the tree blocks that have been replaced, with whether their space has been used again. The log of a volume that lost power is replayed in memory |
@@ -143,8 +143,8 @@ alongside the classification, and the measurement window is always stated.
 
 **Artefacts** — twenty parsers: volume layout, encrypted volumes, the change
 journal (`$UsnJrnl`), the NTFS log (`$LogFile`, shown as recorded), prefetch, shortcuts and Jump Lists, Recycle Bin,
-well-known registry keys, shellbags, Amcache and ShimCache, browser history,
-scheduled tasks, SRUM usage records, the Windows 11 search index,
+well-known registry keys, shellbags, Amcache and ShimCache, browser history
+(Chrome, Edge, Firefox and their relatives; not Internet Explorer's), scheduled tasks, SRUM usage records, the Windows 11 search index,
 Windows event logs, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before
 it runs, and a triage set covers the quick ones in a single pass.

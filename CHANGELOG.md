@@ -11,6 +11,123 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **BitLocker and LUKS2 volumes whose first sector or first header is lost are
+  found and can be unlocked**, by the copies such volumes keep. The volume's entry
+  says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by
+  cryptsetup, with their first sectors wiped. LUKS1 keeps no copy.
+- **Deleted files on HFS+ are listed**, in the folder they were in, or in
+  `$OrphanFiles` when that is not known. macOS writes each change of the catalog to
+  the volume's journal first, and the records found there, and in unused parts of
+  the catalog, give the name, times, size and place of files that are gone. How far
+  back that goes depends on how much was written since. Each says whether its
+  blocks have been given to something else.
+- **Deleted files on APFS are listed** in the same way. APFS writes a changed
+  catalog block to a new place and leaves the old one until its space is used
+  again, so the parts of the container that no file uses are gone through for
+  them. This runs in the background. A block does not say which of a container's
+  volumes it is from: where that cannot be told, it is left out and that is said.
+  Not on encrypted volumes.
+- **More names of deleted files on NTFS**: those left at the end of a folder's own
+  file record, where Windows keeps the index of a small folder. On a real Windows
+  Vista disk 604 more names were found, next to 1,913 from the rest of the index.
+- **Deleted files on ext2/3/4 whose folder is gone are listed**, in `$OrphanFiles` at
+  the top of the volume. The inode tables, and the journal's older copies of them,
+  are gone through for files that no folder names. Those with something left of
+  their content come first. The others, of which ext3 and ext4 clear all but the
+  times, the owner and the mode, are in a folder of their own there. Names are not
+  known, so they are listed by inode number. A file that is in use and has lost its
+  name, as when its folder is damaged, is listed too and is not called deleted.
+  This runs in the background as it does for FAT. On the published ext3 image all
+  23 such files that The Sleuth Kit finds are listed.
+
+### Fixed
+
+- **A file whose list of blocks is damaged is no longer read with zeros, or with
+  later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
+  part that a damaged list described read as zeros, with a note on the file. On HFS+
+  and APFS what came after a lost record was joined to what came before it, with no
+  note. Such a file is now refused from that part on, with the reason, so it gets no
+  hash that is not its own. The parts whose place is known can still be read.
+  **Look again at hashes and exports of files on damaged volumes** of these kinds.
+- **A right password or key is no longer called wrong because the first copy of a
+  BitLocker or LUKS2 volume's key records is damaged.** Strata used the first copy
+  that it could read, and did not check it. Each copy has a checksum, which is now
+  checked, and a sound copy is used. When none is sound, the volume says so. **Try
+  again volumes that refused a password you trust.** Undamaged volumes are not
+  affected.
+- **On HFS+ and APFS, three kinds of file no longer read as empty**: one compressed
+  by a method Strata does not read (LZBITMAP), one flagged as compressed whose
+  attribute is lost, and on HFS+ a hard link whose file is not found. Their details
+  said so, but a hash, export or search took them for empty files. They are now
+  refused with the reason.
+- **Btrfs: content is checked against the checksums the volume keeps.** Where a part
+  of a file does not match, and there is no other copy that does, the volume's
+  damage list names the file and the place, and the content is given as it is on
+  the disk. Where another copy matches, that one is read. Before, damaged content was
+  given with no word of it, also where a good copy was there. Volumes made with
+  xxHash checksums now have their records checked too.
+
+## [0.22.0] - 2026-12-26
+
+This release is mostly corrections. Strata's results were compared with those of
+other tools on public disks, registries and memory captures, and what was wrong is
+put right here.
+
+**Look again at these, if read with 0.21.0 or earlier:**
+
+- **Opened folders (shellbags)**, on every version of Windows: when a folder was
+  last opened, and folders that were missing or had no proper name.
+- **Windows XP and Vista user activity**: the programs under UserAssist, and on XP
+  most of the opened folders, were not listed.
+- **The hostname in the registry report**, where it was missing.
+- **Event logs that were cleared**: records left over in the file were listed as if
+  they were current.
+- **Windows memory captures**: DLLs, handles, memory regions (also those listed as
+  possible injected code), and programs exported from memory.
+- **Linux memory captures**: the environment variables of programs that change
+  their own title, such as the SSH server.
+- **Computers where Internet Explorer, or Edge before 2020, was used**: Strata does
+  not read that history, and did not say so.
+- **Disks of FreeBSD with ZFS** that were said to have no recognised file system.
+- **Hashes of files on damaged volumes** that equal the hash of an empty file.
+- **Formatted FAT and exFAT media**, such as memory cards, where names or times of
+  earlier files matter.
+
+Each is described below.
+
+**Known limits:**
+
+- **No independent check exists for some results.** ZFS could be compared with
+  OpenZFS only. For deleted files on XFS and Btrfs there is no accepted tool to
+  compare with; they were checked on volumes whose content was known.
+- **Deleted files whose folder is gone** are looked for on NTFS, FAT and exFAT, not
+  yet on ext2/3/4, HFS+ or APFS.
+- **A file on a damaged volume whose list of blocks is damaged**, and not its own
+  record, can still be read wrongly, so its hash is not that of the file. On
+  ext2/3/4 and XFS there are zeros for what is missing, and a note on the file. On
+  HFS+ and APFS what comes after a lost record is joined to what came before it,
+  with no note. That was found by reading the code and shown on volumes built for
+  the tests, not on a real one.
+- **On HFS+ and APFS three kinds of file read as empty**, with the hash of an empty
+  file: one compressed by a method Strata does not read (LZBITMAP), one flagged as
+  compressed whose compression attribute is lost, and on HFS+ a hard link whose file
+  is not found. The file's details show it, but its hash, export and search do not
+  say so.
+- **On a BitLocker or LUKS2 volume whose first copy of the key records is damaged**
+  but can still be read, Strata uses that copy without checking its checksum. A right
+  password or key can then be reported as wrong. Undamaged volumes are not affected.
+- **On Btrfs, content that does not match the volume's own checksum** is given
+  without saying so, also where another copy that matches is there. The volume's
+  own records are checked, except on volumes made with xxHash checksums.
+- **The Windows memory corrections** were measured on one Windows 11 capture. On the
+  four public captures of Windows XP, Vista and 10 the results still agree with
+  Volatility, apart from differences that are explained.
+- The other limits named in the notes of 0.21.0 still hold.
+
+### Look again, in detail
+
 **Look again at shellbags (the list of opened folders) read with 0.21.0 or
 earlier.** The time shown as "last opened" was the time the folder's own registry
 key was written, which is also written when a folder inside it is opened. A folder
@@ -103,34 +220,6 @@ recognised file system starts there. It is now opened.
   result. The folder's own name is not known, so it is called by its place.
   **Look again at memory cards and USB sticks that were formatted** where names
   or times of earlier files matter.
-- **BitLocker and LUKS2 volumes whose first sector or first header is lost are
-  found and can be unlocked**, by the copies such volumes keep. The volume's entry
-  says so. Checked on BitLocker volumes made by Windows 11 and LUKS2 volumes made by
-  cryptsetup, with their first sectors wiped. LUKS1 keeps no copy.
-- **Deleted files on HFS+ are listed**, in the folder they were in, or in
-  `$OrphanFiles` when that is not known. macOS writes each change of the catalog to
-  the volume's journal first, and the records found there, and in unused parts of
-  the catalog, give the name, times, size and place of files that are gone. How far
-  back that goes depends on how much was written since. Each says whether its
-  blocks have been given to something else.
-- **Deleted files on APFS are listed** in the same way. APFS writes a changed
-  catalog block to a new place and leaves the old one until its space is used
-  again, so the parts of the container that no file uses are gone through for
-  them. This runs in the background. A block does not say which of a container's
-  volumes it is from: where that cannot be told, it is left out and that is said.
-  Not on encrypted volumes.
-- **More names of deleted files on NTFS**: those left at the end of a folder's own
-  file record, where Windows keeps the index of a small folder. On a real Windows
-  Vista disk 604 more names were found, next to 1,913 from the rest of the index.
-- **Deleted files on ext2/3/4 whose folder is gone are listed**, in `$OrphanFiles` at
-  the top of the volume. The inode tables, and the journal's older copies of them,
-  are gone through for files that no folder names. Those with something left of
-  their content come first. The others, of which ext3 and ext4 clear all but the
-  times, the owner and the mode, are in a folder of their own there. Names are not
-  known, so they are listed by inode number. A file that is in use and has lost its
-  name, as when its folder is damaged, is listed too and is not called deleted.
-  This runs in the background as it does for FAT. On the published ext3 image all
-  23 such files that The Sleuth Kit finds are listed.
 
 ### Fixed
 
@@ -141,30 +230,6 @@ recognised file system starts there. It is now opened.
   ZFS. Such files are named among those that could not be hashed. **Look again at
   hashes of files on damaged volumes** where many files share the hash of an empty
   file (MD5 `d41d8cd98f00b204e9800998ecf8427e`). Sound volumes are not affected.
-- **A file whose list of blocks is damaged is no longer read with zeros, or with
-  later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
-  part that a damaged list described read as zeros, with a note on the file. On HFS+
-  and APFS what came after a lost record was joined to what came before it, with no
-  note. Such a file is now refused from that part on, with the reason, so it gets no
-  hash that is not its own. The parts whose place is known can still be read.
-  **Look again at hashes and exports of files on damaged volumes** of these kinds.
-- **A right password or key is no longer called wrong because the first copy of a
-  BitLocker or LUKS2 volume's key records is damaged.** Strata used the first copy
-  that it could read, and did not check it. Each copy has a checksum, which is now
-  checked, and a sound copy is used. When none is sound, the volume says so. **Try
-  again volumes that refused a password you trust.** Undamaged volumes are not
-  affected.
-- **On HFS+ and APFS, three kinds of file no longer read as empty**: one compressed
-  by a method Strata does not read (LZBITMAP), one flagged as compressed whose
-  attribute is lost, and on HFS+ a hard link whose file is not found. Their details
-  said so, but a hash, export or search took them for empty files. They are now
-  refused with the reason.
-- **Btrfs: content is checked against the checksums the volume keeps.** Where a part
-  of a file does not match, and there is no other copy that does, the volume's
-  damage list names the file and the place, and the content is given as it is on
-  the disk. Where another copy matches, that one is read. Before, damaged content was
-  given with no word of it, also where a good copy was there. Volumes made with
-  xxHash checksums now have their records checked too.
 - **Linux memory: part of a program's title is no longer shown as an environment
   variable.** A program can write a title over its own command line, as the SSH
   server does, and a long one goes on into its environment. The end of the title
