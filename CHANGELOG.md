@@ -52,6 +52,11 @@ Each is described below.
   HFS+ and APFS what comes after a lost record is joined to what came before it,
   with no note. That was found by reading the code and shown on volumes built for
   the tests, not on a real one.
+- **On HFS+ and APFS three kinds of file read as empty**, with the hash of an empty
+  file: one compressed by a method Strata does not read (LZBITMAP), one flagged as
+  compressed whose compression attribute is lost, and on HFS+ a hard link whose file
+  is not found. The file's details show it, but its hash, export and search do not
+  say so.
 - **On Btrfs, content that does not match the volume's own checksum** is given
   without saying so, also where another copy that matches is there. The volume's
   own records are checked, except on volumes made with xxHash checksums.
