@@ -119,12 +119,77 @@ class Sets(unittest.TestCase):
         self.assertIn("c (at 0x0) was still being rebuilt", notes)
 
     def test_sets_that_are_not_read(self):
-        s = self.one(a=b.member(content(4), 0, 4, 4))
+        s = self.one(a=b.member(content(4), 0, 4, -4))
         self.assertEqual((s["definition"], s["notes"]), (
-            None, ["Strata does not put together RAID 4 sets."]))
+            None, ["Strata does not put together multipath sets."]))
         s = self.one(a=b.member(content(4), 0, 3, 5, features=4))
         self.assertIsNone(s["definition"])
         self.assertIn("another shape", s["notes"][0])
+
+    def test_raid_4(self):
+        data = content(12)
+        parts = imagebuild_raid.split(data, 5, 4, C, "parity-last")
+        blobs = {"dabc"[i]: b.member(p, i, 4, 4)
+                 for i, p in enumerate(parts)}
+        s = self.one(**blobs)
+        self.assertEqual((s["notes"], s["definition"]["level"]), ([], 4))
+        for gone in (None, "a", "c"):
+            blobs.pop(gone, None)
+            d = self.one(**blobs)["definition"]
+            if gone == "c":
+                self.assertIsNone(d)
+                continue
+            r = opened(blobs, d)
+            self.assertEqual(r.read_at(0, r.size), data)
+            r.check_consistency()
+            self.assertEqual(r.consistency["kind"], None if gone else "parity")
+
+    def test_a_linear_set(self):
+        data = content(12)
+        parts = [data[:2 * C], data[2 * C:7 * C], data[7 * C:]]
+        blobs = {"cab"[i]: b.member(p, i, 3, -1)
+                 for i, p in enumerate(parts)}
+        s = self.one(**blobs)
+        self.assertEqual(s["notes"], [])
+        r = opened(blobs, s["definition"])
+        self.assertEqual(r.read_at(0, r.size + 9), data)
+        self.assertEqual(r.read_at(2 * C - 5, 10), data[2 * C - 5:2 * C + 5])
+        self.assertIn("one after another", r.info()["format"])
+        r.check_consistency()
+        del blobs["a"]
+        self.assertIsNone(self.one(**blobs)["definition"])
+
+    def test_a_set_of_sets(self):
+        data = content(48)
+        halves = [b.member(p, i, 2, 0, uuid=b"outer".ljust(16))
+                  for i, p in enumerate(imagebuild_raid.split(data, 0, 2, C))]
+        blobs = {}
+        for i, half in enumerate(halves):
+            half += bytes(-len(half) % C)
+            for k in range(2):
+                blobs["abcd"[i * 2 + k]] = b.member(
+                    half, k, 2, 1, uuid=(b"inner%d" % i).ljust(16))
+        del blobs["b"]
+        got = look(**blobs)
+        self.assertEqual(len(got["sets"]), 3, got)
+        d = got["sets"][2]["definition"]
+        self.assertEqual([m["set"]["level"] for m in d["members"]], [1, 1])
+        r = opened(blobs, d)
+        self.assertEqual(r.read_at(0, len(data)), data)
+        self.assertIn("RAID 1", r.info()["acquisition"]["member 1"])
+
+    def test_a_member_no_partition_covers(self):
+        fs = content(64)
+        one = b.member(fs, 0, 2)
+        disk = bytes(1 << 20) + one + bytes(3 << 20)
+        got = look(a=disk)["sets"]
+        self.assertEqual([m["offset"] for m in got[0]["members"]], [1 << 20])
+        rows = volume.scan(Mem(disk))["partitions"]
+        lost = [p for p in rows if p.get("lost")]
+        self.assertEqual([p["detected"] for p in lost], ["Linux RAID"])
+        self.assertIn("Member 1 of a Linux RAID 1", lost[0]["note"])
+        self.assertIn((1 << 20) + b.DATA,
+                      [p["offset"] for p in rows if p.get("md")])
 
     def test_raid_6_and_10_from_the_disks(self):
         data = content(24)

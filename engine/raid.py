@@ -1,5 +1,6 @@
-"""RAID 0, 1, 5, 6 and 10 sets reassembled from member images, and ZFS pools,
-LVM volume groups, Windows dynamic disks and Btrfs volumes of several devices.
+"""RAID 0, 1, 4, 5, 6 and 10 sets and linear ones (members one after another)
+reassembled from member images, and ZFS pools, LVM volume groups, Windows
+dynamic disks and Btrfs volumes of several devices.
 
 A set is defined by an examiner (name, level, chunk size, layout, and
 the members in slot order, each with the offset where the array's data starts
@@ -14,8 +15,12 @@ Layout names and formulas follow Linux md:
   left-asymmetric  parity as above; data fills the other members in order
   right-symmetric  parity moves from the first member forwards; data wraps
   right-asymmetric parity as above; data fills the other members in order
-RAID 6 has the same four, with its second parity on the member after the
-first. RAID 10 keeps copies of each chunk "near" (on the members after it),
+  parity-last      parity always on the last member, as in RAID 4
+  parity-first     parity always on the first member
+RAID 6 has the first four, with its second parity on the member after the first;
+the three of the DDF standard ("ddf-..."), which weigh the chunks for it in
+another way; and all six with "-6" after the name, which are RAID 5 with the
+second parity on a last member of its own. RAID 10 keeps copies of each chunk "near" (on the members after it),
 "far" (one member on, in the next part of each disk) or "offset" (one member
 on, in the next row).
 Hardware controllers name these differently; the chunk placement is what
@@ -25,9 +30,9 @@ A ZFS pool says itself on each device how it is put together, so its
 definition is only the images, in any order (fs/zfsdisks.py). So do the disks
 of an LVM volume group: they are read one after another, as one image, and
 volume.scan lists the volumes over all of them. A member of one can itself be
-a RAID set, as in a NAS with disks of different sizes. Windows dynamic disks,
-whose own database says what is on them, are read the same way, and so are the
-devices of a Btrfs volume."""
+a RAID set, as in a NAS with disks of different sizes, and so can a member of
+another RAID set. Windows dynamic disks, whose own database says what is on
+them, are read the same way, and so are the devices of a Btrfs volume."""
 
 import hashlib
 import io
@@ -46,9 +51,17 @@ LDM = "ldm"
 BTRFS = "btrfs"
 JOINED = (LVM, LDM, BTRFS)             # read one after another, as one image
 OWN_WORD = (ZFS,) + JOINED           # these say themselves how they go together
-LEVELS = (0, 1, 5, 6, 10, ZFS, LVM, LDM, BTRFS)
+LINEAR = "linear"
+LEVELS = (0, 1, 4, 5, 6, 10, LINEAR, ZFS, LVM, LDM, BTRFS)
 LAYOUTS = ("left-symmetric", "left-asymmetric", "right-symmetric",
            "right-asymmetric")
+# RAID 6 as the DDF standard for controllers has it, by the names of mdadm.
+SIX_DDF = ("ddf-zero-restart", "ddf-N-restart", "ddf-N-continue")
+FIVE_LAYOUTS = LAYOUTS + ("parity-last", "parity-first")
+# RAID 5 with the second parity on a member of its own, the last: what Linux
+# has while a RAID 5 becomes a RAID 6, or is left as.
+SIX_AS_FIVE = tuple(name + "-6" for name in FIVE_LAYOUTS)
+SIX_LAYOUTS = LAYOUTS + SIX_DDF + SIX_AS_FIVE
 DEFAULT_LAYOUT = "left-symmetric"
 TEN_LAYOUTS = tuple("%s=%d" % (kind, n) for kind in ("near", "far", "offset")
                     for n in (2, 3, 4))
@@ -62,6 +75,7 @@ MIN_CHUNK = 512
 MAX_CHUNK = 64 << 20
 MAX_MEMBERS = 32
 MAX_NAME = 80
+MAX_DEEP = 3                    # sets inside sets
 MAX_OFFSET = 1 << 50
 
 # How much a consistency report lists; the counts are always complete.
@@ -91,16 +105,17 @@ def _whole(v, what):
     return v
 
 
-def clean_definition(d, inner=False):
+def clean_definition(d, inner=0):
     """A set definition as the client sent it, checked and normalised:
     {"name", "level", "chunk", "layout", "members": [{"path", "offset"}],
     "primary"}. A member with no path is a slot whose disk is missing, which
-    RAID 5 (one), RAID 6 (two), RAID 1 (all but one) and RAID 10 (as long as
+    RAID 4 and 5 (one), RAID 6 (two), RAID 1 (all but one) and RAID 10 (as long as
     a copy of each chunk is left) can be read without. Raises
     ValueError with a message an examiner can act on.
 
-    A member of an LVM volume group has a definition of its own in "set"
-    where it is a RAID set (`inner`) instead of an image."""
+    A member of an LVM volume group or of a RAID set has a definition of its
+    own in "set" where it is a RAID set instead of an image; `inner` says how
+    many sets it is inside."""
     if not isinstance(d, dict):
         _bad("raid.not_object")
     name = d.get("name")
@@ -119,7 +134,7 @@ def clean_definition(d, inner=False):
         _bad("raid.level_unknown", level)
 
     chunk = None
-    if level in (0, 5, 6, 10):
+    if level in (0, 4, 5, 6, 10):
         chunk = _whole(d.get("chunk"), "chunk size")
         if not MIN_CHUNK <= chunk <= MAX_CHUNK or chunk % SECTOR:
             _bad("raid.chunk_range", MIN_CHUNK, MAX_CHUNK)
@@ -128,7 +143,8 @@ def clean_definition(d, inner=False):
     if level in (5, 6, 10):
         layout = d.get("layout") or (TEN_LAYOUTS[0] if level == 10
                                      else DEFAULT_LAYOUT)
-        if layout not in (TEN_LAYOUTS if level == 10 else LAYOUTS):
+        if layout not in (TEN_LAYOUTS if level == 10 else FIVE_LAYOUTS
+                          if level == 5 else SIX_LAYOUTS):
             _bad("raid.layout_unknown", layout)
 
     raw = d.get("members")
@@ -138,7 +154,7 @@ def clean_definition(d, inner=False):
         # Which device is missing is for the pool to say, not the examiner.
         raw = [m for m in raw if not isinstance(m, dict) or
                m.get("path") not in (None, "") or m.get("set") is not None]
-    least = {0: 2, 1: 2, 5: 3, 6: 4, 10: 2, ZFS: 1, LVM: 1, LDM: 1,
+    least = {0: 2, 1: 2, LINEAR: 2, 4: 3, 5: 3, 6: 4, 10: 2, ZFS: 1, LVM: 1, LDM: 1,
              BTRFS: 1}[level]
     if not least <= len(raw) <= MAX_MEMBERS:
         if level == ZFS:
@@ -149,18 +165,20 @@ def clean_definition(d, inner=False):
             _bad("raid.ldm_member_count", MAX_MEMBERS)
         if level == BTRFS:
             _bad("raid.btrfs_member_count", MAX_MEMBERS)
-        _bad("raid.member_count", level, least, MAX_MEMBERS)
+        _bad("raid.member_count", title(level), least, MAX_MEMBERS)
     members, seen = [], set()
     for i, m in enumerate(raw, 1):
         if not isinstance(m, dict):
             _bad("raid.not_object")
         if m.get("set") is not None:
-            if level != LVM:
+            if level in OWN_WORD and level != LVM or inner + 1 >= MAX_DEEP:
                 _bad("raid.set_in_set", i)
-            made = clean_definition(m["set"], inner=True)
+            made = clean_definition(m["set"], inner=inner + 1)
             if made in [x.get("set") for x in members]:
                 _bad("raid.member_twice", i, made["name"])
             members.append({"path": None, "offset": 0, "set": made})
+            if level != LVM:
+                _place(m, members[-1], i)
             continue
         path = m.get("path")
         off = m.get("offset", None if level == ZFS else 0)
@@ -185,16 +203,12 @@ def clean_definition(d, inner=False):
         members.append({"path": path, "offset": off})
         # Only where it is said, so that a definition that does not say it
         # is the same definition it was.
-        length = m.get("length")
-        if length is not None and path is not None and level not in OWN_WORD:
-            length = _whole(length, "length (member %d)" % i)
-            if not 0 < length <= MAX_OFFSET:
-                _bad("raid.offset_range", i, MAX_OFFSET)
-            members[-1]["length"] = length
-    missing = [i for i, m in enumerate(members) if m["path"] is None]
-    if level == 0 and missing:
+        if path is not None and level not in OWN_WORD:
+            _place(m, members[-1], i)
+    missing = [i for i, m in enumerate(members) if absent(m)]
+    if level in (0, LINEAR) and missing:
         _bad("raid.raid0_missing")
-    if level == 5 and len(missing) > 1:
+    if level in (4, 5) and len(missing) > 1:
         _bad("raid.raid5_two_missing")
     if level == 6 and len(missing) > 2:
         _bad("raid.raid6_three_missing")
@@ -210,9 +224,10 @@ def clean_definition(d, inner=False):
     if level == 1:
         primary = d.get("primary")
         if primary is None:
-            primary = next(i for i, m in enumerate(members) if m["path"])
+            primary = next(i for i, m in enumerate(members)
+                           if not absent(m))
         primary = _whole(primary, "primary member")
-        if not 0 <= primary < len(members) or members[primary]["path"] is None:
+        if not 0 <= primary < len(members) or absent(members[primary]):
             _bad("raid.primary_bad")
     out = {"name": name, "level": level, "chunk": chunk, "layout": layout,
            "members": members, "primary": primary}
@@ -220,7 +235,32 @@ def clean_definition(d, inner=False):
         if d["zones"] not in ZONES:
             _bad("raid.layout_unknown", d["zones"])
         out["zones"] = d["zones"]
+    if d.get("size") is not None and level not in OWN_WORD:
+        out["size"] = _whole(d["size"], "size")
+        if out["size"] <= 0:
+            _bad("raid.offset_range", 1, MAX_OFFSET)
     return out
+
+
+def _place(m, out, i):
+    """Where in member `i` the set's data is, checked."""
+    out["offset"] = _whole(m.get("offset") or 0, "offset (member %d)" % i)
+    if not 0 <= out["offset"] <= MAX_OFFSET:
+        _bad("raid.offset_range", i, MAX_OFFSET)
+    if m.get("length") is not None:
+        out["length"] = _whole(m["length"], "length (member %d)" % i)
+        if not 0 < out["length"] <= MAX_OFFSET:
+            _bad("raid.offset_range", i, MAX_OFFSET)
+
+
+def absent(member):
+    """Whether a slot of a definition is that of a missing disk."""
+    return member["path"] is None and not member.get("set")
+
+
+def title(level):
+    return "RAID %s" % level if isinstance(level, int) else "A linear set" \
+        if level == LINEAR else level
 
 
 def _ten_covered(layout, members):
@@ -228,7 +268,7 @@ def _ten_covered(layout, members):
     is."""
     near, far, _ = ten_layout(layout)
     n = len(members)
-    return all(any(members[(c * near + i + f * near) % n]["path"]
+    return all(any(not absent(members[(c * near + i + f * near) % n])
                    for i in range(near) for f in range(far))
                for c in range(n))
 
@@ -261,6 +301,8 @@ def is_set_id(path):
 # -- geometry -----------------------------------------------------------------
 
 def parity_disk(layout, row, n):
+    if layout.startswith("parity"):
+        return n - 1 if layout == "parity-last" else 0
     if layout.startswith("left"):
         return (n - 1) - (row % n)
     return row % n
@@ -276,16 +318,35 @@ def data_disk(layout, row, k, n):
 
 def six_parity(layout, row, n):
     """The members that hold P and Q in a row of RAID 6."""
+    if layout in SIX_AS_FIVE:
+        return parity_disk(layout[:-2], row, n - 1), n - 1
+    if layout == "ddf-N-continue":
+        p = n - 1 - row % n
+        return p, (p - 1) % n
+    if layout == "ddf-N-restart":
+        p = n - 1 - (row + 1) % n
+        return p, (p + 1) % n
     p = parity_disk(layout, row, n)
     return p, (p + 1) % n
 
 
 def six_data(layout, row, k, n):
     """The member that holds data chunk `k` of a row of RAID 6."""
+    if layout in SIX_AS_FIVE:
+        return data_disk(layout[:-2], row, k, n - 1)
     p, q = six_parity(layout, row, n)
     if layout in ("left-symmetric", "right-symmetric"):
         return (p + 2 + k) % n
+    if layout == "ddf-N-continue":
+        return (p + 1 + k) % n
     return [i for i in range(n) if i not in (p, q)][k]
+
+
+def six_power(layout, i, p, q, n):
+    """Which power of 2 the chunk of member `i` is multiplied by for Q."""
+    if layout in SIX_AS_FIVE:           # counted without the member with P
+        return i - (i > p)
+    return i if layout in SIX_DDF else (i - q - 1) % n
 
 
 def _powers():
@@ -340,7 +401,7 @@ class RaidImage:
         self.path = set_id(d)
         self.level = d["level"]
         self.chunk = d["chunk"]
-        self.layout = d["layout"]
+        self.layout = "parity-last" if self.level == 4 else d["layout"]
         self.findings = []
         self._pos = 0
         self._lock = threading.Lock()
@@ -358,6 +419,8 @@ class RaidImage:
                     RaidImage(m["set"], opener) if m.get("set") else
                     self._open_member(i, m, opener))
             self._geometry()
+            if d.get("size"):
+                self.size = min(self.size, d["size"])
         except BaseException:
             self.close()
             raise
@@ -460,6 +523,15 @@ class RaidImage:
             usable.append(have if said is None else said)
         if d.get("zones") and len(set(usable)) > 1:
             return self._zoned(usable)
+        if min(usable) <= 0:
+            raise RaidError(_t("raid.smaller_than_chunk"))
+        if self.level == LINEAR:
+            self._zones, self.size = [], 0
+            for u in usable:
+                self._zones.append((self.size, self.size + u))
+                self.size += u
+            self._per = self._missing = None
+            return
         smallest = min(usable)
         if len(set(usable)) > 1:
             self.findings.append(
@@ -485,7 +557,7 @@ class RaidImage:
                     "The last %s of the smallest member is less than a whole "
                     "chunk and is not part of the array." % _human(
                         smallest - self._per))
-            data = n - {0: 0, 5: 1, 6: 2, 10: 0}[self.level]
+            data = n - {0: 0, 4: 1, 5: 1, 6: 2, 10: 0}[self.level]
             self.size = data * self._per
             if self.level == 10:
                 self._ten()
@@ -503,7 +575,7 @@ class RaidImage:
                             "." if len(gone) == 1 else ", and with no "
                             "redundancy left nothing can be checked against "
                             "parity."))
-            if self.level == 5:
+            if self.level in (4, 5):
                 gone = [i for i, m in enumerate(self._members) if m is None]
                 self._missing = gone[0] if gone else None
                 if self._missing is not None:
@@ -600,7 +672,7 @@ class RaidImage:
         counted from the member after Q."""
         n = self._n
         p, q = six_parity(self.layout, row, n)
-        power = {i: _EXP[(i - q - 1) % n] for i in range(n)
+        power = {i: _EXP[six_power(self.layout, i, p, q, n)] for i in range(n)
                  if i not in (p, q)}
         other = next((i for i in power
                       if i != x and self._members[i] is None), None)
@@ -629,46 +701,46 @@ class RaidImage:
         return both.to_bytes(length, "big").translate(
             _times(_over(1, power[x] ^ power[other])))
 
-    def _segment(self, v, length):
-        """(bytes, consumed) for the array's bytes at `v`, from one chunk of
-        one member."""
+    def find(self, v):
+        """(member, where in its part of the set, how many bytes follow it
+        there, the row) of the array's byte at `v`."""
         if self.level == 1:
-            n = min(length, self._per - v)
-            if n <= 0:
-                return b"", length
-            i = self.definition["primary"]
-            return self._read_member(i, v, n), n
+            return self.definition["primary"], v, self._per - v, 0
+        if self.level == LINEAR:
+            i, (start, end) = next(z for z in enumerate(self._zones)
+                                   if v < z[1][1])
+            return i, v - start, end - v, 0
         c = self.chunk
         s, within = divmod(v, c)
-        n = min(length, c - within)
+        n = c - within
         if self.level == 0 and self._zones:
             start, _, below, on = next(z for z in self._zones if v < z[1])
             row = (v - start) // (c * len(on))
             turn = s if self.definition["zones"] == "original" else \
                 (v - start) // c
-            return self._read_member(on[turn % len(on)],
-                                     below + row * c + within, n), n
+            return on[turn % len(on)], below + row * c + within, n, row
         if self.level == 0:
             row, disk = divmod(s, self._n)
-            return self._read_member(disk, row * c + within, n), n
-        if self.level == 10:
+        elif self.level == 10:
             disk, at = next((d, at) for d, at in self._copies(s)
                             if self._members[d] is not None)
-            return self._read_member(disk, at + within, n), n
-        if self.level == 6:
+            return disk, at + within, n, 0
+        elif self.level == 6:
             row, k = divmod(s, self._n - 2)
             disk = six_data(self.layout, row, k, self._n)
-            at = row * c + within
-            if self._members[disk] is None:
-                return self._rebuild(at, n, disk, row), n
-            return self._read_member(disk, at, n), n
-        nd = self._n - 1
-        row, k = divmod(s, nd)
-        disk = data_disk(self.layout, row, k, self._n)
-        at = row * c + within
-        if disk == self._missing:
-            return self._rebuild(at, n, disk), n
-        return self._read_member(disk, at, n), n
+        else:
+            row, k = divmod(s, self._n - 1)
+            disk = data_disk(self.layout, row, k, self._n)
+        return disk, row * c + within, n, row
+
+    def _segment(self, v, length):
+        """(bytes, consumed) for the array's bytes at `v`, from one chunk of
+        one member."""
+        i, at, n, row = self.find(v)
+        n = min(n, length)
+        if self._members[i] is None:
+            return self._rebuild(at, n, i, row), n
+        return self._read_member(i, at, n), n
 
     def read_at(self, offset, length):
         if offset < 0 or offset >= self.size or length <= 0:
@@ -720,7 +792,7 @@ class RaidImage:
     def check_consistency(self, progress=None):
         """Compare what the members hold that should agree, and report what
         was found. A mirror's members should be identical; the chunks of a
-        RAID 5 row should XOR to zero, those of RAID 6 agree with both of
+        RAID 4 or 5 row should XOR to zero, those of RAID 6 agree with both of
         its parities, and the copies in RAID 10 be identical. Neither says which member is right, or
         that the set is wrong: a mismatch can come from a write in progress,
         a member that was out of date when it was taken, or a definition
@@ -730,7 +802,7 @@ class RaidImage:
             r = self._check_mirror(progress)
         elif self.level == 10 and self._pairs():
             r = self._check_copies(progress)
-        elif self.level in (5, 6) and None not in self._members:
+        elif self.level in (4, 5, 6) and None not in self._members:
             r = self._check_parity(progress)
         else:
             r = {"kind": None, "summary": _t(
@@ -823,7 +895,7 @@ class RaidImage:
         """Whether the parity of a row matches its data."""
         c, n = self.chunk, self._n
         d = [self._read_member(i, row * c, c) for i in range(n)]
-        if self.level == 5:
+        if self.level != 6:
             p = q = None
         else:
             p, q = six_parity(self.layout, row, n)
@@ -836,7 +908,7 @@ class RaidImage:
         for i in range(n):
             if i not in (p, q):
                 acc ^= int.from_bytes(d[i].translate(
-                    _times(_EXP[(i - q - 1) % n])), "big")
+                    _times(_EXP[six_power(self.layout, i, p, q, n)])), "big")
         return acc == int.from_bytes(d[q], "big")
 
     def _check_parity(self, progress):
@@ -898,6 +970,8 @@ class RaidImage:
             return "RAID 0 (%d members, %s chunk)" % (n, _human(self.chunk))
         if self.level == 1:
             return "RAID 1 (%d members)" % n
+        if self.level == LINEAR:
+            return "Linear set (%d members, one after another)" % n
         return "RAID %d (%d members, %s chunk, %s)" % (
             self.level, n, _human(self.chunk), self.layout)
 
@@ -907,10 +981,11 @@ class RaidImage:
                if self.level == ZFS else "LVM disks" if self.level == LVM
                else "Windows dynamic disks" if self.level == LDM
                else "Btrfs volume" if self.level == BTRFS
+               else "linear" if self.level == LINEAR
                else "RAID %d" % self.level,
                "members": len(d["members"]),
                "members present": sum(1 for m in d["members"]
-                                      if m["path"] or m.get("set"))}
+                                      if not absent(m))}
         if self.chunk:
             acq["chunk size"] = self.chunk
         if self.layout:
@@ -919,7 +994,7 @@ class RaidImage:
             acq["read from"] = "member %d" % (d["primary"] + 1)
         if self.level == ZFS:
             acq["layout"] = "; ".join(self.zfs_disks.describe())
-        elif self.level not in JOINED:
+        elif self.level not in JOINED and self.level != LINEAR:
             acq["size per member used"] = self._per
         for i, m in enumerate(d["members"], 1):
             if self.level == ZFS:
@@ -934,9 +1009,11 @@ class RaidImage:
                     self.joined[i - 1][0])
                 continue
             acq["member %d" % i] = (
-                "missing" if m["path"] is None else
-                "%s (data starts at %d)" % (m["path"], m["offset"]))
-        if self.level in (5, 6) and None in self._members:
+                "missing" if absent(m) else
+                "%s (data starts at %d)" % (m["path"] or "%s: %s" % (
+                    self._members[i - 1]._title(),
+                    ", ".join(member_paths(m["set"]))), m["offset"]))
+        if self.level in (4, 5, 6) and None in self._members:
             acq["bytes rebuilt from parity so far"] = self._reconstructed
         findings = list(self.findings)
         if self.consistency:

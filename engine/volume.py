@@ -21,6 +21,7 @@ GPT_GUIDS = {
     "af9b60a0-1431-4f62-bc68-3311714a69ad": "Windows dynamic disk",
     "de94bba4-06d1-4d40-a16a-bfd50179d6ac": "Windows Recovery",
     "0fc63daf-8483-4772-8e79-3d69d8477de4": "Linux filesystem",
+    "e75caf8f-f680-4cee-afa3-b001e56efc2d": "Windows Storage Spaces",
     "e6d6d379-f507-44c2-a23c-238f2a3df928": "Linux LVM",
     "a19d880f-05fc-4d3b-a006-743f0f84911e": "Linux RAID",
     "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f": "Linux swap",
@@ -1112,10 +1113,29 @@ def scan(source):
         open_md(source, layout)
         open_lost(source, layout)
         open_leftover(source, layout)
+        open_md(source, layout, lost=True)
         open_apfs(source, layout)
         open_lvm(source, layout)
         open_btrfs(source, layout)
+        say_controller(source, layout)
     return layout
+
+
+def say_controller(source, layout):
+    """Say that a disk is from a hardware RAID or a Storage Spaces pool."""
+    from . import ctrlraid
+    said = ctrlraid.note(source)
+    if said:
+        layout.setdefault("findings", []).append(said)
+    for p in layout["partitions"]:
+        if p.get("type") == "Windows Storage Spaces" and \
+                not p.get("detected"):
+            p["detected"] = "Storage Spaces"
+            p["note"] = " ".join(n for n in (p.get("note"), (
+                "This disk is part of a Windows Storage Spaces pool. Strata "
+                "does not read what the pool holds: the volumes on it are "
+                "opened by a Windows computer with all disks of the pool."))
+                if n)
 
 
 def _joined(source):
@@ -1191,9 +1211,10 @@ def partitions(source):
     return _scan(source)["partitions"]
 
 
-def open_md(source, layout):
+def open_md(source, layout, lost=False):
     """Say which partitions are members of a Linux RAID set, and list what a
-    member of a mirror holds, which is all of the set, after it."""
+    member of a mirror holds, which is all of the set, after it. `lost`: only
+    of the volumes no partition table entry covers."""
     from . import mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     used = {p["offset"] for p in layout["partitions"]}
@@ -1201,7 +1222,8 @@ def open_md(source, layout):
     for p in layout["partitions"]:
         out.append(p)
         m = None
-        if p.get("allocated") is not False and not p.get("container"):
+        if p.get("allocated") is not False and not p.get("container") \
+                and bool(p.get("lost")) == lost:
             m = mdraid.superblock(source, p["offset"], p["size"])
         if m is None:
             continue
@@ -1293,7 +1315,7 @@ def open_lost(source, layout):
 def open_leftover(source, layout):
     """List the volumes in the space that no partition table entry covers, or
     on a disk that has no table and is not a volume itself."""
-    from . import leftover
+    from . import leftover, mdraid
     ss = getattr(source, "bytes_per_sector", 512) or 512
     out, found, over = [], 0, []
     for p in layout["partitions"]:
@@ -1353,7 +1375,9 @@ def open_leftover(source, layout):
             "At sector %d, outside the partitions, is the first record of a "
             "volume (%s) of %d bytes, more than there is room for. It is "
             "probably left from an earlier layout of the disk and is not "
-            "opened." % (at // ss, identify_fs(source, at) or "unknown",
+            "opened." % (at // ss, identify_fs(source, at)
+                         or mdraid.superblock(source, at) and "Linux RAID"
+                         or "unknown",
                          size))
 
 
@@ -1792,8 +1816,9 @@ def open_lvm(source, layout, inside=None, base=0):
                     refused.append("%s (%s)" % (title, exc))
                 continue
             reader = lvm.PieceReader(source, pieces, title)
+            ruled = any(isinstance(b, lvm.Spot) for _, b, _ in pieces)
             if records is None:
-                covered.extend((b, b + n) for _, b, n in pieces)
+                covered.extend(lvm.spans(pieces))
             detected = identify_fs(reader, 0)
             notes = []
             if origin is not None:
@@ -1812,12 +1837,16 @@ def open_lvm(source, layout, inside=None, base=0):
                 notes.append("Linux was putting a snapshot back over this "
                              "volume. What is read here is what is on the "
                              "disk, part from before and part from after.")
-            if len(pieces) > 1:
+            if ruled:
+                notes.append(_ruled_note(segs, pieces))
+            elif len(pieces) > 1:
                 notes.append(_pieces_note(pieces, where))
             if segs & {"mirror", "raid1"}:
                 notes.append("LVM keeps more than one copy of this volume; "
-                             "the first is read, and the others are listed "
-                             "as space Strata does not read.")
+                             "%s is read, and the others are listed as space "
+                             "Strata does not read." % (
+                                 "one" if g.notes.get(name) else "the first"))
+            notes += g.notes.get(name, [])
             if not detected:
                 notes.append("Linux swap space." if reader.read_at(
                     4086, 10) in (b"SWAPSPACE2", b"SWAP-SPACE")
@@ -1829,9 +1858,18 @@ def open_lvm(source, layout, inside=None, base=0):
                      "detected": detected, "lvm": True,
                      "label": volume_label(reader, 0, detected),
                      "note": " ".join(n for n in notes if n) or None}
-            if len(pieces) > 1 or records is not None:
-                entry["pieces"] = len(pieces)
+            if len(pieces) > 1 or records is not None or ruled:
+                entry["pieces"] = max(len(pieces), 2 if ruled else 1)
             at = pieces[0][1]
+            if ruled and records is None:
+                # Its first byte can be in a cache, or on a missing disk.
+                at = reader.position(0)
+                first = min(lvm.spans(pieces))[0]
+                if at is None or segs & {"cache", "writecache"}:
+                    at = first
+                    entry["shared"] = True
+            if ruled:
+                put_together |= g.held_in(name)
             if records is not None:
                 entry["shared"] = True
                 put_together |= g.held_in(name)
@@ -1930,6 +1968,21 @@ def _merged(ranges):
         else:
             out.append([a, b])
     return [tuple(r) for r in out]
+
+
+def spans(reader):
+    """[(from, to)] in the image of all that a volume of `layout.regions` is
+    kept in."""
+    from . import lvm
+    return lvm.spans(reader.pieces)
+
+
+def _ruled_note(kinds, pieces):
+    how = "in chunks over several places on the disks"
+    if kinds & {"cache", "writecache"}:
+        how = "partly in its cache"
+    return ("This volume is kept %s, so a position on the disk cannot be had "
+            "by adding to where it starts." % how)
 
 
 def _pieces_note(pieces, where):

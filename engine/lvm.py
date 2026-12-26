@@ -7,17 +7,19 @@ points at the current one. The description gives each logical volume as
 segments, each a run of extents on a physical volume or on another logical
 volume that is not shown.
 
-Read here: linear, striped, mirrored and RAID 1 volumes (one copy of the last
-two), and, with the records the kernel keeps for them (engine/lvmcow.py),
-snapshots and thin volumes. The rest are named, with the reason they are not
-read. Nothing is guessed: a volume with one extent on a
-disk that is not here is not opened at all, since a filesystem with a hole in
-it reads as one with damage.
+Read here: linear, striped, mirrored and RAID volumes (engine/lvmraid.py), and,
+with the records the kernel keeps for them, snapshots and thin volumes
+(engine/lvmcow.py) and volumes with a cache in front (engine/lvmcache.py). The
+rest are named, with the reason they are not read. Nothing is guessed: a volume
+with one extent on a disk that is not here is not opened at all, unless the
+others hold a copy or parity of it, since a filesystem with a hole in it reads
+as one with damage.
 
 Offsets are bytes. A volume's bytes are described by pieces,
 (start in the volume, position in the image, length), in order and without
 gaps. The position is None for bytes of a thin volume that were never written:
-they are stored nowhere and read as zeros."""
+they are stored nowhere and read as zeros. For bytes laid out by a rule, as
+stripes are, it is a Spot: a place in a body that knows the rule."""
 
 import bisect
 import re
@@ -38,15 +40,11 @@ MAX_PIECES = 1 << 20
 # Segment types whose bytes are not laid out plainly, and what to say.
 NOT_READ = {
     "thin-pool": "it is the store of a thin pool, not a volume",
-    "cache": "it has a cache in front of it, which can hold newer data than "
-             "the volume does",
     "cache-pool": "it is a cache, not a volume",
-    "writecache": "it has a cache in front of it, which can hold newer data "
-                  "than the volume does",
     "vdo": "its data is deduplicated and compressed (VDO)",
     "vdo-pool": "it is the store of a VDO pool, not a volume",
     "error": "LVM marks a part of it as lost",
-    "zero": "a part of it is not stored",
+    "integrity": "it is kept with checksums of its own (dm-integrity)",
 }
 
 
@@ -258,6 +256,67 @@ class Refused(Exception):
     """Why a logical volume is not read."""
 
 
+class Body:
+    """Bytes that are laid out by a rule. `place` says where a byte is in the
+    image, None if it is not there, and how many bytes follow it there;
+    `missing` reads what is not there; `spans` lists [(from, to)] in the image
+    of all it is kept in."""
+
+    size = 0
+
+    def __init__(self, source):
+        self.source = source
+
+    def missing(self, offset, length):
+        return bytes(length)
+
+    def read_at(self, offset, length):
+        out = []
+        length = min(length, self.size - offset)
+        while length > 0:
+            at, n = self.place(offset)
+            n = min(n, length)
+            got = self.missing(offset, n) if at is None else \
+                self.source.read_at(at, n)
+            out.append(got)
+            if len(got) < n:
+                break                   # a cut image: never close up the hole
+            offset += n
+            length -= n
+        return b"".join(out)
+
+
+class Spot:
+    """A place in a body, for use as the position of a piece."""
+
+    __slots__ = ("body", "at")
+
+    def __init__(self, body, at=0):
+        self.body, self.at = body, at
+
+    def __add__(self, n):
+        return Spot(self.body, self.at + n)
+
+    def __eq__(self, other):
+        return isinstance(other, Spot) and self.body is other.body and \
+            self.at == other.at
+
+    __hash__ = None
+
+
+def spans(pieces):
+    """[(from, to)] in the image of all that `pieces` are kept in."""
+    out, seen = [], []
+    for _, b, n in pieces:
+        if not isinstance(b, Spot):
+            if b is not None:
+                out.append((b, b + n))
+        elif not any(b.body is s for s in seen):
+            seen.append(b.body)
+            out.extend(b.body.spans())
+    return out
+
+
 class Group:
     """A volume group, over those of its physical volumes that are here."""
 
@@ -265,6 +324,8 @@ class Group:
         self.name = name
         self.source = source
         self.pools = {}
+        self.notes = {}                 # what to say of how a volume was read
+        self.reading = []
         self.extent = _number(desc, "extent_size") * SECTOR
         if not self.extent:
             raise LvmError("The volume group's extents have no size.")
@@ -337,16 +398,28 @@ class Group:
         got = self.known.get(name)
         if got is None:
             self.known[name] = Refused("its description refers to itself")
+            self.reading.append(name)
             try:
                 got = self._pieces(name, depth)
             except Refused as exc:
                 got = exc
+            self.reading.pop()
             self.known[name] = got
+        if self.reading:                # it goes for what is made of it too
+            for text in self.notes.get(name, ()):
+                self.note(text)
         if isinstance(got, Refused):
             raise got
         return got
 
+    def note(self, text):
+        """Say `text` of the volume that is being worked out."""
+        held = self.notes.setdefault(self.reading[-1], [])
+        if text not in held:
+            held.append(text)
+
     def _pieces(self, name, depth):
+        from . import lvmcache, lvmraid
         if depth > MAX_DEPTH:
             raise Refused("its description nests too deep")
         out = []
@@ -357,8 +430,14 @@ class Group:
                 got = self._striped(seg, count, depth)
             elif kind == "mirror":
                 got = self._first_copy(seg.get("mirrors"), 2, length, depth)
-            elif kind == "raid1":
-                got = self._raid1(seg.get("raids"), length, depth)
+            elif kind.startswith("raid"):
+                got = lvmraid.pieces(self, seg, kind, length, depth)
+            elif kind == "cache":
+                got = lvmcache.cached(self, seg, length, depth)
+            elif kind == "writecache":
+                got = lvmcache.written(self, seg, length, depth)
+            elif kind == "zero":
+                got = [(0, None, length)]
             elif kind == "snapshot":
                 got = self._snapshot(seg, length, depth)
             elif kind == "thin":
@@ -387,15 +466,8 @@ class Group:
         chunk = _number(seg, "stripe_size") * SECTOR
         if not chunk or each % chunk:
             raise Refused("its description does not add up")
-        if each // chunk * n > MAX_PIECES:
-            raise Refused("it is in too many pieces")
-        out = []
-        for row in range(each // chunk):
-            for i, leg in enumerate(legs):
-                at = (row * n + i) * chunk
-                out.extend((at + a, b, c)
-                           for a, b, c in cut(leg, row * chunk, chunk))
-        return out
+        from .lvmraid import Stripes
+        return [(0, Spot(Stripes(self.source, legs, chunk)), each * n)]
 
     def _first_copy(self, areas, step, length, depth):
         """The first copy of a mirrored volume that is whole."""
@@ -412,12 +484,6 @@ class Group:
                 why = exc
         raise why
 
-    def _raid1(self, areas, length, depth):
-        if not isinstance(areas, list) or len(areas) % 2:
-            raise Refused("its description does not add up")
-        # Each copy is a pair of volumes: the RAID's own notes, and the data.
-        return self._first_copy(areas[1::2], 1, length, depth)
-
     def records(self, name):
         """Where the records that place a snapshot or thin volume start, or
         None for a volume of another kind."""
@@ -428,15 +494,25 @@ class Group:
             held = self.segments(seg.get("thin_pool"))[0][2].get("metadata")
         else:
             return None
-        return self.pieces(held)[0][1]
+        return min(spans(self.pieces(held)))[0]
 
     def held_in(self, name):
-        """The hidden volumes a snapshot or thin volume is kept in."""
-        _, _, seg = self.segments(name)[0]
-        if seg.get("type") == "snapshot":
-            return {seg.get("cow_store")}
-        pool = self.segments(seg.get("thin_pool"))[0][2]
-        return {pool.get("metadata"), pool.get("pool")}
+        """The hidden volumes that a volume is kept in, and those that they
+        are."""
+        out, todo = set(), [name]
+        while todo:
+            for seg in self.volumes[todo.pop()].values():
+                if not isinstance(seg, dict):
+                    continue
+                for k, v in seg.items():
+                    for held in v if isinstance(v, list) else [v]:
+                        if isinstance(held, str) and held not in out and \
+                                held in self.volumes and held != name and (
+                                    k not in ("origin", "external_origin") or
+                                    not self.visible(held)):
+                            out.add(held)
+                            todo.append(held)
+        return out
 
     def merging(self, name):
         """Whether a snapshot was being put back over this volume."""
@@ -465,9 +541,12 @@ class Group:
 
     def _thin(self, seg, length, depth):
         from . import lvmcow
+        under = None
         if "external_origin" in seg:
-            raise Refused("what it does not hold is in a volume outside its "
-                          "thin pool")
+            under = self._part(seg["external_origin"], depth)
+            self.note("What was never written to it is read from %s/%s, the "
+                      "volume it was made over." % (
+                          self.name, seg["external_origin"]))
         name = seg.get("thin_pool")
         got = self.pools.get(name)
         if got is None:
@@ -475,16 +554,21 @@ class Group:
                 if name not in self.volumes:
                     raise Refused("its thin pool is not described")
                 pool = self.segments(name)[0][2]
+                before = len(self.notes.get(self.reading[-1], ()))
                 got = lvmcow.ThinPool(
                     PieceReader(self.source,
                                 self._part(pool.get("metadata"), depth)),
                     self._part(pool.get("pool"), depth))
+                self.notes[name] = self.notes.get(self.reading[-1],
+                                                  [])[before:]
             except Refused as exc:
                 got = exc
             self.pools[name] = got
         if isinstance(got, Refused):
             raise got
-        return got.pieces(seg.get("device_id"), length)
+        for text in self.notes.get(name, ()):
+            self.note(text)
+        return got.pieces(seg.get("device_id"), length, under)
 
     def snapshots(self):
         """{store: (volume, origin)}: a snapshot goes by the name of its store,
@@ -550,12 +634,12 @@ def joined(pieces):
 def cut(pieces, at, length):
     """The part of `pieces` from `at`, counted from there."""
     out, end = [], at + length
-    i = max(0, bisect.bisect_right(pieces, (at, 1 << 63, 0)) - 1)
+    i = max(0, bisect.bisect_right(pieces, (at + 1,)) - 1)
     while i < len(pieces) and pieces[i][0] < end:
         a, b, n = pieces[i]
         lo, hi = max(a, at), min(a + n, end)
         if lo < hi:
-            out.append((lo - at, None if b is None else b + lo - a, hi - lo))
+            out.append((lo - at, None if b is None else b + (lo - a), hi - lo))
         i += 1
     if sum(n for _, _, n in out) != length:
         raise Refused("its description does not add up")
@@ -583,6 +667,8 @@ class PieceReader:
             a, b, n = self.pieces[i]
             take = min(length, a + n - offset)
             got = b"\0" * take if b is None else \
+                b.body.read_at(b.at + offset - a, take) \
+                if isinstance(b, Spot) else \
                 self.source.read_at(b + offset - a, take)
             out.append(got)
             if len(got) < take:
@@ -598,6 +684,9 @@ class PieceReader:
         if not 0 <= offset < self.size:
             return None
         a, b, n = self.pieces[bisect.bisect_right(self.starts, offset) - 1]
+        if isinstance(b, Spot):
+            at, left = b.body.place(b.at + offset - a)
+            return at, min(left, a + n - offset)
         return None if b is None else b + offset - a, a + n - offset
 
     def position(self, offset):

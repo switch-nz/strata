@@ -59,7 +59,7 @@ class Together(unittest.TestCase):
         one, two = disks()
         r = look(a=two, b=b"\0" * 9999, c=one)
         self.assertEqual(r["notes"],
-                         ["b holds no records of a Linux RAID set, "
+                         ["b holds no records of a RAID set, "
                           "of LVM, of Windows dynamic disks or of a "
                           "Btrfs volume over several disks."])
         s, = r["sets"]
@@ -156,12 +156,19 @@ class OverSets(unittest.TestCase):
         self.assertIn("RAID 1 (2 members)",
                       img.info()["acquisition"]["member 1"])
 
-    def test_only_a_volume_group_can_hold_a_set(self):
+    def test_which_sets_can_hold_a_set(self):
         inner = {"name": "x", "level": 1,
                  "members": [{"path": "/a"}, {"path": "/b"}]}
         group = {"name": "y", "level": "lvm", "members": [{"set": inner}]}
         raid.clean_definition(group)
-        for bad in (dict(inner, members=[{"set": inner}, {"path": "/c"}]),
+        two = dict(inner, members=[{"set": inner, "offset": 512},
+                                   {"path": "/c"}])
+        clean = raid.clean_definition(two)
+        self.assertEqual(clean["members"][0]["offset"], 512)
+        three = dict(two, members=[{"set": two}, {"path": "/d"}])
+        raid.clean_definition(three)
+        for bad in (dict(two, members=[{"set": three}, {"path": "/e"}]),
+                    dict(inner, level="zfs", members=[{"set": inner}]),
                     {"name": "z", "level": "lvm", "members": [{"set": group}]},
                     {"name": "z", "level": "lvm", "members": [{"set": 4}]},
                     {"name": "z", "level": "lvm", "members": []},

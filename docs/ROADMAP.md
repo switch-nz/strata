@@ -97,17 +97,19 @@ recognised and refused by name today; these entries are about *reading* it.
       Missing members are rebuilt from parity or read from the other copy, and
       that is said; copies and parity are compared on Verify and reported as
       observed, not as a verdict. One disk of a Linux mirror is read by itself.
-      Checked against sets Linux itself made (`tests/crosscheck_md.py`); sets
-      written by real controllers still need checking. Not done: reading the
-      parameters from controller metadata, suggesting parameters for an unknown
-      set, RAID 4, concatenation, nested sets, RAID 0 over disks of different
-      sizes that Linux md did not make.
+      Checked against sets Linux itself made (`tests/crosscheck_md.py`); those
+      with the DDF or Intel records of hardware controllers (`engine/ctrlraid.py`)
+      only against sets mdadm wrote (`tests/crosscheck_ctrl.py`): disks from real
+      controllers still need checking. Not done: RAID 50 and 60 and other makers'
+      records, suggesting parameters for an unknown set, RAID 0 over disks of
+      different sizes that Linux md did not make.
 - [x] **Windows dynamic disks** — simple, spanned, striped, mirrored and
       RAID 5 volumes are listed from the disks' own database (`engine/ldm.py`)
       and read from one disk or from the images of several. Checked against
       Linux and libldm on disks that Windows Server made
       (`tests/crosscheck_ldm.py`). Not checked: disks from Windows 8 or later,
-      and system disks that are dynamic. Not done: Storage Spaces.
+      and system disks that are dynamic. Storage Spaces disks are
+      named, not read.
 - [~] **Disc images** — ISO 9660 with Joliet and Rock Ridge is read, earlier
       sessions included (`engine/fs/iso9660.py`), and UDF
       (`engine/fs/udf.py`), checked against Linux (`tests/crosscheck_iso.py`,
@@ -121,11 +123,14 @@ recognised and refused by name today; these entries are about *reading* it.
 - [~] **LVM2 volume groups** — logical volumes are listed and opened, inside a
       LUKS partition too (`engine/lvm.py`), checked against Linux itself
       (`tests/crosscheck_lvm.py`), with snapshots and thin volumes
-      (`engine/lvmcow.py`). A group over several
+      (`engine/lvmcow.py`), LVM's own RAID (`engine/lvmraid.py`) and
+      volumes with a cache in front (`engine/lvmcache.py`), those checked by
+      `tests/crosscheck_lvmraid.py`. A group over several
       disks, or over RAID sets made of them, is read from all their images
-      together (`raid.LVM`). Not read: cached volumes, RAID 4, 5, 6 and 10, a
-      group over several disks that are each encrypted, thin volumes with an origin outside their
-      pool, snapshots whose store has filled up, and volumes
+      together (`raid.LVM`). Not read: a
+      group over several disks that are each encrypted, VDO volumes, RAID
+      with checksums of its own (dm-integrity) or caught while its layout was
+      being changed, snapshots whose store has filled up, and volumes
       that were removed, whose earlier descriptions often stay in the metadata
       area.
 

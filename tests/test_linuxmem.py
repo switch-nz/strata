@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -84,6 +85,17 @@ class Kernels(unittest.TestCase):
                 self.assertEqual(k.symbols.count, len(m.symbols))
                 for name, va in m.symbols.items():
                     self.assertEqual(k.symbols.get(name), va, name)
+
+    def test_symbols_are_found_in_parts_of_the_kernel(self):
+        # Wherever a part ends, the next has the whole of what it cut.
+        m = machine(form="percpu", listed=False)
+        phys = Phys(m.finish())
+        for size in (48, 52, 60, 100):
+            with mock.patch.object(linuxmem, "PART", size << 10), \
+                    mock.patch.object(linuxmem, "KEEP_PART", 40 << 10):
+                k = linuxmem.attach(phys)
+                self.assertIsNone(k.load().why_not, size)
+                self.assertEqual(k.symbols.count, len(m.symbols))
 
     def test_damaged_symbol_addresses_stay_addresses(self):
         raw = struct.pack("<2i", -(1 << 31), 0x7FFFFFFF)

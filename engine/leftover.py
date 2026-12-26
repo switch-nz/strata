@@ -11,7 +11,7 @@ elsewhere are not found this way."""
 
 import struct
 
-from . import lvm
+from . import lvm, mdraid
 
 MIB, GIB = 1 << 20, 1 << 30
 LEAST = 16 << 10
@@ -42,6 +42,9 @@ def measure(src):
     d = src.read_at(0, 2048)
     if len(d) < 2048:
         return None
+    member = mdraid.superblock(src) if mdraid.at_start(src) else None
+    if member is not None:
+        return -(member.offset + member.length) or None
     boot = d[510:512] == b"\x55\xAA"
     sector, per, reserved, fats = struct.unpack_from("<HBHB", d, 11)
     if boot and d[3:11] == b"NTFS    ":

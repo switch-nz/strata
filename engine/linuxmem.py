@@ -33,6 +33,9 @@ KERNEL_MAP = 0xFFFFFFFF80000000         # __START_KERNEL_map
 KERNEL_MAP_SIZE = 1 << 30
 PAGE = memvirt.PAGE
 MAX_SYMBOLS = 1 << 21
+# Of the kernel in memory, looked at for its symbols at a time, and kept from one
+# part to the next: more than a symbol table can take.
+PART, KEEP_PART = 80 << 20, 44 << 20
 MAX_BTF = 64 << 20
 
 NOTE = re.compile(rb"OSRELEASE=([^\s\x00%]{1,64})\n")
@@ -273,26 +276,40 @@ def _found_symbols(paging, d):
     number of names, the names, the place of every 256th name, and the
     token table and its index."""
     text = d["SYMBOL", "_stext"]
-    for va, _pa, length, _state in paging.walk(text & ~(PAGE - 1),
-                                               KERNEL_MAP + KERNEL_MAP_SIZE):
-        data = None
-        for base in dict.fromkeys((text, text & ~0x1FFFFF)):
-            data = data if data is not None else paging.read(va, length)[0]
-            needle, i = struct.pack("<Q", base), -1
-            while True:
-                i = data.find(needle, i + 1)
-                if i < 0:
-                    break
-                if i % 8 or i + 16 > length:
-                    continue
-                count, zero = struct.unpack_from("<II", data, i + 8)
-                if zero or not 1000 < count <= MAX_SYMBOLS or \
-                        i < _align8(count * 4):
-                    continue
-                s = _symbols_at(d, data, i, count, base)
+    for va, pa, length, _state in paging.walk(text & ~(PAGE - 1),
+                                              KERNEL_MAP + KERNEL_MAP_SIZE):
+        # A damaged page table can give a range far longer than a kernel, so
+        # it is gone through in parts, each with the end of the one before.
+        data, at = b"", 0
+        while at < length:
+            take = min(length - at, PART - len(data))
+            if not paging.phys.present(pa + at, take):
+                data, at = b"", at + take       # none of it was captured
+                continue
+            data += paging.read(va + at, take)[0]
+            at += take
+            for base in dict.fromkeys((text, text & ~0x1FFFFF)):
+                s = _symbols_with(d, data, base)
                 if s:
                     return s
+            data = data[PART - KEEP_PART:]
     return None
+
+
+def _symbols_with(d, data, base):
+    needle, i = struct.pack("<Q", base), -1
+    while True:
+        i = data.find(needle, i + 1)
+        if i < 0:
+            return None
+        if i % 8 or i + 16 > len(data):
+            continue
+        count, zero = struct.unpack_from("<II", data, i + 8)
+        if zero or not 1000 < count <= MAX_SYMBOLS or i < _align8(count * 4):
+            continue
+        s = _symbols_at(d, data, i, count, base)
+        if s:
+            return s
 
 
 def _symbols_at(d, data, i, count, base):

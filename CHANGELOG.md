@@ -42,8 +42,45 @@ records, not how the code changed.
   This runs in the background as it does for FAT. On the published ext3 image all
   23 such files that The Sleuth Kit finds are listed.
 
+- **RAID 4 and linear sets are put together**, and RAID 5 with its parity on the
+  first or last disk. A linear set holds its disks one after another.
+- **Linux RAID sets made of other sets**, such as a stripe over mirrors, are put
+  together too, up to three deep. "Read from the disks" in the RAID dialog finds
+  the inner sets, then the ones they make. Checked, like the line above, against
+  what Linux read from sets it made itself.
+- **Linux RAID disks whose partition was deleted**, or whose partition table is
+  gone, are found where the disk's own record of the set is near its start, where
+  Linux puts it by default.
+- **Disks from hardware RAID say so, and many can be put together.** "Read from the
+  disks" reads the records of controllers that follow the DDF standard, as LSI and
+  Dell PERC ones do, and Intel's (Rapid Storage): RAID 0, 1, 4, 5, 6 and 10. This was
+  checked on 17 sets whose records Linux's mdadm wrote, not on disks from a real
+  controller, so compare the result with what the controller showed where you can.
+  RAID 50 and 60 are named, not read. Intel's records know the disks by the drives'
+  serial numbers, which an image seldom has: Strata then tries the orders and takes
+  the one in which the volumes can be read, and says so, or says that it cannot
+  tell. Records of Adaptec, JMicron, LSI MegaRAID (IDE), NVIDIA, Promise, Silicon
+  Image and VIA controllers are named, not read.
+- **A single disk of such a set says so when opened**, and that what is shown of it
+  is not to be relied on unless it is a mirror.
+- **Windows Storage Spaces disks are named.** What the pool holds is not read.
+- **LVM's own RAID volumes are read**: RAID 0, 4, 5, 6 and 10 in every layout LVM
+  makes. With disks missing they are read from the others where those are enough,
+  and the volume's note says what was worked out from parity. LVM volumes in
+  stripes that were too large before are read as well.
+- **LVM volumes with a cache on a faster disk are read as Linux reads them**, with
+  the newer data in the cache in its place. Without the disk that has the cache, a
+  volume is read only if the cache held nothing that the volume does not.
+- **LVM thin volumes made over a volume outside their pool are read.** All of these
+  were checked against what Linux read from volumes it made itself, with all disks
+  and with any one or two of them missing.
+- **Linux RAID 6 sets laid out as a RAID 5 with one more disk**, as a set can be after
+  it was made from a RAID 5, are put together.
+
 ### Fixed
 
+- **A Linux memory image with damaged page tables could use up the computer's memory**
+  while the kernel's symbols were looked for. They are now looked for in parts.
 - **A file whose list of blocks is damaged is no longer read with zeros, or with
   later content moved up, in the place of what is lost.** On ext2/3/4 and XFS the
   part that a damaged list described read as zeros, with a note on the file. On HFS+
@@ -62,6 +99,12 @@ records, not how the code changed.
   attribute is lost, and on HFS+ a hard link whose file is not found. Their details
   said so, but a hash, export or search took them for empty files. They are now
   refused with the reason.
+- **An LVM mirror (RAID 1) is no longer read from a copy that was out of date.** Strata
+  read the first copy that was there. Where Linux had given up on that one, as after
+  its disk had failed and come back, or had not finished copying to it, the volume
+  was shown as it was before, with no word of it. The records that Linux keeps of
+  this are now followed, and the volume's note says which copy was read. **Look again
+  at LVM volumes with a RAID 1 note**: only those with such a copy are affected.
 - **Btrfs: content is checked against the checksums the volume keeps.** Where a part
   of a file does not match, and there is no other copy that does, the volume's
   damage list names the file and the place, and the content is given as it is on

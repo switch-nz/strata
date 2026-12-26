@@ -1,0 +1,178 @@
+#!/bin/busybox sh
+# The init of the virtual machine tests/crosscheck_lvmraid.py makes: makes
+# LVM's own RAID volumes and cached ones, puts files on them, and writes to
+# the console what Linux then reads from each.
+/bin/busybox --install -s /bin
+export PATH=/usr/sbin:/bin:/sbin
+export DM_DISABLE_UDEV=1
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+mount -t sysfs sys /sys
+mkdir -p /tmp /run /mnt /etc/lvm
+while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
+q() { "$@" > /tmp/log 2>&1 || { echo "FAILED $*"; cat /tmp/log; }; }
+
+# Files whose digests are written down.
+add() {   # volume, name, count
+  q mount -t ext4 /dev/$1 /mnt
+  mkdir -p /mnt/folder
+  i=0
+  while [ $i -lt $3 ]; do
+    dd if=/dev/urandom of=/mnt/folder/$2$i bs=4k count=$((i * 37 % 200 + 1)) 2>/dev/null
+    i=$((i + 1))
+  done
+  umount /mnt
+}
+fill() {   # volume, count
+  q /usr/sbin/mke2fs -q -t ext4 -L "$(echo $1 | tr / - | cut -c1-16)" /dev/$1
+  add $1 file $2
+}
+synced() {   # volume: wait until its parts are in step
+  n=0
+  while [ "$(lvm lvs --noheadings -o sync_percent $1 2>/dev/null | tr -d ' ')" != 100.00 ]; do
+    sleep 1; n=$((n + 1))
+    [ $n -lt 60 ] || { echo "FAILED to wait for $1"; return; }
+  done
+}
+
+echo TRUTH-START
+
+# levels: each kind of RAID LVM makes, over six disks.
+q pvcreate -y /dev/vda /dev/vdb /dev/vdc /dev/vdd /dev/vde /dev/vdf
+q vgcreate -y levels /dev/vda /dev/vdb /dev/vdc /dev/vdd /dev/vde /dev/vdf
+for k in raid5_ls raid5_la raid5_rs raid5_ra raid5_n raid4; do
+  q lvcreate -y --type $k -i 3 -I 64k -l 9 -n $k levels
+done
+for k in raid6_zr raid6_nr raid6_nc raid6_ls_6 raid6_la_6 raid6_rs_6 raid6_ra_6 raid6_n_6; do
+  q lvcreate -y --type $k -i 3 -I 32k -l 9 -n $k levels
+done
+q lvcreate -y --type raid10 -i 2 -m 1 -I 64k -l 6 -n raid10 levels
+q lvcreate -y --type raid10 -i 3 -m 1 -I 16k -l 9 -n raid10-of-6 levels
+q lvcreate -y --type raid0 -i 3 -I 64k -l 6 -n raid0 levels
+q lvcreate -y --type raid0_meta -i 3 -I 64k -l 6 -n raid0-meta levels
+q lvcreate -y --type raid1 -m 2 -l 3 -n raid1-of-3 levels
+for v in raid5_ls raid5_la raid5_rs raid5_ra raid5_n raid4 raid6_zr raid6_nr raid6_nc raid6_ls_6 raid6_la_6 raid6_rs_6 raid6_ra_6 raid6_n_6 raid10 raid10-of-6 raid1-of-3; do
+  synced levels/$v
+done
+for v in raid5_ls raid5_la raid5_rs raid5_ra raid5_n raid4 raid6_zr raid6_nr raid6_nc raid6_ls_6 raid6_la_6 raid6_rs_6 raid6_ra_6 raid6_n_6 raid10 raid10-of-6 raid0 raid0-meta raid1-of-3; do
+  fill levels/$v 9
+done
+# Made longer, so that its parts are in pieces.
+q lvextend -l +6 levels/raid5_ls
+q lvextend -l +6 levels/raid6_zr
+for v in raid5_ls raid6_zr; do synced levels/$v; add levels/$v later 12; done
+
+# changed: volumes whose layout was changed after they were made.
+q pvcreate -y /dev/vdg /dev/vdh /dev/vdi /dev/vdj
+q vgcreate -y changed /dev/vdg /dev/vdh /dev/vdi /dev/vdj
+q lvcreate -y --type raid5 -i 2 -I 64k -l 6 -n chunks changed
+q lvcreate -y --type raid5 -i 2 -I 64k -l 6 -n wider changed
+q lvcreate -y -l 60 -n mirrored changed /dev/vdg
+for v in chunks wider; do synced changed/$v; done
+for v in chunks wider mirrored; do fill changed/$v 9; done
+q lvconvert -y --stripesize 128k changed/chunks
+synced changed/chunks; add changed/chunks later 9
+q lvconvert -y --stripes 3 changed/wider
+synced changed/wider
+q lvchange -y -an changed/wider
+q lvchange -y -ay changed/wider
+add changed/wider later 9
+
+# failed: a disk goes away while the volumes on it are written to, and what it
+# holds is old from then on.
+q pvcreate -y /dev/vdk /dev/vdl /dev/vdm /dev/vdn
+q vgcreate -y failed /dev/vdk /dev/vdl /dev/vdm /dev/vdn
+q lvcreate -y --type raid1 -m 1 -l 5 -n one failed /dev/vdk /dev/vdl
+q lvcreate -y --type raid5 -i 2 -l 6 -n five failed /dev/vdk /dev/vdl /dev/vdm
+q lvcreate -y --type raid10 -i 2 -m 1 -l 6 -n ten failed
+for v in one five ten; do synced failed/$v; fill failed/$v 9; done
+sync
+echo $(basename $(readlink -f /sys/block/vdk/device)) > /sys/bus/virtio/drivers/virtio_blk/unbind
+for v in one five ten; do add failed/$v later 9; done
+
+# cached: a slow disk, and a fast one in front of some of its volumes.
+q pvcreate -y /dev/vdo /dev/vdp
+q vgcreate -y cached /dev/vdo /dev/vdp
+q lvcreate -y -n through -l 8 cached /dev/vdo
+q lvcreate -y -n back -l 8 cached /dev/vdo
+q lvcreate -y -n first-format -l 8 cached /dev/vdo
+q lvcreate -y -n written -l 8 cached /dev/vdo
+q lvcreate -y -n beside -l 8 cached /dev/vdo
+for v in through back first-format written beside; do fill cached/$v 12; done
+q lvcreate -y --type cache-pool --cachemode writethrough --chunksize 64k -l 3 --poolmetadatasize 4m -n t-pool cached /dev/vdp
+q lvconvert -y --type cache --cachepool cached/t-pool cached/through
+q lvcreate -y -n b-fast -l 6 cached /dev/vdp
+q lvconvert -y --type cache --cachevol cached/b-fast --cachemode writeback --chunksize 32k cached/back
+q lvcreate -y --type cache-pool --cachemode writeback --cachemetadataformat 1 --chunksize 64k -l 4 --poolmetadatasize 4m -n f-pool cached /dev/vdp
+q lvconvert -y --type cache --cachepool cached/f-pool cached/first-format
+q lvchange -y -an cached/written
+q lvcreate -y -n w-fast -l 4 cached /dev/vdp
+q lvchange -y -an cached/w-fast
+q lvconvert -y --type writecache --cachevol cached/w-fast cached/written
+q lvchange -y -ay cached/written
+q lvcreate -y -n o-fast -l 6 cached /dev/vdo
+q lvconvert -y --type cache --cachevol cached/o-fast --cachemode writeback cached/beside
+for v in through back first-format written beside; do
+  for n in 1 2 3; do
+    add cached/$v later 14
+    cat /dev/cached/$v > /dev/null
+  done
+done
+
+# thin: a thin volume over another one that is outside its pool, a snapshot
+# with a store of its own of a thin volume, and a pool kept on RAID.
+q pvcreate -y /dev/vdq /dev/vdr /dev/vds
+q vgcreate -y thin /dev/vdq /dev/vdr /dev/vds
+q lvcreate -y -n golden -l 7 thin
+fill thin/golden 9
+q lvchange -y -an thin/golden
+q lvchange -y -pr thin/golden
+q lvcreate -y --type raid5 -i 2 -l 16 -n pool thin
+q lvcreate -y --type raid1 -m 1 -l 1 -n meta thin
+q lvconvert -y --type thin-pool --chunksize 64k --poolmetadata thin/meta thin/pool
+q lvcreate -y -s --thinpool thin/pool -n over thin/golden
+q lvchange -y -ay -K thin/over
+add thin/over later 5
+q lvcreate -y -V 60m --thinpool thin/pool -n plain
+fill thin/plain 6
+q lvcreate -y -s -l 5 -n was thin/plain
+add thin/plain later 7
+
+sync
+echo 3 > /proc/sys/vm/drop_caches
+q lvchange -y -ay thin/golden
+tell() {   # volume: what is on it now
+  v=$1
+  [ -b /dev/$v ] || return; case $v in *pool|*-fast|thin/meta) return;; esac
+  q mount -t ext4 -o ro,noload /dev/$v /mnt
+  (cd /mnt; for f in folder/*; do
+    echo "FILE $v $f $(sha256sum < $f | cut -d' ' -f1)"
+  done)
+  umount /mnt
+  echo "VOLUME $v $(blockdev --getsize64 /dev/$v) $(sha256sum < /dev/$v | cut -d' ' -f1)"
+}
+for v in $(lvm lvs --noheadings -o lv_full_name 2>/dev/null); do
+  case $v in cached/*) ;; *) tell $v;; esac
+done
+# The caches are left holding data the slow disk does not have yet: they are
+# told not to write it there as they do when there is nothing else to do.
+for v in back first--format beside; do
+  q dmsetup message cached-$v 0 migration_threshold 0
+done
+for v in through back first-format written beside; do add cached/$v last 14; done
+sync
+echo 3 > /proc/sys/vm/drop_caches
+for v in through back first-format written beside; do tell cached/$v; done
+lvm lvs -a --noheadings --separator '|' -o lv_full_name,segtype,seg_start_pe,seg_size_pe,seg_pe_ranges 2>/dev/null | sed 's/^ */SEGMENT /'
+lvm lvs --noheadings --separator '|' -o lv_full_name,cache_used_blocks,cache_dirty_blocks,writecache_writeback_blocks,sync_percent,lv_health_status 2>/dev/null | sed 's/^ */STATE /'
+sync
+# One volume is closed as it should be; the others are left as a machine
+# that loses its power leaves them.
+q lvchange -y -an cached/beside
+# This one does not come far with its second copy.
+q lvconvert -y --type raid1 -m 1 changed/mirrored
+q lvchange -y --maxrecoveryrate 1k changed/mirrored
+lvm lvs --noheadings --separator '|' -o lv_full_name,sync_percent changed/mirrored 2>/dev/null | sed 's/^ */SYNCING /'
+sync
+echo TRUTH-END
+poweroff -f
