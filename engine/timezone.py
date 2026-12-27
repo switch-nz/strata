@@ -1,3 +1,5 @@
+import bisect
+import calendar
 import datetime
 import re
 import struct
@@ -6,6 +8,15 @@ FAT_LOCAL_FILESYSTEMS = {"FAT", "FAT12", "FAT16", "FAT32", "exFAT"}
 
 TZ_KEY = "ControlSet001\\Control\\TimeZoneInformation"
 TZ_KEY_ALT = "CurrentControlSet\\Control\\TimeZoneInformation"
+
+LOCAL_NOTE = ("FAT and exFAT record local time already, so this offset must "
+              "not be applied to them — doing so shifts those timestamps "
+              "twice.")
+NO_ZONE_FILE = (
+    "Only the name of this zone was found. The volume's own file with its "
+    "offsets and daylight-saving changes is missing or could not be read, so "
+    "no offset is offered. Set one by hand, and note that it applies to every "
+    "date, in summer and in winter.")
 
 class Rule:
 
@@ -43,8 +54,11 @@ class TimeZone:
 
     def __init__(self, name=None, bias=0, standard_bias=0, daylight_bias=0,
                  standard=None, daylight=None, source=None, key_name=None,
-                 dst_disabled=False, confidence="medium"):
+                 dst_disabled=False, confidence="medium", changes=None):
         self.name = name
+        # From a zoneinfo file: {"before": minutes, "changes": [[moment in
+        # UTC, minutes from it on], ...]}.
+        self.changes = changes
         self.key_name = key_name
         self.bias = bias
         self.standard_bias = standard_bias
@@ -62,6 +76,8 @@ class TimeZone:
                     and not self.dst_disabled)
 
     def offset_minutes(self, when=None):
+        if self.changes is not None:
+            return _in_force(self.changes, when)
         total = self.bias + (self.daylight_bias if self.in_dst(when)
                              else self.standard_bias)
         return -total
@@ -95,6 +111,8 @@ class TimeZone:
 
     def info(self, when=None):
         when = when or datetime.datetime.utcnow()
+        if self.confidence == "name only" or self.changes is not None:
+            return self._info_by_name(when)
         rules = getattr(self, "rules_from", None)
         active = getattr(self, "active_bias", None)
         std = -(self.bias + self.standard_bias)
@@ -134,15 +152,49 @@ class TimeZone:
                 "and the offset in force when the key was last written are all "
                 "offered; pick the one the case supports."),
             "applies_to": "filesystems that record UTC",
-            "note": ("FAT and exFAT record local time already, so this offset "
-                     "must not be applied to them — doing so shifts those "
-                     "timestamps twice."),
+            "note": LOCAL_NOTE,
         }
+
+    def _info_by_name(self, when):
+        """The same for a zone that is given by its name, or by a copy of its
+        zoneinfo file, and not by a registry key."""
+        known = self.changes is not None
+        now = self.offset_minutes(when) if known else None
+        varies = known and any(m != self.changes["before"]
+                               for _at, m in self.changes["changes"])
+        out = dict.fromkeys((
+            "key_name", "standard_name", "daylight_name", "in_dst_now",
+            "standard_offset_minutes", "standard_offset",
+            "daylight_offset_minutes", "daylight_offset",
+            "active_offset_minutes", "active_offset"))
+        out.update({
+            "name": self.name, "source": self.source,
+            "confidence": self.confidence,
+            "offset_minutes": now, "offset": self._fmt(now),
+            "observes_dst": varies, "dst_disabled": False,
+            "dst_rules": "zoneinfo" if known else None,
+            "dst_transitions": self.changes if varies else None,
+            "resolves_transitions": known,
+            "transition_note": None if known else NO_ZONE_FILE,
+            "applies_to": "filesystems that record UTC",
+            "note": LOCAL_NOTE,
+        })
+        return out
+
+def _in_force(changes, when):
+    """The minutes in force at a moment in UTC without a zone."""
+    if when is None:
+        return changes["before"]
+    at = (when - datetime.datetime(1970, 1, 1)).total_seconds()
+    i = bisect.bisect_right([c[0] for c in changes["changes"]], at)
+    return changes["changes"][i - 1][1] if i else changes["before"]
 
 def offset_at(tz, when):
     """The offset in minutes of a zone kept in the case, as the screen applies
     it (tzOffsetAt in web/app.js), at a moment in UTC without a zone."""
     rules = tz.get("dst_transitions")
+    if rules and "changes" in rules:
+        return _in_force(rules, when)
     if not rules or not rules.get("daylight") or not rules.get("standard"):
         return tz.get("offset_minutes") or 0
 
@@ -249,55 +301,128 @@ def from_registry(hive):
         setattr(tz, attr, None if (got or "").startswith("@") else got)
     return tz
 
-_IANA_OFFSETS = {
-    "UTC": 0, "Etc/UTC": 0, "GMT": 0, "Europe/London": 0, "Europe/Dublin": 0,
-    "Europe/Lisbon": 0, "Europe/Paris": 60, "Europe/Berlin": 60,
-    "Europe/Madrid": 60, "Europe/Rome": 60, "Europe/Amsterdam": 60,
-    "Europe/Brussels": 60, "Europe/Vienna": 60, "Europe/Prague": 60,
-    "Europe/Warsaw": 60, "Europe/Stockholm": 60, "Europe/Oslo": 60,
-    "Europe/Copenhagen": 60, "Europe/Zurich": 60, "Europe/Athens": 120,
-    "Europe/Helsinki": 120, "Europe/Kyiv": 120, "Europe/Kiev": 120,
-    "Europe/Bucharest": 120, "Europe/Moscow": 180, "Europe/Istanbul": 180,
-    "Asia/Jerusalem": 120, "Asia/Dubai": 240, "Asia/Karachi": 300,
-    "Asia/Kolkata": 330, "Asia/Calcutta": 330, "Asia/Dhaka": 360,
-    "Asia/Bangkok": 420, "Asia/Jakarta": 420, "Asia/Shanghai": 480,
-    "Asia/Hong_Kong": 480, "Asia/Singapore": 480, "Asia/Taipei": 480,
-    "Asia/Tokyo": 540, "Asia/Seoul": 540, "Australia/Perth": 480,
-    "Australia/Adelaide": 570, "Australia/Brisbane": 600,
-    "Australia/Sydney": 600, "Australia/Melbourne": 600,
-    "Australia/Hobart": 600, "Australia/Darwin": 570,
-    "Pacific/Auckland": 720, "Pacific/Chatham": 765, "Pacific/Fiji": 720,
-    "America/St_Johns": -210, "America/Halifax": -240, "America/New_York": -300,
-    "America/Toronto": -300, "America/Chicago": -360, "America/Mexico_City": -360,
-    "America/Denver": -420, "America/Phoenix": -420, "America/Los_Angeles": -480,
-    "America/Vancouver": -480, "America/Anchorage": -540, "Pacific/Honolulu": -600,
-    "America/Sao_Paulo": -180, "America/Argentina/Buenos_Aires": -180,
-    "America/Bogota": -300, "America/Lima": -300, "America/Santiago": -240,
-    "Africa/Cairo": 120, "Africa/Johannesburg": 120, "Africa/Lagos": 60,
-    "Africa/Nairobi": 180, "Africa/Casablanca": 60, "Atlantic/Reykjavik": 0,
-}
+# The years that a zone's standing rule is worked out for.
+LAST_YEAR = 2100
 
-def from_iana(name, source):
+_NAME = r"(?:<[A-Za-z0-9+\-]+>|[A-Za-z]{3,})"
+_TIME = r"[+\-]?\d{1,3}(?::\d{2}){0,2}"
+_POSIX = re.compile("%s(%s)(?:%s(%s)?,([^,]+),([^,]+))?$"
+                    % (_NAME, _TIME, _NAME, _TIME))
+_WHEN = re.compile(r"(?:M(\d+)\.(\d)\.(\d)|(J?)(\d+))(?:/(%s))?$" % _TIME)
+
+def _seconds(text):
+    parts = [int(x) for x in text.lstrip("+-").split(":")] + [0, 0]
+    total = parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return -total if text.startswith("-") else total
+
+def _moment(rule, year):
+    """The local moment a rule of a TZ string falls on, as seconds since 1970
+    on that clock."""
+    m = _WHEN.match(rule)
+    if not m:
+        raise ValueError("not a rule: %s" % rule)
+    month, week, dow, julian, day, at = m.groups()
+    if month:
+        month, week, dow = int(month), int(week), int(dow)
+        first = datetime.date(year, month, 1)
+        date = 1 + (dow - first.isoweekday()) % 7 + (week - 1) * 7
+        while date > calendar.monthrange(year, month)[1]:
+            date -= 7
+        date = datetime.date(year, month, date)
+    else:
+        # Jn counts from 1 and never counts 29 February; n counts from 0.
+        day = int(day)
+        if julian:
+            day += (day >= 60 and calendar.isleap(year)) - 1
+        date = datetime.date(year, 1, 1) + datetime.timedelta(days=day)
+    return (calendar.timegm(date.timetuple())
+            + (_seconds(at) if at else 7200))
+
+def _standing(text, first, last):
+    """The changes that a TZ string such as EST5EDT,M3.2.0,M11.1.0 makes in a
+    range of years, as (moment in UTC, seconds from UTC)."""
+    m = _POSIX.match(text)
+    if not m or not m.group(3):
+        return []
+    # A TZ string counts offsets west of Greenwich.
+    std = -_seconds(m.group(1))
+    dst = -_seconds(m.group(2)) if m.group(2) else std + 3600
+    out = []
+    for year in range(first, last + 1):
+        out.append((_moment(m.group(3), year) - std, dst))
+        out.append((_moment(m.group(4), year) - dst, std))
+    return sorted(out)
+
+def read_zoneinfo(data):
+    """What a zoneinfo file (RFC 8536) says from 1970 on, as TimeZone.changes
+    holds it, or None if it is not one or is damaged."""
+    try:
+        def head(at):
+            if data[at:at + 4] != b"TZif":
+                raise ValueError("not a zoneinfo file")
+            return struct.unpack_from(">6L", data, at + 20)
+
+        at, width = 0, 4
+        isut, isstd, leap, times, types, chars = head(0)
+        if data[4:5] >= b"2":
+            # A second table, with times of 8 bytes, follows the first.
+            at = (44 + times * 5 + types * 6 + chars + leap * 8 + isstd + isut)
+            width = 8
+            isut, isstd, leap, times, types, chars = head(at)
+        if leap or not types or times > 100000:
+            return None             # "right" zones count leap seconds
+        at += 44
+        when = struct.unpack_from(">%d%s" % (times, "lq"[width == 8]),
+                                  data, at)
+        at += times * width
+        which = struct.unpack_from(">%dB" % times, data, at)
+        at += times
+        offsets = [struct.unpack_from(">l", data, at + i * 6)[0]
+                   for i in range(types)]
+        rows = [(w, offsets[k]) for w, k in zip(when, which)]
+        if width == 8:
+            end = at + types * 6 + chars + leap * 12 + isstd + isut
+            footer = data[end + 1:].split(b"\n")[0].decode("ascii")
+            since = rows[-1][0] if rows else -1 << 62
+            year = (datetime.date(1970, 1, 1) + datetime.timedelta(
+                seconds=max(0, since))).year
+            rows += [r for r in _standing(footer, year, LAST_YEAR)
+                     if r[0] > since]
+    except (struct.error, ValueError, IndexError, OverflowError):
+        return None
+    before, changes = offsets[0], []
+    for moment, offset in rows:
+        if moment <= 0:
+            before = offset
+        elif offset != (changes[-1][1] if changes else before):
+            changes.append((moment, offset))
+    return {"before": round(before / 60),
+            "changes": [[w, round(o / 60)] for w, o in changes]}
+
+def from_iana(name, source, zone=None):
+    """A zone by its name. `zone(name)` gives the bytes of the volume's own
+    file for it, or None."""
     name = (name or "").strip()
     if not name:
         return None
-    mins = _IANA_OFFSETS.get(name)
-    if mins is None:
-        for k, v in _IANA_OFFSETS.items():
-            if k.lower() == name.lower():
-                mins, name = v, k
-                break
-    if mins is None:
-        return TimeZone(name=name, bias=0, source=source, confidence="name only")
-    return TimeZone(name=name, bias=-mins, source=source, confidence="medium")
+    changes = read_zoneinfo((zone(name) if zone else None) or b"")
+    if changes is None and name.upper() in ("UTC", "GMT", "ETC/UTC"):
+        changes = {"before": 0, "changes": []}
+    return TimeZone(name=name, source=source, changes=changes,
+                    confidence="name only" if changes is None else "high")
 
 _AFTER_ZONEINFO = re.compile(rb"zoneinfo/(?:posix/|right/)?"
-                             rb"([A-Za-z][A-Za-z_+\-]*(?:/[A-Za-z][A-Za-z_+\-]*)*)")
+                             rb"([A-Za-z][\w+\-]*(?:/[A-Za-z][\w+\-]*)*)")
 _ZONE_RE = re.compile(rb"\b([A-Za-z]{3,}/[A-Za-z_+\-]{3,}(?:/[A-Za-z_+\-]+)?)")
 
-def from_localtime_link(target, source):
+def from_localtime_link(target, source, zone=None):
     raw = target if isinstance(target, bytes) else \
         target.encode("utf-8", "replace")
+    if raw.startswith(b"TZif"):
+        # A copy of the zone's file in place of a link to it: no name.
+        changes = read_zoneinfo(raw)
+        return changes and TimeZone(name=source, source=source,
+                                    changes=changes, confidence="high")
     m = _AFTER_ZONEINFO.search(raw)
     if not m:
         for cand in _ZONE_RE.findall(raw):
@@ -305,9 +430,9 @@ def from_localtime_link(target, source):
             if name.split("/")[0].lower() in ("usr", "etc", "var", "share",
                                               "lib", "opt", "posix", "right"):
                 continue
-            return from_iana(name, source)
+            return from_iana(name, source, zone)
         return None
-    return from_iana(m.group(1).decode("ascii", "replace"), source)
+    return from_iana(m.group(1).decode("ascii", "replace"), source, zone)
 
 def fs_records_local_time(fs_name):
     return (fs_name or "").upper().replace("-", "") in {

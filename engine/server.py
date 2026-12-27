@@ -6,6 +6,7 @@ import io
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import secrets
 import socket
@@ -72,6 +73,7 @@ from . import schedtasks as schedtasks_mod
 from . import srum as srum_mod
 from . import winsearch as winsearch_mod
 from . import recyclebin as recyclebin_mod
+from . import unread as unread_mod
 from . import registry as registry_mod
 from . import reglog as reglog_mod
 from . import vss as vss_mod
@@ -2714,6 +2716,11 @@ class Handler(BaseHTTPRequestHandler):
             root = _root_node(fs)
             out = recyclebin_mod.scan(fs, lambda node, p: fs.listdir(node, p),
                                       root)
+            trash = [x for x in _linux_unread(s, part) if x["kind"] == "trash"]
+            if trash:
+                out["findings"] = out["findings"] + [
+                    _t("server.unread.trash", trash[0]["count"],
+                       "; ".join(trash[0]["paths"]))]
             s.keep_artefact("recyclebin", part, out)
             return self._send(200, out)
 
@@ -4224,6 +4231,13 @@ class Handler(BaseHTTPRequestHandler):
                         r["note"] = " ".join(filter(None, (
                             _t("server.unread.evt", len(old),
                                "; ".join(old[:10])), r.get("note"))))
+                    logs = [x for x in _linux_unread(s, part)
+                            if x["kind"] in ("journal", "logs", "logins")]
+                    if logs:
+                        r["note"] = " ".join(filter(None, (
+                            _t("server.unread.linux_logs", "; ".join(
+                                p for x in logs for p in x["paths"][:3])),
+                            r.get("note"))))
                     return r
 
                 return self._send(200, s.start_task(
@@ -4397,20 +4411,21 @@ class Handler(BaseHTTPRequestHandler):
                             db.unreadable or not db.tables()):
                         lost.append(e.get("path"))
                     product = browser_mod.product_from_path(e.get("path"))
+                    gone = {"deleted": True, "note": "from a deleted file"} \
+                        if e.get("deleted") else {}
                     found.append({"path": e.get("path"), "name": e.get("name"),
                                   "kind": kind, "product": product,
-                                  "size": e.get("size")})
+                                  "size": e.get("size"),
+                                  "deleted": bool(gone)})
                     h = browser_mod.history(db) or []
                     for r in h:
-                        r["product"] = product
-                        r["db"] = e.get("path")
+                        r.update(gone, product=product, db=e.get("path"))
                     history += h
                     for d in browser_mod.downloads(db) or []:
-                        d["product"] = product
+                        d.update(gone, product=product, db=e.get("path"))
                         downloads.append(d)
                     for c in browser_mod.cookies(db) or []:
-                        c["product"] = product
-                        c["db"] = e.get("path")
+                        c.update(gone, product=product, db=e.get("path"))
                         cookies.append(c)
                     if body.get("recover"):
                         for r in browser_mod.recovered_urls(db):
@@ -4456,7 +4471,7 @@ class Handler(BaseHTTPRequestHandler):
                         "cookie_count": len(cookies),
                         "history_count": len(history),
                         "cache": cache,
-                        "cache_count": len(cache),
+                        "cache_count": got["count"],
                         "cache_skipped": cache_skipped,
                         "findings": cache_findings}
 
@@ -4482,13 +4497,13 @@ class Handler(BaseHTTPRequestHandler):
                     progress(1.0)
                     return {"rows": leveldb_mod.summarise(r["entries"]),
                             "local_storage": leveldb_mod.local_storage(
-                                r["entries"]),
+                                r["entries"], r["sequences"]),
                             "findings": r.get("findings", []),
                             "count": len(r["entries"])}
                 root = _root_node(fs)
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
-                rows, stores, failed = [], {}, 0
+                rows, stores, by_store, failed = [], {}, {}, 0
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -4516,12 +4531,19 @@ class Handler(BaseHTTPRequestHandler):
                                               "IndexedDB", "Sync Data")
                                   if k in pth), "other")
                     stores[store] = stores.get(store, 0) + len(r["entries"])
-                    for row in leveldb_mod.local_storage(r["entries"]):
+                    folder = (e.get("path") or "").rpartition("/")[0]
+                    for row in leveldb_mod.local_storage(
+                            r["entries"], r["sequences"]):
                         row["store"] = store
                         row["file"] = e.get("path")
+                        if e.get("deleted"):
+                            row["file_deleted"] = True
+                        by_store.setdefault(folder, []).append(row)
                         rows.append(row)
+                for of_one in by_store.values():
+                    leveldb_mod.mark_older(of_one)
                 progress(1.0)
-                rows.sort(key=lambda x: bool(x.get("deleted")))
+                rows.sort(key=lambda x: (bool(x.get("deleted")), x["older"]))
                 return {"local_storage": rows[:20000], "stores": stores,
                         "unreadable": failed, "total": len(rows)}
 
@@ -6884,6 +6906,10 @@ def _lost_notes(hive, name):
     lost = hive.lost_note() if hive is not None else None
     return ["%s: %s" % (name, lost)] if lost else []
 
+# Where names that differ only in the case of their letters are two files.
+_CASED = ("ext2", "ext3", "ext4", "XFS", "Btrfs", "ZFS", "UFS1", "UFS2",
+          "EROFS", "HFSX")
+
 def _beside(fs, entry, endings):
     """The files in the same folder that have this one's name and one of
     these endings, if they hold anything."""
@@ -6903,9 +6929,13 @@ def _beside(fs, entry, endings):
                 parent = node_of(found) if found else None
         if parent is None:
             return []
-        return [x for x in fs.listdir(parent) if x.get("size")
+        near = [x for x in fs.listdir(parent) if x.get("size")
                 and (x.get("name") or "").lower() in
                 [name + e for e in endings]]
+        # Where the case of letters tells files apart, "a.db-wal" is not
+        # "A.db"'s.
+        own = [x for x in near if x["name"][:len(name)] == entry["name"]]
+        return own if own or getattr(fs, "name", "") in _CASED else near
     except Exception:
         return []
 
@@ -7473,6 +7503,38 @@ def _detect_timezone(s, fs, part):
             out.append(tz)
         break
 
+    def zone(name):
+        """The volume's own file for a zone. macOS keeps newer ones, by
+        version, outside the system volume."""
+        root = "/private/var/db/timezone/tz"
+        found = _resolve_path(fs, root)
+        versions = []
+        if found and found.get("is_dir"):
+            try:
+                versions = sorted((e["name"] for e in fs.listdir(
+                    node_of(found), root) if e.get("is_dir")), reverse=True)
+            except Exception:
+                pass
+        for folder in ["%s/%s/zoneinfo" % (root, v) for v in versions] + [
+                "/usr/share/zoneinfo"]:
+            for _ in range(3):              # a name may link to another
+                e = _resolve_path(fs, folder + "/" + name)
+                if not e or e.get("is_dir"):
+                    break
+                link = e.get("link_target") or e.get("symlink")
+                if not link:
+                    try:
+                        data = fs.read_file(e, 1 << 20)
+                    except Exception:
+                        break
+                    if data.startswith(b"TZif"):
+                        return data
+                    link = data[:4096].decode("utf-8", "replace")
+                name = posixpath.normpath(posixpath.join(
+                    posixpath.dirname(name), link))
+                name = name.split("zoneinfo/")[-1]
+        return None
+
     for cand in ("/etc/timezone", "/private/etc/timezone"):
         e = _resolve_path(fs, cand)
         if not e or e.get("is_dir"):
@@ -7481,7 +7543,8 @@ def _detect_timezone(s, fs, part):
             body = fs.read_file(e, 256).decode("utf-8", "replace").strip()
         except Exception:
             continue
-        tz = timezone_mod.from_iana(body.splitlines()[0] if body else "", cand)
+        tz = timezone_mod.from_iana(body.splitlines()[0] if body else "", cand,
+                                    zone)
         if tz:
             out.append(tz)
     for cand in ("/etc/localtime", "/private/etc/localtime"):
@@ -7494,7 +7557,7 @@ def _detect_timezone(s, fs, part):
                 target = fs.read_file(e, 4096)
             except Exception:
                 continue
-        tz = timezone_mod.from_localtime_link(target, cand)
+        tz = timezone_mod.from_localtime_link(target, cand, zone)
         if tz:
             out.append(tz)
     return out
@@ -7508,14 +7571,12 @@ def _resolve_path(fs, path):
             listing = fs.listdir(node, here or "/")
         except Exception:
             return None
-        hit = None
-        for e in listing:
-            if (e.get("name") or "").lower() == want.lower():
-                # A deleted entry only when nothing there now has the name.
-                if hit is None or hit.get("deleted"):
-                    hit = e
-                if not hit.get("deleted"):
-                    break
+        # Linux can have "Cache" and "cache" in one folder: the name as it was
+        # asked for comes first, and a deleted entry last.
+        hit = min((e for e in listing
+                   if (e.get("name") or "").lower() == want.lower()),
+                  key=lambda e: (bool(e.get("deleted")),
+                                 e.get("name") != want), default=None)
         if hit is None:
             return None
         if i == len(parts) - 1:
@@ -7721,6 +7782,20 @@ def _ese_cell(v):
         return [_ese_cell(x) for x in v]
     return v
 
+def _linux_unread(s, part, ev=None):
+    """Linux's own records on a volume, none of which Strata reads."""
+    ev = ev or s.current
+    held = ev.__dict__.setdefault("linux_unread", {})
+    if part not in held:
+        try:
+            fs = s.fs(part, ev=ev)
+        except Exception:
+            return []               # locked, perhaps opened later
+        held[part] = (unread_mod.linux(fs, _root_node(fs))
+                      if fs.name in _CASED and fs.name != "HFSX" else [])
+    return held[part]
+
+
 def _triage(s):
     out = []
     if not s.case:
@@ -7852,6 +7927,20 @@ def _triage(s):
                               "records being reused. It has not been read.",
                     "items": [], "action": "usn", "part": p["offset"],
                 })
+
+    left = [{"exhibit": ev.label, "slot": p["slot"], "count": x["count"],
+             "what": _t("server.unread.linux." + x["kind"]),
+             "paths": x["paths"]}
+            for ev in s.items.values() for p in ev.volumes["partitions"]
+            if p.get("allocated") and not p.get("container")
+            for x in _linux_unread(s, p["offset"], ev)]
+    if left:
+        out.append({
+            "kind": "unread", "severity": "medium",
+            "title": _t("server.unread.linux_title"),
+            "detail": _t("server.unread.linux_detail"),
+            "items": left, "action": None,
+        })
 
     reg = getattr(s, "reg_report", None)
     if not reg:

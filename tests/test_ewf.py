@@ -73,6 +73,20 @@ class SingleSegment(TempDir):
         self.assertEqual(acq["examiner"], "Examiner")
         self.assertEqual(acq["acquisition_date"], "2026 9 16 10 0 0")
 
+    def test_newer_header(self):
+        """Its dates are seconds since 1970, and it names the drive."""
+        text = ("3\nmain\nn\tt\tmd\tsn\tm\tu\n"
+                "EV-7\t\tDisk A\t0042\t1644987120\t1644987120\n\n")
+        self.img.header = {}
+        self.img._section_data = lambda *a: zlib.compress(
+            text.encode("utf-16-le"))
+        self.img._parse_header(0, None, True)
+        self.assertEqual(self.img.header, {
+            "evidence_number": "EV-7", "drive_model": "Disk A",
+            "drive_serial_number": "0042",
+            "acquisition_date": "2022-02-16 04:52:00 UTC",
+            "system_date": "2022-02-16 04:52:00 UTC"})
+
     def test_read_back_mixed_chunks(self):
         self.assertEqual(self.img.read_at(0, len(MEDIA)), MEDIA)
         self.assertEqual(self.img.findings, [])

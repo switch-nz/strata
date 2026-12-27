@@ -1540,5 +1540,7 @@
   "browser.cache_modified": "modified on the server {when}",
   "prefetch.failed": "{count} prefetch file(s) could not be read.",
   "prefetch.earlier": "earlier runs {when}",
-  "leveldb.unreadable": "{count} LevelDB file(s) could not be read."
+  "leveldb.unreadable": "{count} LevelDB file(s) could not be read.",
+  "leveldb.older": "older value",
+  "leveldb.file_deleted": "from a deleted file"
 }
