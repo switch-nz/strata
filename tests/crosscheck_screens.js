@@ -45,7 +45,7 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   // strings.js brings in app.js, which a slow computer may still be fetching
   // when the page counts as loaded. Run after it, or it puts its own toast()
   // back over the one below.
-  await page.waitForFunction(() => typeof toast === 'function');
+  await page.waitForFunction(() => typeof S !== 'undefined' && S.volumes);
   await page.waitForTimeout(1500);
 
   // Helpers for the page itself.

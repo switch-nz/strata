@@ -137,6 +137,14 @@ function ruleFiresAt(rule, year) {
 
 function tzOffsetAt(tz, when) {
   const tr = tz && tz.dst_transitions;
+  if (tr && tr.changes) {
+    let mins = tr.before;
+    for (const [at, to] of when ? tr.changes : []) {
+      if (at * 1000 > when.getTime()) break;
+      mins = to;
+    }
+    return mins;
+  }
   if (!tr || !tr.daylight || !tr.standard || !when) {
     return (tz && tz.offset_minutes) || 0;
   }
@@ -4453,6 +4461,13 @@ function triageItem(kind, it) {
     return `<div class="tri-item"><b>${esc(it.exhibit)}</b> ${esc(it.slot)}
       <span class="tri-note">${esc((it.note || '').slice(0, 120))}</span></div>`;
   }
+  if (kind === 'unread') {
+    return `<div class="tri-item">
+      <span class="tri-name">${esc(it.what)}</span>
+      <span class="tri-says">${esc(it.exhibit)} ${esc(it.slot)} · <b>${
+        it.count}</b></span>
+      <span class="tri-path">${esc(it.paths.join('; '))}</span></div>`;
+  }
   if (kind === 'registry') {
     return `<div class="tri-item">
       <span class="tri-name">${esc(it.section)}</span>
@@ -7708,7 +7723,8 @@ function drawCookieList(box, items, product) {
           <td class="dt">${fmt.time(c.last_access)}</td>
           <td class="dt">${fmt.time(c.expires_at)}</td>
           <td class="ty2">${[c.secure && 'secure', c.http_only && 'httpOnly',
-                             c.encrypted && 'encrypted value']
+                             c.encrypted && 'encrypted value',
+                             c.deleted && c.note]
                             .filter(Boolean).join(', ')}</td>
         </tr>`).join('')}</tbody></table>`;
 }
@@ -7731,7 +7747,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
         <div class="name">${esc(h.target || h.url || '')}</div>
         <div class="path">${esc(h.url || '')}</div>
         <div class="meta">${h.started_at ? fmt.time(h.started_at) : 'no timestamp'}${
-          h.state ? ' · ' + esc(String(h.state)) : ''}</div>
+          h.state ? ' · ' + esc(String(h.state)) : ''}${
+          h.note ? ' · ' + esc(h.note) : ''}</div>
       </div>` : `
       <div class="result ${h.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
@@ -7754,6 +7771,7 @@ function drawCacheList(box, items, product) {
     return;
   }
   box.innerHTML = `<div class="results-head">${esc(product)} · ${
+      items.length.toLocaleString()} ${
       txt('ui.browser.cache_entries', { count: items.length })}</div>` +
     listCut(BROWSER_ROWS, items.length) +
     items.slice(0, BROWSER_ROWS).map((h, i) => `
@@ -8558,10 +8576,11 @@ function renderBrowser(r, part) {
       count: hist.length, n: hist.length.toLocaleString(),
       databases: dbs.filter(d => d.kind).length.toLocaleString() })}${
       products.length ? ' · ' + products.map(esc).join(', ') : ''}${
-      deleted ? ' · ' + deleted + ' recovered from deleted rows' : ''}${
+      deleted ? ' · ' + deleted.toLocaleString() + ' deleted' : ''}${
       others.map((x, i) => ' · ' + (i || !r.downloads?.length ? x
         : r.downloads.length.toLocaleString() + ' ' + x)).join('')}${
-      cache.length ? ' · ' + txt('ui.browser.cache_entries', { count: cache.length }) : ''}</div>` +
+      cache.length ? ' · ' + cache.length.toLocaleString() + ' '
+        + txt('ui.browser.cache_entries', { count: cache.length }) : ''}</div>` +
     notes + (others.length || cache.length
       ? `<p class="hint">${esc(txt('ui.browser.pick_left'))}</p>` : '') +
     listCut(BROWSER_ROWS, r.history_count ?? hist.length) +
@@ -9250,7 +9269,9 @@ function renderLevelDbSweep(r, part) {
     rows.slice(0, LEVELDB_ROWS).map((x, i) => `
       <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
-          <span class="kind">${esc(x.store || '')}${x.deleted ? ' · deleted' : ''}</span>
+          <span class="kind">${esc(x.store || '')}${x.deleted ? ' · deleted' : ''}${
+            x.older ? ' · ' + txt('ui.leveldb.older') : ''}${
+            x.file_deleted ? ' · ' + txt('ui.leveldb.file_deleted') : ''}</span>
         </div>
         <div class="name">${esc(x.origin || '')}</div>
         <div class="path">${esc(x.key || '')}</div>

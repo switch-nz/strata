@@ -34,6 +34,7 @@ class Journal:
         self.replayed = None            # what replay() found, once asked
         self.committed = set()          # sequences with a commit block
         self.block_index = {}
+        self._escaped = set()           # (block, journal block) of those
         self.revoked = {}
         self.inode_num = inode_num
         self._load()
@@ -76,9 +77,7 @@ class Journal:
     def copy_of(self, block, n):
         """Journal block `n` as the copy of file system block `block`."""
         raw = self._read_journal_block(n)
-        if len(raw) == self.block_size and any(
-                at == n and escaped
-                for _, at, escaped in self.block_index.get(block, ())):
+        if len(raw) == self.block_size and (block, n) in self._escaped:
             return struct.pack(">I", JBD2_MAGIC) + raw[4:]
         return raw
 
@@ -283,6 +282,8 @@ class Journal:
                                     "sequence": seq})
                     self.block_index.setdefault(t["block"], []).append(
                         (seq, data_at, t["escaped"]))
+                    if t["escaped"]:
+                        self._escaped.add((t["block"], data_at))
                     data_at = self._next(data_at)
                 self.transactions.append({"sequence": seq, "descriptor": pos,
                                           "blocks": entries,
@@ -375,8 +376,16 @@ class Journal:
     def recover(self, num):
         if not self.valid:
             return None
-        versions = self.inode_versions(num)
+        # An inode number is used again: a copy from when it was another
+        # file's says nothing of this one.
+        now = self.fs.inode(num)
+        if now is None:
+            return None
+        versions = [v for v in self.inode_versions(num)
+                    if v["inode"].generation == now.generation
+                    and (v["inode"].mode ^ now.mode) & 0xF000 == 0]
         usable = [v for v in versions if v["runs"] and not v["deleted"]]
+        usable = [v for v in usable if v["committed"]] or usable
         if not usable:
             return None
         best = usable[-1]

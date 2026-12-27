@@ -1,3 +1,4 @@
+import itertools
 import struct
 
 SST_MAGIC = 0xDB4775248B80FB57
@@ -91,7 +92,20 @@ def _read_block(data, offset, size):
         return raw
     raise ValueError("unsupported block compression %d" % ctype)
 
+def _user_entry(key, value):
+    """(key, value or None, sequence) from an entry of a table. There the key
+    ends with what kind of change it was and the change's number."""
+    if len(key) < 8:
+        return key, value, None
+    trailer = int.from_bytes(key[-8:], "little")
+    if trailer & 0xFF == TYPE_DELETION:
+        value = None
+    return key[:-8], value, trailer >> 8
+
 def read_sst(data):
+    """{"entries": [(key, value)], "sequences", "findings"}; the value of a
+    deleted key is None, and of two entries with one key the one with the
+    higher sequence is the newer."""
     if len(data) < 48:
         return None
     magic = struct.unpack_from("<Q", data, len(data) - 8)[0]
@@ -107,9 +121,9 @@ def read_sst(data):
     try:
         index = _read_block(data, index_off, index_size)
     except Exception as exc:
-        return {"entries": [], "findings": ["Index block unreadable: %s" % exc]}
+        return {"entries": [], "sequences": [], "findings": ["Index block unreadable: %s" % exc]}
 
-    entries = []
+    found = []
     for _key, handle in _block_entries(index):
         off, q = uvarint(handle, 0)
         size, q = uvarint(handle, q)
@@ -118,8 +132,12 @@ def read_sst(data):
         except Exception as exc:
             findings.append("Data block at %d unreadable: %s" % (off, exc))
             continue
-        entries += _block_entries(block)
-    return {"entries": entries, "findings": findings}
+        found += [_user_entry(k, v) for k, v in _block_entries(block)]
+    return _result(found, findings)
+
+def _result(found, findings):
+    return {"entries": [(k, v) for k, v, _ in found],
+            "sequences": [s for _, _, s in found], "findings": findings}
 
 def read_log(data):
     out = []
@@ -149,7 +167,7 @@ def read_log(data):
             pending = bytearray()
         else:
             break
-    return {"entries": out, "findings": findings}
+    return _result(out, findings)
 
 def _decode_batch(batch, findings):
     if len(batch) < 12:
@@ -157,7 +175,7 @@ def _decode_batch(batch, findings):
     seq, count = struct.unpack_from("<QI", batch, 0)
     pos = 12
     out = []
-    for _ in range(count):
+    for n in range(count):
         if pos >= len(batch):
             break
         kind = batch[pos]
@@ -169,9 +187,9 @@ def _decode_batch(batch, findings):
             vlen, pos = uvarint(batch, pos)
             value = batch[pos:pos + vlen]
             pos += vlen
-            out.append((key, value))
+            out.append((key, value, seq + n))
         elif kind == TYPE_DELETION:
-            out.append((key, None))
+            out.append((key, None, seq + n))
         else:
             findings.append("Unknown batch record type %d" % kind)
             break
@@ -188,7 +206,7 @@ def decode_value(value):
         if tag == 0:
             return body.decode("utf-16-le", "replace")
         if tag == 1:
-            return body.decode("utf-8", "replace")
+            return body.decode("latin-1")
     except Exception:
         pass
     try:
@@ -202,31 +220,38 @@ def _split_origin(raw):
             return raw[:i].decode("utf-8", "replace"), raw[i:].hex()
     return raw.decode("utf-8", "replace"), None
 
-def local_storage(entries):
+def local_storage(entries, sequences=()):
+    """The entries of Chromium's Local Storage. A name is in Latin-1 or, after
+    a 0 byte, in UTF-16, as a value is."""
     out = []
-    for key, value in entries:
-        if not key:
-            continue
-        if key[:1] == b"_" and b"\x00\x01" in key:
-            raw_origin, _, name = key[1:].partition(b"\x00\x01")
-            origin, partition = _split_origin(raw_origin)
-            row = {
-                "origin": origin,
-                "key": name.decode("utf-8", "replace"),
-                "value": decode_value(value),
-                "deleted": value is None,
-            }
-            if partition:
-                row["partition"] = partition
-            out.append(row)
+    for (key, value), sequence in itertools.zip_longest(entries, sequences):
+        if key[:1] == b"_" and b"\x00" in key[:-1]:
+            raw_origin, _, name = key[1:].partition(b"\x00")
+            if name[:1] not in (b"\x00", b"\x01"):
+                continue
+            row = {"key": decode_value(name), "value": decode_value(value)}
         elif key.startswith(b"META:"):
-            origin, partition = _split_origin(key[5:])
-            row = {"origin": origin, "key": "(metadata)", "value": None,
-                   "meta": True, "deleted": value is None}
-            if partition:
-                row["partition"] = partition
-            out.append(row)
+            raw_origin = key[5:]
+            row = {"key": "(metadata)", "value": None, "meta": True}
+        else:
+            continue
+        origin, partition = _split_origin(raw_origin)
+        row.update(origin=origin, deleted=value is None, sequence=sequence)
+        if partition:
+            row["partition"] = partition
+        out.append(row)
     return out
+
+def mark_older(rows):
+    """Say of each row whether the same store has a newer entry for its key:
+    `rows` of one store, from all of its files."""
+    newest = {}
+    for r in rows:
+        k = r["origin"], r.get("partition"), r["key"]
+        newest[k] = max(newest.get(k, -1), r["sequence"] or 0)
+    for r in rows:
+        k = r["origin"], r.get("partition"), r["key"]
+        r["older"] = (r["sequence"] or 0) < newest[k]
 
 def summarise(entries, limit=4000):
     out = []
