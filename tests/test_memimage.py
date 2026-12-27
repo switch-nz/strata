@@ -569,6 +569,62 @@ class RawRecognition(unittest.TestCase):
         self.assertIn("starts the other processors", img.findings[-1])
         img.close()
 
+    # A PC whose memory from 4 MiB on lies above 4 GiB, 8 MiB in all.
+    GAP, SHIFT, FOUR = 4 * MiB, 4096 * MiB - 4 * MiB, 4096 * MiB
+
+    def uefi_memory(self, moved=(0x500000, 0x6AB000)):
+        """Its memory as a tool writes it that leaves the gap out. `moved`
+        are the offsets of page tables of processes behind the gap."""
+        data = bytearray(8 * MiB)
+        data[:2 * MiB] = self.low_megabyte()
+        own = 0x1ED
+
+        def table(offset, address):
+            entries = {0x1F0: self.FOUR + 0x5000, 0x1F8: 0x1AF000,
+                       0x1FF: 0x1AE000, own: address}
+            for i, to in entries.items():
+                struct.pack_into("<Q", data, offset + 8 * i, to | 0x63)
+        table(0x1AD000, 0x1AD000)
+        table(0x222000, 0x222000)
+        for at in moved:
+            table(at, at + self.SHIFT)
+        data[self.GAP:self.GAP + 5] = b"above"
+        data[self.GAP - 5:self.GAP] = b"below"
+        return data
+
+    def test_addresses_the_tool_left_out(self):
+        img = ewf.open_image(self.write("Mem-1.001", self.uefi_memory()))
+        self.assertEqual(img.runs, [(0, 0, self.GAP),
+                                    (self.FOUR, self.GAP, 4 * MiB)])
+        self.assertEqual(img.size, self.FOUR + 4 * MiB)
+        self.assertEqual(img.mapped, 8 * MiB)
+        self.assertEqual(img.runs_present(), [(0, self.GAP),
+                                              (self.FOUR, 4 * MiB)])
+        self.assertEqual(img.read_at(self.GAP - 5, 8), b"below\0\0\0")
+        self.assertEqual(img.read_at(self.FOUR - 2, 7), b"\0\0above")
+        self.assertEqual(img.present(self.GAP - 1, 9), [(self.GAP - 1, 1)])
+        img.seek(-4 * MiB, 2)
+        self.assertEqual(img.read(5), b"above")
+        self.assertEqual(img.read_at(img.size, 1), b"")
+        self.assertIn("left out the addresses 0x400000 to 0xFFFFFFFF",
+                      img.findings[-1])
+        self.assertEqual(img.info()["memory"]["details"]["left_out"],
+                         {"start": self.GAP, "length": self.SHIFT})
+        img.close()
+
+    def test_addresses_past_the_end_without_a_reason(self):
+        """Cut short, or tables that contradict each other: said, not
+        guessed at."""
+        two = self.uefi_memory()
+        struct.pack_into("<Q", two, 0x500000 + 8 * 0x1ED,
+                         (0x500000 + self.SHIFT - 0x10000) | 0x63)
+        early = self.uefi_memory((0x300000,))       # before the gap
+        for data in (self.uefi_memory(()), two, early):
+            img = ewf.open_image(self.write("Mem-1.001", data))
+            self.assertEqual(img.runs, [(0, 0, 8 * MiB)])
+            self.assertIn("past the end of this file", img.findings[-1])
+            img.close()
+
     def test_no_start_block_without_kernel_code_and_page_tables(self):
         for low in (self.low_megabyte(target=0x7FF612340000),
                     self.low_megabyte(tables=0),

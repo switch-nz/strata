@@ -209,7 +209,9 @@ def vol_dumpfiles(python, path, symdir, outdir):
         vol = shutil.which("vol") or "vol"
     run = subprocess.run(
         [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r", "json",
-         "-o", outdir, "-f", path, "windows.dumpfiles"], capture_output=True)
+         "-o", outdir, "-f", cp.crosscheck_memory.for_reference(path),
+         "windows.dumpfiles"],
+        capture_output=True)
     if run.returncode:
         raise cp.ReferenceError_("Volatility dumpfiles failed (exit %d): %s"
                                  % (run.returncode, run.stderr.decode(

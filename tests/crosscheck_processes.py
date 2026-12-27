@@ -101,7 +101,8 @@ def vol_run(python, path, symdir, plugin, *extra):
         # --clear-cache: Volatility indexes the symbol folder once and
         # keeps the index, which would miss builds converted after it.
         [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r",
-         "json", "-f", path, plugin] + list(extra), capture_output=True)
+         "json", "-f", crosscheck_memory.for_reference(path), plugin]
+        + list(extra), capture_output=True)
     if out.returncode:
         raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
             plugin, out.returncode,

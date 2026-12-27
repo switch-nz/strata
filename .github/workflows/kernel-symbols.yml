@@ -131,10 +131,12 @@ jobs:
             unzip -q -o "$z.zip" && rm "$z.zip"
           done
           find . -mindepth 2 -type f -name "*.winddramimage" -exec mv -n {} . \;
-          # The memory of a Windows 10 PC, out of a 10 GB archive.
+          # The memory of a Windows 10 PC, out of a 10 GB archive. Its tool
+          # left out the addresses of devices, which Volatility cannot tell:
+          # it gets a copy with zeros there, Strata the file as it is.
           python3 "$GITHUB_WORKSPACE/tests/fetch_zip_member.py" \
             https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2019-narcos/Narcos-1.zip \
-            'Narcos-Mem-1\.\d+$' narcos-1-2019-02-17.raw
+            'Narcos-Mem-1\.\d+$' narcos-1-2019-02-17.raw 0xC0000000 0x40000000
           ls -la
       - name: Compare process lists
         id: compare

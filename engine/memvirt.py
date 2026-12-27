@@ -907,6 +907,96 @@ def is_self_referencing(phys, dtb, mode):
     return _self_ref(page, pd3, 8, (3,)) is not None
 
 
+# Where a raw image's first Windows page table is looked for, and the address
+# at which a PC puts the memory that its devices' addresses displace.
+_LOW = 64 << 20
+_FOUR_GIB = 1 << 32
+_ADDRESS = 0x000FFFFFFFFFF000
+
+
+class _Low:
+    """The start of a memory image, for find_dtbs()."""
+
+    def __init__(self, phys, size):
+        self._phys, self._size = phys, min(size, _LOW)
+
+    def runs_present(self):
+        return [(0, self._size)]
+
+    def read_at(self, offset, length):
+        return self._phys.read_at(offset, length)
+
+
+def _kernel_tables(phys, dtb, size):
+    """(the kernel half of a four-level top table, True when it or a table
+    below it leads to a table at or past `size`)."""
+    top = struct.unpack("<512Q", phys.read_at(dtb, PAGE))
+    seen, todo, beyond = {dtb}, [(dtb, 0)], False
+    while todo:
+        at, level = todo.pop()
+        page = phys.read_at(at, PAGE)
+        if len(page) < PAGE:
+            continue
+        entries = struct.unpack("<512Q", page)
+        for e in entries[256:] if not level else entries:
+            to = e & _ADDRESS
+            if not e & VALID or e & PS or to in seen:
+                continue
+            if to >= size:
+                beyond = True
+            elif level < 1:
+                seen.add(to)
+                todo.append((to, level + 1))
+    return top, beyond
+
+
+def raw_gap(phys, size):
+    """What a raw image of a 64-bit Windows PC says about addresses its
+    capture tool left out: None (nothing points past the end of the file),
+    or (address, length) of the one range before 4 GiB that is missing, or
+    (None, 0) when there is something past the end but not such a range.
+
+    A PC with 4 GiB or more has devices below 4 GiB and the memory they
+    displace above it. Most tools write that range as zeros; some leave it
+    out, and then file offset is not physical address after it. Every
+    process's top-level page table holds its own address, so where those
+    tables are in the file tells the one from the other."""
+    found = next(((d, m) for d, m in find_dtbs(_Low(phys, size))
+                  if m == X64), None)
+    if found is None:
+        return None
+    top, beyond = _kernel_tables(phys, found[0], size)
+    if not beyond:
+        return None
+    own = next(i for i in X64_SELF_RANGE
+               if top[i] & VALID and top[i] & _ADDRESS == found[0])
+    shared = [i for i in range(256, 512) if i != own and top[i] & VALID]
+    moved = []                          # (file offset, address - offset)
+    for start in range(0, size, 1 << 22):
+        data = phys.read_at(start, min(1 << 22, size - start))
+        data = memoryview(data)[:len(data) - len(data) % PAGE].cast("Q")
+        for n, e in enumerate(data[own::512]):
+            to = e & _ADDRESS
+            here = start + n * PAGE
+            if not e & VALID or to < here:
+                continue
+            page = data[n * 512:n * 512 + 512]
+            # The kernel half is the same in every process, but for the
+            # session's own entry and what was added since.
+            same = sum((page[i] ^ top[i]) & _ADDRESS == 0 for i in shared)
+            if shared and same * 4 >= len(shared) * 3:
+                moved.append((here, to - here))
+    shifts = {d for _, d in moved if d}
+    if len(shifts) != 1:
+        return None, 0
+    shift = shifts.pop()
+    gap = _FOUR_GIB - shift
+    if not 1 << 20 <= gap < size or \
+            any((at >= gap) != bool(d) for at, d in moved):
+        return None, 0
+    return gap, shift
+
+
 def find_dtbs(phys, limit=64):
     """Candidate (dtb, mode) pairs, found by scanning physical memory for a
     self-referencing top-level table, in address order and as they are

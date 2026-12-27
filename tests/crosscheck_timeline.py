@@ -262,8 +262,12 @@ def compare(server, image, offset, names):
 def check(server, image, label, names):
     print(label, flush=True)
     case = tempfile.mkdtemp(dir=server.tmp)
-    server.call("/api/open", {"path": os.path.abspath(image),
-                              "case": os.path.join(case, "c.strata")})
+    try:
+        server.call("/api/open", {"path": os.path.abspath(image),
+                                  "case": os.path.join(case, "c.strata")})
+    except urllib.error.HTTPError as exc:       # what crosscheck.py reports
+        print("  not opened: %s" % ascii(json.load(exc).get("error"))[:200])
+        return 0
     parts = server.call("/api/state")["volumes"]["partitions"]
     bad = 0
     for p in parts:

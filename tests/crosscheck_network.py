@@ -175,8 +175,10 @@ def vol2_rows(vol2, path, profile):
     connscan and sockscan."""
     out = {}
     for plugin in ("connscan", "sockscan"):
-        run = subprocess.run([vol2, "-f", path, "--profile=" + profile,
-                              plugin], capture_output=True, text=True)
+        run = subprocess.run([vol2, "-f",
+                              cp.crosscheck_memory.for_reference(path),
+                              "--profile=" + profile, plugin],
+                             capture_output=True, text=True)
         if run.returncode:
             raise cp.ReferenceError_("Volatility 2 %s failed: %s" % (
                 plugin, run.stderr.strip()[-800:]))

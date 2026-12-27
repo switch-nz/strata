@@ -710,9 +710,11 @@ baseline entries); the public images cover those filesystems instead.
 `tests/crosscheck_memory.py` compares Strata's memory image readers (raw,
 Windows crash dumps, LiME) with Volatility 3's physical layers: the runs of
 physical memory each places, a SHA-256 of every captured byte in address
-order, and the bytes either side of every run boundary. It uses five public
-images (Volatility's test data and two Digital Corpora M57 captures), images
-derived from them, and damaged copies. It then compares Windows
+order, and the bytes either side of every run boundary. It uses six public
+images (Volatility's test data and three Digital Corpora captures), images
+derived from them, and damaged copies. The tool that captured one of them left
+out the addresses of devices without a word: Volatility gets a copy with zeros
+there, and Strata has to find that range by itself. It then compares Windows
 identification (page table base, the exact kernel build and where it is
 loaded) with Volatility's own automagic, and translates thousands of virtual
 addresses through both, on the public images and on page tables built entry

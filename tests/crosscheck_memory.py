@@ -29,7 +29,10 @@ Public images (download, decompress, put in one folder, pass --images):
     terry-2009-12-07.winddramimage  unzip; 32-bit complete crash dump (Vista)
   Digital Corpora, 2019 Narcos scenario (corpora/scenarios/2019-narcos/):
     narcos-1-2019-02-17.raw       the parts Narcos-Mem-1.001 to .003 joined;
-                                  raw, from a Windows 10 PC with UEFI
+                                  raw, from a Windows 10 PC with UEFI; its
+                                  tool left out 0xC0000000 to 0xFFFFFFFF, so
+                                  fetch_zip_member.py also writes a padded
+                                  copy for Volatility
 
 Their SHA-256 values are pinned in PUBLIC; a file that differs is reported
 and skipped. Derived and damaged images are built from linux-sample-1.bin
@@ -120,6 +123,25 @@ def strata_read(path):
                 "findings": info["findings"]}
     finally:
         img.close()
+
+
+def for_reference(path):
+    """The image as the reference gets it: beside one whose capture tool
+    left out a range of addresses, a copy that has zeros there
+    (fetch_zip_member.py)."""
+    return path + ".padded" if os.path.exists(path + ".padded") else path
+
+
+def as_padded(s, v):
+    """Volatility's account of the copy with zeros in the gap, as it would
+    be of the image itself: the gap is not a run there."""
+    if "refused" in s or "refused" in v or len(v["segments"]) != 1 or \
+            v["segments"][0] != [0, s["address_space"]]:
+        return v
+    return dict(v, segments=s["segments"],
+                mapped_sha256=s["mapped_sha256"]
+                if v["mapped_sha256"] == s["padded_sha256"] else "differs",
+                edges_sha256=s["edges_sha256"])
 
 
 def vol_read(python, path):
@@ -301,7 +323,7 @@ def virtual_check(name, path, python, rng, extra_vas=()):
             listing = fh.name
         try:
             r = subprocess.run([python, "-I", os.path.join(
-                HERE, "crosscheck_memory_vol.py"), path, "--virtual",
+                HERE, "crosscheck_memory_vol.py"), for_reference(path), "--virtual",
                 listing, ident["dtb"], ident["mode"]],
                 capture_output=True, text=True, timeout=7200)
         finally:
@@ -373,6 +395,17 @@ def sha256_file(path):
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 22), b""):
             h.update(block)
+    return h.hexdigest()
+
+
+def sha256_space(path):
+    """Of the whole address space as Strata reads it, gaps as zeros."""
+    img, h = ewf_engine.open_image(path), hashlib.sha256()
+    try:
+        for at in range(0, img.size, 1 << 22):
+            h.update(img.read_at(at, 1 << 22))
+    finally:
+        img.close()
     return h.hexdigest()
 
 
@@ -498,7 +531,10 @@ def main():
                       if not a.only or fnmatch.fnmatch(s[0], a.only)]
         for name, path, damaged in scenarios:
             s = strata_read(path)
-            v = vol_read(python, path)
+            v = vol_read(python, for_reference(path))
+            if for_reference(path) != path:
+                s["padded_sha256"] = sha256_space(path)
+                v = as_padded(s, v)
             code, note = judge(name, s, v, damaged)
             if name in KNOWN and code == "DISAGREE":
                 code, note = "KNOWN", KNOWN[name]

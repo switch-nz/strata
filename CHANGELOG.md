@@ -39,6 +39,20 @@ records, not how the code changed.
   opened as a disk with nothing on it, unless the name ended in `.mem` or `.vmem`. The
   kernel of a Windows 10 build 17763 PC is in the table that processes, handles and the
   rest are read with.
+- **Raw memory images whose tool left out the addresses of devices** are put together
+  again. Some tools do not write the range below 4 GiB that belongs to devices, so on a
+  PC with 4 GiB or more everything after it is at another address than its offset in the
+  file. Strata took the offset for the address: on a public Windows 10 image it listed 7
+  processes where there are 135, and named 61 others as possibly hidden. It now sees this in
+  the page tables and says which range is missing; where it cannot tell, it says that the
+  image is incomplete. Look again at raw images of 64-bit PCs with 4 GiB or more that
+  showed few processes. Addresses behind the gap now differ from the file offsets.
+- **Compressed files on Mac disks were refused although their content is there.** macOS
+  also keeps the header of a compressed file (`com.apple.decmpfs`) in a stream or blocks
+  of its own, as macOS 10.15's installer does for small files. Those files were listed with a
+  size of 0 and called damaged; on a public macOS 10.15 disk that was 52,373 files.
+  Saved versions of documents, whose content macOS keeps elsewhere, now show their size
+  and say so. Look again at any APFS or HFS+ volume with files "flagged compressed".
 - **NTFS-compressed files whose clusters were overwritten or damaged say so.** Mostly
   deleted files: other data in their clusters was run through the decompressor, and
   the result was shown, exported and hashed as the file's content without a word. The parts
