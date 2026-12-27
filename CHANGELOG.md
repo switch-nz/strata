@@ -65,6 +65,23 @@ records, not how the code changed.
 - **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
   Windows often does, binary, and said that they held no printable text.
 
+- **Deleted rows in SQLite databases**, in the database view and in browser history. In all
+  versions so far, most deleted rows were missed, and most of what was listed as recovered was
+  not a row: pieces of other data, or rows that are still in the database. On the databases
+  of four used computers and a phone, nearly all of about 10,000 entries read from free
+  space were such pieces. Now:
+  - every page that SQLite has given back is searched, not only a few. In twelve test
+    databases, 9,835 of 12,000 deleted rows are found, where it was 300;
+  - a row is listed only when its length and layout hold together, and not when it is still
+    in the database;
+  - a row of which only the start is left, or whose text is also in a row that is
+    still there, says so;
+  - the screens now warn that a recovered row can be incomplete or wrong, because parts of it
+    may have been written over. In tests against 600 databases whose whole past was known,
+    fewer than 1 in 10,000 of the rows listed held a wrong value.
+
+  Do not rely on recovered rows from earlier versions; list them again. Saved Browser results
+  are read anew. The rows of the database itself were right.
 - **Times in summer, on Linux and Mac disks.** The time zone found on such a disk was
   applied with its winter offset all year, so local times in summer were an hour out on the
   screen and in the case report. A zone that Strata had no offset for was offered as UTC.
