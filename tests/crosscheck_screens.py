@@ -500,6 +500,9 @@ def check(out, source, results):
     for s, w, ok, saw in rows:
         print("%s  %s: %s%s" % ("ok  " if ok else "DIFF", s, w,
                                 "" if ok else "\n        " + saw))
+    # Why a step gave nothing: its checks above fail without saying so.
+    for step, why in seen.get("problems", {}).items():
+        print("      step %s: %s" % (step, why))
     print(lines[2])
     if results:
         with open(results, "w", encoding="utf-8") as f:

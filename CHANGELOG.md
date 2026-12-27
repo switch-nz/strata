@@ -20,7 +20,8 @@ records, not how the code changed.
   the present ones. A task whose file is missing from the Windows in use could go unreported
   because the old one still had it. Each Windows folder is now read with its own registry,
   and every row says which one it is from.
-- **ShimCache and Amcache on such a computer.** Only one Windows folder on a volume was read, without saying so.
+- **ShimCache and Amcache on such a computer.** Only one Windows folder on a volume was
+  read, without saying so.
   On a used Windows 11 disk, 554 ShimCache entries of the earlier Windows were left out. All are
   now read, and each row says which one it is from. The same goes for **SRUM**.
 - **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
