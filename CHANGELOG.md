@@ -13,6 +13,17 @@ records, not how the code changed.
 
 **Look again at these, if done with 0.26.0 or earlier:**
 
+- **Lists and lookups in a case, with Python 3.12 or later** (every release). When two
+  requests asked the case for the same thing at the same moment, each could take rows from
+  the other. A list could come back short or with a row twice, a lookup could give another
+  item's value, or an error could appear, and only the error was visible. It is rare in
+  use. It touches what is read from the case: findings, tags, notes, recorded hashes, the
+  case report. The evidence itself is not read this way.
+  - **The audit log** could be reported as altered when nobody had altered it, either
+    because it was misread, which passes when it is checked again, or because an entry had
+    been chained to the wrong value, which stays. If a log made with an earlier version is
+    reported as broken, this is one possible cause, and does not rule out the others.
+  - Compare a report that matters with one written by this version.
 - **Scheduled tasks on a computer with a `Windows.old` folder** (since 0.16.0). An upgrade
   leaves the Windows before it there. The task files in `Windows.old` were compared with the
   registry of the Windows in use. Ordinary tasks were reported as changed without Windows,
@@ -94,6 +105,12 @@ records, not how the code changed.
 - A deleted NTFS file with many names could be shown as empty although its content was
   still on the disk, when Windows had already shortened the file's list of records. This
   was one file of 24,872 on a used Windows 11 disk.
+
+### Validation
+
+- **Examiner validation pack for 0.26.0**
+  ([docs/validation/0.26.0.md](docs/validation/0.26.0.md)). New in it: the screens, exports
+  and the report, checked in a browser.
 
 ## [0.26.0] - 2026-12-28
 
