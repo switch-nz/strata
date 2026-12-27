@@ -324,7 +324,7 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       .filter(x => x.path === '/notes/renamed.txt');
     const b = S.exhibits.find(x => x.path.endsWith('diskB.img')).evidence_id;
     items[rows.findIndex(x => x.evidence_id === b)].click();
-    await sleep(1500);
+    await till(() => S.scope.file && S.scope.entry?.name === 'renamed.txt');
     const bytes = await rangeBytes(0, S.scope.size);
     return textOf(bytes);
   });
