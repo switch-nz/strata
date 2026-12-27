@@ -50,7 +50,9 @@ class Record(object):
         if len(self.iv) != 12 or len(self.mac) != 16 or \
                 len(self.wrapped) != self.length + 64 or not all(
                     isinstance(x, int) for x in (
-                        self.guid, self.version, self.salt, self.rounds)):
+                        self.guid, self.version, self.salt, self.rounds)) \
+                or not all(x is None or isinstance(x, int)
+                           for x in (self.root, self.form)):
             raise ValueError("The record of a ZFS dataset's key is damaged.")
 
     def unwrap(self, key):

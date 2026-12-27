@@ -770,20 +770,27 @@ class ApfsVolume(apfsgone.Lost):
         """Note on `entry` that the file is transparently compressed
         (UF_COMPRESSED and a com.apple.decmpfs attribute), and take its
         size, as macOS shows it, from the header."""
-        header = None
-        for x in recs["xattr"].get(oid, ()):
-            if x["name"] == DECMPFS_XATTR:
-                header = decmpfs.parse_header(self._decmpfs_value(x))
+        header = self._compression_header(oid, recs)
         if header is None:
             entry["compression_damaged"] = True
             return
         entry["compression"] = decmpfs.describe(header)
         entry["uncompressed_size"] = header["size"]
         if header["supported"]:
-            entry["_decmpfs"] = header
+            # Without the bytes: an entry goes to the screen and comes back
+            # as text.
+            entry["_decmpfs"] = decmpfs.without_payload(header)
         else:
             entry["compression_unsupported"] = True
         entry["size"] = header["size"]
+
+    def _compression_header(self, oid, recs):
+        """The decmpfs header of a file, with the bytes that follow it."""
+        header = None
+        for x in recs["xattr"].get(oid, ()):
+            if x["name"] == DECMPFS_XATTR:
+                header = decmpfs.parse_header(self._decmpfs_value(x))
+        return header
 
     def _decmpfs_value(self, x):
         """The value of a com.apple.decmpfs attribute, which macOS also
@@ -832,7 +839,10 @@ class ApfsVolume(apfsgone.Lost):
         cache = self.__dict__.setdefault("_compressed", {})
         got = cache.get(key)
         if got is None:
-            reader, size = self._resource_fork(key, self._records_of())
+            recs = self._records_of()
+            reader, size = self._resource_fork(key, recs)
+            if not header["in_resource_fork"]:
+                header = self._compression_header(key, recs)
             got = decmpfs.Compressed(header, reader, size)
             if len(cache) >= 8:
                 cache.clear()

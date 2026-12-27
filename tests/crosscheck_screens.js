@@ -196,6 +196,15 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
 
   await see('long', async () => { await show('/long.txt'); return text('#preview-body'); });
   await see('noise', async () => { await show('/noise.bin'); return text('#preview-body'); });
+  await see('wide', async () => {
+    let all = '';
+    for (const name of ['/utf16.ini', '/utf16.log', '/mixed.bin']) {
+      await show(name);
+      all += text('#preview-body') + '\n';
+    }
+    return all;
+  });
+  await see('wallets', () => artefact('wallets'));
   await see(['sqlite', 'sqliteRow1', 'sqliteRow2', 'sqliteNote'], async () => {
     const e = await show('/data.sqlite');
     await openSqlite(e, volume(), 'facts');

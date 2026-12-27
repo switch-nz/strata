@@ -66,6 +66,7 @@
   "folder_has_a_listing_not_a_preview": "Nothing to preview — what this holds is listed above.",
   "fromfiles_files_fromraw_raw_regions": "{fromFiles} from files, {fromRaw} from raw regions",
   "hash_chain_intact_across_all_entries": "Hash chain intact across all entries.",
+  "hex_not_read": "These bytes could not be read: {error}",
   "imported_entries_hashes_name": "Imported {entries} hashes as \"{name}\".",
   "index_cleared": "Index cleared.",
   "index_converted": "The content index was compressed: {before} before, {after} now. Searches find the same things.",

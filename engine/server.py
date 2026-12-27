@@ -4352,7 +4352,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
-                notes, unread, lost = [], [], []
+                notes, unread, lost, safari = [], [], [], []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4365,6 +4365,9 @@ class Handler(BaseHTTPRequestHandler):
                     nm = (e.get("name") or "").lower()
                     if browser_mod.is_internet_explorer(e.get("path")):
                         unread.append(e.get("path"))
+                        continue
+                    if browser_mod.is_safari(e.get("path")):
+                        safari.append(e.get("path"))
                         continue
                     if not (nm in _BROWSER_FILES or nm.endswith(".sqlite")):
                         continue
@@ -4427,6 +4430,9 @@ class Handler(BaseHTTPRequestHandler):
                                      len(unread), "s"[:len(unread) > 1],
                                      unread[0],
                                      "them" if len(unread) > 1 else "it"))
+                if safari:
+                    notes.insert(0, _t("server.unread.safari", len(safari),
+                                       "; ".join(safari[:10])))
                 if lost:
                     notes.insert(0, _t("server.unread.databases", len(lost),
                                        "; ".join(lost[:10])))
@@ -4750,11 +4756,14 @@ class Handler(BaseHTTPRequestHandler):
                 root = _root_node(fs)
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
-                stores, messages, findings = [], [], []
+                stores, messages, findings, apple = [], [], [], []
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
                     if e.get("is_dir") or (e.get("size") or 0) < 32:
+                        continue
+                    if (e.get("name") or "").lower().endswith(".emlx"):
+                        apple.append(e.get("path"))
                         continue
                     try:
                         head = fs.read_file(e, 8)
@@ -4791,6 +4800,9 @@ class Handler(BaseHTTPRequestHandler):
                         m["store"] = e.get("path")
                         m["store_entry"] = store_entry
                         messages.append(m)
+                if apple:
+                    findings.insert(0, _t("server.unread.emlx", len(apple),
+                                          apple[0]))
                 progress(1.0)
                 messages.sort(key=lambda m: m.get("date") or "", reverse=True)
                 return {"stores": stores, "messages": messages[:20000],
@@ -5947,53 +5959,68 @@ class Handler(BaseHTTPRequestHandler):
             root = _root_node(fs)
 
             def run(progress):
-                entries = filesearch_mod.collect(fs, root)
+                walk = {}
+                entries = filesearch_mod.collect(fs, root, state=walk)
                 total = max(1, len(entries))
                 phrases, near, addrs, files = [], [], [], []
+                read = unreadable = partial = 0
                 for i, e in enumerate(entries):
                     if i % 32 == 0:
                         progress(i / total)
                     if e.get("is_dir") or not (e.get("size") or 0):
                         continue
                     try:
-                        data = fs.read_file(e, 8 << 20)
+                        data = fs.read_file(e, WALLET_READ)
                     except Exception:
-                        continue
+                        data = None
                     if not data:
+                        unreadable += 1
                         continue
-                    what = wallets_mod.identify_wallet(e.get("name"), data[:512])
+                    read += 1
+                    if e["size"] > len(data):
+                        partial += 1
+                    what = wallets_mod.identify_wallet(e.get("name"), data)
                     if what:
                         files.append({"path": e.get("path"), "name": e.get("name"),
                                       "size": e.get("size"), "kind": what[0],
                                       "form": what[1], "entry": e})
-                    text = textindex_mod.extract_text(data, limit=1 << 20)
-                    if not text:
-                        continue
-                    for hit in wallets_mod.find_mnemonics(text):
-                        hit["path"] = e.get("path")
-                        hit["name"] = e.get("name")
-                        (phrases if hit["valid"] else near).append(hit)
-                    for hit in wallets_mod.find_addresses(text):
-                        hit["path"] = e.get("path")
-                        addrs.append(hit)
+                    where = {"path": e.get("path"), "name": e.get("name"),
+                             "entry": e}
+                    seen = list(wallets_mod.views(data))
+                    for hit in wallets_mod.find_mnemonics(data, seen):
+                        (phrases if hit["valid"] else near).append(
+                            {**hit, **where})
+                    for hit in wallets_mod.find_addresses(data, seen):
+                        addrs.append({**hit, **where})
 
+                # Keys that spend the money first, so that a long list of
+                # addresses cannot push one out.
+                phrases.sort(key=lambda h: h["uneven"])
+                addrs.sort(key=lambda a: (not a["secret"],
+                                          bool(a.get("unverified"))))
                 out = {
                     "phrases": phrases,
                     "near_misses": near[:NEAR_CAP],
                     "near_miss_count": len(near),
                     "addresses": addrs[:ADDR_CAP],
                     "address_count": len(addrs),
+                    "unverified_count": sum(1 for a in addrs
+                                            if a.get("unverified")),
                     "files": files,
                     "wordlist": wallets_mod.wordlist_status(),
+                    "coverage": {"read": read, "unreadable": unreadable,
+                                 "partial": partial, "limit": WALLET_READ,
+                                 "walk_truncated":
+                                     bool(walk.get("truncated"))},
                 }
 
                 def strip(rows):
-                    return [{k: v for k, v in r.items()
-                             if k not in ("phrase", "entry")} for r in rows]
+                    return [wallets_mod.for_case(r) for r in rows]
                 s.keep_artefact("wallets", part, {
                     **out,
                     "phrases": strip(phrases),
                     "near_misses": strip(near[:NEAR_CAP]),
+                    "addresses": strip(addrs[:ADDR_CAP]),
                     "files": strip(files),
                     "redacted": True,
                 })
@@ -6778,6 +6805,8 @@ def _merge_region(acc, r):
     return acc
 
 NEAR_CAP = 2000
+# Of one file, read when looking for wallets and seed phrases.
+WALLET_READ = 64 << 20
 ADDR_CAP = 5000
 
 def _code_stamp(here=None):

@@ -483,7 +483,11 @@ def usable(kernel):
     if kernel is None or kernel.load().why_not:
         raise LinuxError(
             kernel.why_not if kernel else
-            "No Linux kernel has been identified in this memory image.")
+            "No Linux kernel that Strata can read was found in this memory "
+            "image. It looks for the record a running 64-bit PC kernel keeps "
+            "for crash dumps (vmcoreinfo). A kernel without one that can be "
+            "used, as on many older systems, is not recognised, so this does "
+            "not mean that the image holds no Linux system.")
     return kernel
 
 
