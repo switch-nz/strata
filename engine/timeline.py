@@ -145,7 +145,8 @@ def _bounds(start, end):
 
 def _offset_of(fs, entry, part_offset):
     try:
-        runs = fs.stat(entry).get("runs") or []
+        runs = fs.content_runs(entry) if hasattr(fs, "content_runs") \
+            else fs.stat(entry).get("runs") or []
     except Exception:
         return None
     live = [r for r in runs if not r.get("sparse")]
