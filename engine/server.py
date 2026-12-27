@@ -4815,10 +4815,11 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         r = prefetch_mod.parse(fs.read_file(e, 8 << 20))
                     except Exception:
-                        failed += 1
-                        continue
+                        r = None
                     if r is None:
-                        failed += 1
+                        # Colour profiles and others are called .pf too.
+                        failed += bool(re.search(
+                            r"-[0-9A-F]{6,8}\.pf$", e["name"], re.I))
                         continue
                     if r.get("undecoded"):
                         undecoded += 1
