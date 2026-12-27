@@ -53,6 +53,10 @@ records, not how the code changed.
   size of 0 and called damaged; on a public macOS 10.15 disk that was 52,373 files.
   Saved versions of documents, whose content macOS keeps elsewhere, now show their size
   and say so. Look again at any APFS or HFS+ volume with files "flagged compressed".
+- **Opening an E01 or Ex01 of a large disk takes far less memory and time.** The places of its
+  chunks took about 4 GB of memory for each TB of the disk, so an image of several TB
+  could fail to open or stop the computer. It is now about 0.15 GB for each TB of an
+  E01. An E01 of a 500 GB disk opens in 2 seconds where it took 14.
 - **A date in an event that is too large to be one is shown as its number.** It was left
   empty, as if the event had no such value.
 - **A "/" in the name of a file on HFS+ is shown as ":"**, as macOS does in paths. Shown as

@@ -18,6 +18,7 @@ from . import sparse as sparse_mod
 from . import aff4 as aff4_mod
 from . import ewf2 as ewf2_mod
 from . import memimage as mem_mod
+from .chunktable import Chunks, numbers
 from .inflate import DAMAGED, ENDED, STOPPED, inflate_ended
 import zlib
 from collections import OrderedDict
@@ -58,15 +59,6 @@ class Section:
 
     def __repr__(self):
         return "<Section %s @%d size=%d>" % (self.type, self.start, self.size)
-
-class Chunk:
-    __slots__ = ("seg", "offset", "length", "compressed")
-
-    def __init__(self, seg, offset, length, compressed):
-        self.seg = seg
-        self.offset = offset
-        self.length = length
-        self.compressed = compressed
 
 def _has_ewf_signature(path):
     try:
@@ -221,7 +213,7 @@ class EwfImage:
         self.segment_paths = discover_segments(path)
         self._handles = {}
         self.header = {}
-        self.chunks = []
+        self.chunks = Chunks()
         self.chunk_size = 32768
         self.sectors_per_chunk = 64
         self.bytes_per_sector = 512
@@ -396,7 +388,7 @@ class EwfImage:
             pending = None            # (table record, table2 record or None)
             sectors_extent = None
             last_type = None
-            self._seg_chunks[seg_index] = []
+            self._seg_chunks[seg_index] = Chunks()
             guard = 0
             while True:
                 guard += 1
@@ -532,11 +524,11 @@ class EwfImage:
                 "after the first gap cannot be placed at their true "
                 "offsets; data read after it is from the wrong place.")
 
-        self.chunks = []
+        self.chunks = Chunks()
         for i in order:
             if gap_at and gap_at[0] == i:
-                self.chunks.extend([None] * gap_at[1])
-            self.chunks.extend(self._seg_chunks.get(i, []))
+                self.chunks.missing(gap_at[1])
+            self.chunks.extend(self._seg_chunks.get(i) or Chunks())
         if gap_at:
             self._note(
                 "The %d chunks held by the missing segment(s) are read as "
@@ -722,7 +714,7 @@ class EwfImage:
                 self._note("Table entries checksum mismatch at %d in %s."
                            % (sec.start, self._seg_name(seg_index)))
                 ok = False
-        entries = struct.unpack("<%dI" % entry_count, raw[: entry_count * 4])
+        entries = numbers(raw[: entry_count * 4])
         return {"sec": sec, "base": base_offset, "entries": entries,
                 "ok": ok, "extent": sectors_extent}
 
@@ -754,23 +746,9 @@ class EwfImage:
         entries, base_offset = use["entries"], use["base"]
         extent = use["extent"]
         limit = extent[1] if extent else use["sec"].start + use["sec"].size
-        count = len(entries)
-        bad = []
-        for i, e in enumerate(entries):
-            compressed = bool(e & 0x80000000)
-            off = base_offset + (e & 0x7FFFFFFF)
-            if i + 1 < count:
-                nxt = base_offset + (entries[i + 1] & 0x7FFFFFFF)
-                length = nxt - off
-            elif limit is not None:
-                length = limit - off
-            else:
-                length = self.chunk_size + 4
-            if length <= 0:
-                bad.append(i)
-                length = self.chunk_size + 4
-            self._seg_chunks[seg_index].append(
-                Chunk(seg_index, off, length, compressed))
+        bad = self._seg_chunks[seg_index].table(
+            seg_index, base_offset, entries, limit,
+            self.chunk_size + 4).without_length()
         if bad:
             self._note(
                 "%d chunk(s) in segment %d have non-positive length (first: "
@@ -1042,8 +1020,7 @@ class EwfImage:
             "chunk_size": self.chunk_size,
             "chunk_count": len(self.chunks),
             "compression_level": self.compression_level,
-            "compressed_chunks": sum(1 for c in self.chunks
-                                     if c is not None and c.compressed),
+            "compressed_chunks": self.chunks.compressed(),
             "media_type": self.media_type,
             "media_flags": getattr(self, "media_flags", 0),
             "stored_md5": self.stored_md5,
