@@ -17,6 +17,7 @@ your casework on your own systems.
 
 | Release | Pack | Test data and hashes |
 |---|---|---|
+| 0.24.0 (2026-12-27) | [0.24.0.md](0.24.0.md) | [0.24.0-test-data.md](0.24.0-test-data.md) |
 | 0.23.0 (2026-12-26) | [0.23.0.md](0.23.0.md) | [0.23.0-test-data.md](0.23.0-test-data.md) |
 | 0.22.0 (2026-12-26) | [0.22.0.md](0.22.0.md) | [0.22.0-test-data.md](0.22.0-test-data.md) |
 | 0.21.0 (2026-12-26) | [0.21.0.md](0.21.0.md) | [0.21.0-test-data.md](0.21.0-test-data.md) |
@@ -66,7 +67,7 @@ You need Python 3.8 or later and a copy of the release:
 
     git clone https://github.com/switch-nz/strata.git
     cd strata
-    git checkout v0.23.0      (or the tag of the release you use)
+    git checkout v0.24.0      (or the tag of the release you use)
 
 Strata itself uses only the standard library. The reference readers are
 optional Python packages and programs; install them in a virtual
@@ -169,6 +170,7 @@ left byte-identical and that writes onto evidence are refused, run with:
    `crosscheck-btrfs.yml`, `crosscheck-ldm.yml` and `crosscheck-chains.yml`,
    `crosscheck-knownudf.yml`, `crosscheck-knownshadow.yml` and
    `crosscheck-knownvhdx.yml`, `crosscheck-ufs.yml`, `crosscheck-super.yml`,
+   `crosscheck-erofs.yml`, `crosscheck-knownstorage.yml`,
    `crosscheck-activity.yml`,
    `crosscheck-osimages.yml` and `crosscheck-knownmemory.yml` (against other
    tools), and `crosscheck-macos.yml` and
