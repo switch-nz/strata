@@ -133,6 +133,9 @@ class Damaged(unittest.TestCase):
     def test_records(self):
         good = Lock(8, 3, WORDS.encode()).record()
         zfskeys.Record(good)
+        for name in ("keyformat", "DSL_CRYPTO_ROOT_DDOBJ"):
+            with self.assertRaises(ValueError):
+                zfskeys.Record(dict(good, **{name: []}))
         for change in ({"DSL_CRYPTO_SUITE": 2}, {"DSL_CRYPTO_IV": b"1"},
                        {"DSL_CRYPTO_MAC": 7}, {"pbkdf2iters": [1, 2]},
                        {"DSL_CRYPTO_HMAC_KEY_1": b""}):

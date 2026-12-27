@@ -717,9 +717,11 @@
   "report.ev.more_findings": "and %d more findings",
   "report.note.volumes_not_open": "Volumes are listed only for exhibits that were open when the report was made. Not open: %s.",
   "server.unread.databases": "%d browser database file(s) could not be read, so what they hold is missing here: %s",
+  "server.unread.emlx": "%d message(s) of Apple Mail (.emlx) are on this volume. Strata does not list these here, so this is not all of its mail. Each can be read as text from the file list; the first is %s",
   "server.unread.evt": "%d event log(s) of the kind Windows XP and Server 2003 write (.evt) are on this volume. Strata does not read these, so their events are not here: %s",
   "server.unread.mail": "%s: this mail store could not be read.",
   "server.unread.mail_start": "%s: only the first 512 MB of its %s was read.",
   "server.unread.hive": "%s could not be read as a registry hive, so what it holds is missing here.",
+  "server.unread.safari": "%d file(s) with Safari's history are on this volume. Strata does not list what they hold here: %s. A History.db can be opened from the file list as a database.",
   "server.unread.volume": "This volume could not be read, so its registry hives were not looked for: %s"
 }

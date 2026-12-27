@@ -150,10 +150,18 @@ def _chromium_history(db, limit):
                 "visit_count": u.get("visit_count"),
                 "typed_count": u.get("typed_count"),
                 "transition": None, "source": "chromium",
-                "note": "no visit row; time is last_visit_time from urls",
+                "note": _no_visit(u.get("last_visit_time"),
+                                  "last_visit_time from urls"),
             })
     out.sort(key=lambda r: r.get("visited_at") or "", reverse=True)
     return out
+
+def _no_visit(time, column):
+    """What to say of an address that has no visit of its own."""
+    if time:
+        return "no visit row; time is %s" % column
+    return ("no visit is recorded: the address is in the database for another "
+            "reason, such as a bookmark")
 
 def _firefox_history(db, limit):
     places = {}
@@ -179,7 +187,8 @@ def _firefox_history(db, limit):
                 "visited_at": unix_micros(p.get("last_visit_date")),
                 "visit_count": p.get("visit_count"),
                 "transition": None, "source": "firefox",
-                "note": "no visit row; time is last_visit_date from moz_places",
+                "note": _no_visit(p.get("last_visit_date"),
+                                  "last_visit_date from moz_places"),
             })
     out.sort(key=lambda r: r.get("visited_at") or "", reverse=True)
     return out
@@ -287,13 +296,24 @@ def recovered_urls(db, limit=5000):
                     "source": r.get("source")})
     return out
 
+# Of the folder a program keeps its profiles in, on Windows, macOS and Linux.
 PROFILE_HINTS = [
-    ("\\google\\chrome\\", "Chrome"), ("\\microsoft\\edge\\", "Edge"),
-    ("\\brave", "Brave"), ("\\opera", "Opera"), ("\\vivaldi", "Vivaldi"),
-    ("\\mozilla\\firefox\\", "Firefox"), ("\\chromium\\", "Chromium"),
+    ("\\google\\chrome", "Chrome"), ("\\google-chrome", "Chrome"),
+    ("\\microsoft\\edge", "Edge"), ("\\microsoft edge", "Edge"),
+    ("\\microsoft-edge", "Edge"),
+    ("\\brave", "Brave"), ("\\opera", "Opera"),
+    ("\\com.operasoftware.", "Opera"), ("\\vivaldi", "Vivaldi"),
+    ("\\firefox\\", "Firefox"), ("\\thunderbird\\", "Thunderbird"),
+    ("\\.thunderbird\\", "Thunderbird"), ("\\chromium\\", "Chromium"),
     ("\\microsoft\\olk\\", "Outlook web view"),
     ("microsoftteams", "Teams"), ("\\dropbox\\", "Dropbox"),
 ]
+
+def is_safari(path):
+    """Whether this is Safari's list of visited pages, in the form of any
+    version."""
+    return bool(re.search(r"[\\/]Safari[\\/]History\.(db|plist)$",
+                          path or "", re.I))
 
 def is_internet_explorer(path):
     """Whether this is a history database of Internet Explorer (index.dat up

@@ -11,6 +11,55 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+**Look again at these, if done with 0.26.0 or earlier:**
+
+- **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
+  own files and keeps the small ones inside the file's record. On HFS+ and APFS, these
+  could not be shown, exported or hashed from the file list: the export
+  and hash gave an error, and the byte view stayed empty without saying why. On a used
+  Mac's disk this was 148,064 of 207,374 compressed files. Searches, "hash everything" and
+  the content index read them correctly. The byte view now also says why bytes are missing.
+- **The date in a downloaded file's quarantine flag (Mac).** Details of a file showed it
+  31 years late: a download of 2012 was dated 2043. The date in the flag itself, its bytes
+  and the file's own dates were right. It is now called "Quarantine flag set", since
+  programs also set the flag on files they write themselves, such as a browser's cache.
+  The program's bundle identifier is shown apart from the event's.
+- **Wallets and seed phrases.** The Crypto screen could miss a seed phrase, show a wrong
+  one, or call another file a wallet. It now:
+  - finds phrases written one word to a line when a word has three letters, phrases in a
+    program's list with quotes, and phrases further into a file: it reads up to 64 MB of
+    each file, where it had looked at the first 1 MB of text;
+  - gives every stretch of words that passes the check. When words such as "wallet seed
+    phrase" stood before a phrase, a stretch that passed by chance could be shown and the
+    real phrase left out. Runs from the text of programs and web pages, which pass by
+    chance too, are listed apart;
+  - gives positions in the file. They were positions in text taken from it;
+  - calls a Berkeley DB or SQLite file a Bitcoin Core wallet only when its content is one,
+    and a JSON file a keystore only when it holds one;
+  - says how many files were read, read in part or not readable, and what is not looked in;
+  - no longer counts Ethereum-style addresses among those with a checksum that holds, and
+    no longer writes private keys to the case. Cases where this screen found private keys
+    with an earlier version still hold them: run it again to replace them.
+- **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
+  Windows often does, binary, and said that they held no printable text.
+
+- **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
+  messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
+  not list these yet; both screens now say how many there are and where. On a used Mac's
+  disk that was 431 messages, next to the 146 that were listed.
+
+### Fixed
+
+- Firefox, Edge and Opera on macOS, and all browsers on Linux, are named in the Browser
+  screen, where the name was missing. The number of databases counts those of browsers only.
+- A page in Firefox's or Chrome's database that was never visited, such as a bookmark that
+  came with the browser, was said to have the time of a last visit, with none shown. It now
+  says that no visit is recorded.
+- A ZFS pool with a damaged key record could give an error in place of its list of
+  encrypted datasets.
+- A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
+  The message now says what was looked for.
+
 ## [0.26.0] - 2026-12-28
 
 This release corrects faults in the screens, the exports and the case report. What the

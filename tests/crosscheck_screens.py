@@ -92,6 +92,15 @@ def fill(folder, side):
     put("letter.txt", "This letter is on disk %s.\n" % side * (3 + more // 100))
     put("long.txt", "".join("line %06d of disk %s\n" % (i, side)
                             for i in range(2000)) + "THE END")
+    put("utf16.ini", ("\ufeff[disk]\r\nname=été %s\r\n" % side)
+        .encode("utf-16-le"))
+    put("utf16.log", ("a log of disk %s\r\n" % side * 9).encode("utf-16-le"))
+    put("mixed.bin", bytes(range(1, 9)) * 40
+        + ("Windows text %s" % side).encode("utf-16-le") + b"\0\1plain text")
+    # BIP-39's own test vector, after words that are on its list too.
+    put("seed.txt", "kept safe\nwallet seed phrase:\n"
+        + "\n".join("legal winner thank year wave sausage worth useful legal "
+                    "winner thank yellow".split()))
     put("gone.txt", "deleted from disk %s\n" % side * 40)
     put("photo.jpg", jpeg(SERIAL, b"disk " + side.encode()))
     put("notes/renamed.txt", jpeg("77", b"hidden on disk " + side.encode()))
@@ -303,6 +312,15 @@ def compare(seen, truth):
     # Preview and viewers
     c("Preview", "a long text says that it is cut",
       lambda: has(seen["long"], "Only the first 20,000 of"))
+    c("Preview", "text in UTF-16 is read as text",
+      lambda: has(seen["wide"], "name=été A", "a log of disk A"))
+    c("Preview", "UTF-16 is found among the strings of a file",
+      lambda: has(seen["wide"], "Windows text A", "plain text"))
+    c("Crypto", "a seed phrase is found, at its place in the file",
+      lambda: has(seen["wallets"], "legal … yellow (12 words)", "0x0000001E",
+                  "/seed.txt"))
+    c("Crypto", "the page says how much was read",
+      lambda: has(seen["wallets"], "files were read.", "Not looked in:"))
     c("Preview", "the strings of a file say that there are more",
       lambda: has(seen["noise"], "Only the first 200 runs"))
     c("Database", "a whole number past 2^53 keeps its digits",

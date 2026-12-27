@@ -370,6 +370,7 @@ class HexView {
     const arr = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     this.cache = { off: want, data: arr };
+    this.failed = r.error || '';
     this.draw();
   }
 
@@ -512,6 +513,15 @@ class HexView {
         ctx.lineWidth = 1;
         ctx.strokeRect(gx - cw * 0.3 + .5, y - 2.5, cw * 2.6, this.rowH - 1);
       }
+    }
+
+    if (this.failed) {
+      // Dots alone do not say why there are no bytes.
+      ctx.fillStyle = col('--panel');
+      ctx.fillRect(hexX, this.headH + this.rowH, this.w - hexX, this.rowH + 4);
+      ctx.fillStyle = cAmber;
+      ctx.fillText(txt('messages.hex_not_read', { error: this.failed }), hexX,
+                   this.headH + this.rowH + 4);
     }
 
     this.geom = { padX, offW, hexX, asciiX, cw };
@@ -2869,7 +2879,8 @@ async function showEntry(e, part, from = null, stream = null) {
     return kv([
       d.flags != null && [txt('ui.xattr.flags'), d.flags],
       d.agent != null && [txt('ui.xattr.agent'), d.agent],
-      d.downloaded_at != null && [txt('ui.xattr.downloaded_at'), d.downloaded_at],
+      d.bundle_id != null && [txt('ui.xattr.bundle_id'), d.bundle_id],
+      d.quarantined_at != null && [txt('ui.xattr.quarantined_at'), fmt.time(d.quarantined_at)],
       d.event_id != null && [txt('ui.xattr.event_id'), d.event_id],
     ]);
   };
@@ -3257,15 +3268,26 @@ function stringsNote(strs, bytes, size) {
           { read: fmt.bytes(bytes.length), size: fmt.bytes(size) }))}</p>`;
 }
 
+// Runs of printable ASCII, stored one byte or two (UTF-16, as Windows
+// writes much of its text) to the character.
 function printableRuns(bytes, min = 4, cap = STRINGS_SHOWN) {
   const out = [];
-  let cur = '';
-  for (const c of bytes) {
-    if (c >= 32 && c < 127) { cur += String.fromCharCode(c); }
-    else { if (cur.length >= min) out.push(cur); cur = ''; }
-    if (out.length >= cap) return out;
+  const ok = c => c >= 32 && c < 127;
+  for (let i = 0; i < bytes.length && out.length < cap;) {
+    if (!ok(bytes[i])) { i++; continue; }
+    let end = i;
+    while (ok(bytes[end])) end++;
+    let step = 1;
+    if (end - i < min) {
+      step = 2;
+      end = i;
+      while (ok(bytes[end]) && bytes[end + 1] === 0) end += 2;
+    }
+    if ((end - i) / step < min) { i++; continue; }
+    let run = '';
+    for (; i < end; i += step) run += String.fromCharCode(bytes[i]);
+    out.push(run);
   }
-  if (cur.length >= min) out.push(cur);
   return out;
 }
 
@@ -3383,28 +3405,46 @@ function sniff(b) {
   return null;
 }
 
+// 'utf-16le' or 'utf-16be' where that is what `b` is written in: it says so,
+// or nearly every other byte is the zero beside a plain letter.
+function wideText(b) {
+  if (b.length < 2) return null;
+  if (b[0] === 0xFF && b[1] === 0xFE) return 'utf-16le';
+  if (b[0] === 0xFE && b[1] === 0xFF) return 'utf-16be';
+  const n = Math.min(b.length, 4096) >> 1;
+  const plain = c => (c >= 32 && c < 127) || c === 9 || c === 10 || c === 13;
+  let le = 0;
+  let be = 0;
+  for (let i = 0; i < n; i++) {
+    if (plain(b[2 * i]) && b[2 * i + 1] === 0) le++;
+    if (b[2 * i] === 0 && plain(b[2 * i + 1])) be++;
+  }
+  if (n >= 4 && le / n > 0.9) return 'utf-16le';
+  return n >= 4 && be / n > 0.9 ? 'utf-16be' : null;
+}
+
 function looksTextual(b) {
   const n = Math.min(b.length, 4096);
   if (!n) return false;
+  const wide = wideText(b);
   let odd = 0;
-  for (let i = 0; i < n; i++) {
-    const c = b[i];
-    if (c === 9 || c === 10 || c === 13) continue;
-    if (c < 32 || c === 0) odd++;
+  let of = 0;
+  const count = c => {
+    of++;
+    if (c < 32 && c !== 9 && c !== 10 && c !== 13) odd++;
+  };
+  if (wide) {
+    const [lo, hi] = wide === 'utf-16le' ? [0, 1] : [1, 0];
+    for (let i = 0; i + 1 < n; i += 2) count(b[i + lo] | b[i + hi] << 8);
+  } else {
+    for (let i = 0; i < n; i++) count(b[i]);
   }
-  return odd / n < 0.05;
+  return odd / of < 0.05;
 }
 
 function decodeText(b) {
-  if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) {
-    return new TextDecoder('utf-16le').decode(b.slice(2));
-  }
-  if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) {
-    return new TextDecoder('utf-16be').decode(b.slice(2));
-  }
-  const s = b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF
-    ? b.slice(3) : b;
-  return new TextDecoder('utf-8', { fatal: false }).decode(s);
+  // A byte order mark is not part of the text; the decoder takes it off.
+  return new TextDecoder(wideText(b) || 'utf-8').decode(b);
 }
 
 function b64ToBytes(s) {
@@ -4815,7 +4855,7 @@ async function openArchive(e, part) {
 
   pvSet(e.name, head, `
     ${notes}
-    <p class="hint">${txt('ui.entry_times_archive_s_own')}<b>${txt('ui.local_time_zone_recorded')}</b>${txt('help.utc_cannot_converted_without_knowing_where_archive')}</p>
+    <p class="hint">${txt('ui.entry_times_archive_s_own')} <b>${txt('ui.local_time_zone_recorded')}</b> ${txt('help.utc_cannot_converted_without_knowing_where_archive')}</p>
     <div class="ziplist">${rows || '<p class="empty">No files inside.</p>'}</div>`);
 
   $$('#preview .zrow').forEach(el => el.addEventListener('click', () =>
@@ -8516,7 +8556,7 @@ function renderBrowser(r, part) {
   const deleted = hist.filter(h => h.deleted).length;
   box.innerHTML = `<div class="results-head">${txt('ui.browser.summary', {
       count: hist.length, n: hist.length.toLocaleString(),
-      databases: dbs.length.toLocaleString() })}${
+      databases: dbs.filter(d => d.kind).length.toLocaleString() })}${
       products.length ? ' · ' + products.map(esc).join(', ') : ''}${
       deleted ? ' · ' + deleted + ' recovered from deleted rows' : ''}${
       others.map((x, i) => ' · ' + (i || !r.downloads?.length ? x
@@ -8612,11 +8652,22 @@ function renderWallets(r, part) {
   if (r.redacted) {
     notes.push(txt('help.restored_case_phrase_text_never_stored_offsets'));
   }
+  const c = r.coverage;
+  if (c) {
+    notes.push([
+      txt('ui.wallets.coverage', { count: c.read, n: c.read.toLocaleString() }),
+      c.partial && txt('help.wallets.partial', { n: c.partial.toLocaleString(), limit: fmt.bytes(c.limit) }),
+      c.unreadable && txt('help.wallets.unreadable', { n: c.unreadable.toLocaleString() }),
+      c.walk_truncated && txt('help.wallets.walk_truncated'),
+      txt('help.wallets.not_read')].filter(Boolean).join(' '));
+  } else {
+    notes.push(txt('help.wallets.earlier'));
+  }
   const head = notes.map(n => `<div class="notice">${esc(n)}</div>`).join('');
 
   if (!phrases.length && !near.length && !files.length && !addrs.length) {
     box.innerHTML = head + '<p class="empty">No wallets, seed phrases or '
-      + 'addresses found on this volume.</p>'
+      + 'addresses found in the files that were read.</p>'
       + `<div class="notice">${txt('help.absence_here_depends_shipped_wordlist_being_correct')}<code>${esc((wl && wl.sha256 || '').slice(0, 16))}…</code>${txt('help.compare_bip_39_s_english_txt_before')}</div>`;
     tabCount('triage', 0);
     return;
@@ -8625,9 +8676,9 @@ function renderWallets(r, part) {
   const parts = [];
 
   if (phrases.length) {
-    parts.push(`<div class="results-head">${txt('ui.phrases_seed_phrase_s_checksum_verified', { phrases: phrases.length })}</div>`);
-    parts.push(phrases.map((h, i) => `
-      <div class="result match-notable" data-w="p" data-i="${i}">
+    const even = phrases.filter(h => !h.uneven).length;
+    const row = (h, i) => `
+      <div class="result ${h.uneven ? '' : 'match-notable'}" data-w="p" data-i="${i}">
         <div class="top">
           <span class="kind">${txt('ui.words_words_checksum_holds', { words: h.words })}</span>
           <span class="off">0x${fmt.hex(h.offset)}</span>
@@ -8636,8 +8687,17 @@ function renderWallets(r, part) {
         <div class="path">${esc(h.path || h.name || '')}</div>
         <div class="meta">${h.phrase
           ? '<button class="linkish js-reveal">Reveal phrase</button>'
-          : 'phrase not stored in the case'}</div>
-      </div>`).join(''));
+          : 'phrase not stored in the case'}${h.shares_words_with
+          ? `<div>${esc(txt('help.wallets.shares', { n: h.shares_words_with }))}</div>` : ''}</div>
+      </div>`;
+    if (even) {
+      parts.push(`<div class="results-head">${txt('ui.phrases_seed_phrase_s_checksum_verified', { phrases: even })}</div>`);
+      parts.push(phrases.slice(0, even).map(row).join(''));
+    }
+    if (even < phrases.length) {
+      parts.push(`<div class="results-head">${txt('help.wallets.uneven', { n: (phrases.length - even).toLocaleString() })}</div>`);
+      parts.push(phrases.slice(even).map((h, i) => row(h, even + i)).join(''));
+    }
   }
 
   if (near.length) {
@@ -8676,6 +8736,10 @@ function renderWallets(r, part) {
     parts.push(`<div class="results-head">${txt('ui.wallets.addresses', {
         count: r.address_count || addrs.length,
         n: (r.address_count || addrs.length).toLocaleString() })}${
+        r.unverified_count == null ? '' : ` · ${[
+          txt('ui.wallets.checked', { n: (r.address_count - r.unverified_count).toLocaleString() }),
+          r.unverified_count && txt('ui.wallets.unchecked', { n: r.unverified_count.toLocaleString() })]
+          .filter(Boolean).join(' · ')}`}${
         (r.address_count || 0) > shown.length
           ? ` · first ${shown.length} shown` : ''}</div>`);
     parts.push(shown.map((a, i) => `
@@ -8705,11 +8769,8 @@ function renderWallets(r, part) {
   });
 
   bindResults(box, el => {
-    const i = +el.dataset.i;
-    if (el.dataset.w === 'f') {
-      const f = files[i];
-      if (f && f.entry) openHit({ ...f.entry, entry: f.entry }, part);
-    }
+    const f = { p: phrases, n: near, f: files, a: addrs }[el.dataset.w]?.[+el.dataset.i];
+    if (f && f.entry) openHit({ ...f.entry, entry: f.entry, offset: f.offset }, part);
   });
   tabCount('triage', phrases.length + files.length + (r.address_count || 0));
 }
