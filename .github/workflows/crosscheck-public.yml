@@ -25,6 +25,8 @@ on:
     paths:
       - 'tests/crosscheck.py'
       - 'tests/crosscheck_deleted.py'
+      - 'tests/crosscheck_timeline.py'
+      - 'engine/timeline.py'
       - 'tests/crosscheck_lostfolders.py'
       - 'tests/crosscheck_ntfslog.py'
       - 'engine/logfile.py'
@@ -48,6 +50,8 @@ on:
     paths:
       - 'tests/crosscheck.py'
       - 'tests/crosscheck_deleted.py'
+      - 'tests/crosscheck_timeline.py'
+      - 'engine/timeline.py'
       - 'tests/crosscheck_lostfolders.py'
       - 'tests/crosscheck_ntfslog.py'
       - 'engine/logfile.py'
@@ -111,7 +115,7 @@ jobs:
             libvmdk-python libvsgpt-python libvsmbr-python libfsntfs-python \
             libfshfs-python libfsext-python libfsfat-python libfsapfs-python \
             pytsk3 libbde-python libluksde-python libfvde-python dissect.fve \
-            machfs libvsapm-python libvshadow-python
+            machfs libvsapm-python libvshadow-python dissect.ntfs
       - name: Build Strata's native sidecar
         # Not on the weekly run, which checks the pure-Python fallback.
         if: github.event_name != 'schedule'
@@ -128,6 +132,9 @@ jobs:
       - name: Deleted files on NTFS
         if: always()
         run: python3 tests/crosscheck_deleted.py
+      - name: The timeline of NTFS volumes, as the screen gets it
+        if: always()
+        run: python3 tests/crosscheck_timeline.py
       - name: The log of NTFS volumes
         if: always()
         run: python3 tests/crosscheck_ntfslog.py

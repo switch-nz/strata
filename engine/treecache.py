@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 
-VERSION = 7
+VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -19,17 +19,21 @@ CREATE TABLE IF NOT EXISTS node (
   mft_modified TEXT,
   fn_created TEXT,
   fn_modified TEXT,
+  fn_accessed TEXT,
+  fn_mft_modified TEXT,
   resident INTEGER,
   fixup_ok INTEGER,
   streams TEXT,
-  links TEXT
+  links TEXT,
+  link_times TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_node_parent ON node(parent);
 """
 
 _COLS = ("mft", "parent", "name", "is_dir", "deleted", "size", "created",
          "modified", "accessed", "mft_modified", "fn_created", "fn_modified",
-         "resident", "fixup_ok", "streams", "links")
+         "fn_accessed", "fn_mft_modified", "resident", "fixup_ok", "streams",
+         "links", "link_times")
 
 def stamp(image_path, offset, snap=None, parents=(), extra=""):
     """What a cached tree was built from. A differencing disk shows mostly
@@ -138,11 +142,13 @@ def _row(n, d):
             1 if d.get("is_dir") else 0, 1 if d.get("deleted") else 0,
             d.get("size"), d.get("created"), d.get("modified"),
             d.get("accessed"), d.get("mft_modified"), d.get("fn_created"),
-            d.get("fn_modified"),
+            d.get("fn_modified"), d.get("fn_accessed"),
+            d.get("fn_mft_modified"),
             None if d.get("resident") is None else int(d["resident"]),
             None if d.get("fixup_ok") is None else int(d["fixup_ok"]),
             json.dumps(streams) if streams else None,
-            json.dumps(d["links"]) if d.get("links") else None)
+            json.dumps(d["links"]) if d.get("links") else None,
+            json.dumps(d["link_times"]) if d.get("link_times") else None)
 
 def load(path, want_stamp, damage=None):
     if not want_stamp or not os.path.isfile(path):
@@ -158,8 +164,9 @@ def load(path, want_stamp, damage=None):
             return None
         nodes, children = {}, {}
         for (mft, parent, name, is_dir, deleted, size, created, modified,
-             accessed, mft_modified, fn_created, fn_modified, resident,
-             fixup_ok, streams, links) in db.execute(
+             accessed, mft_modified, fn_created, fn_modified, fn_accessed,
+             fn_mft_modified, resident, fixup_ok, streams, links,
+             link_times) in db.execute(
                 "SELECT %s FROM node" % ",".join(_COLS)):
             nodes[mft] = {
                 "mft": mft, "name": name, "is_dir": bool(is_dir),
@@ -172,13 +179,17 @@ def load(path, want_stamp, damage=None):
                 "fixup_ok": None if fixup_ok is None else bool(fixup_ok),
                 "id": "mft:%d" % mft,
             }
-            if fn_created is not None:
-                nodes[mft]["fn_created"] = fn_created
-            if fn_modified is not None:
-                nodes[mft]["fn_modified"] = fn_modified
+            for key, at in (("fn_created", fn_created),
+                            ("fn_modified", fn_modified),
+                            ("fn_accessed", fn_accessed),
+                            ("fn_mft_modified", fn_mft_modified)):
+                if at is not None:
+                    nodes[mft][key] = at
             where = [parent]
             if links:
                 nodes[mft]["links"] = json.loads(links)
+                if link_times:
+                    nodes[mft]["link_times"] = json.loads(link_times)
                 where = dict.fromkeys(p for p, _ in nodes[mft]["links"])
             for p in where:
                 children.setdefault(p, []).append(mft)

@@ -14,8 +14,8 @@
 //! JSON out: `{"t": [null, "time", ...], "r": [entry, ...]}`, one entry per
 //! record: `0` (not a file: an empty or extension record), `null` (read it
 //! in Python), or `[name or null, flags, size, parent, created, modified,
-//! accessed, mft_modified, fn_created, fn_modified, [[stream, size], ...]]`
-//! with each time an index into `t`. `flags` has the record's sequence number
+//! accessed, mft_modified, fn_created, fn_modified, fn_accessed,
+//! fn_mft_modified, [[stream, size], ...]]` with each time an index into `t`. `flags` has the record's sequence number
 //! above the flags, and `parent` is the whole reference: the folder's record
 //! number with, in its top 16 bits, the sequence number that record had.
 
@@ -147,8 +147,8 @@ struct Name {
     parent: u64,
     text: String,
     namespace: u8,
-    created: u64,
-    modified: u64,
+    /// Created, modified, record changed, accessed.
+    times: [u64; 4],
 }
 
 /// One record's entry, or None when it is not a file or folder of its own.
@@ -220,8 +220,8 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
                     parent: u64_at(body, 0)?,
                     text: utf16_replace(slice(body, 66, body[64] as usize * 2)),
                     namespace,
-                    created: u64_at(body, 8)?,
-                    modified: u64_at(body, 16)?,
+                    times: [u64_at(body, 8)?, u64_at(body, 16)?,
+                            u64_at(body, 24)?, u64_at(body, 32)?],
                 });
             }
             DATA => {
@@ -269,13 +269,14 @@ fn record(raw: &[u8], buf: &mut Vec<u8>, sector: usize, clusters: u64,
         Some(n) => json_str(out, &n.text),
         None => out.push_str("null"),
     }
-    let (fn_created, fn_modified) = names.first().map_or((0, 0), |n| (n.created, n.modified));
+    // The times of the name the file is listed under.
+    let of = best.map_or([0; 4], |n| n.times);
     // $STANDARD_INFORMATION holds created, modified, record changed, accessed.
     let _ = write!(
-        out, ",{},{},{},{},{},{},{},{},{},[",
+        out, ",{},{},{},{},{},{},{},{},{},{},{},[",
         flags, size.unwrap_or(0), best.map_or(ROOT, |n| n.parent),
         times.put(si[0]), times.put(si[1]), times.put(si[3]), times.put(si[2]),
-        times.put(fn_created), times.put(fn_modified),
+        times.put(of[0]), times.put(of[1]), times.put(of[3]), times.put(of[2]),
     );
     for (k, (name, size)) in streams.iter().enumerate() {
         out.push_str(if k > 0 { ",[" } else { "[" });

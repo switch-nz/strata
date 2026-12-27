@@ -26,6 +26,15 @@ records, not how the code changed.
   opened as a disk with nothing on it, unless the name ended in `.mem` or `.vmem`. The
   kernel of a Windows 10 build 17763 PC is in the table that processes, handles and the
   rest are read with.
+- **NTFS hard links: each name now has its own `$FILE_NAME` times**, in the timeline and
+  its timestamp observations. A file with several names was given the times of one of them
+  under every name, so an observation that a file seems backdated could be raised where the
+  name's own times agree, or left out where they do not. On a public image of a Windows
+  Vista PC, 22,204 names are hard links: 4,786 had the observation wrongly and 3,774 lacked
+  it. Build the timeline again where such an observation matters to a case. The
+  observation's text now also says how often installers and updates cause it.
+- **The timeline lists the `$FILE_NAME` accessed and record-changed times**, which it left
+  out without saying so.
 
 ## [0.24.0] - 2026-12-27
 

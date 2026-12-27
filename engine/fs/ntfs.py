@@ -244,6 +244,9 @@ class Attribute:
     def sparse(self):
         return bool(self.flags & 0x8000)
 
+FN_TIMES = ("fn_created", "fn_modified", "fn_accessed", "fn_mft_modified")
+
+
 class MftRecord:
     def __init__(self, number, buf, fs, follow_list=True):
         self.number = number
@@ -487,6 +490,16 @@ class MftRecord:
             return []
         first = (self.parent, self.best_name())
         return [first] + [x for x in out if x != first]
+
+    def name_times(self, link=None):
+        """The $FILE_NAME times of the name the file is listed under, or of
+        `link`, one of links(): each name of a file has its own."""
+        if not self.names:
+            return {}
+        name = self._best() if link is None else next(
+            n for n in self.names if n["namespace"] != 2
+            and (n["parent"], n["name"]) == link)
+        return {k: name[k] for k in FN_TIMES}
 
     def data_attrs(self):
         return [a for a in self.attrs if a.type_id == DATA]
@@ -1076,7 +1089,8 @@ class NtfsFS:
                     self._add_node_py(n, nodes, children, found)
                     continue
                 (name, flags, size, parent, created, modified, accessed,
-                 mft_modified, fn_created, fn_modified, streams) = row
+                 mft_modified, fn_created, fn_modified, fn_accessed,
+                 fn_mft_modified, streams) = row
                 if name is None:
                     name = _unnamed(n)
                 found.add(n, flags >> 16, bool(flags & _ROW_DELETED),
@@ -1100,6 +1114,8 @@ class NtfsFS:
                 if flags & _ROW_HAS_NAMES:
                     node["fn_created"] = times[fn_created]
                     node["fn_modified"] = times[fn_modified]
+                    node["fn_accessed"] = times[fn_accessed]
+                    node["fn_mft_modified"] = times[fn_mft_modified]
                 nodes[n] = node
                 children.setdefault(parent, []).append(n)
         found.settle(nodes, children)
@@ -1166,12 +1182,12 @@ class NtfsFS:
             "fixup_ok": rec.fixup_ok,
             "id": "mft:%d" % n,
         }
-        if rec.names:
-            node["fn_created"] = rec.names[0].get("fn_created")
-            node["fn_modified"] = rec.names[0].get("fn_modified")
+        node.update(rec.name_times())
         links = rec.links()
         if links:
             node["links"] = [list(x) for x in links]
+            node["link_times"] = [[rec.name_times(x)[k] for k in FN_TIMES]
+                                  for x in links]
         nodes[n] = node
         found.add(n, rec.sequence, not rec.in_use,
                   [(x["parent"], x["parent_sequence"]) for x in rec.names])
@@ -1184,11 +1200,14 @@ class NtfsFS:
         for n in sorted(children.get(mft_number, [])):
             if n == mft_number:
                 continue
-            for parent, name in nodes[n].get("links") or \
-                    [(mft_number, nodes[n]["name"])]:
+            links = nodes[n].get("links") or [(mft_number, nodes[n]["name"])]
+            for k, (parent, name) in enumerate(links):
                 if parent != mft_number:
                     continue
                 node = dict(nodes[n])
+                times = node.pop("link_times", None)
+                if times:
+                    node.update(zip(FN_TIMES, times[k]))
                 node["name"], node["parent"] = name, parent
                 node["path"] = path.rstrip("/") + "/" + name
                 out.append(node)
@@ -1295,7 +1314,8 @@ class NtfsFS:
             "size": 0, "size_was": x.size, "parent": folder,
             "created": created, "modified": modified, "accessed": accessed,
             "mft_modified": mft_modified, "fn_created": created,
-            "fn_modified": modified, "resident": None, "streams": [],
+            "fn_modified": modified, "fn_accessed": accessed,
+            "fn_mft_modified": mft_modified, "resident": None, "streams": [],
             "system": False, "fixup_ok": True, "name_only": True,
             "number": None if x.ref is None else x.ref & REF_MASK,
             "sequence": None if x.ref is None else x.ref >> 48,

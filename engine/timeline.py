@@ -104,11 +104,13 @@ def anomalies(entry):
         out.append({
             "kind": "si_before_fn",
             "detail": "The $STANDARD_INFORMATION creation time is earlier than "
-                      "the $FILE_NAME creation time. Only the first is "
-                      "writable from user space, so a file appearing to "
-                      "predate its own name entry is the usual result of "
-                      "backdating.",
-            "severity": "high",
+                      "the $FILE_NAME creation time. Backdating leaves this, "
+                      "because programs can set only the first. So do "
+                      "installers, Windows updates, archive tools and "
+                      "synchronisation that keep a file's original times: "
+                      "nearly half the files of an ordinary Windows PC can "
+                      "show it. It is weak on its own.",
+            "severity": "low",
         })
     if si_c and si_m and si_c > si_m:
         out.append({

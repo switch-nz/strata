@@ -550,6 +550,18 @@ again without each one and each two of them: a volume must read the same, or be
 named with the reason. The results are in
 [CROSSCHECK-LVMRAID-RESULTS.md](CROSSCHECK-LVMRAID-RESULTS.md).
 
+## The timeline
+
+`tests/crosscheck_timeline.py` starts Strata as an examiner does, builds the
+timeline of each NTFS volume and reads it page by page through the server. Every time
+of every file, from `$STANDARD_INFORMATION` and from `$FILE_NAME`, must be the one in
+The Sleuth Kit's `fls -m`, to the second. That gives a file with several names (hard
+links) one name's `$FILE_NAME` times under all of them, so those are compared with
+what Dissect and `istat` read for each name. The *Cross-check (public images)*
+workflow runs it. By hand it was run on the M57 "Terry" disk of 2009-12-11 (Windows
+Vista): 739,228 times agree, for 22,204 names that are hard links too, and none
+differ. The first run found that Strata itself gave one name's times to all.
+
 ## Deleted files
 
 `tests/crosscheck.py` compares the files that are there.

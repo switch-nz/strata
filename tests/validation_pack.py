@@ -132,6 +132,11 @@ MEMORY_SOURCES = {
     "terry-2009-12-07.winddramimage": (
         _M57_RAM + "terry-2009-12-07.winddramimage.zip", "unzip",
         "32-bit complete crash dump, Windows Vista SP2"),
+    "narcos-1-2019-02-17.raw": (
+        "https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/"
+        "2019-narcos/Narcos-1.zip",
+        "`Narcos-Mem-1.001` to `.003` joined",
+        "raw memory, Windows 10 build 17763 on a PC with UEFI"),
 }
 
 

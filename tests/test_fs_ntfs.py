@@ -5,10 +5,12 @@ Images come from tests/imagebuild_ntfs.py and are opened the way the server
 opens evidence: ewf.open_image -> volume.scan -> OffsetReader -> ntfs.open_fs.
 """
 
+import datetime
 import os
 import random
 import struct
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +20,7 @@ sys.path.insert(0, HERE)
 import imagebuild_ntfs as build                                  # noqa: E402
 from test_fs_fat import BytesImage, ImageFiles, by_name, \
     open_first_volume                                            # noqa: E402
-from engine import volume                                        # noqa: E402
+from engine import timeline, treecache, volume                   # noqa: E402
 from engine.ewf import OffsetReader                              # noqa: E402
 from engine.fs import lznt1, ntfs                                # noqa: E402
 from engine.fs.streams import NoSuchStream                       # noqa: E402
@@ -125,6 +127,45 @@ class NtfsOnGpt(unittest.TestCase):
         torn = build.mft_record(40, [], tear=True)
         self.assertFalse(ntfs.apply_fixups(torn, 512)[1])
         self.assertEqual(ntfs.apply_fixups(b"FILE", 512), (b"FILE", False))
+
+    def test_each_name_of_a_hard_link_has_its_own_times(self):
+        """One name was made when the file was, the other years later."""
+        later = {k: t + datetime.timedelta(days=900)
+                 for k, t in build.SI_TIMES.items()}
+        number = REC["hello"]
+        attrs = [build.resident_attr(0x10, build.std_info(build.SI_TIMES)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "LATER~1.TXT", REC["docs"], times=later, namespace=2)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "later name.txt", REC["docs"], times=later, namespace=1)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "first.txt", 5, times=build.SI_TIMES, namespace=1)),
+                 build.resident_attr(0x80, b"x")]
+        disk = bytearray(self.volume)
+        at = build.MFT_LCN * C + number * build.RECORD
+        disk[at:at + build.RECORD] = build.mft_record(number, attrs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = os.path.join(tmp, "tree.sqlite")
+            fs = ntfs.NtfsFS(BytesImage(disk))
+            treecache.save(kept, fs.build_tree(), "stamp")
+            again = ntfs.NtfsFS(BytesImage(disk))
+            again._tree = treecache.load(kept, "stamp")
+        for fs in fs, again:
+            first = next(e for e in fs.listdir() if e["name"] == "first.txt")
+            second = next(e for e in fs.listdir(REC["docs"], "/Docs")
+                          if e["name"] == "later name.txt")
+            for entry, times in (first, build.SI_TIMES), (second, later):
+                self.assertEqual(
+                    [entry["fn_" + k] for k in sorted(times)],
+                    [build.iso(times[k]) for k in sorted(times)])
+            # Only the name that came later is newer than the file says.
+            self.assertEqual(timeline.anomalies(first), [])
+            self.assertEqual([a["kind"] for a in timeline.anomalies(second)],
+                             ["si_before_fn"])
+            events, _marks = timeline.events_of(second, 0)
+            self.assertEqual(sum(e["source"] == "$FILE_NAME" for e in events),
+                             4)
 
     def test_si_and_fn_timestamps_are_kept_apart(self):
         rec = self.fs.record(REC["hello"])
