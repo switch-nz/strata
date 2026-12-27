@@ -11,29 +11,44 @@ records, not how the code changed.
 
 ## [Unreleased]
 
-Every screen, export and report was compared with the evidence, in a real browser, on two
-disks whose content is known and on a public disk image of a used Windows PC. The faults
-below are in 0.25.0 and earlier.
+## [0.26.0] - 2026-12-28
 
-**Look again at these:**
+This release corrects faults in the screens, the exports and the case report. What the
+readers give was compared with what an examiner sees and saves, in a real browser, on two
+disks whose content is known and on a public disk image of a used Windows XP PC. Some of the
+faults gave wrong results without a word. No new kind of evidence is read.
 
-- **Verified images with a SHA-1.** The case list and the case report showed an image as
+**Look again at these, if done with 0.25.0 or earlier:**
+
+- **Images reported as verified.** The case list and the case report showed an image as
   verified when its MD5 matched and its SHA-1 did not, or when damage was found in it. The
   message right after the check was correct. Both now give the whole verdict, with the
-  stored and computed MD5 and SHA-1.
+  stored and computed MD5 and SHA-1, and for a check made by an earlier version they
+  take the damage it found from the case's audit log. Open the case and write the report
+  again.
 - **Cases with more than one exhibit.** If you chose another exhibit while a search,
   carving, mail, timeline or other list was still being made, the result was shown as
   the new exhibit's. Exports of bytes from the same place in two exhibits, or of another
   length, replaced one another. Files by type, saved searches and a search hit's own menu
-  could open or export from the wrong exhibit.
+  could open or export from the wrong exhibit. Make those lists and exports again.
 - **Hashing everything, and the content index.** Both left files out by the size, date and
-  name filters set on the Search screen, without saying so.
+  name filters set on the Search screen, without saying so. If a filter may have been set,
+  hash the volume and build the index again.
 - **Files inside a ZIP** on a partition did not open, and the second of two with one name
   opened as the first.
 - **Files opened in quick succession.** The details and bytes of the first could replace those
-  of the last, beside the last one's preview, when the first took longer to read.
+  of the last, beside the last one's preview, when the first took longer to read. Open a
+  file again if you noted its details or bytes.
 - **Compare**, if the second exhibit was added after the screen was first opened: both sides
-  could be the same volume, with the answer that nothing differs.
+  could be the same volume, with the answer that nothing differs. Compare them again.
+
+**Known limits:**
+
+- **The screens have not been checked against a used Windows 10 or 11 disk, or a used Mac disk.**
+  The readers under them have been compared with other tools on such disks.
+- **The screens for memory images** have not been checked in this way either.
+- **Windows XP event logs (`.evt`) are not read.** The Events screen now names the ones it finds.
+- The other limits named in the notes of 0.25.0 still hold.
 
 ### Fixed
 
