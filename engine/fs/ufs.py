@@ -363,11 +363,8 @@ class UfsFS(object):
             if at >= blocks:
                 return
             if pointer == 0 or snapshot and pointer < step:
-                if snapshot and pointer == 0:
-                    for _ in range(min(span, blocks - at)):
-                        one(0)
-                else:
-                    add(None, span)
+                # See one(): for a snapshot the blocks are still in place.
+                add(at * step if snapshot and pointer == 0 else None, span)
                 return
             raw = b""
             if 0 < pointer < sb.total and pointer not in seen:

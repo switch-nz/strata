@@ -152,6 +152,16 @@ class Reading(unittest.TestCase):
         self.assertIn("a snapshot", fs.stat(got["snap"])["note"])
         self.assertEqual(num, got["f"]["inode"])
 
+    def test_a_snapshot_of_a_very_long_volume(self):
+        """Parts that did not change are one run, not a step for each block."""
+        v = build.Volume()
+        snap = v._new(2, "snap", "file")
+        blocks = 12 + 1024 + (1 << 20) + (1 << 29)
+        v.node(snap, "file", blocks * BS, [0] * 15, flags=0x200000)
+        fs = ufs.UfsFS(Mem(v.finish()))
+        got = fs._map(fs.inode(snap), blocks)
+        self.assertEqual(got, [(0, 0, blocks)])
+
 
 class Deleted(unittest.TestCase):
 

@@ -59,6 +59,7 @@ records, not how the code changed.
   encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
   The message now says what was looked for.
+- Opening a damaged UFS volume with a snapshot file could take minutes.
 
 ## [0.26.0] - 2026-12-28
 
