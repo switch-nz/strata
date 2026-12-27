@@ -143,7 +143,8 @@ def compare_regions(ours, theirs, explained):
             ("private", a["private"],
              None if b.get("PrivateMemory") is None
              else bool(_num(b.get("PrivateMemory")))),
-            ("file", a["file"], None if a["private"]
+            # A file object without a name: "" here, nothing there.
+            ("file", a["file"] or None, None if a["private"]
              else _file(b.get("File"))),
         )
         for what, mine, its in checks:

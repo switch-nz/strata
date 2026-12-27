@@ -1,4 +1,5 @@
 import re
+from collections import deque
 
 from . import profile
 from .nodes import node_of
@@ -48,7 +49,9 @@ def _note(fs, text, path):
 def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
           budget=None, state=None):
     """Append everything below a folder to `out`, each folder followed by
-    what is in it. What could not be walked is counted in `state` and noted
+    what is in it, but what is in deleted folders last. The place of a deleted
+    folder can be a new folder's by now, whose files would otherwise be listed
+    as the deleted one's, and not where they are. What could not be walked is counted in `state` and noted
     as damage of the volume, which is shown with whatever is made of this."""
     def open_folder(node, at):
         try:
@@ -59,8 +62,14 @@ def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
             _note(fs, UNREADABLE, at)
             return iter(())
 
-    stack = [open_folder(root_node, path)]
-    while stack:
+    stack, base, later = [open_folder(root_node, path)], 0, deque()
+    while stack or later:
+        if not stack:
+            node, at, base = later.popleft()
+            if node not in seen:
+                seen.add(node)
+                stack.append(open_folder(node, at))
+            continue
         e = next(stack[-1], None)
         if e is None:
             stack.pop()
@@ -77,11 +86,14 @@ def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
             if node is None or node in seen:
                 continue
             at = e.get("path") or path
-            if len(stack) > max_depth:
+            if base + len(stack) > max_depth:
                 if state is not None:
                     state["too_deep"] = state.get("too_deep", 0) + 1
                 if max_depth >= MAX_DEPTH:
                     _note(fs, TOO_DEEP, at)
+                continue
+            if e.get("deleted"):
+                later.append((node, at, base + len(stack)))
                 continue
             seen.add(node)
             stack.append(open_folder(node, at))

@@ -410,6 +410,8 @@ class FatFS(fatlost.Lost):
     def listdir(self, cluster=0, path="/"):
         if cluster == fatlost.NODE:
             return self._lost_list(path)
+        if self._taken(cluster, path):
+            return []
         gone = cluster in self._deleted_dirs and \
             cluster not in self._live_dirs
         lost = self._lost_data(cluster)
@@ -506,6 +508,8 @@ class FatFS(fatlost.Lost):
             if is_dir and start:
                 (self._deleted_dirs if deleted else self._live_dirs).add(start)
             name = long_name or sname
+            if is_dir and start:
+                self._note_dir(start, path.rstrip("/") + "/" + name, deleted)
             entries.append({
                 "name": name, "short_name": sname, "path": path.rstrip("/") + "/" + name,
                 "is_dir": is_dir, "deleted": deleted, "size": 0 if is_dir else size,
@@ -583,7 +587,7 @@ class FatFS(fatlost.Lost):
         used_in_last = entry["size"] % self.cluster_size
         if used_in_last == 0:
             return None
-        last = clusters[-1]
+        last = clusters[entry["size"] // self.cluster_size]
         off = self.cluster_offset(last) + used_in_last
         return {"offset": off, "length": self.cluster_size - used_in_last}
 
@@ -595,6 +599,9 @@ class FatFS(fatlost.Lost):
             info["note"] = fatlost.CUT_NOTE
         if entry["is_dir"] and entry.get("start_cluster"):
             info["record_offset"] = self.cluster_offset(entry["start_cluster"])
+            now = self._taken(entry["start_cluster"], entry["path"])
+            if now:
+                info["note"] = fatlost.TAKEN_NOTE % now
         if not entry["is_dir"] and entry["start_cluster"]:
             info["runs"] = self.runs(entry["start_cluster"], entry["size"],
                                      self._clusters(entry))

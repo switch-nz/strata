@@ -135,8 +135,10 @@ function tzOffsetAt(tz, when) {
   const local = when.getTime() + stdMinutes * 60000;
   const year = new Date(local).getUTCFullYear();
   const start = ruleFiresAt(tr.daylight, year);
-  const end = ruleFiresAt(tr.standard, year);
+  let end = ruleFiresAt(tr.standard, year);
   if (start == null || end == null) return stdMinutes;
+  // Windows gives the end in the daylight time that is then in force.
+  end -= (dstMinutes - stdMinutes) * 60000;
   const inDst = start < end
     ? (local >= start && local < end)
     : (local >= start || local < end);
@@ -976,6 +978,7 @@ function marksHere() {
   return S.marks.filter(m => m.frame === 'file'
     && String(m.node ?? '') === node
     && (m.part ?? null) === (S.scope.part ?? null)
+    && String(m.snap ?? '') === String(S.scope.snap ?? '')
     && (m.stream || null) === stream);
 }
 
@@ -1134,10 +1137,6 @@ const walkKey = (part, node) =>
          part && part.snap);
 
 async function fetchDir(part, nodeId, path, ev, snap = null) {
-  // A VSS snapshot index is threaded through explicitly (part.snap); an
-  // APFS snapshot name comes from the global S.snap instead, so a caller
-  // that doesn't pass one falls back to whichever one is active.
-  snap = snap ?? snapParam(part);
   const key = dirKey(part, nodeId, ev, snap);
   const hit = dirCache.get(key);
   if (hit) return hit;
@@ -1168,16 +1167,21 @@ async function fetchDir(part, nodeId, path, ev, snap = null) {
   return r;
 }
 
-const snapParam = part => {
-  // VSS snapshots are threaded on the part object itself (part.snap, a
-  // numeric index); APFS snapshots go through the global S.snap instead
-  // (a name, keyed to whichever part it was opened on), since only one
-  // of the two kinds of snapshot is ever open at a time.
-  if (part && part.snap != null) return part.snap;
-  const off = typeof part === 'object' && part !== null
-    ? partOffset(part) : part;
-  return S.snap && S.snap.part === off ? S.snap.name : undefined;
-};
+// A snapshot is carried on the part object: part.snap is a Windows shadow
+// copy's index or an APFS snapshot's name. Every request for a file or a
+// folder has to pass it on, or it is answered from the volume as it is now.
+const snapParam = part =>
+  (part && part.snap != null ? part.snap : undefined);
+const snapNamed = part => (snapParam(part) == null ? null
+  : part.snap_name || String(part.snap));
+
+// What the case keeps of a file in a snapshot has it in `snap`.
+function inSnapshot(part, kept) {
+  if (!part || kept.snap == null || kept.snap === '') return part;
+  return { ...part, ev_id: part.ev_id ?? S.activeId,
+           snap: /^\d+$/.test(kept.snap) ? +kept.snap : kept.snap,
+           snap_name: kept.snap_name || null };
+}
 
 let selectedRow = null;
 function selectRow(el) {
@@ -1436,7 +1440,7 @@ function partitionMenu(mev, ev, p, row) {
         : txt('messages.filesystem_identified_here_files_walk'),
       action: async () => {
         if (!await useExhibit(ev)) return;
-        hashScope(p.offset, 'all', null, partName(p, partsOf(ev)));
+        hashScope(p, 'all', null, partName(p, partsOf(ev)));
       } },
     (on => ({
       label: on ? txt('ui.list_only_this_volume')
@@ -1811,7 +1815,8 @@ function setFileScope(entry, part, size, label, stream = null,
                      extents = null, chunks = null) {
   S.scope = { part: partOffset(part), size: size || 0, label,
               entry, stream, file: true, extents: extents || null,
-              chunks: chunks || null, ev: S.activeId, snap: null };
+              chunks: chunks || null, ev: S.activeId,
+              snap: snapParam(part) ?? null, snap_name: snapNamed(part) };
   S.scopeView = activeView();
   S.profile = profileCache.get(profileKey(partOffset(part), S.scope)) || null;
   S.cursor = 0;
@@ -2648,6 +2653,8 @@ function runExtents(st, part) {
   const runs = st && st.runs;
   if (!runs || !runs.length) return null;
   if (st.runs_compressed) return null;
+  // Of a shadow copy, what was at a place may have been moved since.
+  if (part && typeof part.snap === 'number') return null;
   const base = st.partition_offset != null
     ? st.partition_offset : partOffset(part);
   const out = [];
@@ -2947,7 +2954,10 @@ async function showEntry(e, part, from = null, stream = null) {
     ${(st.damage || []).map(t =>
       `<div class="notice bad">${esc(t)}</div>`).join('')}
     ${st.note ? `<div class="notice">${esc(st.note)}</div>` : ''}
-    ${runs ? `<h3>Data runs</h3>${runs}`
+    ${st.not_kept ? `<div class="notice bad">${esc(txt('ui.snaps.not_kept',
+      { size: fmt.bytes(st.not_kept) }))}</div>` : ''}
+    ${runs ? `<h3>Data runs</h3>${typeof snapParam(part) === 'number'
+      ? `<p class="hint">${esc(txt('ui.snaps.places'))}</p>` : ''}${runs}`
       : (st.filesystem === 'AD1' || !e.size) ? ''
                                                                              
                                                                               
@@ -2999,7 +3009,7 @@ async function showEntry(e, part, from = null, stream = null) {
   $('#btn-export')?.addEventListener('click',
     () => exportEntryAs(e, part, stream ? stream.name : ''));
   $('#btn-hash-one')?.addEventListener('click',
-    () => hashScope(partOffset(part), 'item', e, e.name));
+    () => hashScope(part, 'item', e, e.name));
 }
 
 async function exportEntryAs(e, part, stream = '', { addExhibit = false } = {}) {
@@ -3029,7 +3039,7 @@ async function exportEntry(e, part, dest = null, stream = '',
     node: nodeValue(e),
     name: e.name, path: e.path, size: e.size, dest, stream,
     add_exhibit: addExhibit,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   if (r.error) return toast(r.error);
   if (r.exhibit) {
     if (r.exhibit.added) {
@@ -3376,25 +3386,30 @@ function fileURL(entry, part) {
 
 function thumbnailURL(entry, part) {
   const q = new URLSearchParams({ part: part.offset, entry: JSON.stringify(entry) });
-  if (part.snap != null) q.set('snap', String(part.snap));
+  const snap = snapParam(part);
+  if (snap != null) q.set('snap', String(snap));
   return `/api/thumbnail?${q}`;
 }
 
-function dirSet(name, meta, html) {
-  const snapBanner = S.snap
-    ? `<div class="notice snap-banner">${esc(
-        txt('ui.snaps.viewing', { name: S.snap.name }))}
-        <button class="ghost btn-snap-close">${esc(txt('ui.snaps.close'))}</button></div>`
-    : '';
+function dirSet(name, meta, html, part = null) {
   $('#dir-name').textContent = name;
   $('#dir-meta').textContent = meta || '';
-  const list = $('#dirlist');
-  const prev = list.previousElementSibling;
-  if (prev && prev.classList.contains('snap-banner')) prev.remove();
-  if (snapBanner) list.insertAdjacentHTML('beforebegin', snapBanner);
   $('#dirlist').innerHTML = html;
-  const btn = $('.btn-snap-close');
-  if (btn) btn.addEventListener('click', exitSnapshot);
+  snapBanner(part);
+}
+
+// Said above every list of a snapshot's files, and gone with it.
+function snapBanner(part) {
+  $$('.snap-banner').forEach(el => el.remove());
+  if (snapParam(part) == null) return;
+  $('#dirlist').insertAdjacentHTML('beforebegin',
+    `<div class="notice snap-banner">${esc(
+      txt('ui.snaps.viewing', { name: snapNamed(part) }))}
+      <button class="ghost btn-snap-close">${esc(txt('ui.snaps.close'))}</button></div>`);
+  $('.btn-snap-close').addEventListener('click', () => {
+    const live = partIn(part.ev_id ?? S.activeId, partOffset(part));
+    if (live) previewRoot(live);
+  });
 }
 
 function pvSet(title, kind, html) {
@@ -3419,12 +3434,16 @@ const GLYPH = { dir: '▣', img: '▤', txt: '≡', bin: '▪' };
 
 const IMG_RE = /\.(png|jpe?g|gif|bmp|webp|ico|tiff?|heic|avif)$/i;
 
-let hashMap = { ev: null, part: null, map: {} };
+let hashMap = { ev: null, part: null, snap: undefined, map: {} };
 
-async function loadHashMap(part, force = false) {
-  if (!force && hashMap.part === part && hashMap.ev === S.activeId) return;
-  const r = await api.get('hashmap', { part }).catch(() => null);
-  hashMap = { ev: S.activeId, part, map: (r && r.map) || {} };
+async function loadHashMap(on, force = false) {
+  const part = partOffset(on), snap = snapParam(on);
+  if (!force && hashMap.part === part && hashMap.ev === S.activeId
+      && hashMap.snap === snap) return;
+  // The case keeps hashes of the volume as it is now, none of a snapshot.
+  const r = snap != null ? null
+    : await api.get('hashmap', { part }).catch(() => null);
+  hashMap = { ev: S.activeId, part, snap, map: (r && r.map) || {} };
 }
 
 // The handle a filesystem reader gives an entry: the MFT record (NTFS), inode
@@ -3437,6 +3456,36 @@ function nodeValue(e) {
 }
 
 const nodeOf = e => String(nodeValue(e) ?? '');
+
+// The key tags and hashes are kept under. A first cluster is a place, not a
+// file: a deleted file and the one there now share it, so the entry's own
+// place is in the key too.
+function nodeKey(e) {
+  const v = nodeValue(e);
+  return e.id != null && v != null && NODE_KEYS.every(
+    k => k === 'start_cluster' || e[k] == null) ? `${v}@${e.id}` : String(v);
+}
+
+const handleOf = key => String(key).split('@')[0];
+
+// Whether something kept under a key is about this entry (kept_for in
+// engine/nodes.py). Where one of the two has only the handle, as in older
+// cases, the path has to fit too.
+function keptFor(key, row, e) {
+  const own = nodeKey(e);
+  return key === own || (own.includes('@') !== key.includes('@')
+    && handleOf(key) === handleOf(own)
+    && row.path === e.path && !!row.deleted === !!e.deleted);
+}
+
+function hashRow(e) {
+  const own = nodeKey(e), map = hashMap.map;
+  if (map[own]) return map[own];
+  const key = own.includes('@') ? handleOf(own)
+    : e.start_cluster == null ? own
+      : Object.keys(map).find(k => keptFor(k, map[k], e));
+  return map[key] && keptFor(key, map[key], e) ? map[key] : null;
+}
 
 const PAGE_ROWS = 400;
 
@@ -3496,12 +3545,12 @@ function enterCase(next) {
 }
 
 function hashOf(e, which = 'sha256') {
-  const h = hashMap.map[nodeOf(e)];
+  const h = hashRow(e);
   return h ? h[which] : null;
 }
 
 function matchOf(e) {
-  const h = hashMap.map[nodeOf(e)];
+  const h = hashRow(e);
   return h ? h.match_kind : null;
 }
 
@@ -3551,7 +3600,7 @@ function visibleEntries() {
 
 async function previewDir(entries, name, part, id = undefined, self = null,
                           parent = null, scope = null) {
-  if (part && part.snap == null) await loadHashMap(partOffset(part));
+  if (part) await loadHashMap(part);
   if (scope) {
     dirView.trail = [];
   } else if (!parent) {
@@ -3583,19 +3632,21 @@ async function dirUp() {
   const part = dirView.part;
   const trail = dirView.trail || [];
   if (!trail.length) {
-    const p = (S.volumes?.partitions || [])
-      .find(x => x.offset === partOffset(part)) || part;
+    const p = snapParam(part) != null ? part
+      : (S.volumes?.partitions || [])
+        .find(x => x.offset === partOffset(part)) || part;
     return previewRoot(p);
   }
   const back = trail[trail.length - 1];
   dirView.trail = trail.slice(0, -1);
-  const r = await fetchDir(partOffset(part), back.id, back.self?.path || "/");
+  const r = await fetchDir(partOffset(part), back.id, back.self?.path || "/",
+                           part.ev_id, snapParam(part));
   if (r.error) return toast(r.error);
   dirView.entries = r.entries;
   dirView.name = back.name;
   dirView.id = back.id;
   dirView.self = back.self;
-  await loadHashMap(partOffset(part));
+  await loadHashMap(part);
   renderDirView();
   revealInTree(part, back.id);
 }
@@ -3617,7 +3668,8 @@ async function listAllBelow(part, e = null) {
 
   const ask = () => api.post('dir/recurse', {
     part: partOffset(part), ev: part.ev_id ?? undefined,
-    node: node ?? undefined, path: root, name: label });
+    node: node ?? undefined, path: root, name: label,
+    snap: snapParam(part) });
 
   let t = await ask();
   if (t.building) {
@@ -3774,6 +3826,7 @@ function columnsMenuHTML() {
 
 function renderDirView() {
   const { name, part } = dirView;
+  snapBanner(part);
   const nav = navEntries();
   const matched = visibleEntries();
   const entries = nav.concat(matched);
@@ -4035,12 +4088,14 @@ async function previewEntry(e, part, from = null, stream = null) {
     const nodeId = nodeValue(e);
     if (!dirCache.has(dirKey(part.offset, nodeId, part.ev_id,
                        part.snap))) {
-      dirSet(e.name, 'reading…', `<p class="empty">${txt('ui.reading_directory')}</p>`);
+      dirSet(e.name, 'reading…', `<p class="empty">${txt('ui.reading_directory')}</p>`,
+             part);
     }
     const r = await fetchDir(part.offset, nodeId, e.path, part.ev_id,
                              part.snap);
     if (pvToken !== token) return;
-    if (r.error) return dirSet(e.name, 'error', `<p class="empty">${esc(r.error)}</p>`);
+    if (r.error) return dirSet(e.name, 'error',
+                               `<p class="empty">${esc(r.error)}</p>`, part);
     return previewDir(r.entries, e.name, part, nodeId, e, from);
   }
 
@@ -4328,27 +4383,26 @@ function triageAction(act, part) {
   if (act === 'unlock') return $('.tab[data-view="sources"]')?.click();
 }
 
-function nodeEntry(fsName, n) {
-  const fs = (fsName || '').toUpperCase();
-  if (fs.startsWith('NTFS')) return { mft: n };
-  if (fs.startsWith('EXT')) return { inode: n };
-  if (fs.startsWith('HFS')) return { cnid: n };
-  if (fs.startsWith('APFS') || fs === 'AD1' || fs.startsWith('LOGICAL')) {
-    return { oid: n };
-  }
-  return { start_cluster: n };
+// The entry that something kept in the case is about: the server finds it by
+// its path and handle, and knows which handle each file system uses.
+async function entryOf(kept, part) {
+  if (!await useOwner(part)) return null;
+  const r = await api.get('entry', { part: partOffset(part),
+                                     kept: JSON.stringify(kept),
+                                     snap: snapParam(part) }).catch(() => null);
+  if (r && r.entry) return r.entry;
+  toast((r && r.error) || txt('messages.mark_file_not_readable'));
+  return null;
 }
 
-function openTriageItem(d) {
+async function openTriageItem(d) {
   const part = d.part === '' ? S.scope.part : +d.part;
   const p = partIn(d.evidence, part);
   if (!p) return toast(txt('messages.toast.partition_open_exhibit'));
-  const entry = { name: d.name, path: d.path, size: +d.size,
-                  is_dir: false, deleted: d.deleted === '1' };
-  const n = d.node === '' || d.node === 'None' ? null : Number(d.node);
-  const fsName = (p.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, p);
+  const entry = await entryOf({ name: d.name, path: d.path, size: +d.size,
+                                is_dir: false, deleted: d.deleted === '1',
+                                node: d.node }, p);
+  if (entry) showEntry(entry, p);
 }
 
 async function runFileTypes() {
@@ -4651,7 +4705,7 @@ async function openArchiveEntry(i) {
   if (!item) return;
   const r = await api.get('archive', {
     part: a.part, entry: JSON.stringify(a.entry), inner: item.name,
-    snap: a.part && a.part.snap != null ? a.part.snap : undefined });
+    snap: snapParam(a.part) });
   if (r.error) return toast(r.error);
   const bytes = Uint8Array.from(atob(r.preview || ''), c => c.charCodeAt(0));
   const notes = (r.notes || []).map(n =>
@@ -4697,7 +4751,7 @@ const stampExhibit = h =>
   (h && h.evidence == null ? { ...h, evidence: S.activeId } : h);
 
 const sameVolume = (a, b) =>
-  partOffset(a) === partOffset(b) &&
+  partOffset(a) === partOffset(b) && snapParam(a) === snapParam(b) &&
   (a && a.ev_id) === (b && b.ev_id);
 
 function partIn(evId, offset) {
@@ -4711,10 +4765,9 @@ function partIn(evId, offset) {
 function renderURL(e, part, as) {
   const q = new URLSearchParams({ part: String(partOffset(part)),
                                   entry: JSON.stringify(e) });
-  if (part && part.snap != null) q.set('snap', String(part.snap));
   if (as) q.set('as', as);
   const snap = snapParam(part);
-  if (snap) q.set('snap', snap);
+  if (snap != null) q.set('snap', String(snap));
   return `/api/render?${q}`;
 }
 
@@ -4802,7 +4855,7 @@ async function openRegistry(entry, part, path = '') {
   pvSet(entry.name, txt('ui.registry_hive'), `<p class="empty">${txt('ui.reading_hive')}</p>`);
   const r = await api.get('registry', {
     part: part.offset, entry: JSON.stringify(entry), key: path,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   if (pvToken !== token) return;
   if (r.error) return pvSet(entry.name, 'registry', `<p class="empty">${esc(r.error)}</p>`);
   renderRegistry(r);
@@ -4882,7 +4935,8 @@ async function loadRegistryValue(el) {
   const offset = +el.dataset.offset;
   td.textContent = txt('ui.render_registry.loading_value');
   const v = await api.get('registry/value', {
-    part: reg.part.offset, entry: JSON.stringify(reg.entry), offset });
+    part: reg.part.offset, entry: JSON.stringify(reg.entry), offset,
+    snap: snapParam(reg.part) });
   if (v.error) { td.textContent = v.error; return; }
   const text = regValueText(v);
   td.textContent = text;
@@ -4895,7 +4949,8 @@ async function showRegistryDeleted() {
   pvSet(reg.entry.name, 'registry · deleted',
         `<p class="empty">${txt('ui.sweeping_free_cells')}</p>`);
   const r = await api.get('registry/deleted', {
-    part: reg.part.offset, entry: JSON.stringify(reg.entry) });
+    part: reg.part.offset, entry: JSON.stringify(reg.entry),
+    snap: snapParam(reg.part) });
   if (pvToken !== token) return;
   if (r.error) return pvSet(reg.entry.name, 'registry',
                             `<p class="empty">${esc(r.error)}</p>`);
@@ -4929,7 +4984,7 @@ async function openEventLog(entry, part, offset = 0) {
   pvToken = token;
   const t = await api.post('evtx', {
     part: part.offset, entry, limit: EVTX_PAGE, offset,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   pvSet(entry.name, txt('ui.event_log'),
         `<p class="empty">${txt('ui.decoding_records_progress_task_tray')}</p>`);
   const r = await awaitTask(t, txt('ui.decoding_events'));
@@ -5030,7 +5085,7 @@ async function openSqlite(entry, part, table = null, recover = false) {
   pvToken = token;
   const t = await api.post('sqlite', {
     part: part.offset, entry, table, recover, limit: 5000,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   const r = await awaitTask(t, txt('ui.reading_database'));
   if (pvToken !== token) return;
   if (!r) return pvSet(entry.name, 'database',
@@ -5132,7 +5187,7 @@ async function openEse(entry, part, table = null) {
   pvToken = token;
   const t = await api.post('ese', {
     part: part.offset, entry, table, limit: 2000,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   const r = await awaitTask(t, txt('ui.reading_database'));
   if (pvToken !== token) return;
   if (!r) return pvSet(entry.name, 'database',
@@ -5207,7 +5262,7 @@ async function openLevelDb(entry, part) {
   pvSet(entry.name, 'leveldb', `<p class="empty">${txt('ui.decompressing_blocks')}</p>`);
   const t = await api.post('leveldb', {
     part: part.offset, entry,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   const r = await awaitTask(t, 'Reading LevelDB');
   if (pvToken !== token) return;
   if (!r) return pvSet(entry.name, 'leveldb', `<p class="empty">${txt('ui.open_sqlite.cancelled')}</p>`);
@@ -5402,15 +5457,16 @@ $('#unlock-show')?.addEventListener('change', e => {
 async function previewRoot(part) {
   const token = Symbol();
   pvToken = token;
-  const label = S.snapLabel || partName(part);
+  const label = snapNamed(part) || partName(part);
   if (!dirCache.has(dirKey(part.offset, null, part.ev_id, part.snap))) {
     dirSet(label + ' · /', 'reading…',
-           `<p class="empty">${txt('ui.reading_root_directory')}</p>`);
+           `<p class="empty">${txt('ui.reading_root_directory')}</p>`, part);
   }
   const r = await fetchDir(part.offset, null, '/', part.ev_id, part.snap);
   if (pvToken !== token) return;
   if (r.error) {
-    return dirSet(label + ' · /', 'error', `<p class="empty">${esc(r.error)}</p>`);
+    return dirSet(label + ' · /', 'error',
+                  `<p class="empty">${esc(r.error)}</p>`, part);
   }
   previewDir(r.entries, label + ' · /', part, null, null);
 }
@@ -5546,7 +5602,7 @@ function entryMenu(e, part) {
     { sep: true },
     { label: 'Tag…', action: () => tagDialog(e, part) },
     { label: dir ? txt('ui.hash_everything_here') : 'Hash',
-      action: () => hashScope(partOffset(part), dir ? 'folder' : 'item', e,
+      action: () => hashScope(part, dir ? 'folder' : 'item', e,
                               e.name || (dir ? 'folder' : 'file')) },
     dir ? { label: txt('ui.export_folder'), action: () => exportFolder(e, part), exportOnly: true }
         : { label: 'Export', action: () => exportEntry(e, part), exportOnly: true },
@@ -5569,7 +5625,7 @@ async function exportFolder(e, part, { addExhibit = false } = {}) {
   const t = await api.post('export/folder', {
     part: partOffset(part), entry: e, dest: dest || null,
     add_exhibit: addExhibit,
-    snap: part && part.snap != null ? part.snap : undefined });
+    snap: snapParam(part) });
   if (t.error) return toast(t.error);
   const r = await awaitTask(t, 'Exporting ' + (e.name || 'folder'), {
     modal: { title: 'Exporting ' + (e.name || 'folder'),
@@ -5583,6 +5639,7 @@ async function exportFolder(e, part, { addExhibit = false } = {}) {
                      { files: r.files, dir: r.dir }));
   }
   toast(`Exported ${r.files} file(s)${r.failed ? `, ${r.failed} unreadable` : ''}`
+        + (r.noted ? `, ${txt('ui.snaps.noted', { n: r.noted })}` : '')
         + ` to ${r.dir}`);
 }
 
@@ -5783,11 +5840,14 @@ $('#btn-attack-import')?.addEventListener('click', async () => {
   toast(txt('help.techniques_techniques_imported_attributions_already_made_unchanged', { techniques: r.techniques.toLocaleString() }));
 });
 
-const nodeIdOf = e => String(nodeValue(e));
+// The key of a tagged file in a snapshot ends in the snapshot.
+const handleIn = t => (t.snap == null ? t.node
+  : t.node.slice(0, -`@snapshot:${t.snap}`.length));
 
 function tagsFor(entry) {
-  const id = nodeIdOf(entry);
-  return (S.tags || []).filter(t => t.node === id);
+  const snap = snapParam(inspecting && inspecting.part);
+  return (S.tags || []).filter(t => (t.snap ?? null) === (snap == null ? null
+    : String(snap)) && keptFor(handleIn(t), t, entry));
 }
 
 function renderTagStrip(entry) {
@@ -5814,6 +5874,8 @@ async function tagDialog(entry, part) {
   $('#tag-item').textContent = entry.path || entry.name;
   $('#dlg-tag').dataset.entry = JSON.stringify(entry);
   $('#dlg-tag').dataset.part = part?.offset ?? 0;
+  $('#dlg-tag').dataset.snap = snapParam(part) ?? '';
+  $('#dlg-tag').dataset.snapName = snapNamed(part) ?? '';
   const sel = $('#tag-name');
   sel.innerHTML = (S.suggestedTags || []).map(t =>
     `<option value="${esc(t)}">${esc(t)}</option>`).join('');
@@ -5891,6 +5953,8 @@ function renderTags() {
         <span class="off">${t.deleted ? 'deleted' : ''}</span></div>
       <div class="name ${t.deleted ? 'is-del' : ''}">${esc(t.name || '')}</div>
       <div class="path">${esc(t.path || '')}</div>
+      ${t.snap_name ? `<div class="sub">${esc(txt('ui.snaps.in',
+        { name: t.snap_name }))}</div>` : ''}
       ${t.note ? `<div class="sub">${esc(t.note)}</div>` : ''}
       <div class="meta">${fmt.bytes(t.size)} · ${esc(t.examiner || '')} ·
         ${fmt.time(t.created_at)}</div>
@@ -5902,15 +5966,15 @@ function renderTags() {
 }
 
 async function openTagged(t) {
-  const part = partIn(t.evidence_id, t.part);
+  const part = inSnapshot(partIn(t.evidence_id, t.part), t);
   if (!part) return toast(txt('messages.toast.partition_evidence'));
-  const entry = { name: t.name, path: t.path, size: t.size,
-                  is_dir: !!t.is_dir, deleted: !!t.deleted,
-                  contiguous: !!t.contiguous };
-  const n = t.node === 'null' ? null : Number(t.node);
-  const fsName = (part.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, part);
+  const entry = await entryOf({ name: t.name, path: t.path, size: t.size,
+                                is_dir: !!t.is_dir, deleted: !!t.deleted,
+                                contiguous: !!t.contiguous,
+                                node: handleIn(t),
+                                modified: t.modified, accessed: t.accessed,
+                                created: t.file_created }, part);
+  if (entry) showEntry(entry, part);
 }
 
 const tray = { open: false, timer: null, tasks: [] };
@@ -6132,7 +6196,8 @@ const profileKey = (part, scope = S.scope) => {
   if (!scope || !scope.file || !scope.entry) return base;
   const e = scope.entry;
   const node = nodeValue(e) ?? e.path;
-  return `${base}:file:${node}${scope.stream ? ':' + scope.stream : ''}`;
+  return `${base}:file:${node}${scope.stream ? ':' + scope.stream : ''}${
+    scope.snap != null ? `:snap:${scope.snap}` : ''}`;
 };
 let profileToken = null;
 
@@ -6166,7 +6231,8 @@ async function runProfile() {
   const t = await api.post('profile', {
     part: S.scope.part, buckets,
     entry: S.scope.entry || undefined,
-    stream: S.scope.stream || undefined });
+    stream: S.scope.stream || undefined,
+    snap: S.scope.snap ?? undefined });
   const res = await awaitTask(t, 'Profiling');
   if (profileToken !== token) return;
   if (res) {
@@ -6993,7 +7059,7 @@ function renderFileHits(hits, part, headline, prefix = '') {
   tabCount('find', hits.length);
 }
 
-function openHit(h, part) {
+async function openHit(h, part) {
   if (!h) return;
   if (h.kind === 'usn' && h.deleted) {
     return toast(txt('help.name_survives_only_change_journal_file_open', { name: h.name, there: h.context || 'recorded there' }));
@@ -7003,26 +7069,24 @@ function openHit(h, part) {
     return jumpTo(key, Math.max(0, h.offset - key), h.size || 512,
                   h.evidence);
   }
-  const p = partIn(h.evidence, key);
+  const p = inSnapshot(partIn(h.evidence, key), h);
   if (!p) return toast(txt('messages.toast.partition_evidence'));
   if (h.entry) return showEntry(h.entry, p);
-  const entry = { name: h.name, path: h.path, size: h.size,
-                  is_dir: !!h.is_dir, deleted: !!h.deleted };
-  const n = h.node == null || h.node === 'null' ? null : Number(h.node);
-  const fsName = (p.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, p);
+  const entry = await entryOf({ name: h.name, path: h.path, size: h.size,
+                                is_dir: !!h.is_dir, deleted: !!h.deleted,
+                                modified: h.modified, node: h.node }, p);
+  if (entry) showEntry(entry, p);
 }
 
 async function doHash() {
   const partVal = $('#hash-scope').value;
   if (partVal === '') return toast(txt('messages.toast.hashing_needs_partition'));
-  return hashScope(+partVal, 'all', null);
+  return hashScope({ offset: +partVal }, 'all', null);
 }
 
 async function hashScope(part, scope, entry, label) {
   const t = await api.post('hash', {
-    part, scope, entry,
+    part: partOffset(part), scope, entry, snap: snapParam(part),
     filters: scope === 'all' ? currentFilters() : null,
   });
   const r = await awaitTask(t, label ? `Hashing ${label}` : 'Hashing', {
@@ -7032,12 +7096,16 @@ async function hashScope(part, scope, entry, label) {
   if (!r) return;
   S.hashRows = r.rows;
   await loadHashMap(part, true);
+  if (snapParam(part) != null) {
+    for (const h of r.rows) hashMap.map[h.node] = h;
+  }
   if (dirView.entries.length) renderDirView();
   renderHashes(r, part);
   await loadHashSets();
 
   const showing = inspecting.entry;
-  if (showing && !showing.is_dir && hashOf(showing)) {
+  if (showing && !showing.is_dir && snapParam(part) == null
+      && hashOf(showing)) {
     showEntry(showing, inspecting.part, inspecting.from);
   }
 }
@@ -7076,13 +7144,17 @@ function renderHashes(r, part) {
     r.truncated ? txt('ui.list_truncated') : null,
   ].filter(Boolean).join(' · ');
 
-  box.innerHTML = hashFailures(r) + `<div class="results-head">${summary}</div>` +
+  const apart = snapParam(part) == null ? ''
+    : `<div class="notice">${esc(txt('ui.snaps.hashes',
+        { name: snapNamed(part) }))}</div>`;
+  box.innerHTML = hashFailures(r) + apart
+    + `<div class="results-head">${summary}</div>` +
     rows.map((h, i) => `
       <div class="result ${h.match_kind ? 'match-' + h.match_kind : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${h.match_kind
             ? esc(h.match_kind.replace('_', ' ')) : 'hashed'}${
-            h.partial ? ' · partial' : ''}</span>
+            h.partial || h.not_kept ? ' · partial' : ''}</span>
           <span class="off">${fmt.bytes(h.size)}</span>
         </div>
         <div class="name ${h.deleted ? 'is-del' : ''}">${esc(h.name || '')}</div>
@@ -7093,7 +7165,8 @@ function renderHashes(r, part) {
       </div>`).join('');
   bindResults(box, el => {
     const h = rows[+el.dataset.i];
-    openHit({ ...h, node: h.node }, part);
+    openHit({ ...h, snap: snapParam(part), snap_name: snapNamed(part) },
+            partOffset(part));
   });
   tabCount('hash', r.hashed);
 }
@@ -7900,9 +7973,19 @@ function renderDiffResult(r) {
     txt('ui.diff.removed', { n: (d.removed || []).length }) } · ${
     txt('ui.diff.changed', { n: (d.changed || []).length }) } · ${
     txt('ui.diff.unchanged', { n: d.unchanged_count || 0 })}</div>`;
+  const trunc = [r.a, r.b].some(x => x && x.truncated)
+    ? `<div class="notice">${txt('help.diff.truncated_budget')}</div>`
+    : '';
+  const unread = [r.a, r.b].map((x, i) => x && x.unreadable
+    ? `<div class="notice">${txt('help.diff.unreadable', {
+        n: x.unreadable, side: txt(i ? 'ui.diff.side_b' : 'ui.diff.side_a') })}</div>`
+    : '').join('');
+  const notes = trunc + unread
+    + `<p class="hint">${txt('help.diff.not_content')}</p>`;
   if (!(d.added || []).length && !(d.removed || []).length
       && !(d.changed || []).length) {
-    box.innerHTML = head + `<p class="empty">${txt('ui.diff.no_changes')}</p>`;
+    box.innerHTML = head + notes
+      + `<p class="empty">${txt('ui.diff.no_changes')}</p>`;
     return;
   }
   const row = (cls, path, a, b) =>
@@ -7910,7 +7993,12 @@ function renderDiffResult(r) {
   const field = (f, name) => f == null ? '' : esc(String(f));
   const size = f => f && f.size != null ? fmt.bytes(f.size) : '';
   const mod = f => f && f.modified ? esc(String(f.modified)) : '';
-  const del = f => f && f.deleted ? '✓' : '';
+  const del = f => f && f.deleted ? ` ${txt('ui.diff.deleted')}` : '';
+  // The other two dates, when it is one of those that changed.
+  const other = (x, k) => ['created', 'accessed']
+    .filter(f => x.a[f] !== x.b[f])
+    .map(f => ` · ${txt(`ui.diff.${f}`)} ${esc(String(x[k][f] ?? '–'))}`)
+    .join('');
   const table = (title, rows, columns) => `
     <div class="results-head">${esc(title)}</div>
     <table class="diff-table"><thead><tr>${columns.map(c =>
@@ -7922,28 +8010,22 @@ function renderDiffResult(r) {
     row('rm', x.path, `${size(x.a)}${del(x.a)}`, ''));
   const changed = (d.changed || []).slice(0, cap).map(x =>
     row('ch', x.path,
-        `${size(x.a)} · ${mod(x.a)}${del(x.a)}`,
-        `${size(x.b)} · ${mod(x.b)}${del(x.b)}`));
+        `${size(x.a)} · ${mod(x.a)}${other(x, 'a')}${del(x.a)}`,
+        `${size(x.b)} · ${mod(x.b)}${other(x, 'b')}${del(x.b)}`));
   const listed = [d.added, d.removed, d.changed]
     .reduce((n, l) => n + (l || []).length, 0);
   const foot = [d.added, d.removed, d.changed]
     .some(l => (l || []).length > cap)
     ? `<p class="hint">${txt('ui.diff.showing_n_of_m', { n: cap, m: listed })}</p>`
     : '';
-  const trunc = [r.a && r.a.truncated, r.b && r.b.truncated]
-    .some(Boolean)
-    ? `<p class="hint">${txt('help.diff.truncated_budget')}</p>`
-    : '';
-  box.innerHTML = head + trunc
+  box.innerHTML = head + notes
     + (added.length ? table(txt('ui.diff.added', { n: (d.added || []).length }),
         added, ['Path', 'Size', '']) : '')
     + (removed.length ? table(txt('ui.diff.removed', { n: (d.removed || []).length }),
         removed, ['Path', 'Size', '']) : '')
     + (changed.length ? table(txt('ui.diff.changed', { n: (d.changed || []).length }),
         changed, ['Path', 'A', 'B']) : '')
-    + foot
-    + (!added.length && !removed.length && !changed.length
-        ? `<p class="empty">${txt('ui.diff.no_changes')}</p>` : '');
+    + foot;
 }
 
 
@@ -8153,32 +8235,23 @@ function renderSnapshots(r, part) {
 }
 
 async function enterSnapshot(part, name) {
-  S.snap = { part: partOffset(part), name };
-  dirCache.clear();
-  toast(txt('ui.snaps.viewing', { name }));
   const p = (S.volumes?.partitions || [])
-    .find(x => x.offset === partOffset(part)) || part;
-  await previewRoot(p);
+    .find(x => x.offset === partOffset(part)) || partObj(part);
+  await browseSnapshot(p, name, name);
 }
 
-function exitSnapshot() {
-  const was = S.snap;
-  S.snap = null;
-  dirCache.clear();
-  if (!was) return;
-  const p = (S.volumes?.partitions || [])
-    .find(x => x.offset === was.part) || null;
-  if (p) previewRoot(p);
+async function browseSnapshot(part, snap, name) {
+  const at = { ...part, ev_id: part.ev_id ?? S.activeId, snap,
+               snap_name: name };
+  S.lastPick = { kind: 'snapshot', part: at };
+  await previewRoot(at);
 }
 
 async function openSnapshot(part, i, s) {
   const po = partObj(part);
   if (!po) return toast(txt('messages.toast.pick_filesystem'));
-  const pseudo = { ...po, offset: po.offset, snap: i, ev_id: S.activeId };
-  S.lastPick = { kind: 'entry', e: null, part: pseudo, from: null, stream: null };
-  S.snapLabel = txt('ui.snaps.snapshot_view',
-                    { created: fmt.time(s.created_at) });
-  await previewRoot(pseudo);
+  await browseSnapshot(po, i, txt('ui.snaps.snapshot_view',
+                                  { created: fmt.time(s.created_at) }));
 }
 
 function renderBrowser(r, part) {
@@ -9736,11 +9809,11 @@ async function showEventBytes(e) {
   const part = partIn(e.ev, e.part);
   if (!part) return;
   const seq = ++eventBytesSeq;
-  const n = e.node == null || e.node === '' ? null : Number(e.node);
-  const entry = { name: e.name || '', path: e.path || '', size: e.size,
-                  is_dir: !!e.is_dir, deleted: !!e.deleted,
-                  ...nodeEntry(part.detected, n) };
-  const st = n == null ? null
+  const entry = e.node == null || e.node === '' ? null
+    : await entryOf({ name: e.name || '', path: e.path || '', size: e.size,
+                      is_dir: !!e.is_dir, deleted: !!e.deleted,
+                      node: e.node }, part);
+  const st = !entry ? null
     : await api.get('stat', { part: partOffset(part),
                               entry: JSON.stringify(entry),
                               snap: snapParam(part) }).catch(() => null);
@@ -9846,7 +9919,9 @@ function renderMarks() {
       <div class="result mark-row" data-off="${m.offset}" data-len="${m.length}"
            data-id="${m.id}" data-frame="${esc(m.frame || 'media')}"
            data-part="${m.part ?? ''}" data-node="${esc(m.node ?? '')}"
-           data-stream="${esc(m.stream || '')}"${
+           data-stream="${esc(m.stream || '')}"
+           data-snap="${esc(m.snap ?? '')}"
+           data-snap-name="${esc(m.snap_name || '')}"${
              col ? ` style="--mk:${esc(col)}"` : ''}>
         <div class="top">
           ${col ? '<span class="mk-dot" aria-hidden="true"></span>' : ''}
@@ -9860,6 +9935,8 @@ function renderMarks() {
             m.frame === 'file' ? ' in file'
               : m.frame === 'volume' ? ` in ${esc(m.mark_in || '')}` : ''}</span>
         </div>
+        ${m.snap_name ? `<div class="sub">${esc(txt('ui.snaps.in',
+          { name: m.snap_name }))}</div>` : ''}
         <div class="sub">${esc(m.note || '')} · ${esc(m.created_at)} · ${
           esc(m.examiner)}</div></div>`;
   }).join('');
@@ -9877,13 +9954,12 @@ async function openMark(d) {
     return jumpTo(null, +d.off, +d.len);
   }
   const part = d.part === '' ? null : +d.part;
-  const p = partIn(S.activeId, part);
+  const p = inSnapshot(partIn(S.activeId, part),
+                       { snap: d.snap, snap_name: d.snapName });
   if (!p) return toast(txt('messages.mark_file_not_in_this_exhibit'));
   const node = d.node;
-  const entry = { name: '', path: '' };
-  const fsName = (p.detected || '').toUpperCase();
-  const n = node === '' ? null : Number(node);
-  Object.assign(entry, nodeEntry(fsName, n));
+  const entry = await entryOf({ name: '', path: '', node }, p);
+  if (!entry) return;
   const st = await api.get('stat', { part: partOffset(p),
                                      entry: JSON.stringify(entry),
                                      stream: d.stream || undefined,
@@ -10455,6 +10531,7 @@ function markFrame() {
     part: S.scope.part,
     node: String(nodeValue(e) ?? e.path ?? ''),
     stream: S.scope.stream || null,
+    snap: S.scope.snap ?? null,
     name: e.name || '',
   };
 }
@@ -10484,6 +10561,7 @@ async function saveMark(absOffset, length, label, source, note = '',
     node: frame.node ?? null,
     stream: frame.stream ?? null,
     mark_in: frame.name ?? null,
+    snap: frame.snap ?? undefined,
   });
   await loadMarks();
   toast(inReport ? txt('messages.mark_saved_case')
@@ -11897,7 +11975,6 @@ function applyNoCase() {
   S.activeId = null;
   S.evidenceId = null;
   S.scope = null;
-  S.snapLabel = null;
   S.marks = [];
   S.tags = [];
   S.notes = [];
@@ -12532,7 +12609,8 @@ $('#dlg-tag').addEventListener('close', async () => {
   if (!tag) return toast(txt('messages.toast.tag_needs_name'));
   const r = await api.post('tag', { item: entry, tag,
                                     note: $('#tag-note').value.trim(),
-                                    part: +$('#dlg-tag').dataset.part });
+                                    part: +$('#dlg-tag').dataset.part,
+                                    snap: $('#dlg-tag').dataset.snap || undefined });
   if (r.error) return toast(r.error);
 
   const tech = $('#tag-attack')?.value || '';
@@ -12543,7 +12621,9 @@ $('#dlg-tag').addEventListener('close', async () => {
     const a = await api.post('attack/tag', {
       part: +$('#dlg-tag').dataset.part,
       target_kind: 'file',
-      target_ref: String(nodeValue(entry) ?? entry.path ?? entry.name),
+      target_ref: String(nodeValue(entry) ?? entry.path ?? entry.name)
+        + ($('#dlg-tag').dataset.snap
+          ? ` (${$('#dlg-tag').dataset.snapName})` : ''),
       technique: tech, technique_name: t?.name, tactic: t?.tactic,
       note: $('#tag-note').value.trim(), asserted: true,
       catalogue: attackState.catalogue?.version,
@@ -12625,7 +12705,8 @@ $('#btn-tag-export').addEventListener('click', async () => {
       busy.set(i / items.length);
       const t = items[i];
       if (t.is_dir) continue;
-      const r = await api.post('export/file', { part: t.part, node: t.node,
+      const r = await api.post('export/file', { part: t.part, node: handleIn(t),
+                                                snap: t.snap ?? undefined,
                                                 name: t.name, path: t.path,
                                                 size: t.size, deleted: !!t.deleted,
                                                 contiguous: !!t.contiguous,
@@ -12836,6 +12917,7 @@ function setModule(view) {
     if (view === 'sources' && S.lastPick) {
       const pick = S.lastPick;
       if (pick.kind === 'partition') selectPartition(pick.ev, pick.p);
+      else if (pick.kind === 'snapshot') previewRoot(pick.part);
       else showEntry(pick.e, pick.part, pick.from, pick.stream);
     } else if (S.scopeView) {
       clearViewer();

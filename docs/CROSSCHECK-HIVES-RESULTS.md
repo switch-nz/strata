@@ -10,6 +10,7 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 | `win-xp-laptop-2005-06-25.img` | `ntoskrnl.pdb/32962337F0F646388B39535CD8DD70E82` | 13 / 13 | 831 / 831 | 4 | 0 | 4 |
 | `terry-2009-12-07.winddramimage` | `ntkrnlmp.pdb/79682A989AB049B491E4E18B258C7A1C2` | 13 / 13 | 678 / 678 | 4 | 0 | 2 |
 | `jo-2009-12-11.winddramimage` | `ntoskrnl.pdb/1B2D0DFE2FB942758D615C901BE046922` | 13 / 13 | 614 / 614 | 4 | 0 | 4 |
+| `narcos-1-2019-02-17.raw` | `ntkrnlmp.pdb/69247313056076BBCB3411FD964287141` | 36 / 36 | 661 / 682 | 4 | 0 | 18 |
 
 - `win-10_19041-2025_03.dmp`: 8 explained differences:
 - `win-10_19041-2025_03.dmp`:   hive 0xC2041EF45000: Strata reads none of its keys because its base block and the page holding its root key were not captured; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
@@ -30,6 +31,24 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 - `jo-2009-12-11.winddramimage`:   24 keys or values have a name with a NUL inside it (or sit under one); Strata keeps the characters after the NUL, Volatility stops at it; compared up to the NUL
 - `jo-2009-12-11.winddramimage`:   1 string values hold binary data (a NUL before the end); Volatility shows the bytes in hex, Strata the text up to the first NUL; the bytes agree
 - `jo-2009-12-11.winddramimage`:   15 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
+- `narcos-1-2019-02-17.raw`: 17 explained differences:
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05B6507000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05B6750000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05B9450000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05B9866000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BB1EA000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BB44A000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BB4F1000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BBFF2000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BC0DF000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BD94D000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BD950000: Strata reads none of its keys because its base block and the page holding its root key were not captured; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BD986000: Strata reads none of its keys because its base block and the page holding its root key were not captured; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BD98E000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BDC20000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BDE14000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   hive 0xBC05BDF27000: Strata reads none of its keys because its root key cell could not be read; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
+- `narcos-1-2019-02-17.raw`:   33 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
 
 ## `win-10_19041-2025_03.dmp`
 
@@ -113,3 +132,44 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 | `0xE1380690` |  | 7 / 7 |
 | `0xE1035B60` | \Device\HarddiskVolume1\WINDOWS\system32\config\system | 828 / 828 |
 | `0xE1022758` |  | 1 / 1 |
+
+## `narcos-1-2019-02-17.raw`
+
+| hive | name | 4 KB pages in memory |
+|---|---|---|
+| `0xFFFFBC05B5E0A000` |  | 2 / 2 |
+| `0xFFFFBC05B5E46000` | \REGISTRY\MACHINE\SYSTEM | 2861 / 2861 |
+| `0xFFFFBC05B5E7F000` | \REGISTRY\MACHINE\HARDWARE | 36 / 36 |
+| `0xFFFFBC05B6750000` | \Device\HarddiskVolume2\EFI\Microsoft\Boot\BCD | 0 / 6 |
+| `0xFFFFBC05B674E000` | \SystemRoot\System32\Config\SOFTWARE | 16424 / 16615 |
+| `0xFFFFBC05B944E000` | \SystemRoot\System32\Config\DEFAULT | 70 / 88 |
+| `0xFFFFBC05B9450000` | \SystemRoot\System32\Config\SECURITY | 6 / 7 |
+| `0xFFFFBC05B9452000` | \SystemRoot\System32\Config\SAM | 11 / 11 |
+| `0xFFFFBC05B970F000` | \??\C:\Windows\ServiceProfiles\NetworkService\NTUSER.DAT | 42 / 45 |
+| `0xFFFFBC05B9866000` | \SystemRoot\System32\Config\BBI | 26 / 60 |
+| `0xFFFFBC05B98A3000` | \??\C:\Windows\ServiceProfiles\LocalService\NTUSER.DAT | 45 / 47 |
+| `0xFFFFBC05BA6F2000` | \??\C:\Windows\AppCompat\Programs\Amcache.hve | 380 / 383 |
+| `0xFFFFBC05BAD05000` | \??\C:\Users\Steve\ntuser.dat | 314 / 358 |
+| `0xFFFFBC05BAD0E000` | \??\C:\Users\Steve\AppData\Local\Microsoft\Windows\UsrClass.dat | 836 / 857 |
+| `0xFFFFBC05BB3D2000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.Windows.ShellExperienceHost_10.0.17763.1_neutral_neutral_cw5n1h2txyewy\ActivationStore.dat | 28 / 28 |
+| `0xFFFFBC05BB44A000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy\Settings\settings.dat | 0 / 1 |
+| `0xFFFFBC05BB44C000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.Windows.Cortana_1.11.5.17763_neutral_neutral_cw5n1h2txyewy\ActivationStore.dat | 78 / 78 |
+| `0xFFFFBC05BB4F1000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.Windows.Cortana_cw5n1h2txyewy\Settings\settings.dat | 5 / 11 |
+| `0xFFFFBC05BB6E8000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.YourPhone_1.0.20094.0_x64__8wekyb3d8bbwe\ActivationStore.dat | 4 / 34 |
+| `0xFFFFBC05BB6DD000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.MicrosoftEdge_44.17763.1.0_neutral__8wekyb3d8bbwe\ActivationStore.dat | 25 / 25 |
+| `0xFFFFBC05BBA29000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.MicrosoftEdge_8wekyb3d8bbwe\Settings\settings.dat | 1 / 1 |
+| `0xFFFFBC05BBFF2000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.SkypeApp_14.38.138.0_x64__kzf8qxf38zg5c\ActivationStore.dat | 0 / 33 |
+| `0xFFFFBC05BC0DF000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.YourPhone_8wekyb3d8bbwe\Settings\settings.dat | 0 / 2 |
+| `0xFFFFBC05B6507000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\Settings\settings.dat | 0 / 3 |
+| `0xFFFFBC05BD94A000` | \??\C:\ProgramData\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\S-1-5-21-1474204758-2504895174-1356074821-1001\SystemAppData\Helium\Cache\66fe1c2801e3602f.dat | 1 / 1 |
+| `0xFFFFBC05BD94D000` | \??\C:\ProgramData\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\S-1-5-21-1474204758-2504895174-1356074821-1001\SystemAppData\Helium\User.dat | 0 / 1 |
+| `0xFFFFBC05BD950000` | \??\C:\ProgramData\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\S-1-5-21-1474204758-2504895174-1356074821-1001\SystemAppData\Helium\UserClasses.dat | 0 / 1 |
+| `0xFFFFBC05BD952000` | \??\C:\ProgramData\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\S-1-5-21-1474204758-2504895174-1356074821-1001\SystemAppData\Helium\Cache\66fe1c2801e3602f_COM15.dat | 1 / 1 |
+| `0xFFFFBC05BD986000` | \??\C:\ProgramData\Packages\Microsoft.SkypeApp_kzf8qxf38zg5c\S-1-5-21-1474204758-2504895174-1356074821-1001\SystemAppData\Helium\Cache\66fe1c2801e3602f.dat | 0 / 1 |
+| `0xFFFFBC05BD98E000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.WindowsStore_11811.1001.18.0_x64__8wekyb3d8bbwe\ActivationStore.dat | 0 / 29 |
+| `0xFFFFBC05BDE14000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\Settings\settings.dat | 0 / 3 |
+| `0xFFFFBC05BDF27000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\windows.immersivecontrolpanel_10.0.2.1000_neutral_neutral_cw5n1h2txyewy\ActivationStore.dat | 0 / 2 |
+| `0xFFFFBC05BB1EA000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\Microsoft.Windows.Photos_2019.18114.17710.0_x64__8wekyb3d8bbwe\ActivationStore.dat | 0 / 80 |
+| `0xFFFFBC05BDC20000` | \??\C:\Users\Steve\AppData\Local\Packages\Microsoft.Windows.Photos_8wekyb3d8bbwe\Settings\settings.dat | 0 / 13 |
+| `0xFFFFBC05BEE30000` | \??\C:\ProgramData\Microsoft\Windows\AppRepository\Packages\InputApp_1000.17763.1.0_neutral_neutral_cw5n1h2txyewy\ActivationStore.dat | 4 / 4 |
+| `0xFFFFBC05BED73000` | \??\C:\Users\Steve\AppData\Local\Packages\InputApp_cw5n1h2txyewy\Settings\settings.dat | 1 / 1 |

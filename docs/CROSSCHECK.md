@@ -550,6 +550,18 @@ again without each one and each two of them: a volume must read the same, or be
 named with the reason. The results are in
 [CROSSCHECK-LVMRAID-RESULTS.md](CROSSCHECK-LVMRAID-RESULTS.md).
 
+## The timeline
+
+`tests/crosscheck_timeline.py` starts Strata as an examiner does, builds the
+timeline of each NTFS volume and reads it page by page through the server. Every time
+of every file, from `$STANDARD_INFORMATION` and from `$FILE_NAME`, must be the one in
+The Sleuth Kit's `fls -m`, to the second. That gives a file with several names (hard
+links) one name's `$FILE_NAME` times under all of them, so those are compared with
+what Dissect and `istat` read for each name. The *Cross-check (public images)*
+workflow runs it. By hand it was run on the M57 "Terry" disk of 2009-12-11 (Windows
+Vista): 739,228 times agree, for 22,204 names that are hard links too, and none
+differ. The first run found that Strata itself gave one name's times to all.
+
 ## Deleted files
 
 `tests/crosscheck.py` compares the files that are there.
@@ -631,6 +643,37 @@ records and index blocks that the replay changes are as Windows left them, excep
 the times in one folder entry; 95 that Windows had changed again by the time the
 copy was made are not compared.
 
+## NTFS volumes that must add up
+
+`tests/crosscheck_consistency.py` needs no other reader. NTFS keeps the same facts in
+more than one place, and it checks that they agree as Strata reads them: the clusters
+of all files with `$Bitmap`, and the names and sequence numbers in the folders with
+those in the files' own records. The *Cross-check (public images)* workflow runs it on
+the NTFS volumes there, and all of it adds up.
+
+By hand it was run on the Windows 10 disk of the "Narcos-2" scenario (Digital Corpora),
+which nobody had looked at with Strata before and which was not closed cleanly. As the
+disk is, 6,463 clusters and 342 names do not add up. With the 21,687 changes that Strata
+takes from the log, all 4,021,722 used clusters and all 301,548 names do. Linux's own
+driver (`ntfs3`, 6.8) recovered a copy of the same volume: the same clusters are in use,
+and 375 of 393 index blocks are the same. In the other 18 it keeps entries that
+do not belong there, 14 of them of files that do not have that name.
+On the disk of the "Narcos-3" scenario it is the same: 9,250 changes, after which 212,274
+names and 3,105,162 clusters add up. On a used 500 GB laptop disk (the "Owl" scenario),
+all 611,366 names and 15,905,422 clusters add up, and so does the older of its two
+shadow copies. In the newer one a file that was being deleted is half gone (2 names,
+78 clusters); libvshadow reads the same bytes there.
+
+On the recovered volumes of both Narcos disks libfsntfs reads the names and the content
+as Strata does, but for three small files that it cannot decompress.
+
+On the Owl disk the first comparison of the volumes with libfsntfs, libfsfat and The
+Sleuth Kit showed a fault: on both FAT32 partitions files were listed under a deleted
+folder whose place on the disk a new folder had taken, and not where they are (412 of
+416 files on one, 106 of 296 on the other). With that corrected both agree. On NTFS
+libfsntfs gives other content for 1 file and none for 1 of 383,046 entries, and The
+Sleuth Kit gives zeros for 57,588 files that Windows stores compressed (Compact OS).
+
 ## Whole operating system disks
 
 `tests/crosscheck_osimages.py` compares every file on disks that
@@ -698,9 +741,11 @@ baseline entries); the public images cover those filesystems instead.
 `tests/crosscheck_memory.py` compares Strata's memory image readers (raw,
 Windows crash dumps, LiME) with Volatility 3's physical layers: the runs of
 physical memory each places, a SHA-256 of every captured byte in address
-order, and the bytes either side of every run boundary. It uses five public
-images (Volatility's test data and two Digital Corpora M57 captures), images
-derived from them, and damaged copies. It then compares Windows
+order, and the bytes either side of every run boundary. It uses six public
+images (Volatility's test data and three Digital Corpora captures), images
+derived from them, and damaged copies. The tool that captured one of them left
+out the addresses of devices without a word: Volatility gets a copy with zeros
+there, and Strata has to find that range by itself. It then compares Windows
 identification (page table base, the exact kernel build and where it is
 loaded) with Volatility's own automagic, and translates thousands of virtual
 addresses through both, on the public images and on page tables built entry

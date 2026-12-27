@@ -2,6 +2,7 @@ import datetime
 import html
 import os
 
+from . import timezone as timezone_mod
 from . import version as version_mod
 from .text import t as _t
 
@@ -33,10 +34,10 @@ def _when(iso, tz=None):
         return "%s UTC" % utc
     try:
         base = datetime.datetime.fromisoformat(str(iso).replace("Z", ""))
-        local = base + datetime.timedelta(minutes=tz["offset_minutes"])
-    except ValueError:
+        mins = timezone_mod.offset_at(tz, base)
+        local = base + datetime.timedelta(minutes=mins)
+    except (ValueError, TypeError, OverflowError):
         return "%s UTC" % utc
-    mins = tz["offset_minutes"]
     sign = "+" if mins >= 0 else "-"
     label = "%s%02d:%02d" % (sign, abs(mins) // 60, abs(mins) % 60)
     return "%s %s &middot; %s UTC" % (
@@ -119,6 +120,15 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
     marks = case.get("bookmarks") or []
     audit = case.get("audit") or []
     items = case.get("evidence") or []
+    exhibits = {it.get("id"): it.get("label") for it in items}
+
+    def of_exhibit(row):
+        label = exhibits.get(row.get("evidence_id"))
+        return _e("%s · " % label if label else "")
+
+    def in_snapshot(row):
+        name = row.get("snap_name")
+        return _e(" (%s)" % _t("report.in_snapshot", name)) if name else ""
 
     out = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
            "<title>%s</title>" % _t("report.doc_title", _e(name)),
@@ -165,7 +175,9 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                       _t("report.local_time_value",
                          _e(tz.get("name") or _t("report.an_offset")), sign,
                          abs(mins) // 60, abs(mins) % 60,
-                         _e(tz.get("source") or _t("report.the_examiner")))))
+                         _e(tz.get("source") or _t("report.the_examiner")))
+                      + (" " + _t("report.local_time_dst")
+                         if tz.get("dst_transitions") else "")))
     out.append("</dl>")
 
     out.append("<h2>%s</h2>" % _t("report.h.evidence"))
@@ -249,7 +261,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                 _e(item.get("name")),
                 (' <span class=del>%s</span>' % _t("report.deleted"))
                 if item.get("deleted") else "",
-                _e(item.get("path"))),
+                of_exhibit(item) + _e(item.get("path")) + in_snapshot(item)),
             _bytes(item.get("size")),
             _when(item.get("modified"), tz),
             "%s<br><span class=note>%s</span>" % (
@@ -316,7 +328,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
             _e(b.get("mark_in") or _t("report.a_file")))
          if b.get("frame") in ("file", "volume") else "0x%X" % (b.get("offset") or 0)),
         str(b.get("length") or 1),
-        _e(b.get("source") or ""),
+        of_exhibit(b) + _e(b.get("source") or "") + in_snapshot(b),
         "%s<br><span class=note>%s</span>" % (_e(b.get("examiner")),
                                               _when(b.get("created_at"), tz)),
         _e(b.get("note") or ""),
@@ -400,7 +412,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         _when(a.get("at"), tz),
         _e(a.get("examiner")),
         _e(a.get("action")),
-        '<span class=note>%s</span>' % _e((a.get("detail") or "")[:400]),
+        '<span class=note>%s</span>' % _e(a.get("detail") or ""),
     ] for a in audit]
     out.append(_table(["#" + _t("report.col.seq"), _t("report.col.when"),
                        _t("report.col.examiner"), _t("report.col.action"),

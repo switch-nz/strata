@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 
 from .filesearch import DEFAULT_BUDGET, MAX_DEPTH, PROGRESS_EVERY
 
@@ -46,7 +47,7 @@ def _parse(ts):
 
 from .filesearch import look
 from .fs import fatlost
-from .nodes import node_of as _node_id
+from .nodes import handle_of, node_key, node_of as _node_id
 
 def root_of(fs):
     root = getattr(fs, "root_node", None)
@@ -60,11 +61,13 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
     if root is None:
         root = root_of(fs)
     look(fs, root)
-    stack = [(root, path, 0)]
+    # What is in deleted folders comes last: the place of one can be a new
+    # folder's by now, which must be walked as that.
+    stack, later = [(root, path, 0)], deque()
     seen = set()
     count = 0
-    while stack:
-        node, cur, depth = stack.pop()
+    while stack or later:
+        node, cur, depth = stack.pop() if stack else later.popleft()
         if node in seen:
             continue
         seen.add(node)
@@ -91,7 +94,8 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
                     if state is not None:
                         state["too_deep"] = state.get("too_deep", 0) + 1
                     continue
-                stack.append((nid, e.get("path", cur), depth + 1))
+                (later if e.get("deleted") else stack).append(
+                    (nid, e.get("path", cur), depth + 1))
 
 def anomalies(entry):
     out = []
@@ -104,11 +108,13 @@ def anomalies(entry):
         out.append({
             "kind": "si_before_fn",
             "detail": "The $STANDARD_INFORMATION creation time is earlier than "
-                      "the $FILE_NAME creation time. Only the first is "
-                      "writable from user space, so a file appearing to "
-                      "predate its own name entry is the usual result of "
-                      "backdating.",
-            "severity": "high",
+                      "the $FILE_NAME creation time. Backdating leaves this, "
+                      "because programs can set only the first. So do "
+                      "installers, Windows updates, archive tools and "
+                      "synchronisation that keep a file's original times: "
+                      "nearly half the files of an ordinary Windows PC can "
+                      "show it. It is weak on its own.",
+            "severity": "low",
         })
     if si_c and si_m and si_c > si_m:
         out.append({
@@ -822,7 +828,10 @@ def build_volume(writer, fs, ev=None, exhibit=None, part_offset=0,
     out.update(extra or {})
     return writer.finish(out)
 
-def resolve(fs, path, node=None, cache=None):
+def resolve(fs, path, node=None, cache=None, deleted=None):
+    """(the entry at a path with that handle or key, how it was found) or
+    (None, why not). `deleted` decides between a file and a deleted one of the
+    same name and place."""
     names = [p for p in (path or "").split("/") if p]
     if not names:
         return None, "not_found"
@@ -845,8 +854,11 @@ def resolve(fs, path, node=None, cache=None):
             return None, "not_found"
         if i == len(names) - 1:
             if want is not None:
-                hit = next((e for e in cands if str(_node_id(e)) == want),
-                           None)
+                fit = [e for e in cands if node_key(e) == want] or [
+                    e for e in cands if str(_node_id(e)) == handle_of(want)]
+                hit = next((e for e in fit if deleted is None or
+                            bool(e.get("deleted")) == bool(deleted)), None) \
+                    or next(iter(fit), None)
                 if hit is not None:
                     return hit, "handle"
             if len(cands) == 1:
@@ -890,9 +902,9 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
     state = {}
     volumes, caches, folders = {}, {}, []
 
-    def emit(entry, fs, ev, label, part, tags, partial):
-        nid = _node_id(entry)
-        key = (ev, part, ("n", str(nid)) if nid is not None
+    def emit(entry, fs, ev, label, part, tags, partial, snap=None):
+        nid = node_key(entry)
+        key = (ev, part, snap, ("n", nid) if nid is not None
                else ("p", entry.get("path")))
         if key in written:
             return
@@ -902,9 +914,13 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
             counts["deleted"] += 1
         offset = None if partial else _offset_of(fs, entry, part)
         evs, marks = events_of(entry, offset, include_accessed, lo, hi)
+        if snap is not None:
+            # A place or a handle would open the file as it is now.
+            for e in evs:
+                e["offset"] = e["node"] = None
         writer.add_events(evs, ev, label, part,
                           ", ".join(tags) if tags else None, partial)
-        if marks and not partial:
+        if marks and not partial and snap is None:
             writer.add_flag(flag_record(entry, offset, marks), ev, part)
         if progress is not None and counts["files"] % PROGRESS_EVERY == 1:
             progress(counts["files"])
@@ -916,39 +932,44 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
         if counts["files"] >= budget:
             state["truncated"] = True
             break
-        vol = volumes.get((ev, part))
+        snap = it.get("snap")
+        vol = volumes.get((ev, part, snap))
         if vol is None:
             try:
-                vol = open_volume(ev, part)
+                vol = open_volume(ev, part) if snap is None \
+                    else open_volume(ev, part, snap)
             except LookupError as exc:
                 vol = exc
-            volumes[(ev, part)] = vol
+            volumes[(ev, part, snap)] = vol
         label = it.get("exhibit")
+        if snap is not None:
+            label = " · ".join(x for x in (label, it.get("snap_name")) if x)
         if isinstance(vol, LookupError):
             entry, how = None, str(vol.args[0] if vol.args else "not_found")
         else:
             entry, how = resolve(vol, path, node,
-                                 caches.setdefault((ev, part), {}))
+                                 caches.setdefault((ev, part, snap), {}))
         if entry is None:
             unresolved.append({"path": path, "name": it.get("name"),
                                "exhibit": label, "part": part,
                                "reason": how, "tags": it["tags"]})
-            emit(entry_from_tag(it), None, ev, label, part, it["tags"], True)
+            emit(entry_from_tag(it), None, ev, label, part, it["tags"], True,
+                 snap)
             continue
         if how == "name":
             counts["by_name"] += 1
-        emit(entry, vol, ev, label, part, it["tags"], False)
+        emit(entry, vol, ev, label, part, it["tags"], False, snap)
         if entry.get("is_dir"):
-            folders.append((vol, entry, ev, label, part, it["tags"]))
+            folders.append((vol, entry, ev, label, part, it["tags"], snap))
 
-    for fs, entry, ev, label, part, tags in folders:
+    for fs, entry, ev, label, part, tags, snap in folders:
         nid = _node_id(entry)
         if nid is None or state.get("truncated"):
             continue
         for child in walk(fs, root=nid, path=entry.get("path") or "/",
                           budget=max(0, budget - counts["files"]),
                           state=state):
-            emit(child, fs, ev, label, part, tags, False)
+            emit(child, fs, ev, label, part, tags, False, snap)
 
     names = sorted({v.name for v in volumes.values()
                     if not isinstance(v, LookupError)})

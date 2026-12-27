@@ -769,11 +769,11 @@ class ApfsVolume(apfsgone.Lost):
     def _compression(self, oid, ino, recs, entry):
         """Note on `entry` that the file is transparently compressed
         (UF_COMPRESSED and a com.apple.decmpfs attribute), and take its
-        size from the header when Strata can decompress it."""
+        size, as macOS shows it, from the header."""
         header = None
         for x in recs["xattr"].get(oid, ()):
             if x["name"] == DECMPFS_XATTR:
-                header = decmpfs.parse_header(x.get("value"))
+                header = decmpfs.parse_header(self._decmpfs_value(x))
         if header is None:
             entry["compression_damaged"] = True
             return
@@ -781,19 +781,28 @@ class ApfsVolume(apfsgone.Lost):
         entry["uncompressed_size"] = header["size"]
         if header["supported"]:
             entry["_decmpfs"] = header
-            entry["size"] = header["size"]
         else:
             entry["compression_unsupported"] = True
+        entry["size"] = header["size"]
+
+    def _decmpfs_value(self, x):
+        """The value of a com.apple.decmpfs attribute, which macOS also
+        keeps in a stream of its own, however short it is."""
+        size = x["size"]
+        if "stream_id" not in x or size > decmpfs.MAX_ATTRIBUTE:
+            return x.get("value")
+        value = read_runs(self.data, self.runs(x["stream_id"], size), 0, size)
+        return value if len(value) == size else None
 
     @staticmethod
     def _content_known(entry):
         """Refuse a compressed file whose content cannot be had. It is not an
         empty file."""
-        if entry.get("size"):
-            return
         if entry.get("compression_unsupported"):
             raise ValueError(_t("apfs.compressed_unread")
                              % entry["compression"])
+        if entry.get("size"):
+            return
         if entry.get("compression_damaged"):
             raise ValueError(_t("hfsplus.compressed_lost"))
 
@@ -981,11 +990,10 @@ class ApfsVolume(apfsgone.Lost):
                 info["runs"] = runs
                 size = entry.get("size") or 0
                 tail = size % self.block_size
-                if tail:
-                    last = runs[-1]
+                last = runs[-1]
+                if tail and not last["sparse"]:
                     info["slack"] = {
-                        "offset": last["offset"] + last["length"]
-                        - (self.block_size - tail),
+                        "offset": last["offset"] + last["used"],
                         "length": self.block_size - tail}
             else:
                 info["note"] = ("No file extents. The content may be stored in "

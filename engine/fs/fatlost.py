@@ -26,6 +26,9 @@ PART_NOTE = ("This is a later part of a folder. It was found in the volume's "
              "free clusters, and which folder it is a part of is not recorded. "
              "What it lists was deleted with it or before.")
 
+TAKEN_NOTE = ("The folder %s is in the place of this deleted folder now, so "
+              "nothing of what this one listed is left there.")
+
 CUT_NOTE = ("This is the first name in a part of a folder, and the end of its "
             "long name can be in another part. It may not be the whole name.")
 
@@ -170,6 +173,21 @@ class Lost(object):
 
     def _init_lost(self):
         self._lost_lock = threading.Lock()
+        self._gone_at, self._live_at = {}, {}   # first cluster -> path(s)
+
+    def _note_dir(self, cluster, path, deleted):
+        """Remember which folder was listed to start at a cluster."""
+        if deleted:
+            self._gone_at.setdefault(cluster, set()).add(path)
+        else:
+            self._live_at[cluster] = path
+
+    def _taken(self, cluster, path):
+        """Where the folder is that has the clusters of a deleted one now,
+        or None."""
+        now = self._live_at.get(cluster)
+        return now if now is not None and now != path and \
+            path in self._gone_at.get(cluster, ()) else None
 
     def find_lost(self, progress=None):
         with self._lost_lock:
@@ -182,13 +200,17 @@ class Lost(object):
         if self._lost is not None:
             return self._lost
         top = self.root_node or 0
-        listed, stack = {top}, [(top, "/")]
-        while stack:
-            for e in self.listdir(*stack.pop()):
-                c = e["start_cluster"]
-                if e["is_dir"] and c and c not in listed:
-                    listed.add(c)
-                    stack.append((c, e["path"]))
+        # Deleted folders last: their clusters can be a new folder's by now.
+        listed, stack, later = set(), [(top, "/")], []
+        while stack or later:
+            c, path = (stack or later).pop()
+            if c in listed:
+                continue
+            listed.add(c)
+            for e in self.listdir(c, path):
+                if e["is_dir"] and e["start_cluster"]:
+                    (later if e["deleted"] else stack).append(
+                        (e["start_cluster"], e["path"]))
         kept = self.lost_store[0]() if self.lost_store else None
         if kept is None:
             found = find(self, self._free_clusters(), listed,

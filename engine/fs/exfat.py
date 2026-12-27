@@ -1,5 +1,5 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import read_runs, slack_of
 from .damage import Damage, short_read
 from . import fatlost
 from .fat import AFTER_END, BAD_ENTRY, BROKEN, LOST
@@ -203,17 +203,17 @@ class ExfatFS(fatlost.Lost):
         if cluster == self.root_cluster:
             return None
         if cluster not in self._dir_streams:
-            stack, seen = [self.root_cluster], set()
+            stack, seen = [(self.root_cluster, "/")], set()
             while stack and cluster not in self._dir_streams:
-                c = stack.pop()
+                c, path = stack.pop()
                 if c in seen:
                     continue
                 seen.add(c)
                 try:
-                    found = self._list(c, "/", self._dir_streams.get(c))
+                    found = self._list(c, path, self._dir_streams.get(c))
                 except Exception:
                     continue
-                stack.extend(e["start_cluster"] for e in found
+                stack.extend((e["start_cluster"], e["path"]) for e in found
                              if e["is_dir"] and not e["deleted"]
                              and e["start_cluster"])
         return self._dir_streams.get(cluster)
@@ -228,6 +228,8 @@ class ExfatFS(fatlost.Lost):
     def listdir(self, cluster=0, path="/"):
         if cluster == fatlost.NODE:
             return self._lost_list(path)
+        if self._taken(cluster, path):
+            return []
         cluster = cluster or self.root_cluster
         if cluster in self._lost_dirs:
             return self._list(cluster, path, None)
@@ -290,7 +292,7 @@ class ExfatFS(fatlost.Lost):
                 elif st == (ENTRY_NAME & 0x7F):
                     name_parts.append(s[2:32].decode("utf-16-le", "replace"))
                 j += 32
-            whole = data[i:j]
+            whole, at = data[i:j], base + i
             i = j if secondary else i + 32
             if not deleted and not gone and not self._checksum_ok(whole):
                 self.damage.add(BAD_ENTRY, where)
@@ -314,6 +316,8 @@ class ExfatFS(fatlost.Lost):
                                             stream["length"])
                 (self._deleted_dirs.add if deleted
                  else self._deleted_dirs.discard)(first)
+            if is_dir and first:
+                self._note_dir(first, path.rstrip("/") + "/" + name, deleted)
             entries.append({
                 "name": name or "<unnamed>",
                 "path": path.rstrip("/") + "/" + name,
@@ -325,7 +329,7 @@ class ExfatFS(fatlost.Lost):
                 "contiguous": bool(stream["flags"] & 0x02),
                 "created": created, "modified": modified, "accessed": accessed,
                 "attributes": self._attrs(attrs),
-                "entry_offset": base + i,
+                "entry_offset": at,
                 "id": "exfat:%d:%d" % (cluster, i),
             })
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
@@ -426,16 +430,7 @@ class ExfatFS(fatlost.Lost):
     def slack(self, entry):
         if entry["is_dir"] or not entry["size"]:
             return None
-        tail = entry["size"] % self.cluster_size
-        if not tail:
-            return None
-        runs = self.runs(entry)
-        if not runs:
-            return None
-        last = runs[-1]
-        return {"offset": last["offset"] + last["length"]
-                - (self.cluster_size - tail),
-                "length": self.cluster_size - tail}
+        return slack_of(self.runs(entry), entry["size"], self.cluster_size)
 
     def stat(self, entry):
         if entry.get("made"):
@@ -444,6 +439,9 @@ class ExfatFS(fatlost.Lost):
                 "contiguous": entry.get("contiguous")}
         if entry["is_dir"] and entry.get("start_cluster"):
             info["record_offset"] = self.cluster_offset(entry["start_cluster"])
+            now = self._taken(entry["start_cluster"], entry["path"])
+            if now:
+                info["note"] = fatlost.TAKEN_NOTE % now
         if not entry["is_dir"] and entry.get("start_cluster"):
             info["runs"] = self.runs(entry)
             info["slack"] = self.slack(entry)

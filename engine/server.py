@@ -21,7 +21,7 @@ from urllib.parse import urlparse, parse_qs, urlencode, quote
 from html import escape as _html_escape
 
 from . import carve as carve_mod
-from .nodes import node_of
+from .nodes import handle_of, node_key, node_of
 from . import volmap as volmap_mod
 from . import nativedialog
 from . import attack as attack_mod
@@ -415,8 +415,7 @@ class FileRegion:
 
     def _key(self):
         e = self.entry
-        node = node_of(e)
-        return (id(self.fs), str(node),
+        return (id(self.fs), str(node_key(e)),
                 e.get("path") or e.get("name") or "", self.stream)
 
     WHOLE_MAX = 64 << 20
@@ -985,14 +984,14 @@ class Session:
             return ev.image
         return OffsetReader(ev.image, offset, size or (ev.image.size - offset))
 
-    def hive(self, offset, entry, ev=None):
+    def hive(self, offset, entry, ev=None, snap=None):
         ev = ev or self.current
         if entry.get("memory_hive"):
             return self._memory_hive(entry["memory_hive"], ev)
-        key = (offset, node_of(entry), entry.get("name"))
+        key = (offset, node_key(entry), entry.get("name"), snap)
         if key in ev.hive_cache:
             return ev.hive_cache[key]
-        fs = self.fs(offset, ev=ev)
+        fs = self.fs_at(offset, snap=snap, ev=ev)
         data = fs.read_file(entry, MAX_HIVE)
         data, replay = self._replay(fs, entry, data)
         h = registry_mod.open_hive(data, entry.get("path") or entry.get("name", ""))
@@ -1217,6 +1216,18 @@ class Session:
             self._attach_tree_cache(fs, ev, offset, snap=snap_index)
             ev.snapshot_cache[key] = fs
             return fs
+
+    def snapshot_label(self, offset, snap):
+        """What to call a snapshot where something kept in the case is of a
+        file in it: its own name (APFS), or when it was made (Windows)."""
+        try:
+            index = int(snap)
+        except (TypeError, ValueError):
+            return snap
+        found = vss_mod.snapshots(self.region(offset))["snapshots"]
+        made = found[index].get("created_at") \
+            if 0 <= index < len(found) else None
+        return _t("server.snapshot.shadow", made or index)
 
     def fs_at(self, offset, snap=None, ev=None):
         """The base filesystem, or a snapshot of it -- VSS snapshots are
@@ -2111,13 +2122,10 @@ class Handler(BaseHTTPRequestHandler):
                         "APFS": 2}.get(fs.name, 0)
             handle = int(node) if node not in (None, "") else root
             if getattr(fs, "index_pending", None) and fs.index_pending():
-                # Snapshot trees key their index like their tree cache:
-                # off*1024+snap keeps one slot per snapshot, never clashing
-                # with the base volume's index at the same offset.
-                ikey = off if snap is None else off * 1024 + snap
                 return self._send(200, {"building": True,
-                                        "task": s.ensure_index(ikey, fs,
-                                                               ev=ev)})
+                                        "task": s.ensure_index(
+                                            _index_key(off, snap), fs,
+                                            ev=ev)})
             if hasattr(fs, "find_lost") and fs._lost is None:
                 # Looked for while the top folder is shown already. Once
                 # stopped, only opening the folder for them starts it again.
@@ -2177,6 +2185,8 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     info["stream_unsupported"] = True
             info["partition_offset"] = off
+            if snap is not None and not entry.get("is_dir"):
+                info["not_kept"] = _not_kept(fs, entry, stream)
             if hasattr(fs, "damage_texts"):
                 damage = getattr(fs, "damage", None)
                 info["damage"] = damage.of(entry.get("id")) \
@@ -2189,9 +2199,9 @@ class Handler(BaseHTTPRequestHandler):
                     s.volumes, off, info["slack"]["offset"])
 
             if (s.case and s.evidence_id is not None
-                    and not entry.get("is_dir") and not stream):
-                node = hashing_mod.node_key(entry)
-                got = s.case.hash_for(s.evidence_id, off, node) if node else None
+                    and not entry.get("is_dir") and not stream
+                    and snap is None):
+                got = s.case.hash_for(s.evidence_id, off, entry)
                 if got:
                     digests = [got.get("md5"), got.get("sha1"),
                                got.get("sha256")]
@@ -2294,7 +2304,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t(
                     "server.memory.hive_unreadable"
@@ -2318,7 +2329,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry/value":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
             vk_offset = self._q("offset", -1, int)
@@ -2332,7 +2344,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/mail/attachment":
             off = self._q("part", 0, int)
-            fs = s.fs(off)
+            fs = s.fs_at(off, snap=self._q("snap", "") or None)
             entry = json.loads(self._q("entry", "{}"))
             data = fs.read_file(entry, 512 << 20)
             p = pst_mod.open_pst(data) if pst_mod.looks_like_pst(data[:8]) \
@@ -2363,10 +2375,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry/deleted":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
             return self._send(200, hive.carve_deleted())
+
+        if path == "/api/entry":
+            try:
+                fs = s.fs_at(self._q("part", 0, int),
+                             snap=self._q("snap", "") or None)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, {"entry": _kept_entry(
+                fs, json.loads(self._q("kept", "{}")))})
 
         if path == "/api/file":
             off = self._q("part", 0, int)
@@ -2392,7 +2414,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/thumbnail":
             off = self._q("part", 0, int)
-            fs = s.fs(off)
+            try:
+                fs = s.fs_at(off, snap=self._q("snap", "") or None)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
             entry = json.loads(self._q("entry", "{}"))
             try:
                 sample = fs.read_file(entry, 1 << 20)
@@ -2958,11 +2983,10 @@ class Handler(BaseHTTPRequestHandler):
     def _region_from_query(self):
         sess = self._session()
         part = self._q("part", None, int)
-        snap = self._q("snap", None, int)
+        snap = self._q("snap", "") or None
         raw = self._q("entry", "")
         if raw:
-            fs = sess.fs(part or 0) if snap is None \
-                else sess.snapshot_fs(part or 0, snap)
+            fs = sess.fs_at(part or 0, snap=snap)
             entry = json.loads(raw)
             stream = self._q("stream", "")
             try:
@@ -2979,7 +3003,7 @@ class Handler(BaseHTTPRequestHandler):
             return sess.image
         if snap is not None:
             region = sess.region(part)
-            return vss_mod.open_snapshot(region, snap)
+            return vss_mod.open_snapshot(region, int(snap))
         return sess.region(part)
 
     def _readonly_refusal(self, s, path):
@@ -3287,15 +3311,16 @@ class Handler(BaseHTTPRequestHandler):
             part = int(body.get("part") or 0)
             ev = s.evidence(body.get("ev")) or s.current
             try:
-                fs = s.fs(part, ev=ev)
+                fs = s.fs_at(part, snap=body.get("snap"), ev=ev)
             except ntfs_mod.EncryptedVolume as exc:
                 return self._send(200, {"entries": [], "encrypted": True,
                                         "kind": exc.kind, "part": part,
                                         "error": str(exc)})
             if getattr(fs, "index_pending", None) and fs.index_pending():
                 return self._send(200, {"building": True,
-                                        "task": s.ensure_index(part, fs,
-                                                               ev=ev)})
+                                        "task": s.ensure_index(
+                                            _index_key(part, body.get("snap")),
+                                            fs, ev=ev)})
             node = body.get("node")
             handle = int(node) if node not in (None, "") else _root_node(fs)
             start = body.get("path") or "/"
@@ -3381,10 +3406,14 @@ class Handler(BaseHTTPRequestHandler):
                     "diff": d,
                     "a": {"ev": getattr(ev_a, "evidence_id", None),
                           "part": part_a, "snap": snap_a,
-                          "truncated": bool(state_a.get("truncated"))},
+                          "truncated": bool(state_a.get("truncated")),
+                          "unreadable": state_a.get("unreadable", 0)
+                          + state_a.get("too_deep", 0)},
                     "b": {"ev": getattr(ev_b, "evidence_id", None),
                           "part": part_b, "snap": snap_b,
-                          "truncated": bool(state_b.get("truncated"))},
+                          "truncated": bool(state_b.get("truncated")),
+                          "unreadable": state_b.get("unreadable", 0)
+                          + state_b.get("too_deep", 0)},
                 }
 
             return self._send(200, s.start_task(
@@ -3735,7 +3764,7 @@ class Handler(BaseHTTPRequestHandler):
             part = body.get("part")
             entry = body.get("entry")
             if entry:
-                fs = s.fs(part or 0)
+                fs = s.fs_at(part or 0, snap=body.get("snap"))
                 stream = body.get("stream") or ""
                 try:
                     info = fs.stat(entry, stream) if stream else fs.stat(entry)
@@ -3888,12 +3917,12 @@ class Handler(BaseHTTPRequestHandler):
                 label = _t("server.timeline.tagged_label")
 
                 def run(progress):
-                    def open_volume(ev_id, part):
+                    def open_volume(ev_id, part, snap=None):
                         ev = s.items.get(ev_id)
                         if ev is None:
                             raise LookupError("exhibit_not_open")
                         try:
-                            fs = s.fs(part, ev=ev)
+                            fs = s.fs_at(part, snap=snap, ev=ev)
                         except ntfs_mod.EncryptedVolume:
                             raise LookupError("volume_locked")
                         except Exception:
@@ -3992,7 +4021,10 @@ class Handler(BaseHTTPRequestHandler):
                 in_report=body.get("in_report", True),
                 frame=body.get("frame", "media"),
                 part=body.get("part"), node=body.get("node"),
-                stream=body.get("stream"), mark_in=body.get("mark_in"))
+                stream=body.get("stream"), mark_in=body.get("mark_in"),
+                snap=body.get("snap"),
+                snap_name=None if body.get("snap") is None else
+                s.snapshot_label(int(body.get("part") or 0), body["snap"]))
             return self._send(200, {"id": bid})
 
         if path == "/api/bookmark/update":
@@ -4015,8 +4047,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": _t("server.tag.tag_needs_name")})
             if not items:
                 return self._send(400, {"error": _t("server.tag.nothing_tag")})
+            part, snap = int(body.get("part") or 0), body.get("snap")
+            named = None if snap is None else s.snapshot_label(part, snap)
             ids = [s.case.tag_item(s.evidence_id, it, tag, body.get("note", ""),
-                                   int(body.get("part") or 0)) for it in items]
+                                   part, snap=snap, snap_name=named)
+                   for it in items]
             return self._send(200, {"ids": ids, "count": len(ids),
                                     "counts": s.case.tag_counts()})
 
@@ -4109,7 +4144,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/evtx":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 # No file named: every event log on the volume, as one
@@ -4156,7 +4191,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/sqlite":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 return self._send(400, {"error": _t("server.sqlite.pick_database")})
@@ -4196,7 +4231,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ese":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 return self._send(400, {"error": _t("server.sqlite.pick_database")})
@@ -4362,7 +4397,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/leveldb":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
 
             def run(progress):
@@ -5715,7 +5750,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/hash":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
+            snap = body.get("snap")
             root = _root_node(fs)
             scope = body.get("scope", "all")
             entry = body.get("entry")
@@ -5731,9 +5767,17 @@ class Handler(BaseHTTPRequestHandler):
                 rows = hashing_mod.hash_many(fs, targets, progress=progress,
                                              failures=failed)
                 hashing_mod.annotate_matches(s.case, rows)
-                s.case.record_hashes(s.evidence_id, rows, part)
+                if snap is not None:
+                    lost = {node_key(e): _not_kept(fs, e) for e in targets
+                            if not e.get("is_dir")}
+                    for r in rows:
+                        r["not_kept"] = lost.get(r["node"], 0)
+                # The case keeps the hashes of the volume as it is now, by
+                # file: one of the same file in a snapshot would replace it.
+                if snap is None:
+                    s.case.record_hashes(s.evidence_id, rows, part)
                 if failed:
-                    s.case.log("hash.failed", {"part": part,
+                    s.case.log("hash.failed", {"part": part, "snap": snap,
                                                "count": len(failed),
                                                "files": failed[:200]})
                 counts = {}
@@ -5742,13 +5786,14 @@ class Handler(BaseHTTPRequestHandler):
                         counts[r["match_kind"]] = counts.get(r["match_kind"], 0) + 1
                 return {"hashed": len(rows), "rows": rows[:2000],
                         "match_counts": counts,
-                        "truncated": len(rows) > 2000,
+                        "truncated": len(rows) > 2000, "snap": snap,
                         "failed": len(failed), "failures": failed[:200]}
 
             t = s.start_task("hash", run, label="Hashing files",
                               detail="MD5, SHA-1, SHA-256 and a fuzzy hash "
                                       "in one pass per file.")
-            s.case.log("hash.run", {"part": part, "scope": scope})
+            s.case.log("hash.run", {"part": part, "scope": scope,
+                                    "snap": snap})
             return self._send(200, t)
 
         if path == "/api/hashset/import":
@@ -5877,12 +5922,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export/file":
             part = int(body.get("part") or 0)
             snap = body.get("snap")
-            snap = int(snap) if snap is not None else None
             try:
-                fs = s.fs(part) if snap is None else s.snapshot_fs(part, snap)
+                fs = s.fs_at(part, snap=snap)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            entry = body.get("entry") or _entry_from_body(fs, body)
+            entry = body.get("entry") or _kept_entry(fs, body)
             out_dir = body.get("dir") or _default_export_dir(s)
             try:
                 rec, safe, n = _export_one(
@@ -5907,9 +5951,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export/folder":
             part = int(body.get("part") or 0)
             snap = body.get("snap")
-            snap = int(snap) if snap is not None else None
             try:
-                fs = s.fs(part) if snap is None else s.snapshot_fs(part, snap)
+                fs = s.fs_at(part, snap=snap)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             entry = body.get("entry")
@@ -5925,7 +5968,7 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 targets = hashing_mod.collect_scope(
                     fs, _root_node(fs), "folder", entry, None)
-                done = failed = written = refused = 0
+                done = failed = written = refused = noted = 0
                 for i, t in enumerate(targets):
                     progress(i / max(1, len(targets)))
                     p = t.get("path") or t.get("name") or "item"
@@ -5935,20 +5978,29 @@ class Handler(BaseHTTPRequestHandler):
                                                 snap=snap)
                         written += n
                         done += 1
+                        noted += bool(rec["note"])
                     except TaskCancelled:
                         raise
                     except EvidenceWriteRefused:
                         refused += 1
                         failed += 1
-                    except Exception:
+                    except Exception as exc:
                         failed += 1
+                        _append_manifest(out_dir, {
+                            "source": p, "listed_size": t.get("size") or 0,
+                            "deleted": bool(t.get("deleted")),
+                            "modified": t.get("modified"),
+                            "exported_at": casedb_mod.utcnow(),
+                            "examiner": s.case.examiner,
+                            "snapshot": "" if snap is None else snap,
+                            "note": _t("server.export.failed", exc)}, s)
                 s.case.log("export.folder", {"path": entry.get("path"),
                                              "dest": out_dir, "files": done,
                                              "failed": failed,
                                              "refused_evidence": refused,
                                              "snap": snap})
                 out = {"dir": out_dir, "files": done, "failed": failed,
-                       "refused_evidence": refused,
+                       "refused_evidence": refused, "noted": noted,
                        "bytes": written, "considered": len(targets)}
                 if body.get("add_exhibit") and s.case and done:
                     try:
@@ -6082,7 +6134,8 @@ _FTYP_MIME = {
 }
 
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
-                 "deleted", "modified", "exported_at", "examiner", "snapshot"]
+                 "deleted", "modified", "exported_at", "examiner", "snapshot",
+                 "listed_size", "note"]
 
 _WIN_BAD = set('<>:"|?*')
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -6206,6 +6259,23 @@ def _stream_size(fs, entry, stream):
             return st.get("size") or 0
     return 0 if stream else (entry.get("size") or 0)
 
+def _kept_entry(fs, row):
+    """The listed entry that something kept in the case is about (a tag, a
+    search hit, an event), by its path and handle. Where that no longer finds
+    it, what the row itself says."""
+    pending = getattr(fs, "index_pending", None)
+    if row.get("path") and row.get("node") not in (None, "", "None", "null") \
+            and not (pending and pending()):
+        try:
+            entry, how = timeline_mod.resolve(
+                fs, row["path"], row["node"], deleted=row.get("deleted"))
+        except Exception:
+            entry, how = None, ""
+        if entry is not None and how == "handle":
+            return entry
+    return dict(_entry_from_body(fs, row), is_dir=bool(row.get("is_dir")))
+
+
 def _entry_from_body(fs, body):
     """Reconstruct a minimal entry from a bare node handle: a caller that
     has only the filesystem handle (mft/inode/oid/start_cluster) rather than
@@ -6218,7 +6288,8 @@ def _entry_from_body(fs, body):
     is exFAT-specific: a NoFatChain stream is read by extent rather than by
     walking the FAT (#94)."""
     node = body.get("node")
-    n = None if node in (None, "", "null") else int(node)
+    n = None if node in (None, "", "None", "null") \
+        else int(handle_of(node))
     lookup = getattr(fs, "entry_by_node", None)
     if lookup is not None and n is not None:
         # A reader whose entries carry what is needed to read them (HFS+
@@ -6240,13 +6311,57 @@ def _entry_from_body(fs, body):
     elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS", "UDF",
                             "UFS", "EROFS")):
         entry["inode"] = n
-    elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
+    elif fsname.startswith(("APFS", "LOGICAL", "ISO", "AD1")):
         entry["oid"] = n
     elif fsname.startswith("HFS"):
         entry["cnid"] = n
     else:
         entry["start_cluster"] = n
     return entry
+
+def _inside(folder, path):
+    """`path` made absolute, refused where it is not in `folder`."""
+    path = os.path.abspath(path)
+    if not path.startswith(os.path.abspath(folder)):
+        raise ValueError("%s is not in %s" % (path, folder))
+    return path
+
+def _free_name(folder, path):
+    """`path`, or the first name like it that nothing in `folder` has."""
+    path = _inside(folder, path)
+    stem, ext = os.path.splitext(path)
+    n = 1
+    while os.path.lexists(path):
+        n += 1
+        path = _inside(folder, "%s (%d)%s" % (stem, n, ext))
+    return path
+
+def _keep_once(folder, path, wanted, sha256):
+    """Where an export of this digest is, once `path` is removed again if
+    `wanted`, whose name was taken, has the same content."""
+    path, wanted = _inside(folder, path), _inside(folder, wanted)
+    if path == wanted or not os.path.isfile(wanted):
+        return path
+    h = hashlib.sha256()
+    with open(wanted, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            h.update(piece)
+    if h.hexdigest() != sha256:
+        return path
+    os.unlink(path)
+    return wanted
+
+def _index_key(offset, snap):
+    """Each snapshot has a tree of its own to build, beside the volume's."""
+    return offset if snap in (None, "") else (offset, str(snap))
+
+def _not_kept(fs, entry, stream=""):
+    """Bytes of a file that the shadow copy it is read in did not keep."""
+    count = getattr(fs, "not_kept", None)
+    try:
+        return count(entry, stream) if count is not None else 0
+    except Exception:
+        return 0
 
 def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
                 manifest=True, stream="", snap=None):
@@ -6269,12 +6384,17 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         _refuse_evidence_write(session, os.path.join(out_dir, "manifest.csv"))
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(os.path.dirname(safe) or out_dir, exist_ok=True)
+    wanted = safe
+    if not dest:
+        # A deleted file and the one that took its name have one path, and so
+        # may two names this computer cannot tell apart: neither may replace
+        # what was exported before it.
+        safe = _free_name(out_dir, safe)
     md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
-    written = 0
+    written, size = 0, _stream_size(fs, entry, stream)
     try:
         with open(safe, "wb") as f:
-            for piece in _chunks(fs, entry, stream,
-                                 _stream_size(fs, entry, stream)):
+            for piece in _chunks(fs, entry, stream, size):
                 f.write(piece)
                 md5.update(piece)
                 sha1.update(piece)
@@ -6287,6 +6407,8 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
             pass
         raise
     digest = sha256.hexdigest()
+    if not dest:
+        safe = _keep_once(out_dir, safe, wanted, digest)
     session.case.log("export.item", {"path": entry.get("path"),
                                      "stream": stream or None,
                                      "dest": safe, "bytes": written,
@@ -6302,7 +6424,15 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
            "modified": entry.get("modified"),
            "exported_at": casedb_mod.utcnow(),
            "examiner": session.case.examiner,
-           "snapshot": snap if snap is not None else ""}
+           "snapshot": snap if snap is not None else "",
+           "listed_size": size}
+    notes = []
+    if written < size:
+        notes.append(_t("server.export.short", written, size))
+    lost = _not_kept(fs, entry, stream) if snap is not None else 0
+    if lost:
+        notes.append(_t("server.export.not_kept", lost))
+    rec["note"] = " ".join(notes)
     if manifest:
         _append_manifest(out_dir, rec, session)
     return rec, safe, written
@@ -6310,8 +6440,13 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
 def _append_manifest(out_dir, rec, session):
     path = os.path.join(out_dir, "manifest.csv")
     fresh = not os.path.exists(path)
+    cols = MANIFEST_COLS
+    if not fresh:
+        # One begun by an earlier Strata has fewer columns.
+        with open(_inside(out_dir, path), newline="", encoding="utf-8") as f:
+            cols = next(csv.reader(f), None) or cols
     with open(path, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=MANIFEST_COLS, extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         if fresh:
             w.writeheader()
         w.writerow(_csv_safe(rec))

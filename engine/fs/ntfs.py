@@ -1,5 +1,6 @@
 from .streams import NoSuchStream
 from .damage import Damage, no_record
+from .ranges import slack_of
 import array
 import collections
 import struct
@@ -195,6 +196,8 @@ def decode_runlist(data, cluster_count=None, findings=None):
 # hostile value would otherwise ask for 2^65535 clusters per unit.
 MAX_COMPRESSION_UNIT_SHIFT = 16
 MAX_COMPRESSION_UNIT_BYTES = 64 << 20
+# How much of a compressed file is tried when its details are opened.
+CHECKED_BYTES = 64 << 20
 
 
 def compression_unit_clusters(attr):
@@ -221,6 +224,7 @@ class Attribute:
         self.start_vcn = start_vcn
         self.compression_unit = compression_unit
         self._init_size = init_size
+        self.record = "?"           # its MFT record's number, for messages
 
     @property
     def init_size(self):
@@ -246,6 +250,9 @@ class Attribute:
     @property
     def sparse(self):
         return bool(self.flags & 0x8000)
+
+FN_TIMES = ("fn_created", "fn_modified", "fn_accessed", "fn_mft_modified")
+
 
 class MftRecord:
     def __init__(self, number, buf, fs, follow_list=True):
@@ -490,6 +497,16 @@ class MftRecord:
             return []
         first = (self.parent, self.best_name())
         return [first] + [x for x in out if x != first]
+
+    def name_times(self, link=None):
+        """The $FILE_NAME times of the name the file is listed under, or of
+        `link`, one of links(): each name of a file has its own."""
+        if not self.names:
+            return {}
+        name = self._best() if link is None else next(
+            n for n in self.names if n["namespace"] != 2
+            and (n["parent"], n["name"]) == link)
+        return {k: name[k] for k in FN_TIMES}
 
     def data_attrs(self):
         return [a for a in self.attrs if a.type_id == DATA]
@@ -800,13 +817,57 @@ class NtfsFS:
         if len(allocated) == cu_clusters:
             return self._read_clusters(allocated, want)
         raw = self._read_clusters(allocated, len(allocated) * self.cluster_size)
-        try:
-            return lznt1.decompress(raw, want)
-        except Exception:
-            self.findings.append(
-                "Compression unit %d of a $DATA attribute failed to "
-                "decode; zero-filled." % unit)
-            return b"\x00" * want
+        data, bad = lznt1.decompress_checked(raw, want)
+        if bad:
+            _note(self.findings,
+                  "%s of MFT record %s is compressed, and not all of it could "
+                  "be decompressed: those parts read as zeros." % (
+                      "The stream %s" % attr.name if attr.name
+                      else "The content", attr.record))
+        return data
+
+    def not_kept(self, entry, stream=""):
+        """Of a file in a shadow copy: how many bytes of what is stored of it
+        the shadow copy did not keep (see vss.SnapshotReader.not_kept)."""
+        count = getattr(self.source, "not_kept", None)
+        rec = self.record(entry["mft"]) if count is not None \
+            and entry["mft"] < LEFT else None
+        if not rec:
+            return 0
+        name = wof.STREAM if not stream and self._compact_os(rec) is not None \
+            else stream
+        lost = 0
+        for a in rec.data_attrs():
+            if a.name != name or a.resident:
+                continue
+            left = a.alloc_size if a.compressed or a.sparse else a.init_size
+            for lcn, n in a.runs:
+                size = n * self.cluster_size
+                if not (a.compressed or a.sparse):
+                    size = min(size, left)
+                    left -= size
+                if lcn is not None:
+                    lost += count(lcn * self.cluster_size, size)
+        return lost
+
+    def _undecodable(self, attr):
+        """(bytes that cannot be decompressed, bytes looked at) of a
+        compressed attribute, from its start up to CHECKED_BYTES."""
+        cu_clusters = compression_unit_clusters(attr)
+        cu_bytes = cu_clusters * self.cluster_size if cu_clusters else 0
+        if not cu_bytes or cu_bytes > MAX_COMPRESSION_UNIT_BYTES:
+            return 0, 0
+        end = min(attr.real_size, CHECKED_BYTES)
+        vcns = self._expand_runs(attr.runs)
+        bad = 0
+        for unit in range(-(-end // cu_bytes)):
+            base = unit * cu_clusters
+            held = [c for c in vcns[base:base + cu_clusters] if c is not None]
+            if held and len(held) < cu_clusters:
+                bad += lznt1.decompress_checked(
+                    self._read_clusters(held, len(held) * self.cluster_size),
+                    min(cu_bytes, attr.real_size - unit * cu_bytes))[1]
+        return bad, end
 
     def read_compressed_range(self, attr, offset, length):
         cu_clusters = compression_unit_clusters(attr)
@@ -1084,6 +1145,7 @@ class NtfsFS:
 
     def _whole_runs(self, rec, a):
         """Note an attribute whose runs do not reach its end."""
+        a.record = rec.number
         if a.resident or a.start_vcn or not rec.in_use:
             return
         if sum(n for _lcn, n in a.runs) * self.cluster_size < a.real_size:
@@ -1122,7 +1184,8 @@ class NtfsFS:
                     self._add_node_py(n, nodes, children, found)
                     continue
                 (name, flags, size, parent, created, modified, accessed,
-                 mft_modified, fn_created, fn_modified, streams) = row
+                 mft_modified, fn_created, fn_modified, fn_accessed,
+                 fn_mft_modified, streams) = row
                 if name is None:
                     name = _unnamed(n)
                 found.add(n, flags >> 16, bool(flags & _ROW_DELETED),
@@ -1146,6 +1209,8 @@ class NtfsFS:
                 if flags & _ROW_HAS_NAMES:
                     node["fn_created"] = times[fn_created]
                     node["fn_modified"] = times[fn_modified]
+                    node["fn_accessed"] = times[fn_accessed]
+                    node["fn_mft_modified"] = times[fn_mft_modified]
                 nodes[n] = node
                 children.setdefault(parent, []).append(n)
         found.settle(nodes, children)
@@ -1212,12 +1277,12 @@ class NtfsFS:
             "fixup_ok": rec.fixup_ok,
             "id": "mft:%d" % n,
         }
-        if rec.names:
-            node["fn_created"] = rec.names[0].get("fn_created")
-            node["fn_modified"] = rec.names[0].get("fn_modified")
+        node.update(rec.name_times())
         links = rec.links()
         if links:
             node["links"] = [list(x) for x in links]
+            node["link_times"] = [[rec.name_times(x)[k] for k in FN_TIMES]
+                                  for x in links]
         nodes[n] = node
         found.add(n, rec.sequence, not rec.in_use,
                   [(x["parent"], x["parent_sequence"]) for x in rec.names])
@@ -1230,11 +1295,14 @@ class NtfsFS:
         for n in sorted(children.get(mft_number, [])):
             if n == mft_number:
                 continue
-            for parent, name in nodes[n].get("links") or \
-                    [(mft_number, nodes[n]["name"])]:
+            links = nodes[n].get("links") or [(mft_number, nodes[n]["name"])]
+            for k, (parent, name) in enumerate(links):
                 if parent != mft_number:
                     continue
                 node = dict(nodes[n])
+                times = node.pop("link_times", None)
+                if times:
+                    node.update(zip(FN_TIMES, times[k]))
                 node["name"], node["parent"] = name, parent
                 node["path"] = path.rstrip("/") + "/" + name
                 out.append(node)
@@ -1341,7 +1409,8 @@ class NtfsFS:
             "size": 0, "size_was": x.size, "parent": folder,
             "created": created, "modified": modified, "accessed": accessed,
             "mft_modified": mft_modified, "fn_created": created,
-            "fn_modified": modified, "resident": None, "streams": [],
+            "fn_modified": modified, "fn_accessed": accessed,
+            "fn_mft_modified": mft_modified, "resident": None, "streams": [],
             "system": False, "fixup_ok": True, "name_only": True,
             "number": None if x.ref is None else x.ref & REF_MASK,
             "sequence": None if x.ref is None else x.ref >> 48,
@@ -1413,15 +1482,10 @@ class NtfsFS:
                 self._whole_runs(rec, a)
             if a.name == want and not a.resident:
                 info["runs"] = self.attribute_extents(a)
-                if a.real_size % self.cluster_size:
-                    last = [r for r in info["runs"] if not r["sparse"]]
-                    if last:
-                        used_in_last = a.real_size % self.cluster_size
-                        tail = last[-1]
-                        info["slack"] = {
-                            "offset": tail["offset"] + tail["length"] - (
-                                self.cluster_size - used_in_last),
-                            "length": self.cluster_size - used_in_last}
+                slack = None if a.compressed else slack_of(
+                    info["runs"], a.real_size, self.cluster_size)
+                if slack:
+                    info["slack"] = slack
         if stream and not found:
             info["stream_missing"] = True
             info.pop("runs", None)
@@ -1438,6 +1502,18 @@ class NtfsFS:
                     "not recognise it. Use the extracted content instead."
                     % ("%d-cluster" % cu if cu else
                        "implausible (2^%d-cluster)" % a.compression_unit))
+                bad, seen = (0, 0) if a.resident else self._undecodable(a)
+                if bad:
+                    info["undecodable_bytes"] = bad
+                    info["note"] = (
+                        "%d of %s %d bytes cannot be decompressed and read as "
+                        "zeros here: %s. A hash of this content is not the "
+                        "hash of the file as it was. " % (
+                            bad, "the" if seen >= a.real_size else "the first",
+                            seen, "other data is now in the clusters this "
+                            "deleted file had" if entry.get("deleted")
+                            else "what is stored there is damaged")
+                    ) + info["note"]
             if a.name == want and a.encrypted:
                 info["note"] = ("Attribute is EFS encrypted. The runs point at "
                                 "ciphertext; this build does not decrypt.")

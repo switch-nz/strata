@@ -39,6 +39,7 @@ import re
 import struct
 import threading
 
+from . import memvirt
 from . import verdict as verdict_mod
 
 PAGE = 0x1000
@@ -606,7 +607,8 @@ class LimeImage(_FileBacked):
 # --- raw ---------------------------------------------------------------------
 
 class RawMemory:
-    """A raw memory image: the file is the address space. Wraps the raw
+    """A raw memory image: the file is the address space, but for a range
+    the capture tool may have left out (memvirt.raw_gap). Wraps the raw
     reader (which already handles split pieces) so hashing and reads stay
     exactly as for any raw file."""
 
@@ -619,14 +621,38 @@ class RawMemory:
         self.size = raw.size
         self.file_size = raw.size
         self.findings = list(raw.findings)
-        self.findings.append(
-            "Read as a raw memory image (%s): file offset is physical "
-            "address. Nothing in a raw image records which addresses the "
-            "capture tool skipped, so device memory the tool wrote as zeros "
-            "cannot be told apart from memory that held zeros." % reason)
         self.runs = [(0, 0, raw.size)] if raw.size else []
         self.mapped = raw.size
         self.details = {"recognised_by": reason}
+        self._pos = 0
+        gap = memvirt.raw_gap(raw, raw.size)
+        if gap and gap[1]:
+            at, length = gap
+            self.runs = [(0, 0, at), (at + length, at, raw.size - at)]
+            self.size = raw.size + length
+            self.details["left_out"] = {"start": at, "length": length}
+            self.findings.append(
+                "Read as a raw memory image (%s). The capture tool left out "
+                "the addresses 0x%X to 0x%X, which belong to devices, and "
+                "wrote what comes after them straight on: the page tables of "
+                "the processes say so. Strata puts it back at its own "
+                "addresses, so from 0x%X on an address here is 0x%X more "
+                "than the offset in the file." % (
+                    reason, at, at + length - 1, at + length, length))
+        else:
+            self.findings.append(
+                "Read as a raw memory image (%s): file offset is physical "
+                "address. Nothing in a raw image records which addresses the "
+                "capture tool skipped, so device memory the tool wrote as "
+                "zeros cannot be told apart from memory that held zeros."
+                % reason)
+        if gap and not gap[1]:
+            self.findings.append(
+                "Windows' page tables lead to addresses past the end of this "
+                "file. The capture is cut short, or the tool left out "
+                "addresses in a way Strata cannot work out. What is read "
+                "from this image is incomplete, and a process that is not on "
+                "the active list here is no sign that it was hidden.")
         self.bytes_per_sector = 512
         self.header = {}
         self.stored_md5 = None
@@ -634,20 +660,40 @@ class RawMemory:
         self.segment_paths = raw.segment_paths
 
     def present(self, offset, length):
-        end = min(offset + length, self.size)
-        return [(offset, end - offset)] if 0 <= offset < end else []
+        out = []
+        for phys, _, n in self.runs:
+            lo, hi = max(offset, phys), min(offset + length, phys + n)
+            if lo < hi:
+                out.append((lo, hi - lo))
+        return out
 
     def runs_present(self):
-        return [(0, self.size)] if self.size else []
+        return [(p, n) for p, _, n in self.runs]
 
     def read_at(self, offset, length):
-        return self._raw.read_at(offset, length)
+        if len(self.runs) < 2:
+            return self._raw.read_at(offset, length)
+        if offset < 0 or length <= 0 or offset >= self.size:
+            return b""
+        length = min(length, self.size - offset)
+        out = bytearray(length)
+        for phys, at, n in self.runs:
+            lo, hi = max(offset, phys), min(offset + length, phys + n)
+            if lo < hi:
+                got = self._raw.read_at(at + (lo - phys), hi - lo)
+                out[lo - offset:lo - offset + len(got)] = got
+        return bytes(out)
 
     def read(self, n=-1):
-        return self._raw.read(n)
+        d = self.read_at(self._pos, self.size - self._pos if n < 0 else n)
+        self._pos += len(d)
+        return d
 
     def seek(self, off, whence=io.SEEK_SET):
-        return self._raw.seek(off, whence)
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos,
+                io.SEEK_END: self.size}[whence]
+        self._pos = max(0, base + off)
+        return self._pos
 
     def close(self):
         self._raw.close()
@@ -1047,13 +1093,35 @@ def looks_like_ivt(head):
     return sum(1 for s in segs if s >= 0xC000) >= 28 and len(set(segs)) <= 6
 
 
-def raw_memory_reason(path, head):
+def windows_start_block(raw):
+    """Whether the first megabyte holds the block from which 64-bit Windows
+    starts a computer's other processors: a jump, a mark, the address of
+    kernel code to go to and the page tables to use. Windows writes it below
+    one megabyte on every start, and on a computer without a BIOS nothing
+    else there says that this is memory."""
+    low = raw.read_at(0, 1 << 20)
+    for at in range(0, len(low) - PAGE + 1, PAGE):
+        if struct.unpack_from("<Q", low, at)[0] & 0xFFFFFFFFFFFF00FF \
+                != 0x00000001000600E9:
+            continue
+        target = struct.unpack_from("<Q", low, at + 0x70)[0]
+        tables = struct.unpack_from("<Q", low, at + 0xA0)[0]
+        if target >= 0xFFFFF80000000000 \
+                and tables and not tables & 0xFFF and tables < 1 << 52:
+            return True
+    return False
+
+
+def raw_memory_reason(path, head, raw=None):
     if looks_like_ivt(head):
         return "the file starts with a PC interrupt vector table, as " \
                "physical address 0 does"
     if os.path.splitext(path)[1].lower() in RAW_EXTENSIONS:
         return "the %s extension, which memory capture tools use" % \
                os.path.splitext(path)[1].lower()
+    if raw is not None and windows_start_block(raw):
+        return "the first megabyte holds the block from which Windows " \
+               "starts the other processors, as memory does while it runs"
     return None
 
 

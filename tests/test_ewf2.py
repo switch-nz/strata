@@ -18,7 +18,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_ewf2 as build                                   # noqa: E402
-from engine import ewf, ewf2                                      # noqa: E402
+from engine import chunktable, ewf, ewf2                                      # noqa: E402
 
 
 class TempDir(unittest.TestCase):
@@ -587,7 +587,9 @@ class ChunkClamp(TempDir):
         img = ewf2.Ewf2Image(path)
         self.addCleanup(img.close)
         c = img.chunks[-1]
-        c.size += 4                                # reads 4 bytes of the table
+        # reads 4 bytes of the table
+        img.chunks.add(len(img.chunks) - 1, c.seg, chunktable.ENTRY.pack(
+            c.offset, c.size + 4, c.flags))
         got = img.read_at(0, 10 ** 6)
         self.assertEqual(len(got), len(data))
         self.assertTrue(any("Chunk 2 holds" in f for f in img.findings))

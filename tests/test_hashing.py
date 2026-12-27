@@ -1,6 +1,30 @@
+import os
+import tempfile
 import unittest
 
 from engine import fuzzyhash, hashing
+
+
+class HashLists(unittest.TestCase):
+
+    def test_lists_as_other_programs_write_them(self):
+        md5, sha1 = "0" * 31 + "a", "1" * 40
+        text = "SHA-1,MD5,FileName\r\n%s,%s,bad.exe\r\n" % (sha1, md5)
+        want = {("sha1", sha1, "bad.exe"), ("md5", md5, "bad.exe")}
+
+        class Case:
+            def add_hash_set(self, _name, _kind, _path, digests):
+                self.got = set(digests)
+                return {}
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "list.csv")
+            for form in ("utf-8", "utf-8-sig", "utf-16"):
+                with open(path, "wb") as f:
+                    f.write(text.encode(form))
+                case = Case()
+                hashing.import_hash_set(case, path)
+                self.assertEqual(case.got, want, form)
 
 
 class FakeFs:

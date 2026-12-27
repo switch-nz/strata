@@ -21,6 +21,9 @@ into blocks of 64 KiB of uncompressed data each:
   11/12 LZFSE          (attribute / resource fork)
   13/14 LZBITMAP       (attribute / resource fork)
 
+Type 5 has no content: macOS keeps it once for several versions of a document,
+in the volume's .DocumentRevisions-V100 folder. It is named, not read.
+
 The numbering and the block tables follow libfshfs and Apple's published
 LZFSE sources; LZBITMAP is described in engine/lzbitmap.py. A block that is
 stored uncompressed starts with a marker byte (0xFF for zlib, LZFSE and
@@ -54,6 +57,10 @@ TYPES = {
     11: (CODEC_LZFSE, False), 12: (CODEC_LZFSE, True),
     13: (CODEC_LZBITMAP, False), 14: (CODEC_LZBITMAP, True),
 }
+TYPE_SHARED = 5
+# The attribute holds 64 KiB of content at most, or a header. Anything longer
+# than this is not what macOS writes.
+MAX_ATTRIBUTE = 1 << 24
 SUPPORTED = (CODEC_ZLIB, CODEC_LZVN, CODEC_LZFSE, CODEC_RAW,
              CODEC_LZBITMAP)
 
@@ -81,6 +88,9 @@ def describe(header):
         return "%s (type %d, %s)" % (
             header["codec"], header["type"],
             "resource fork" if header["in_resource_fork"] else "attribute")
+    if header["type"] == TYPE_SHARED:
+        return ("type 5: its content is not in the file, macOS keeps it in "
+                "the store of document versions")
     return "unknown (type %d)" % header["type"]
 
 

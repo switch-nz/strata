@@ -1,5 +1,5 @@
 from .streams import UnsupportedStream
-from .ranges import known, read_runs
+from .ranges import known, read_runs, slack_of
 from .damage import Damage, no_record
 from . import extgone, extlost
 from ..vhdx import crc32c
@@ -1004,13 +1004,9 @@ class Ext4FS(extlost.Lost):
         runs = self.runs(ino)
         if runs:
             info["runs"] = runs
-            tail = ino.size % self.block_size
-            last = runs[-1]
-            if tail and not last["sparse"]:
-                info["slack"] = {
-                    "offset": last["offset"] + last["length"]
-                    - (self.block_size - tail),
-                    "length": self.block_size - tail}
+            slack = slack_of(runs, ino.size, self.block_size)
+            if slack:
+                info["slack"] = slack
             if any(not r.get("initialised", True) for r in runs):
                 info["note"] = ("Contains uninitialised extents — space was "
                                 "preallocated but never written. Those ranges "

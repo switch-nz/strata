@@ -50,6 +50,48 @@ def decompress(data, expected_size=None):
             pass
     return _decompress_py(data, expected_size)
 
+def _headers(data, count):
+    """(offset of the body, size, compressed) of up to `count` chunks, and
+    where the last one ends; stops at the first that cannot be a chunk."""
+    out, i = [], 0
+    while len(out) < count and i + 2 <= len(data):
+        header = data[i] | (data[i + 1] << 8)
+        size = (header & 0x0FFF) + 1
+        if not header or header & 0x7000 != SIGNATURE or \
+                i + 2 + size > len(data):
+            break
+        out.append((i + 2, size, bool(header & 0x8000)))
+        i += 2 + size
+    return out, i
+
+def decompress_checked(data, expected_size):
+    """(content, bytes of it that could not be decoded). `decompress` takes
+    whatever it is given; this one says when it is not, or not all, LZNT1:
+    the clusters of a deleted file that other data has overwritten, say.
+    What cannot be decoded is zeros, and each chunk after damage stays at
+    its own place."""
+    count = -(-expected_size // CHUNK_SIZE)
+    chunks, end = _headers(data, count)
+    if len(chunks) == count:
+        whole = decompress(data[:end])
+        if expected_size <= len(whole) <= count * CHUNK_SIZE:
+            return whole[:expected_size], 0
+    out, bad = bytearray(), 0
+    for n in range(count):
+        want = min(CHUNK_SIZE, expected_size - n * CHUNK_SIZE)
+        got = b""
+        if n < len(chunks):
+            at, size, packed = chunks[n]
+            got = data[at:at + size]
+            if packed:
+                got = decompress_chunk(got)
+            if len(got) > CHUNK_SIZE:       # no chunk holds more: not LZNT1
+                got = b""
+        got = got[:want]
+        bad += want - len(got)
+        out += got + bytes(want - len(got))
+    return bytes(out), bad
+
 def _decompress_py(data, expected_size=None):
     out = bytearray()
     i = 0

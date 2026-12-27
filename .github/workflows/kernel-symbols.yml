@@ -20,6 +20,7 @@ on:
       - "engine/memproc.py"
       - "engine/memvirt.py"
       - "tests/crosscheck_processes.py"
+      - "tests/vol3_cli.py"
       - "engine/memmod.py"
       - "tests/crosscheck_modules.py"
       - "engine/memhandle.py"
@@ -131,6 +132,12 @@ jobs:
             unzip -q -o "$z.zip" && rm "$z.zip"
           done
           find . -mindepth 2 -type f -name "*.winddramimage" -exec mv -n {} . \;
+          # The memory of a Windows 10 PC, out of a 10 GB archive. Its tool
+          # left out the addresses of devices, which Volatility cannot tell:
+          # it gets a copy with zeros there, Strata the file as it is.
+          python3 "$GITHUB_WORKSPACE/tests/fetch_zip_member.py" \
+            https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2019-narcos/Narcos-1.zip \
+            'Narcos-Mem-1\.\d+$' narcos-1-2019-02-17.raw 0xC0000000 0x40000000
           ls -la
       - name: Compare process lists
         id: compare
@@ -227,6 +234,55 @@ jobs:
           test "${{ steps.files.outputs.rc }}" = 0
           test "${{ steps.network.outputs.rc }}" = 0
           test "${{ steps.store.outputs.rc }}" = 0
+
+  narcos:
+    name: Two more Windows 10 PCs against Volatility
+    needs: table
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pc: [2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the reference
+        run: python3 -m pip install volatility3==2.28.2
+      - uses: actions/cache@v6
+        with:
+          path: ~/strata-pdbs
+          key: kernel-pdbs-${{ hashFiles('tests/kernel_table.py') }}
+          restore-keys: kernel-pdbs-
+      # As narcos-1 above. Images nobody had looked at with Strata before it
+      # was made to read narcos-1, so they show whether that holds elsewhere.
+      - name: Download the memory image
+        run: |
+          mkdir -p ~/memimages out && cd ~/memimages
+          python3 "$GITHUB_WORKSPACE/tests/fetch_zip_member.py" \
+            https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2019-narcos/Narcos-${{ matrix.pc }}.zip \
+            'Narcos-Mem-${{ matrix.pc }}\.\d+$' \
+            narcos-${{ matrix.pc }}-2019-02-17.raw 0xC0000000 0x40000000
+      - name: Compare
+        run: |
+          bad=0
+          for what in processes modules handles hives regions files; do
+            echo "== $what"
+            python3 tests/crosscheck_$what.py --images ~/memimages \
+              --vol python3 --pdb-dir ~/strata-pdbs \
+              --results out/$what.md || bad=1
+            grep '^| ' out/$what.md | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          exit $bad
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: narcos-${{ matrix.pc }}-memory
+          path: out/
 
   pagefile:
     name: Page file against Volatility

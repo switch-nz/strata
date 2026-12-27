@@ -23,7 +23,11 @@ import imagebuild_fat                                            # noqa: E402
 from engine import server, textindex                             # noqa: E402
 
 
-class IndexApi(unittest.TestCase):
+class Api(unittest.TestCase):
+    """A server with a case and one disk open in it."""
+
+    def volume(self):
+        return imagebuild_fat.build_fat(16)
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="strata-indexapi-")
@@ -45,7 +49,7 @@ class IndexApi(unittest.TestCase):
         self.cookie = None
         disk = os.path.join(self.dir, "disk.img")
         with open(disk, "wb") as fh:
-            fh.write(imagebuild_fat.wrap_mbr(imagebuild_fat.build_fat(16)))
+            fh.write(imagebuild_fat.wrap_mbr(self.volume()))
         code, r = self.call("open", {
             "path": disk, "examiner": "Tester",
             "case": os.path.join(self.dir, "case")})
@@ -68,6 +72,9 @@ class IndexApi(unittest.TestCase):
         if got.get("Set-Cookie"):
             self.cookie = got["Set-Cookie"].split(";")[0]
         return code, data.decode() if raw else json.loads(data)
+
+
+class IndexApi(Api):
 
     def build(self, **body):
         code, t = self.call("search/index", dict(

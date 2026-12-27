@@ -10,3 +10,4 @@ Label Strata shows with these pages: Pages read from Windows' compressed store, 
 | win-xp-laptop-2005-06-25.img | not read: This kernel build has no compressed store (its symbols name no SmGlobals). | 0 | 0 | - | - | none |
 | terry-2009-12-07.winddramimage | not read: This kernel build has no compressed store (its symbols name no SmGlobals). | 0 | 0 | - | - | none |
 | jo-2009-12-11.winddramimage | not read: This kernel build has no compressed store (its symbols name no SmGlobals). | 0 | 0 | - | - | none |
+| narcos-1-2019-02-17.raw | not read: This kernel build (ntkrnlmp.pdb/69247313056076BBCB3411FD964287141) has a compressed store, but its layout is not in Strata's store table, so pages compressed in memory are not read. Offsets are never borrowed from another build. | 0 | 0 | - | - | none |

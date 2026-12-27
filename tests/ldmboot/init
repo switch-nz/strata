@@ -8,6 +8,8 @@ export DM_DISABLE_UDEV=1
 mount -t proc proc /proc
 mount -t devtmpfs dev /dev
 mount -t sysfs sys /sys
+# The kernel would write its own lines into the middle of these.
+echo 1 > /proc/sys/kernel/printk
 mkdir -p /tmp /run /mnt /etc/lvm
 while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
 

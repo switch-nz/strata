@@ -5,10 +5,12 @@ Images come from tests/imagebuild_ntfs.py and are opened the way the server
 opens evidence: ewf.open_image -> volume.scan -> OffsetReader -> ntfs.open_fs.
 """
 
+import datetime
 import os
 import random
 import struct
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +20,7 @@ sys.path.insert(0, HERE)
 import imagebuild_ntfs as build                                  # noqa: E402
 from test_fs_fat import BytesImage, ImageFiles, by_name, \
     open_first_volume                                            # noqa: E402
-from engine import volume                                        # noqa: E402
+from engine import timeline, treecache, volume                   # noqa: E402
 from engine.ewf import OffsetReader                              # noqa: E402
 from engine.fs import lznt1, ntfs                                # noqa: E402
 from engine.fs.streams import NoSuchStream                       # noqa: E402
@@ -125,6 +127,45 @@ class NtfsOnGpt(unittest.TestCase):
         torn = build.mft_record(40, [], tear=True)
         self.assertFalse(ntfs.apply_fixups(torn, 512)[1])
         self.assertEqual(ntfs.apply_fixups(b"FILE", 512), (b"FILE", False))
+
+    def test_each_name_of_a_hard_link_has_its_own_times(self):
+        """One name was made when the file was, the other years later."""
+        later = {k: t + datetime.timedelta(days=900)
+                 for k, t in build.SI_TIMES.items()}
+        number = REC["hello"]
+        attrs = [build.resident_attr(0x10, build.std_info(build.SI_TIMES)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "LATER~1.TXT", REC["docs"], times=later, namespace=2)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "later name.txt", REC["docs"], times=later, namespace=1)),
+                 build.resident_attr(0x30, build.file_name_body(
+                     "first.txt", 5, times=build.SI_TIMES, namespace=1)),
+                 build.resident_attr(0x80, b"x")]
+        disk = bytearray(self.volume)
+        at = build.MFT_LCN * C + number * build.RECORD
+        disk[at:at + build.RECORD] = build.mft_record(number, attrs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = os.path.join(tmp, "tree.sqlite")
+            fs = ntfs.NtfsFS(BytesImage(disk))
+            treecache.save(kept, fs.build_tree(), "stamp")
+            again = ntfs.NtfsFS(BytesImage(disk))
+            again._tree = treecache.load(kept, "stamp")
+        for fs in fs, again:
+            first = next(e for e in fs.listdir() if e["name"] == "first.txt")
+            second = next(e for e in fs.listdir(REC["docs"], "/Docs")
+                          if e["name"] == "later name.txt")
+            for entry, times in (first, build.SI_TIMES), (second, later):
+                self.assertEqual(
+                    [entry["fn_" + k] for k in sorted(times)],
+                    [build.iso(times[k]) for k in sorted(times)])
+            # Only the name that came later is newer than the file says.
+            self.assertEqual(timeline.anomalies(first), [])
+            self.assertEqual([a["kind"] for a in timeline.anomalies(second)],
+                             ["si_before_fn"])
+            events, _marks = timeline.events_of(second, 0)
+            self.assertEqual(sum(e["source"] == "$FILE_NAME" for e in events),
+                             4)
 
     def test_si_and_fn_timestamps_are_kept_apart(self):
         rec = self.fs.record(REC["hello"])
@@ -269,7 +310,49 @@ class NtfsOnGpt(unittest.TestCase):
                          build.COMPRESSED_TEXT[600:630])
         info = self.fs.stat(e)
         self.assertTrue(info["runs_compressed"])
+        self.assertNotIn("undecodable_bytes", info)
         self.assertEqual(self.fs.findings, [])
+
+    def test_compressed_content_overwritten_since(self):
+        """Clusters that now hold something else: zeros and a word about
+        it, never the other data run through the decompressor."""
+        volume = bytearray(self.volume)
+        at = build.COMPRESSED_LCN * build.CLUSTER
+        volume[at:at + build.CLUSTER] = (b"Some other file's text. " * 200)[
+            :build.CLUSTER]
+        fs = ntfs.NtfsFS(BytesImage(bytes(volume)))
+        e = {x["name"]: x for x in fs.listdir()}["compressed.txt"]
+        size = len(build.COMPRESSED_TEXT)
+        for deleted in (False, True):
+            info = fs.stat(dict(e, deleted=deleted))
+            self.assertEqual(info["undecodable_bytes"], size)
+            self.assertIn("deleted file had" if deleted else "damaged",
+                          info["note"])
+        self.assertEqual(fs.read_file(e), bytes(size))
+        self.assertEqual(fs.read_range(e, 10, 20), bytes(20))
+        self.assertEqual(len(fs.findings), 1)
+        self.assertIn("MFT record %d " % e["mft"], fs.findings[0])
+
+    def test_lznt1_damage_is_counted_and_stays_in_place(self):
+        def stored(byte):
+            return struct.pack("<H", 0x3FFF) + byte * 4096
+        good = b"".join(stored(b) for b in (b"a", b"b", b"c"))
+        self.assertEqual(lznt1.decompress_checked(good, 12288),
+                         (b"a" * 4096 + b"b" * 4096 + b"c" * 4096, 0))
+        self.assertEqual(lznt1.decompress_checked(good + b"junk", 9000),
+                         (b"a" * 4096 + b"b" * 4096 + b"c" * 808, 0))
+        # A chunk whose tokens point before its start: 1 byte, then zeros,
+        # and what follows is still where it belongs.
+        hurt = stored(b"a") + b"\x03\xb0\x02x\xff\xff" + stored(b"c")
+        data, bad = lznt1.decompress_checked(hurt, 12288)
+        self.assertEqual(bad, 4095)
+        self.assertEqual(data[4096:8192], b"x" + bytes(4095))
+        self.assertEqual(data[8192:], b"c" * 4096)
+        # Not chunks at all, and a stream that ends too early.
+        self.assertEqual(lznt1.decompress_checked(b"text" * 9, 50),
+                         (bytes(50), 50))
+        self.assertEqual(lznt1.decompress_checked(stored(b"a"), 5000),
+                         (b"a" * 4096 + bytes(904), 904))
 
     # -- known engine bugs --------------------------------------------------
 

@@ -23,12 +23,12 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+VOL3 = os.path.join(HERE, "vol3_cli.py")
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
@@ -91,17 +91,12 @@ class ReferenceError_(Exception):
 
 
 def vol_run(python, path, symdir, plugin, *extra):
-    # Volatility's own command line script, beside that Python (run
-    # through "python -c" its option parser misreads the arguments).
-    here = os.path.dirname(shutil.which(python) or python)
-    vol = os.path.join(here, "vol")
-    if not os.path.exists(vol):
-        vol = shutil.which("vol") or "vol"
     out = subprocess.run(
         # --clear-cache: Volatility indexes the symbol folder once and
         # keeps the index, which would miss builds converted after it.
-        [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r",
-         "json", "-f", path, plugin] + list(extra), capture_output=True)
+        [python, "-I", VOL3, "--offline", "--clear-cache", "-q", "-s", symdir,
+         "-r", "json", "-f", crosscheck_memory.for_reference(path), plugin]
+        + list(extra), capture_output=True)
     if out.returncode:
         raise ReferenceError_("Volatility %s failed (exit %d): %s" % (
             plugin, out.returncode,

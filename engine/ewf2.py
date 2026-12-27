@@ -5,6 +5,7 @@ import zlib
 from collections import OrderedDict
 
 from . import verdict as verdict_mod
+from .chunktable import Chunks2
 from .inflate import DAMAGED, STOPPED, inflate_capped, inflate_ended
 from .text import t as _t
 
@@ -61,6 +62,7 @@ SECTION_TYPES = {
 MAX_OBJECT_STRING = 4 << 20
 MAX_CHUNK_SIZE = 64 << 20
 MAX_UNSIZED_CHUNKS = 1 << 22
+MOST_CHUNKS = 1 << 48
 DEFAULT_SECTORS_PER_CHUNK = 64
 MAX_TABLE_ENTRIES = 1 << 20
 SECTOR_SIZES = (512, 1024, 2048, 4096)
@@ -121,16 +123,6 @@ def _decode_object_string(blob):
     return blob.decode("utf-16-le", "replace")
 
 
-class Chunk2:
-    __slots__ = ("seg", "offset", "size", "flags")
-
-    def __init__(self, seg, offset, size, flags):
-        self.seg = seg
-        self.offset = offset
-        self.size = size
-        self.flags = flags
-
-
 def _name_number2(path, base=None):
     """Segment number an Ex01/Lx01 file name claims (.Ex01 = 1, .Ex99 = 99,
     .ExAA = 100, .ExZZ = 775, .EyAA = 776 ...), or None when it cannot be
@@ -186,7 +178,7 @@ class Ewf2Image:
         self.findings = []
         self._finding_seen = set()
         self._seg_heads = []
-        self.chunks = []
+        self.chunks = Chunks2()
         self.chunk_size = 0
         self.sectors_per_chunk = 0
         self.bytes_per_sector = 512
@@ -252,11 +244,11 @@ class Ewf2Image:
     # --- parsing ----------------------------------------------------------
 
     def _parse(self):
-        chunk_by_index = {}
+        chunks = Chunks2()
         for seg_index in range(len(self.segment_paths)):
-            self._parse_segment(seg_index, chunk_by_index)
+            self._parse_segment(seg_index, chunks)
 
-        if not chunk_by_index:
+        if not chunks:
             raise Ewf2Error(_t("ewf2.chunk_table_found_evidence"))
 
         self._check_segment_set()
@@ -275,26 +267,21 @@ class Ewf2Image:
                       // self.chunk_size)
         else:
             total = MAX_UNSIZED_CHUNKS
-        if max(chunk_by_index) >= total:
+        total = min(total, MOST_CHUNKS)
+        if chunks.end > total:
             self.findings.append(_t("ewf2.chunks_beyond_image_size") % total)
-            chunk_by_index = {i: c for i, c in chunk_by_index.items()
-                              if i < total}
-            if not chunk_by_index:
+            chunks.cut(total)
+            if not chunks:
                 raise Ewf2Error(_t("ewf2.chunk_table_found_evidence"))
 
-        last = max(chunk_by_index)
+        last = len(chunks) - 1
         if total != MAX_UNSIZED_CHUNKS and last + 1 < total:
             self._note(
                 "The chunk tables end at chunk %d of the %d this image's size "
                 "needs; the chunks after it are missing (the last segment may "
                 "be missing or cut off)." % (last + 1, total))
-        missing = 0
-        self.chunks = []
-        for i in range(last + 1):
-            c = chunk_by_index.get(i)   # None stands for a missing chunk
-            if c is None:
-                missing += 1
-            self.chunks.append(c)
+        self.chunks = chunks
+        missing = chunks.absent()
         if missing:
             self.findings.append(
                 _t("ewf2.chunk_table_has_gaps") % missing)
@@ -304,7 +291,7 @@ class Ewf2Image:
         else:
             self.size = len(self.chunks) * (self.chunk_size or 32768)
 
-    def _parse_segment(self, seg_index, chunk_by_index):
+    def _parse_segment(self, seg_index, chunks):
         head, _ = self._read_bounded(seg_index, 0, FILE_HEADER_SIZE,
                                      FILE_HEADER_SIZE)
         if len(head) < FILE_HEADER_SIZE or head[:8] != EVF2_SIG:
@@ -348,7 +335,7 @@ class Ewf2Image:
             if sec["data_flags"] & DATA_FLAG_ENCRYPTED:
                 raise Ewf2Error(_t("ewf2.encrypted_not_supported"))
 
-            self._dispatch_section(seg_index, sec, chunk_by_index)
+            self._dispatch_section(seg_index, sec, chunks)
 
             if sec["previous_offset"] == 0:
                 break
@@ -462,14 +449,14 @@ class Ewf2Image:
             "data_size": data_size,
         }
 
-    def _dispatch_section(self, seg, sec, chunk_by_index):
+    def _dispatch_section(self, seg, sec, chunks):
         name = sec["name"]
         if name == "device":
             self._parse_device(seg, sec)
         elif name == "case":
             self._parse_case(seg, sec)
         elif name == "table":
-            self._parse_table(seg, sec, chunk_by_index)
+            self._parse_table(seg, sec, chunks)
         elif name == "md5":
             self._parse_md5(seg, sec)
         elif name == "sha1":
@@ -543,7 +530,7 @@ class Ewf2Image:
             except ValueError:
                 pass
 
-    def _parse_table(self, seg, sec, chunk_by_index):
+    def _parse_table(self, seg, sec, chunks):
         head, _ = self._read_bounded(seg, sec["data_start"], 20, 20)
         if len(head) < 20:
             self.findings.append(_t("ewf2.table_header_truncated") % sec["data_start"])
@@ -574,9 +561,7 @@ class Ewf2Image:
                 self._note("The table at %d failed its entries checksum."
                            % sec["data_start"])
 
-        for i in range(entry_count):
-            offset, data_size, flags = struct.unpack_from("<QII", raw, i * 16)
-            chunk_by_index[first_chunk + i] = Chunk2(seg, offset, data_size, flags)
+        chunks.add(first_chunk, seg, bytes(raw[:entry_count * 16]))
 
     def _parse_hash_section(self, seg, sec, label, length):
         """The digest of an md5 / sha1 section as hex, or None. A section that

@@ -565,7 +565,9 @@ def _libfshfs(fileobj, hash_bytes):
                 fork = e.get_resource_fork()
                 streams["rsrc"] = (fork.size, _digest(
                     _reader(fork), fork.size, hash_bytes))
-            return (e.name, kind, e.size, _reader(e), streams,
+            # It shows a NUL in a name as the character U+2400.
+            return ((e.name or "").replace("\u2400", "\0") or e.name, kind,
+                    e.size, _reader(e), streams,
                     list(e.sub_file_entries) if kind == "dir" else None)
         return _walk(volume.root_directory, hash_bytes, describe)
     finally:

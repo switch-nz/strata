@@ -14,7 +14,7 @@ from . import casepref
 from . import fuzzyhash
 from . import version as version_mod
 from .text import t as _t
-from .nodes import node_of
+from .nodes import handle_of, kept_for, node_key
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     -- than looked up later so the report quotes the record instead of
     -- re-deriving it from evidence that may since have been removed.
     mark_in TEXT,
+    snap TEXT,
+    snap_name TEXT,
     created_at TEXT NOT NULL,
     examiner TEXT);
 
@@ -104,6 +106,8 @@ CREATE TABLE IF NOT EXISTS tagged_items (
     accessed TEXT,
     file_created TEXT,
     contiguous INTEGER,
+    snap TEXT,
+    snap_name TEXT,
     UNIQUE (evidence_id, part, node, tag));
 
 -- Where a volume's tags came from. One row per detected filesystem per
@@ -688,10 +692,12 @@ class Case:
 
     def _migrate_tagged_items(self):
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(tagged_items)")}
-        if "contiguous" not in cols:
-            self.db.execute(
-                "ALTER TABLE tagged_items ADD COLUMN contiguous INTEGER")
-            self.db.commit()
+        for name, kind in (("contiguous", "INTEGER"), ("snap", "TEXT"),
+                           ("snap_name", "TEXT")):
+            if name not in cols:
+                self.db.execute("ALTER TABLE tagged_items ADD COLUMN %s %s"
+                                % (name, kind))
+        self.db.commit()
 
     def _migrate_bookmarks(self):
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(bookmarks)")}
@@ -721,7 +727,8 @@ class Case:
             self.db.execute("ALTER TABLE bookmarks ADD COLUMN "
                             "frame TEXT NOT NULL DEFAULT 'media'")
         for name, kind in (("part", "INTEGER"), ("node", "TEXT"),
-                           ("stream", "TEXT"), ("mark_in", "TEXT")):
+                           ("stream", "TEXT"), ("mark_in", "TEXT"),
+                           ("snap", "TEXT"), ("snap_name", "TEXT")):
             if name not in cols:
                 self.db.execute("ALTER TABLE bookmarks ADD COLUMN %s %s"
                                 % (name, kind))
@@ -1655,18 +1662,19 @@ class Case:
     def add_bookmark(self, evidence_id, offset, length=1, label="", note="",
                      tags=None, source="", category="", colour="",
                      in_report=True, frame="media", part=None, node=None,
-                     stream=None, mark_in=None):
+                     stream=None, mark_in=None, snap=None, snap_name=None):
         frame = frame if frame in ("file", "volume") else "media"
         cur = self.db.execute(
             "INSERT INTO bookmarks (evidence_id,offset,length,label,note,tags,"
             "source,category,colour,in_report,frame,part,node,stream,"
-            "mark_in,created_at,examiner) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "mark_in,created_at,examiner,snap,snap_name) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (evidence_id, offset, length, label, note,
              ",".join(tags or []), source, category or "", colour or "",
              int(bool(in_report)), frame, part,
              None if node is None else str(node), stream or None,
-             mark_in or None, utcnow(), self.examiner))
+             mark_in or None, utcnow(), self.examiner,
+             None if snap is None else str(snap), snap_name))
         self.db.commit()
         self.log("bookmark.add", {"evidence_id": evidence_id, "offset": offset,
                                   "length": length, "label": label,
@@ -1674,6 +1682,7 @@ class Case:
                                   "frame": frame, "part": part,
                                   "node": None if node is None else str(node),
                                   "in_file": mark_in or None,
+                                  "snap": snap_name,
                                   "in_report": bool(in_report)})
         return cur.lastrowid
 
@@ -1728,22 +1737,27 @@ class Case:
         return True
 
     @_writes
-    def tag_item(self, evidence_id, item, tag, note="", part=0):
-        node = str(node_of(item))
+    def tag_item(self, evidence_id, item, tag, note="", part=0, snap=None,
+                 snap_name=None):
+        node = str(node_key(item))
+        if snap is not None:
+            # The same file in a snapshot is an item of its own.
+            node = "%s@snapshot:%s" % (node, snap)
         cur = self.db.execute(
             "INSERT INTO tagged_items (evidence_id,part,node,path,name,size,"
             "is_dir,deleted,tag,note,created_at,examiner,modified,accessed,"
-            "file_created,contiguous) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "file_created,contiguous,snap,snap_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node,tag) DO UPDATE SET note=excluded.note",
             (evidence_id, part, node, item.get("path"), item.get("name"),
              item.get("size"), int(bool(item.get("is_dir"))),
              int(bool(item.get("deleted"))), tag, note, utcnow(), self.examiner,
              item.get("modified"), item.get("accessed"), item.get("created"),
              int(bool(item.get("contiguous")))
-             if item.get("contiguous") is not None else None))
+             if item.get("contiguous") is not None else None,
+             None if snap is None else str(snap), snap_name))
         self.db.commit()
         self.log("item.tag", {"path": item.get("path"), "name": item.get("name"),
-                              "tag": tag, "node": node})
+                              "tag": tag, "node": node, "snap": snap_name})
         return cur.lastrowid
 
     @_writes
@@ -1875,7 +1889,7 @@ class Case:
             "deleted,where_found,term,context,file_offset,encoding,modified) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(sid, h.get("name"), h.get("path"),
-              str(node_of(h)),
+              str(node_key(h.get("entry") or h)),
               h.get("size"), int(bool(h.get("is_dir"))),
               int(bool(h.get("deleted"))), h.get("where"), h.get("term"),
               h.get("context"), h.get("file_offset"), h.get("encoding"),
@@ -1915,12 +1929,18 @@ class Case:
 
     @_writes
     def record_hashes(self, evidence_id, rows, part=0):
+        # What an older version kept by the first cluster alone can be a mix
+        # of two files (FAT, exFAT).
+        self.db.executemany(
+            "DELETE FROM file_hashes WHERE evidence_id=? AND part=? AND node=?",
+            {(evidence_id, part, handle_of(r["node"])) for r in rows
+             if "@" in (r["node"] or "")})
         self.db.executemany(
             "INSERT INTO file_hashes (evidence_id,part,node,path,name,size,"
             "deleted,md5,sha1,sha256,fuzzy,read_bytes,computed_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node) DO UPDATE SET "
-            "md5=excluded.md5, sha1=excluded.sha1, sha256=excluded.sha256, "
+            "size=excluded.size, md5=excluded.md5, sha1=excluded.sha1, sha256=excluded.sha256, "
             "fuzzy=excluded.fuzzy, "
             "read_bytes=excluded.read_bytes, computed_at=excluded.computed_at",
             [(evidence_id, part, r["node"], r.get("path"), r.get("name"),
@@ -2169,17 +2189,25 @@ class Case:
 
     def hash_map(self, evidence_id, part):
         return {r["node"]: {"md5": r["md5"], "sha1": r["sha1"],
-                            "sha256": r["sha256"], "fuzzy": r["fuzzy"]}
+                            "sha256": r["sha256"], "fuzzy": r["fuzzy"],
+                            "path": r["path"], "deleted": bool(r["deleted"])}
                 for r in self.db.execute(
-                    "SELECT node,md5,sha1,sha256,fuzzy FROM file_hashes "
+                    "SELECT node,path,deleted,md5,sha1,sha256,fuzzy "
+                    "FROM file_hashes "
                     "WHERE evidence_id=? AND part=?", (evidence_id, part))
                 if r["node"] is not None}
 
-    def hash_for(self, evidence_id, part, node):
-        r = self.db.execute(
-            "SELECT * FROM file_hashes WHERE evidence_id=? AND part=? AND node=?",
-            (evidence_id, part, str(node))).fetchone()
-        return dict(r) if r else None
+    def hash_for(self, evidence_id, part, entry):
+        key = node_key(entry)
+        if key is None:
+            return None
+        rows = [dict(r) for r in self.db.execute(
+            "SELECT * FROM file_hashes WHERE evidence_id=? AND part=? "
+            "AND (node IN (?,?) OR node GLOB ?)",
+            (evidence_id, part, key, handle_of(key),
+             handle_of(key) + "@*" if "@" not in key else key))]
+        rows.sort(key=lambda r: r["node"] != key)
+        return next((r for r in rows if kept_for(r, entry)), None)
 
     def duplicate_files(self):
         """Files whose SHA-256 was seen under more than one evidence item
@@ -2315,7 +2343,7 @@ class Case:
         cat = self.attack_catalogue()
         s["attack_catalogue"] = {"source": "imported", "version": cat[1]} if cat \
             else {"source": "built-in", "version": None}
-        s["audit"] = self.audit(limit=100000)[::-1]
+        s["audit"] = self.audit(limit=-1)[::-1]
         s["audit_integrity"] = self.verify_audit()
         s["generated_at"] = utcnow()
         return s

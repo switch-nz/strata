@@ -203,13 +203,12 @@ def resolve(path, rows):
 def vol_dumpfiles(python, path, symdir, outdir):
     """windows.dumpfiles rows, with each written file's SHA-256 and
     length."""
-    here = os.path.dirname(shutil.which(python) or python)
-    vol = os.path.join(here, "vol")
-    if not os.path.exists(vol):
-        vol = shutil.which("vol") or "vol"
     run = subprocess.run(
-        [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r", "json",
-         "-o", outdir, "-f", path, "windows.dumpfiles"], capture_output=True)
+        [python, "-I", cp.VOL3, "--offline", "--clear-cache", "-q",
+         "-s", symdir, "-r", "json", "-o", outdir,
+         "-f", cp.crosscheck_memory.for_reference(path),
+         "windows.dumpfiles"],
+        capture_output=True)
     if run.returncode:
         raise cp.ReferenceError_("Volatility dumpfiles failed (exit %d): %s"
                                  % (run.returncode, run.stderr.decode(
@@ -375,11 +374,14 @@ def compare(ours, theirs, explained, x86, cas=None):
                     "%s (%s): only Strata reads it; its segment's size is "
                     "not its page count times 4 KiB, which Volatility "
                     "requires" % (label, a["name"]))
-            elif a["name"] is None:
+            elif not a["name"]:
+                # FILE_OBJECT.is_valid() there asks for a name with a length.
                 explained.append("%s (%d pages): only Strata reads it; its "
-                                 "name cannot be read, and Volatility "
-                                 "leaves such a file out"
-                                 % (label, a["pages"]))
+                                 "name %s, and Volatility leaves such a "
+                                 "file out" % (label, a["pages"],
+                                               "cannot be read"
+                                               if a["name"] is None
+                                               else "is empty"))
             else:
                 diffs.append("%s (%s, %d pages): only Strata reads it"
                              % (label, a["name"], a["pages"]))

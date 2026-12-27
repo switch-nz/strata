@@ -56,6 +56,12 @@ KERNELS = {
     "ntkrnlmp.pdb/C29EBFB06B78B3C020DCA66D99713F9E1":
         "known-state-win11-26300 memory.mem (Windows 11 x64, build 26300; "
         "tests/knownstate)",
+    "ntkrnlmp.pdb/69247313056076BBCB3411FD964287141":
+        "narcos-1-2019-02-17.raw (Windows 10 x64, build 17763)",
+    "ntkrnlmp.pdb/70E00AFDD91A4141A2EBD2A459533D651":
+        "narcos-2-2019-02-17.raw (Windows 10 x64, build 17134)",
+    "ntkrnlmp.pdb/83DB42404EFD4AB6AFB6FA864B700CB31":
+        "narcos-3-2019-02-17.raw (Windows 10 x64, build 16299)",
 }
 
 

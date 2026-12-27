@@ -173,6 +173,23 @@ def two_partitions(sectors):
 
 # --- checking --------------------------------------------------------------------
 
+def read_line(t, x):
+    kind, _, rest = x.partition(" ")
+    if kind == "VOLUME":
+        name, size, digest = rest.split()
+        t["volumes"][name] = (int(size), digest)
+    elif kind == "FILE":
+        name, path, digest = rest.split()
+        t["files"].setdefault(name, {})[path] = digest
+    elif kind == "REMOVED":
+        name, path = rest.split()
+        t["files"][name][path] = None
+    elif kind == "SEGMENT":
+        name, typ, start, count, where = rest.split("|")
+        t["segments"].setdefault(name, []).append(
+            (typ, int(start), int(count), where))
+
+
 def truth(folder):
     """What the machine wrote: volumes, files, and where LVM put them."""
     t = {"volumes": {}, "files": {}, "segments": {}}
@@ -185,20 +202,11 @@ def truth(folder):
         raise SystemExit("The machine did not finish cleanly:\n" +
                          "\n".join(wrong or lines[-40:]))
     for x in lines:
-        kind, _, rest = x.partition(" ")
-        if kind == "VOLUME":
-            name, size, digest = rest.split()
-            t["volumes"][name] = (int(size), digest)
-        elif kind == "FILE":
-            name, path, digest = rest.split()
-            t["files"].setdefault(name, {})[path] = digest
-        elif kind == "REMOVED":
-            name, path = rest.split()
-            t["files"][name][path] = None
-        elif kind == "SEGMENT":
-            name, typ, start, count, where = rest.split("|")
-            t["segments"].setdefault(name, []).append(
-                (typ, int(start), int(count), where))
+        try:
+            read_line(t, x)
+        except (KeyError, ValueError):
+            raise SystemExit("The machine wrote a line that is not one of "
+                             "its own:\n%r" % x)
     return t
 
 

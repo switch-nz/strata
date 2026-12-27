@@ -132,6 +132,21 @@ MEMORY_SOURCES = {
     "terry-2009-12-07.winddramimage": (
         _M57_RAM + "terry-2009-12-07.winddramimage.zip", "unzip",
         "32-bit complete crash dump, Windows Vista SP2"),
+    "narcos-1-2019-02-17.raw": (
+        "https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/"
+        "2019-narcos/Narcos-1.zip",
+        "`Narcos-Mem-1.001` to `.003` joined",
+        "raw memory, Windows 10 build 17763 on a PC with UEFI"),
+    "narcos-2-2019-02-17.raw": (
+        "https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/"
+        "2019-narcos/Narcos-2.zip",
+        "`Narcos-Mem-2.001` to `.003` joined",
+        "raw memory, Windows 10 build 17134 on a PC with UEFI"),
+    "narcos-3-2019-02-17.raw": (
+        "https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/"
+        "2019-narcos/Narcos-3.zip",
+        "`Narcos-Mem-3.001` to `.003` joined",
+        "raw memory, Windows 10 build 16299 on a PC with UEFI"),
 }
 
 

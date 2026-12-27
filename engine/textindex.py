@@ -6,7 +6,7 @@ import unicodedata
 import zlib
 
 from . import filesearch
-from .nodes import node_of
+from .nodes import node_key
 from . import entropy as entropy_mod
 from . import officedoc as officedoc_mod
 
@@ -472,7 +472,7 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
             counts["text_capped"] += 1
         elif len(data) < e["size"]:
             counts["in_part"] += 1
-        node = node_of(e)
+        node = node_key(e)
         rows.append((e.get("name") or "", e.get("path") or "", body,
                      str(node), part, e.get("size") or 0,
                      int(bool(e.get("deleted"))), e.get("modified") or "",

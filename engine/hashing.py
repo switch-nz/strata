@@ -11,7 +11,7 @@ _HEX = re.compile(r"\b([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b")
 
 ALGO_BY_LEN = {32: "md5", 40: "sha1", 64: "sha256"}
 
-from .nodes import node_of, node_key  # noqa: F401  (re-exported)
+from .nodes import lookup, node_of, node_key
 
 CHUNK = 4 << 20
 
@@ -159,9 +159,13 @@ def import_hash_set(case, path, name=None, kind="known_bad"):
         return {"error": "File not found: %s" % path}
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
+            raw = f.buffer.read()
     except OSError as exc:
         return {"error": str(exc)}
+    # Windows PowerShell writes UTF-16, and spreadsheets a mark before the
+    # first column's name.
+    text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff")
+                      else "utf-8-sig", "replace")
     digests = parse_hash_list(text)
     if not digests:
         return {"error": "No hashes found in %s." % os.path.basename(path)}
@@ -202,7 +206,7 @@ def annotate_hits(hits, matched_map):
     """Marks each hit whose filesystem node is in matched_map (from
     matched_hash_map) with its match_kind/matches, in place."""
     for h in hits:
-        info = matched_map.get(node_key(h))
+        info = lookup(matched_map, h.get("entry") or h)
         if info and info.get("match_kind"):
             h["match_kind"] = info["match_kind"]
             h["matches"] = info["matches"]

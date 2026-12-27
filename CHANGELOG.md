@@ -34,6 +34,104 @@ records, not how the code changed.
   now was shown as its content (16 of the 310). A list that is cut because it is too
   long says so as well; it was cut at 5,000 without a word. Look again at Deleted in any
   hive that matters to a case. Keys and values that are not deleted were not affected.
+- **Raw memory images of Windows PCs without a BIOS are recognised as memory** whatever
+  the file is called, also when they are split into parts (`.001`, `.002`, ...). They were
+  opened as a disk with nothing on it, unless the name ended in `.mem` or `.vmem`. The
+  kernel of a Windows 10 build 17763 PC is in the table that processes, handles and the
+  rest are read with.
+- **Raw memory images whose tool left out the addresses of devices** are put together
+  again. Some tools do not write the range below 4 GiB that belongs to devices, so on a
+  PC with 4 GiB or more everything after it is at another address than its offset in the
+  file. Strata took the offset for the address: on a public Windows 10 image it listed 7
+  processes where there are 135, and named 61 others as possibly hidden. It now sees this in
+  the page tables and says which range is missing; where it cannot tell, it says that the
+  image is incomplete. Look again at raw images of 64-bit PCs with 4 GiB or more that
+  showed few processes. Addresses behind the gap now differ from the file offsets.
+- **Compressed files on Mac disks were refused although their content is there.** macOS
+  also keeps the header of a compressed file (`com.apple.decmpfs`) in a stream or blocks
+  of its own, as macOS 10.15's installer does for small files. Those files were listed with a
+  size of 0 and called damaged; on a public macOS 10.15 disk that was 52,373 files.
+  Saved versions of documents, whose content macOS keeps elsewhere, now show their size
+  and say so. Look again at any APFS or HFS+ volume with files "flagged compressed".
+- **On FAT and exFAT, files that are there could be listed under a deleted folder and not
+  where they are.** A new folder can get the place on the disk that a deleted one had.
+  File lists, searches, hash lists and the reports made from them went into the deleted
+  folder first, listed the new folder's files under the deleted name, and then left them
+  out where they are. On the tools partition of a used laptop that was so for 412 of 416
+  files; none was missing, but the path was wrong. The timeline could have it too. Folders that
+  are there now come first, and a deleted folder whose place was taken opens empty and says
+  which folder is there now. Look again at paths below deleted folders on FAT and exFAT
+  (USB sticks, memory cards, EFI partitions).
+- **On FAT and exFAT, a file could be recorded with the hash of a deleted one.** The case kept
+  hashes and tags by a file's first cluster. A deleted file and the file that has its place
+  now have the same one, so both shared one entry: it had the path of one and the digests
+  of whichever was hashed last, and a tag on one showed on the other. All empty files
+  shared one entry too. Each now has its own. **Hash FAT and exFAT volumes again** in cases
+  where a hash matters; doing so replaces the old entries. Hashes of exported files were
+  right, and other file systems were not affected.
+- **Tagged files, saved search hits, type mismatches and timeline events on XFS, Btrfs, ZFS,
+  UDF, UFS, EROFS and ISO 9660 can be opened from their lists.** The details stayed empty
+  with an error. On all file systems the list entry itself is now opened, with all its
+  dates, and exporting tagged files from a disc (ISO 9660) works.
+- **Comparing two volumes no longer skips a file when a deleted one has the same path.** Only one
+  of the two was compared, so a change to the file that is there could be missed. The
+  result also shows a changed created or accessed date, says how many folders could not
+  be read, and says that content is not compared.
+- **A file opened inside a shadow copy or an APFS snapshot is now the snapshot's everywhere.**
+  The bytes, event logs, databases, registry values, thumbnails, hashes and tags of a
+  file in a snapshot were those of the same file on the volume as it is now, and so
+  were exports from APFS snapshots; nothing on the screen said so. The preview, and
+  files and folders exported from shadow copies, were right. Going up a folder also
+  left the snapshot without a word. Look again at what was opened or hashed inside a
+  snapshot. Tags and bookmarks now keep which snapshot a file is in, in the lists and
+  the report too, and hashes of files in a snapshot no longer replace those of the volume.
+- **Strata says which files a shadow copy did not keep whole.** Since Windows 8, restore
+  points leave most files outside Windows' own folders out. Such a file is still listed,
+  but its content is zeros or later data, and its hash is not that of the file as it
+  was. On one real disk that was 116,379 of 319,450 files. This is now
+  said with the file and with its hash, and in the list written beside exported files.
+- Opening a shadow copy for the first time no longer stops with an internal error.
+- File slack is shown at its right place on APFS, and on NTFS, ext and exFAT where space is
+  set aside beyond the end of a file.
+- The list written beside exported files (manifest.csv) names each file that could not be
+  exported, and says where one was not read to its end.
+- **Exported files never replace one another.** When a folder held a deleted file and a file
+  of the same name, or on Windows two names that differ only in case, exporting it wrote
+  both to one place and only the last was left, though the manifest listed both. The second now
+  gets a name of its own, such as "report (2).doc", and the manifest says which is which.
+  Export such folders again.
+- **Local times in the case report follow daylight saving, as on the screen.** The report applied
+  one offset to every date, so in a zone with daylight saving about half of its local
+  times were an hour off. The UTC time beside each was right, and so was the offset
+  printed with it. Write the report again if local times from it are quoted. On the
+  screen, only the hour after daylight saving ends was wrong once a year.
+- The case report names the exhibit of each tagged file and bookmark, and prints the details of
+  each audit entry in full; they were cut at 400 characters without a word.
+- Hash lists written by Windows PowerShell (UTF-16) can be imported, and the first column of
+  a list that starts with a byte order mark is no longer passed over.
+- **Opening an E01 or Ex01 of a large disk takes far less memory and time.** The places of its
+  chunks took about 4 GB of memory for each TB of the disk, so an image of several TB
+  could fail to open or stop the computer. It is now about 0.15 GB for each TB of an
+  E01. An E01 of a 500 GB disk opens in 2 seconds where it took 14.
+- **A date in an event that is too large to be one is shown as its number.** It was left
+  empty, as if the event had no such value.
+- **A "/" in the name of a file on HFS+ is shown as ":"**, as macOS does in paths. Shown as
+  "/" it looked like another folder in every path, export and report. On a public Mac
+  disk that was 407 files and folders, web history saved by Safari among them.
+- **NTFS-compressed files whose clusters were overwritten or damaged say so.** Mostly
+  deleted files: other data in their clusters was run through the decompressor, and
+  the result was shown, exported and hashed as the file's content without a word. The parts
+  that cannot be decompressed now read as zeros, and the file's details say how many bytes
+  that is. Files that are not damaged were not affected.
+- **NTFS hard links: each name now has its own `$FILE_NAME` times**, in the timeline and
+  its timestamp observations. A file with several names was given the times of one of them
+  under every name, so an observation that a file seems backdated could be raised where the
+  name's own times agree, or left out where they do not. On a public image of a Windows
+  Vista PC, 22,204 names are hard links: 4,786 had the observation wrongly and 3,774 lacked
+  it. Build the timeline again where such an observation matters to a case. The
+  observation's text now also says how often installers and updates cause it.
+- **The timeline lists the `$FILE_NAME` accessed and record-changed times**, which it left
+  out without saying so.
 
 ### Validation
 

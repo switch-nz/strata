@@ -422,6 +422,14 @@ class OddValues(unittest.TestCase):
         self.assertIsNone(eventids.describe(["A", "B"], 4624))
         self.assertIsNone(eventids.describe(None, 4624))
 
+    def test_a_number_too_large_for_a_date_is_shown(self):
+        data = build.template_log([build.template_record([
+            (0x06, struct.pack("<H", 107)), (0x04, bytes([4])),
+            (0x11, struct.pack("<Q", 0x7FFFFFFFFFFFFD1A))])])
+        r = evtx.parse(data)["records"][0]
+        self.assertIn("0x7ffffffffffffd1a", r["fields"].values())
+        self.assertIsNone(r["created"])
+
     def test_a_level_that_only_looks_like_a_digit_reads_as_written(self):
         data = build.template_log([build.template_record([
             (0x06, struct.pack("<H", 4624)),
