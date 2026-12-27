@@ -48,6 +48,7 @@ def fuzz_seed():
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "History.db")
         con = sqlite3.connect(path, isolation_level=None)
+        con.execute("PRAGMA secure_delete = 0")
         con.executescript(SCHEMA)
         for n in range(1, 9):
             con.execute(ITEM, (n, "https://example.com/%d" % n, "example", 1))
