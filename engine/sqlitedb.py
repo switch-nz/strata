@@ -587,27 +587,81 @@ class Database:
                     found.append(rec)
                     counts["unallocated"] += 1
 
-        nxt = self.freelist_head
-        seen = set()
+        # Pages given back: some name the next of them and list others, which
+        # keep the rows they had.
+        nxt, seen = self.freelist_head, set()
         while nxt and nxt not in seen and len(found) < limit:
             seen.add(nxt)
-            pg = self.page(nxt)
-            if not pg:
+            trunk = self.page(nxt)
+            if not trunk:
                 break
-            nxt = struct.unpack_from(">I", pg, 0)[0]
-            for rec in self._carve_records(pg[8:]):
-                rec.update({"page": list(seen)[-1], "source": "freelist"})
-                found.append(rec)
-                counts["freelist"] += 1
+            above, count = struct.unpack_from(">II", trunk, 0)
+            count = min(count, len(trunk) // 4 - 2)
+            leaves = struct.unpack_from(">%dI" % count, trunk, 8)
+            blobs = [(nxt, trunk[8 + 4 * count:])]
+            for n in leaves:
+                if n not in seen and 0 < n <= self.page_count:
+                    seen.add(n)
+                    blobs.append((n, None))
+            for n, blob in blobs:
+                if len(found) >= limit:
+                    break
+                if blob is None:
+                    blob = self.page(n) or b""
+                    h = self._page_header(blob, n)
+                    if h:
+                        blob = blob[h["cell_array"] + h["cells"] * 2:]
+                for rec in self._carve_records(blob):
+                    rec.update({"page": n, "source": "freelist"})
+                    found.append(rec)
+                    counts["freelist"] += 1
+            nxt = above
 
         return {"records": found, "counts": counts,
                 "freelist_pages": len(seen)}
+
+    def _whole_row(self, blob, at, min_cols):
+        """The row at `at` as it stands in a table's page, its length and
+        number first: (its record, where it ends). None when there is no such
+        row, or only numbers in it."""
+        size, p = varint(blob, at)
+        if size < min_cols + 1 or at + size > len(blob):
+            return None
+        _, p = varint(blob, p)
+        head, q = varint(blob, p)
+        if head < min_cols + 1 or head > size or p + size > len(blob):
+            return None
+        total, columns = head, 0
+        while q < p + head:
+            t, q = varint(blob, q)
+            if t < 0 or t in (10, 11):
+                return None
+            total += ((t - 12) // 2 if t >= 12
+                      else (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)[t])
+            columns += 1
+        if q != p + head or total != size or columns < min_cols:
+            return None
+        values = self.decode_record(blob[p:p + size])
+        if not values:
+            return None
+        if not any(isinstance(v, (str, bytes)) and len(v) >= 4
+                   for v in values):
+            return None
+        return {"values": values, "deleted": True, "offset": p}, p + size
 
     def _carve_records(self, blob, min_cols=2):
         out = []
         i = 0
         n = len(blob)
         while i < n - 4:
+            # A row that is still whole says how long it is, which chance
+            # hardly ever gets right. Without this, a number before the row
+            # could pass for the start of a shorter one and hide it.
+            whole = self._whole_row(blob, i, min_cols)
+            if whole:
+                out.append(whole[0])
+                i = whole[1]
+                continue
             hdr_size, p = varint(blob, i)
             if hdr_size < 2 or hdr_size > 0x7FFF or i + hdr_size > n:
                 i += 1
@@ -630,7 +684,8 @@ class Database:
                 continue
             useful = [v for v in vals
                       if isinstance(v, (str, bytes)) and len(v) >= 4]
-            if not useful:
+            if not useful or any(self._whole_row(blob, k, min_cols)
+                                 for k in range(i + 1, i + min(hdr_size, 64))):
                 i += 1
                 continue
             out.append({"values": vals, "deleted": True, "offset": i})

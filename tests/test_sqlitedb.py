@@ -125,6 +125,48 @@ class Wal(Folder):
         self.assertEqual(len(browser.history(alone)), 1)
         self.assertIn(sqlitedb.NO_WAL, alone.findings)
 
+    def test_rows_of_pages_given_back_are_recovered(self):
+        path = os.path.join(self.dir, "many.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, "
+                    "time REAL, title TEXT, a INTEGER, b INTEGER)")
+        con.execute("BEGIN")
+        for n in range(2000):
+            con.execute("INSERT INTO t VALUES (?,?,?,?,0,1)",
+                        (n, n * 3, 6e8 + n / 8, "Title %d" % n))
+        con.execute("COMMIT")
+        con.execute("DELETE FROM t WHERE id >= 200")
+        free = con.execute("PRAGMA freelist_count").fetchone()[0]
+        self.assertGreater(free, 5)
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()
+        found = {tuple(r["values"][1:]) for r in got["records"]
+                 if len(r["values"]) == 6 and None not in r["values"][1:]}
+        gone = {(n * 3, 6e8 + n / 8, "Title %d" % n, 0, 1)
+                for n in range(200, 2000)}
+        # Some lie where SQLite wrote again.
+        self.assertGreater(len(gone & found), 0.9 * len(gone))
+        self.assertEqual(got["freelist_pages"], free)
+
+    def test_a_number_before_a_deleted_row_does_not_hide_it(self):
+        path = os.path.join(self.dir, "one.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, item INTEGER, "
+                    "time REAL, title TEXT, %s)" % ", ".join(
+                        "c%d INTEGER" % n for n in range(9)))
+        for n in range(1, 9):       # row 8: 8 is the length of a header, too
+            con.execute("INSERT INTO t VALUES (?,?,?,?,1,0,0,NULL,NULL,"
+                        "0,0,0,0)", (n, n, 634783160.5 + n, "Page %d" % n))
+        con.execute("DELETE FROM t WHERE id = 8")
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()["records"]
+        self.assertIn([None, 8, 634783168.5, "Page 8", 1, 0, 0, None, None,
+                       0, 0, 0, 0], [r["values"] for r in got])
+
     def test_rows_it_deleted_are_recovered_from_the_file(self):
         con = self.history(wal=True)
         for n in (1, 2):

@@ -54,6 +54,12 @@ records, not how the code changed.
 - **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
   Windows often does, binary, and said that they held no printable text.
 
+- **Deleted rows in SQLite databases**, in the database view and in browser history. Most
+  were missed: Strata looked at a few of the pages that SQLite gives back when rows are
+  deleted, not at the others, and in the free space of a page a number before a row could
+  hide it. In twelve test databases with 12,009 deleted rows, 399 were found; now 11,382
+  are. Rows that were not found were not reported as absent, but if you relied on there being
+  none, look again. A saved Browser result is read anew.
 - **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
   messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
   not list these yet; both screens now say how many there are and where. On a used Mac's
