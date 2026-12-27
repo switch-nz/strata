@@ -8588,7 +8588,7 @@ function renderAppcompat(r, part) {
   const progs = am.programs || [];
   const shim = (r.shimcache || []).flatMap(s =>
     (s.entries || []).map(e => ({ ...e, control_set: s.control_set,
-                                  format: s.format })));
+                                  format: s.format, windows: s.windows })));
   const notes = [...(r.findings || []), ...(am.findings || []),
                  ...(r.shimcache || []).flatMap(s => s.findings || [])]
     .map(f => `<div class="notice">${esc(f)}</div>`).join('');
@@ -8612,7 +8612,7 @@ function renderAppcompat(r, part) {
       <div class="name">${esc((e.path || '').split('\\').pop())}</div>
       <div class="path">${esc(e.path || '')}</div>
       <div class="meta">${e.modified ? 'file modified ' + fmt.time(e.modified)
-        : 'no timestamp'}</div>
+        : 'no timestamp'}${windowsOf(e) ? ' · ' + esc(windowsOf(e)) : ''}</div>
     </div>`).concat(files.map((f, i) => `
     <div class="result" data-k="am" data-i="${i}">
       <div class="top"><span class="kind">${txt('ui.render_appcompat.amcache')}</span>
@@ -8623,7 +8623,8 @@ function renderAppcompat(r, part) {
       <div class="meta">${esc(f.publisher || '')}${
         f.version ? ' · ' + esc(f.version) : ''}${
         f.linked_at ? ' · linked ' + fmt.time(f.linked_at) : ''}${
-        f.deleted ? ' · deleted' : ''}</div>
+        f.deleted ? ' · deleted' : ''}${
+        windowsOf(f) ? ' · ' + esc(windowsOf(f)) : ''}</div>
     </div>`)).join('') + (progs.length ? `<div class="results-head">${
       txt('ui.progs_installed_programs', { progs: progs.length })}</div>
       ${rowsTable(progs.map(plainRow))}` : '');
@@ -8800,6 +8801,18 @@ function artRows(box, head, items, row, words, part, entryOf) {
   tabCount('triage', items.length);
 }
 
+// The Windows folder a row is from, where a volume has more than one.
+const windowsOf = x => (x.windows ? txt('ui.windows.from', { path: x.windows }) : null);
+
+// The folder an upgrade left the earlier Windows in, for a file inside it.
+// Both have logs and users of the same names.
+const earlierWindows = path =>
+  ((path || '').match(/^.*?\/windows\.old(?=\/)/i) || [null])[0];
+const logName = l => {
+  const old = earlierWindows(l.source);
+  return (l.name || '') + (old ? ` (${old})` : '');
+};
+
 const artNotes = list => (list || []).map(f =>
   `<div class="notice">${esc(f)}</div>`).join('');
 
@@ -8832,11 +8845,12 @@ function renderTasks(r, part) {
         t.last_run_local ? esc(txt('ui.tasks.last_run_local', { when: t.last_run_local.replace('T', ' ') })) : null,
         t.last_run && t.last_result ? esc(txt('ui.tasks.result', { code: '0x' + t.last_result.toString(16) })) : null,
         t.created ? txt('ui.tasks.created', { when: fmt.time(t.created) }) : null,
-        t.author ? esc(t.author) : null].filter(Boolean).join(' · ')}</div>
+        t.author ? esc(t.author) : null,
+        windowsOf(t) ? esc(windowsOf(t)) : null].filter(Boolean).join(' · ')}</div>
     </div>`;
   artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.tasks.head', {
     count: items.length, notable: items.filter(t => t.findings.length).length }))}</div>`,
-    sorted, row, t => [t.path, t.summary, t.user, t.user_name, t.author, ...t.triggers].join(' '),
+    sorted, row, t => [t.path, t.summary, t.user, t.user_name, t.author, t.windows, ...t.triggers].join(' '),
     part, t => t.entry);
 }
 
@@ -8861,14 +8875,15 @@ function renderSrum(r, part) {
           : txt('ui.srum.recorded', { when: fmt.time(p.last) }),
         p.focus_seconds ? esc(txt('ui.srum.focus', { minutes: (p.focus_seconds / 60).toFixed(1) })) : null,
         p.read || p.written ? esc(txt('ui.srum.disk', { read: fmt.bytes(p.read || 0), written: fmt.bytes(p.written || 0) })) : null,
+        windowsOf(p) ? esc(windowsOf(p)) : null,
       ].filter(Boolean).join(' · ')}</div>
     </div>`;
   const other = (r.other || []).map(o => `${o.name} (${o.rows.toLocaleString()})`);
   artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.srum.head', { count: items.length }))}</div>
     <p class="hint">${txt('help.srum.what')}</p>` + (other.length
       ? `<p class="hint">${esc(txt('help.srum.other', { tables: other.join(', ') }))}</p>` : ''),
-    items, row, p => [p.program, p.path, p.package, p.user, p.services].join(' '),
-    part, () => r.entry);
+    items, row, p => [p.program, p.path, p.package, p.user, p.services, p.windows].join(' '),
+    part, p => (r.entries || {})[p.windows] || r.entry);
 }
 
 function renderWinsearch(r, part) {
@@ -8955,7 +8970,7 @@ function renderEvents(r, part) {
     ...logs.filter(l => l.error).map(l => txt(
       l.deleted ? 'ui.events.log_error_deleted' : 'ui.events.log_error',
       { name: l.source || l.name, error: l.error })),
-    ...logs.flatMap(l => (l.findings || []).map(f => `${l.name}: ${f}`)),
+    ...logs.flatMap(l => (l.findings || []).map(f => `${logName(l)}: ${f}`)),
   ].filter(Boolean).map(n => `<div class="notice">${esc(n)}</div>`).join('');
   if (!events.length) {
     box.innerHTML = notes + `<p class="empty">${txt('ui.events.none')}</p>`;
@@ -8971,7 +8986,7 @@ function renderEvents(r, part) {
       <input type="text" id="ev-q" class="dv-filter"
              placeholder="${esc(txt('ui.events.filter'))}">
       <select id="ev-log"><option value="">${txt('ui.events.all_logs')}</option>${
-        withRecords.map(l => `<option value="${l.i}">${esc(l.name)}${
+        withRecords.map(l => `<option value="${l.i}">${esc(logName(l))}${
           l.deleted ? ' ' + esc(txt('ui.events.deleted_tag')) : ''} (${
           fmt.count(l.records)})</option>`).join('')}</select>
       <label class="row"><input type="checkbox" id="ev-hide-deleted">
@@ -9017,7 +9032,7 @@ function renderEvents(r, part) {
             <span class="off">${esc(fmt.time(e.time))}</span></div>
           <div class="name">${e.description ? esc(e.description)
             : `<span class="dim">${txt('ui.events.no_description')}</span>`}</div>
-          <div class="path">${esc(e.provider || '')} · ${esc(l.name || '')}${
+          <div class="path">${esc(e.provider || '')} · ${esc(logName(l))}${
             e.computer ? ' · ' + esc(e.computer) : ''}</div>
         </div>`;
       }).join('');
@@ -9042,7 +9057,8 @@ function renderShellbags(r, part) {
                  ...users.flatMap(u => u.findings || [])]
     .map(f => `<div class="notice">${esc(f)}</div>`).join('');
   const all = users.flatMap(u => (u.entries || [])
-    .map(e => ({ ...e, user: u.user, hive: u.source })));
+    .map(e => ({ ...e, user: u.user, hive: u.source,
+                   windows: earlierWindows(u.source) })));
   if (!all.length) {
     box.innerHTML = notes + `<p class="empty">${txt('ui.shellbags_found')}</p>`;
     tabCount('triage', 0);
@@ -9064,7 +9080,8 @@ function renderShellbags(r, part) {
           ? txt('ui.shellbags.last_opened', { when: fmt.time(e.last_opened) })
           : e.key_written
             ? txt('ui.shellbags.key_written', { when: fmt.time(e.key_written) })
-            : txt('ui.shellbags.no_time'))}${e.user ? ' · ' + esc(e.user) : ''}</div>
+            : txt('ui.shellbags.no_time'))}${e.user ? ' · ' + esc(e.user) : ''}${
+          windowsOf(e) ? ' · ' + esc(windowsOf(e)) : ''}</div>
       </div>`).join('');
   tabCount('triage', all.length);
 }

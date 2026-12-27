@@ -558,6 +558,37 @@ class NtfsRobustness(unittest.TestCase):
         # the file it belongs to is unaffected
         self.assertIn("hello.txt", names)
 
+    def test_deleted_data_its_attribute_list_no_longer_names(self):
+        # Found on a used Windows 11 disk: Windows had cut the list of a file
+        # with many names short before it gave the file up, and the content
+        # was still in the record beside it. It was shown as an empty file.
+        n, ext = 30, REC["extension"]
+        entry = struct.pack("<IHBBQQH", 0x30, 32, 0, 26, 0,
+                            1 << 48 | ext, 0).ljust(32, b"\0")
+
+        def volume(in_use, base=n):
+            fn = build.file_name_body("many.txt", 5, size=5)
+            data = bytearray(self.good)
+            for at, rec in (
+                    (n, build.mft_record(n, [
+                        build.resident_attr(0x10, build.std_info()),
+                        build.resident_attr(0x20, entry)], in_use=in_use)),
+                    (ext, build.mft_record(ext, [
+                        build.resident_attr(0x30, fn, indexed=True),
+                        build.resident_attr(0x80, b"left\n")],
+                        in_use=in_use, base_reference=base))):
+                pos = 4 * build.CLUSTER + at * build.RECORD
+                data[pos:pos + build.RECORD] = rec
+            return ntfs.NtfsFS(BytesImage(data))
+
+        fs = volume(False)
+        self.assertEqual(fs.read_file({"mft": n}), b"left\n")
+        self.assertEqual(fs.build_tree()[0][n]["size"], 5)
+        # Not from a record that is another file's by now, nor for a file that
+        # is there, whose list is what counts.
+        self.assertEqual(volume(False, 16).record(n).size(), 0)
+        self.assertEqual(volume(True).record(n).size(), 0)
+
     def test_record_count_bounded_by_volume(self):
         data = bytearray(self.good[:4096])
         data[13] = 8                                  # 4096-byte clusters

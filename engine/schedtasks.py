@@ -394,9 +394,11 @@ def _job_triggers(data, at):
     return out
 
 
-def merge(files, jobs, records):
+def merge(files, jobs, records, earlier=False):
     """One list. `files` and `jobs` are (path of the task, entry, bytes);
-    `records` is what `from_registry` gave, or None if there was no hive."""
+    `records` is what `from_registry` gave, or None if there was no hive, both
+    of one Windows folder. `earlier` is for the Windows before an upgrade,
+    whose task files the upgrade moves to the new one."""
     out, unread, seen = [], 0, set()
     for path, entry, data in files:
         got = parse_xml(data)
@@ -435,8 +437,12 @@ def merge(files, jobs, records):
         if low in seen:
             continue
         row = {"path": rec["path"], "source": None, "entry": None,
-               "triggers": [], "actions": rec["actions"], "findings": [
-                   "The registry has this task but its file is gone."]}
+               "triggers": [], "actions": rec["actions"], "findings": []}
+        if earlier:
+            row["file_moved"] = True
+        else:
+            row["findings"].append(
+                "The registry has this task but its file is gone.")
         _add_record(row, rec)
         row["name_only"] = bool(rec.get("record_missing"))
         out.append(row)

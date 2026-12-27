@@ -363,6 +363,25 @@ class TransactionLog(unittest.TestCase):
         self.assertEqual(report["applied"], [10])
         self.assertTrue(any("gap" in f for f in report["findings"]))
 
+    def test_older_entries_are_not_a_gap(self):
+        # What an older log still holds is in the hive already.
+        e8 = build.log_entry(8, len(self.fresh_bins), [(0, self.fresh_bins)])
+        e10 = build.log_entry(10, len(self.fresh_bins), [(0, self.fresh_bins)])
+        new, report = reglog.recover(self.stale, [build.build_log([e8]),
+                                                  build.build_log([e10])])
+        self.assertIsNotNone(new)
+        self.assertEqual(report["applied"], [10])
+        self.assertFalse(any("gap" in f for f in report["findings"]),
+                         report["findings"])
+
+    def test_only_older_entries(self):
+        e8 = build.log_entry(8, len(self.fresh_bins), [(0, self.fresh_bins)])
+        new, report = reglog.recover(self.stale, [build.build_log([e8])])
+        self.assertIsNone(new)
+        self.assertTrue(report["findings"])
+        self.assertFalse(any("overwritten" in f for f in report["findings"]),
+                         report["findings"])
+
     def test_implausible_entry_size(self):
         bad = bytearray(self.log)
         struct.pack_into("<I", bad, 516, 1000)
