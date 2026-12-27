@@ -667,6 +667,13 @@ shadow copies. In the newer one a file that was being deleted is half gone (2 na
 On the recovered volumes of both Narcos disks libfsntfs reads the names and the content
 as Strata does, but for three small files that it cannot decompress.
 
+On the Owl disk the first comparison of the volumes with libfsntfs, libfsfat and The
+Sleuth Kit showed a fault: on both FAT32 partitions files were listed under a deleted
+folder whose place on the disk a new folder had taken, and not where they are (412 of
+416 files on one, 106 of 296 on the other). With that corrected both agree. On NTFS
+libfsntfs gives other content for 1 file and none for 1 of 383,046 entries, and The
+Sleuth Kit gives zeros for 57,588 files that Windows stores compressed (Compact OS).
+
 ## Whole operating system disks
 
 `tests/crosscheck_osimages.py` compares every file on disks that
