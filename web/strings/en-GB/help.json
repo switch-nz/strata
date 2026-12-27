@@ -130,6 +130,7 @@
   "wallets.not_read": "Not looked in: files inside archives and Office documents, encrypted wallets' own keys, and free space.",
   "wallets.partial": "Of {n} larger than {limit}, or not whole on this volume, only the first part was read.",
   "wallets.shares": "shares words with {n} other match(es) here: at most one of them is the phrase, as one stretch of 12 list words in 16 passes this check by chance",
+  "wallets.uneven": "{n} more run(s) of list words that pass the check, with different signs between the words, as in the text of programs and web pages: most likely by chance",
   "wallets.unreadable": "{n} could not be read.",
   "wallets.walk_truncated": "The list of files was cut short, so some files were not looked at.",
   "who": {

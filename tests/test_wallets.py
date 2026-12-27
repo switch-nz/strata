@@ -82,6 +82,19 @@ class Phrases(unittest.TestCase):
                 self.assertTrue(all(h["shares_words_with"] for h in got))
         self.assertGreater(hidden, 10)
 
+    def test_words_of_a_program_are_told_apart(self):
+        words = TWELVE.split()
+        for text, uneven in ((TWELVE, False), (", ".join(words), False),
+                             (" ".join(words[:6]) + "\n"
+                              + " ".join(words[6:]), False),
+                             (" ".join("%d. %s" % (i + 1, w)
+                                       for i, w in enumerate(words)), False),
+                             (".".join(words[:6]) + ': "'
+                              + "-".join(words[6:]), True)):
+            hit, = [h for h in wallets.find_mnemonics(text.encode())
+                    if h["valid"]]
+            self.assertEqual(hit["uneven"], uneven, text)
+
     def test_several_phrases_in_one_file(self):
         many = [TWELVE, SHORT, TWENTY_FOUR] * 3
         self.assertEqual(phrases("\n".join(many).encode()), many)

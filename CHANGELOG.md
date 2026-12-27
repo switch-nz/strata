@@ -31,7 +31,8 @@ records, not how the code changed.
     each file, where it had looked at the first 1 MB of text;
   - gives every stretch of words that passes the check. When words such as "wallet seed
     phrase" stood before a phrase, a stretch that passed by chance could be shown and the
-    real phrase left out;
+    real phrase left out. Runs from the text of programs and web pages, which pass by
+    chance too, are listed apart;
   - gives positions in the file. They were positions in text taken from it;
   - calls a Berkeley DB or SQLite file a Bitcoin Core wallet only when its content is one,
     and a JSON file a keystore only when it holds one;
@@ -42,8 +43,18 @@ records, not how the code changed.
 - **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
   Windows often does, binary, and said that they held no printable text.
 
+- **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
+  messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
+  not list these yet; both screens now say how many there are and where. On a used Mac's
+  disk that was 431 messages, next to the 146 that were listed.
+
 ### Fixed
 
+- Firefox, Edge and Opera on macOS, and all browsers on Linux, are named in the Browser
+  screen, where the name was missing. The number of databases counts those of browsers only.
+- A page in Firefox's or Chrome's database that was never visited, such as a bookmark that
+  came with the browser, was said to have the time of a last visit, with none shown. It now
+  says that no visit is recorded.
 - A ZFS pool with a damaged key record could give an error in place of its list of
   encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.

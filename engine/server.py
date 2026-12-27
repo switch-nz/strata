@@ -4352,7 +4352,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
-                notes, unread, lost = [], [], []
+                notes, unread, lost, safari = [], [], [], []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4365,6 +4365,9 @@ class Handler(BaseHTTPRequestHandler):
                     nm = (e.get("name") or "").lower()
                     if browser_mod.is_internet_explorer(e.get("path")):
                         unread.append(e.get("path"))
+                        continue
+                    if browser_mod.is_safari(e.get("path")):
+                        safari.append(e.get("path"))
                         continue
                     if not (nm in _BROWSER_FILES or nm.endswith(".sqlite")):
                         continue
@@ -4427,6 +4430,9 @@ class Handler(BaseHTTPRequestHandler):
                                      len(unread), "s"[:len(unread) > 1],
                                      unread[0],
                                      "them" if len(unread) > 1 else "it"))
+                if safari:
+                    notes.insert(0, _t("server.unread.safari", len(safari),
+                                       "; ".join(safari[:10])))
                 if lost:
                     notes.insert(0, _t("server.unread.databases", len(lost),
                                        "; ".join(lost[:10])))
@@ -4743,11 +4749,14 @@ class Handler(BaseHTTPRequestHandler):
                 root = _root_node(fs)
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
-                stores, messages, findings = [], [], []
+                stores, messages, findings, apple = [], [], [], []
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
                     if e.get("is_dir") or (e.get("size") or 0) < 32:
+                        continue
+                    if (e.get("name") or "").lower().endswith(".emlx"):
+                        apple.append(e.get("path"))
                         continue
                     try:
                         head = fs.read_file(e, 8)
@@ -4784,6 +4793,9 @@ class Handler(BaseHTTPRequestHandler):
                         m["store"] = e.get("path")
                         m["store_entry"] = store_entry
                         messages.append(m)
+                if apple:
+                    findings.insert(0, _t("server.unread.emlx", len(apple),
+                                          apple[0]))
                 progress(1.0)
                 messages.sort(key=lambda m: m.get("date") or "", reverse=True)
                 return {"stores": stores, "messages": messages[:20000],
@@ -5976,6 +5988,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 # Keys that spend the money first, so that a long list of
                 # addresses cannot push one out.
+                phrases.sort(key=lambda h: h["uneven"])
                 addrs.sort(key=lambda a: (not a["secret"],
                                           bool(a.get("unverified"))))
                 out = {

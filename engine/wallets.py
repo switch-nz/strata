@@ -105,15 +105,17 @@ def views(data):
 
 def _runs(text):
     """Words of the list with nothing else between them: [(position, word,
-    whether a line starts with it)]."""
+    whether a line starts with it, what is before it)]."""
     for m in (m for span in _spans(text, _IS_PHRASE, _LEAST_PHRASE)
               for m in _CANDIDATE.finditer(text, *span)):
         run, end = [], m.start()
         for w in _WORD.finditer(text, m.start(), m.end()):
             if w.group() in _KNOWN:
+                gap = text[end:w.start()]
                 run.append((w.start(), w.group().decode("ascii"),
-                            not run or b"\n" in text[end:w.start()]
-                            or b"\r" in text[end:w.start()]))
+                            not run or b"\n" in gap or b"\r" in gap,
+                            b" ".join(gap.translate(None, b"0123456789")
+                                      .split())))
             else:
                 if len(run) >= VALID_LENGTHS[0]:
                     yield run
@@ -130,7 +132,7 @@ def _in_list_order(words):
 
 def _windows(run):
     """(first word, number of words) of each stretch whose checksum holds."""
-    words = [w for _, w, _ in run]
+    words = [r[1] for r in run]
     out = []
     for i in range(len(words)):
         for n in reversed(VALID_LENGTHS):
@@ -152,11 +154,12 @@ def find_mnemonics(data, seen=None):
     A phrase is often written after words that are on the list themselves
     ("wallet seed phrase: ..."), and one stretch of 12 list words in 16 passes
     the check by chance. So each stretch that passes is given; one that shares
-    words with another says so, since at most one of them is the phrase."""
+    words with another says so, since at most one of them is the phrase, and
+    `uneven` marks those with different signs between the words."""
     out = []
     for text, start, step in seen or views(data):
         for run in _runs(text.lower()):
-            words = [w for _, w, _ in run]
+            words = [r[1] for r in run]
             found = _windows(run)
             for i, n in found:
                 window = words[i:i + n]
@@ -167,6 +170,10 @@ def find_mnemonics(data, seen=None):
                     "words": n,
                     "valid": True,
                     "shares_words_with": shared,
+                    # Programs and web pages hold runs of list words too, with
+                    # a dot here and a quote there. A phrase that somebody
+                    # wrote down has the same between all its words.
+                    "uneven": len({r[3] for r in run[i + 1:i + n]}) > 1,
                     "phrase": " ".join(window),
                     "redacted": "%s … %s (%d words)" % (
                         window[0], window[-1], n),

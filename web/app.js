@@ -8556,7 +8556,7 @@ function renderBrowser(r, part) {
   const deleted = hist.filter(h => h.deleted).length;
   box.innerHTML = `<div class="results-head">${txt('ui.browser.summary', {
       count: hist.length, n: hist.length.toLocaleString(),
-      databases: dbs.length.toLocaleString() })}${
+      databases: dbs.filter(d => d.kind).length.toLocaleString() })}${
       products.length ? ' · ' + products.map(esc).join(', ') : ''}${
       deleted ? ' · ' + deleted + ' recovered from deleted rows' : ''}${
       others.map((x, i) => ' · ' + (i || !r.downloads?.length ? x
@@ -8676,9 +8676,9 @@ function renderWallets(r, part) {
   const parts = [];
 
   if (phrases.length) {
-    parts.push(`<div class="results-head">${txt('ui.phrases_seed_phrase_s_checksum_verified', { phrases: phrases.length })}</div>`);
-    parts.push(phrases.map((h, i) => `
-      <div class="result match-notable" data-w="p" data-i="${i}">
+    const even = phrases.filter(h => !h.uneven).length;
+    const row = (h, i) => `
+      <div class="result ${h.uneven ? '' : 'match-notable'}" data-w="p" data-i="${i}">
         <div class="top">
           <span class="kind">${txt('ui.words_words_checksum_holds', { words: h.words })}</span>
           <span class="off">0x${fmt.hex(h.offset)}</span>
@@ -8689,7 +8689,15 @@ function renderWallets(r, part) {
           ? '<button class="linkish js-reveal">Reveal phrase</button>'
           : 'phrase not stored in the case'}${h.shares_words_with
           ? `<div>${esc(txt('help.wallets.shares', { n: h.shares_words_with }))}</div>` : ''}</div>
-      </div>`).join(''));
+      </div>`;
+    if (even) {
+      parts.push(`<div class="results-head">${txt('ui.phrases_seed_phrase_s_checksum_verified', { phrases: even })}</div>`);
+      parts.push(phrases.slice(0, even).map(row).join(''));
+    }
+    if (even < phrases.length) {
+      parts.push(`<div class="results-head">${txt('help.wallets.uneven', { n: (phrases.length - even).toLocaleString() })}</div>`);
+      parts.push(phrases.slice(even).map((h, i) => row(h, even + i)).join(''));
+    }
   }
 
   if (near.length) {
