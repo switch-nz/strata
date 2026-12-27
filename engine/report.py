@@ -3,6 +3,7 @@ import html
 import os
 
 from . import timezone as timezone_mod
+from . import triagelists
 from . import version as version_mod
 from .text import t as _t
 
@@ -134,6 +135,67 @@ def _table(headers, rows, empty):
     return "<table><thead><tr>%s</tr></thead><tbody>%s</tbody></table>" % (
         head, "".join(body))
 
+def _list_time(when, tz):
+    """A time in a row of a list. One that was written without a zone has
+    none here either, and that is said."""
+    if _has_zone(when):
+        return _when(when, tz)
+    return "%s <span class=note>%s</span>" % (
+        _e(str(when).replace("T", " ")), _e(_t("lists.zone.none")))
+
+def _cell(kind, value, tz):
+    if kind == triagelists.TIME:
+        return "<br>".join(_list_time(x, tz) for x in value)
+    if kind == triagelists.BYTES:
+        try:
+            return _e("%s B" % format(int(value), ","))
+        except (TypeError, ValueError):
+            return _e(value)
+    text = str(value)
+    if len(text) > LONG:
+        return '<span class="pre">%s</span><br><span class=note>%s</span>' % (
+            _e(text[:LONG]), _e(_t("report.list.cut", LONG, len(text))))
+    return '<span class="pre">%s</span>' % _e(text)
+
+# Characters of one value, such as the text of a mail, that a report prints.
+LONG = 2000
+
+def _lists(rows, of_exhibit, tz):
+    """The rows an examiner chose from the lists under Triage, with where
+    each is from and what the list does not hold."""
+    out, groups = [], {}
+    for r in rows:
+        groups.setdefault((r["read_id"], r["section"]), []).append(r)
+    for (_id, section), got in groups.items():
+        r = got[0]
+        out.append("<h3>%s</h3>" % _e(
+            triagelists.name_of(r["kind"], section)))
+        out.append('<p class="note">%s</p>' % _t(
+            "report.list.head", of_exhibit(r) + _e(r.get("volume")),
+            _when(r["read_at"], tz), _e(r.get("read_by") or ""),
+            len(got), format(r["rows"], ",")))
+        body = []
+        for r in got:
+            said = "<br>".join(
+                "<span class=note>%s:</span> %s" % (
+                    _e(label), _cell(kind, value, tz))
+                for label, kind, value in r["cells"])
+            body.append([
+                said,
+                "%s%s" % (_e(r.get("source") or ""),
+                          "<br><span class=note>%s</span>" % _e(r["record"])
+                          if r.get("record") else ""),
+                "%s<br><span class=note>%s</span>" % (
+                    _e(r.get("examiner")), _when(r["chosen_at"], tz))])
+        out.append(_table([_t("report.col.row"), _t("report.col.source"),
+                           _t("report.col.chosen_by")], body, ""))
+        if r["notes"]:
+            out.append('<p class="note"><b>%s</b></p>'
+                       % _t("report.list.limits"))
+            out.append("".join('<p class="note">%s</p>' % _e(x)
+                               for x in r["notes"]))
+    return out
+
 def render(data, evidence_detail=None, tz=None, index_status=None,
            damage=None):
     case = data or {}
@@ -191,6 +253,8 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                         _e(case.get("created_by"))),
                        (_t("report.kv.evidence_items"), str(len(items))),
                        (_t("report.kv.tagged_items"), str(len(tagged))),
+                       (_t("report.kv.list_rows"),
+                        str(len(case.get("lists") or []))),
                        (_t("report.kv.attack_attributions"),
                         str(len([a for a in (case.get("attack") or [])
                                  if a.get("asserted")]))),
@@ -322,6 +386,12 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
          "#" + _t("report.col.size"), _t("report.col.modified"),
          _t("report.col.tagged_by"), _t("report.col.note")],
         rows, _t("report.empty.tagged")))
+
+    lists = case.get("lists") or []
+    if lists:
+        out.append("<h2>%s</h2>" % _t("report.h.lists"))
+        out.append('<p class="note">%s</p>' % _t("report.note.lists"))
+        out += _lists(lists, of_exhibit, tz)
 
     attack = case.get("attack") or []
     if attack:

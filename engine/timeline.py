@@ -45,6 +45,7 @@ def _parse(ts):
         return None
     return t if t.tzinfo else t.replace(tzinfo=_UTC)
 
+from . import triagelists
 from .filesearch import look
 from .fs import fatlost
 from .nodes import handle_of, node_key, node_of as _node_id
@@ -247,7 +248,7 @@ CREATE TABLE ev (
     is_dir INTEGER NOT NULL, deleted INTEGER NOT NULL, size INTEGER,
     node TEXT, offset INTEGER, flagged INTEGER NOT NULL,
     ev INTEGER, xid INTEGER, part INTEGER, tags TEXT,
-    partial INTEGER NOT NULL);
+    partial INTEGER NOT NULL, list TEXT, detail TEXT);
 CREATE TABLE fl (
     ev INTEGER, part INTEGER, node TEXT, fid INTEGER NOT NULL, name TEXT,
     offset INTEGER, observations TEXT NOT NULL,
@@ -256,7 +257,7 @@ CREATE VIEW events AS
     SELECT e.id, e.sort, e.time, a.action, s.label AS source,
            COALESCE(e.name, f.name) AS name, f.path, e.is_dir, e.deleted,
            e.size, e.node, e.offset, e.flagged, e.ev, x.label AS exhibit,
-           e.part, e.tags, e.partial, e.fid, e.aid
+           e.part, e.tags, e.partial, e.list, e.detail, e.fid, e.aid
     FROM ev e JOIN files f ON f.fid = e.fid JOIN actions a ON a.aid = e.aid
     LEFT JOIN labels s ON s.lid = e.src LEFT JOIN labels x ON x.lid = e.xid;
 CREATE VIEW flags AS
@@ -273,7 +274,7 @@ CREATE TABLE s_ev (
     id INTEGER PRIMARY KEY, sort REAL, time TEXT, pa INTEGER, src INTEGER,
     pf INTEGER, name TEXT, is_dir INTEGER, deleted INTEGER, size INTEGER,
     node TEXT, offset INTEGER, flagged INTEGER, ev INTEGER, xid INTEGER,
-    part INTEGER, tags TEXT, partial INTEGER);
+    part INTEGER, tags TEXT, partial INTEGER, list TEXT, detail TEXT);
 CREATE TABLE s_fl (
     seq INTEGER PRIMARY KEY, ev INTEGER, part INTEGER, node TEXT, pf INTEGER,
     name TEXT, offset INTEGER, observations TEXT, created TEXT,
@@ -282,8 +283,8 @@ CREATE TABLE s_fl (
 
 _INSERT_EVENT = (
     "INSERT INTO s_ev (sort,time,pa,src,pf,name,is_dir,deleted,size,node,"
-    "offset,flagged,ev,xid,part,tags,partial) "
-    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    "offset,flagged,ev,xid,part,tags,partial,list,detail) "
+    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 
 def _replace(src, dest, tries=30):
     for i in range(tries):
@@ -351,7 +352,7 @@ class Writer:
                 int(e["is_dir"]), int(e["deleted"]),
                 e["size"], None if e["node"] is None else str(e["node"]),
                 e["offset"], int(e["flagged"]), ev, xid, part, tags,
-                int(bool(partial))))
+                int(bool(partial)), e.get("list"), e.get("detail")))
         self.count += len(events)
         if len(self._pending) >= BATCH:
             self._flush()
@@ -407,7 +408,8 @@ class Writer:
         self.db.execute(
             "INSERT INTO ev SELECT s.id, s.sort, s.time, a.aid, s.src, p.fid, "
             "s.name, s.is_dir, s.deleted, s.size, s.node, s.offset, "
-            "s.flagged, s.ev, s.xid, s.part, s.tags, s.partial "
+            "s.flagged, s.ev, s.xid, s.part, s.tags, s.partial, s.list, "
+            "s.detail "
             "FROM stage.s_ev s JOIN stage.pmap p ON p.prov = s.pf "
             "JOIN stage.amap a ON a.prov = s.pa ORDER BY s.id")
         self.db.execute(
@@ -491,8 +493,27 @@ def _event_rows(db):
     # table itself, without joining in paths it would not use.
     return "ev" if _normalised(db) else "events"
 
-def _filters(q=None, flagged=False, start=None, end=None):
+# For `only`: what the file system itself says, and nothing from a list.
+FILES = "files"
+
+def _only(db, only):
+    # A timeline built before the lists were in it has only the files.
+    if only and "list" not in {r["name"] for r in db.execute(
+            "PRAGMA table_info(%s)" % _event_rows(db))}:
+        return None if only == FILES else NOTHING
+    return only
+
+NOTHING = object()
+
+def _filters(q=None, flagged=False, start=None, end=None, only=None):
     where, args = [], []
+    if only is NOTHING:
+        where.append("0")
+    elif only == FILES:
+        where.append("list IS NULL")
+    elif only:
+        where.append("list = ?")
+        args.append(only)
     if q:
         like = "%" + (q.replace("\\", "\\\\").replace("%", "\\%")
                       .replace("_", "\\_")) + "%"
@@ -509,12 +530,12 @@ def _filters(q=None, flagged=False, start=None, end=None):
     return where, args
 
 def page(path, cursor=None, limit=400, q=None, flagged=False, start=None,
-         end=None):
+         end=None, only=None):
     db = _open(path)
     if db is None:
         return None
     try:
-        where, args = _filters(q, flagged, start, end)
+        where, args = _filters(q, flagged, start, end, _only(db, only))
         # fid and aid follow path and action order, so ordering by them is
         # ordering by path and action.
         k1, k2 = ("fid", "aid") if _normalised(db) else ("path", "action")
@@ -650,7 +671,8 @@ def _empty(bins):
 def _minute(t):
     return (t // 60) * 60
 
-def histogram(path, bins=300, start=None, end=None, q=None, flagged=False):
+def histogram(path, bins=300, start=None, end=None, q=None, flagged=False,
+              only=None):
     db = _open(path)
     if db is None:
         return None
@@ -720,7 +742,7 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False):
         counts = [0] * n
         before = after = 0
         col = "f" if flagged else "n"
-        if fast and not q and width >= 60:
+        if fast and not q and not only and width >= 60:
             by = "minute"
             m_lo = int(lo // 60)
             step = int(width // 60)
@@ -734,7 +756,7 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False):
                                 "WHERE m < ?" % col, (m_lo,)).fetchone()[0]
             after = db.execute("SELECT COALESCE(SUM(%s), 0) FROM buckets "
                                "WHERE m >= ?" % col, (m_hi,)).fetchone()[0]
-        elif fast and not q:
+        elif fast and not q and not only:
             by = "event"
             where, args = _filters(None, flagged, lo, hi)
             for b, c in db.execute(
@@ -762,7 +784,7 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False):
                                   + " AND ".join(w), a).fetchone()[0])
         else:
             by = "event"
-            where, args = _filters(q, flagged)
+            where, args = _filters(q, flagged, only=_only(db, only))
             clause = (" WHERE " + " AND ".join(where)) if where else ""
             for b, c in db.execute(
                     "SELECT CASE WHEN sort < ? THEN -1 WHEN sort >= ? THEN -2 "
@@ -804,7 +826,9 @@ def observations(path, ev, part, node):
 
 def build_volume(writer, fs, ev=None, exhibit=None, part_offset=0,
                  include_accessed=True, start=None, end=None,
-                 budget=DEFAULT_BUDGET, progress=None, extra=None):
+                 budget=DEFAULT_BUDGET, progress=None, extra=None, lists=()):
+    """`lists` are readings (engine/triagelists.py) of lists under Triage,
+    whose times go in beside those of the files."""
     lo, hi = _bounds(start, end)
     state = {}
     files = deleted = 0
@@ -824,7 +848,19 @@ def build_volume(writer, fs, ev=None, exhibit=None, part_offset=0,
         "unreadable": state.get("unreadable", 0),
         "budget": budget, "filesystem": fs.name,
         "sources": [exhibit] if exhibit else [],
+        "lists": [],
     }
+    for reading in lists:
+        got, untimed, unzoned = triagelists.events(reading, lo, hi, _parse)
+        for at in range(0, len(got), BATCH):
+            writer.add_events(got[at:at + BATCH], ev, exhibit, part_offset)
+            if progress is not None:
+                progress(files)
+        out["lists"].append({
+            "kind": reading.kind, "name": triagelists.name_of(reading.kind),
+            "read_at": reading.read_at, "events": len(got),
+            "untimed": untimed, "unzoned": unzoned,
+            "rows": reading.count()})
     out.update(extra or {})
     return writer.finish(out)
 

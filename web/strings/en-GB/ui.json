@@ -405,6 +405,10 @@
       "one": "{n} hashed file",
       "other": "{n} hashed files"
     },
+    "report_rows": {
+      "one": "{n} row of a Triage list chosen for the report",
+      "other": "{n} rows of Triage lists chosen for the report"
+    },
     "saved_searches": {
       "one": "{n} saved search",
       "other": "{n} saved searches"
@@ -1579,5 +1583,35 @@
   "commands.none": "No shell histories on this volume.",
   "commands.head": "{commands} commands in {files} files",
   "commands.untimed": "This shell kept no times. The commands are in the order in which they were saved, and the last was saved by {when}.",
-  "commands.line": "line {line}"
+  "commands.line": "line {line}",
+  "lists.choose": "Choose rows for the report",
+  "lists.back": "Back to the list",
+  "lists.export": "Export this list",
+  "lists.in_report": "In report",
+  "lists.part": "From",
+  "lists.says": "What the record says",
+  "lists.source": "File and record",
+  "lists.chosen_by": "Chosen by",
+  "lists.read_at": "read {when}",
+  "lists.what": "Tick the rows that belong in the case report. Nothing goes in by itself. A row stays in the report as it was read, also when the list is read again.",
+  "lists.limits": "About this list, and what is not in it",
+  "lists.filter": "Words in any column",
+  "lists.add_all": "Put these {n} rows in the report",
+  "lists.chosen": "In the report: {n}",
+  "lists.every_row": "Show every row",
+  "lists.remove_all": "Take every row out of the report",
+  "lists.none": "No rows.",
+  "lists.none_chosen": "No row of this list is in the report.",
+  "lists.previous": "Previous",
+  "lists.next": "Next",
+  "lists.page": "Rows {from} to {to} of {n}",
+  "timeline.include_lists": "Include Triage lists",
+  "timeline.everything": "Every event",
+  "timeline.files_only": "File times only",
+  "timeline.list": "{name}: {events} events from {rows} rows, read {when}",
+  "timeline.list_untimed": "Rows with no time that can be an event: {n}",
+  "timeline.list_unzoned": "Events with no time zone in the record: {n}, placed as if they were UTC",
+  "timeline.no_lists": "No Triage lists are in this timeline.",
+  "timeline.lists_since": "Read since this timeline was built, and not in it as they are now: {names}. Build it again to include them.",
+  "timeline.kv_record": "Record"
 }

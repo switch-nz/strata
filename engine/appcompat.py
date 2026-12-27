@@ -314,7 +314,7 @@ def parse_amcache(hive, limit=20000):
                 if isinstance(v.get("LinkDate"), int) else v.get("LinkDate"),
                 "program_id": v.get("ProgramId"),
                 "key_modified": k.get("modified"),
-                "source": "InventoryApplicationFile",
+                "source": "InventoryApplicationFile", "key": k["name"],
             })
 
         if bare:
@@ -335,7 +335,7 @@ def parse_amcache(hive, limit=20000):
                 "install_date": v.get("InstallDate"),
                 "root": v.get("RootDirPath"),
                 "source": v.get("Source"),
-                "key_modified": k.get("modified"),
+                "key_modified": k.get("modified"), "key": k["name"],
             })
 
     legacy = tops.get("file")
@@ -367,6 +367,7 @@ def parse_amcache(hive, limit=20000):
                     "volume": volume["name"],
                     "key_modified": k.get("modified"),
                     "source": "File (legacy)",
+                    "key": "%s\\%s" % (volume["name"], k["name"]),
                 })
 
     if not out["files"] and not out["programs"]:

@@ -114,6 +114,7 @@
       <div id="art-tree" class="art-tree"></div>
       <div class="view-main">
         <div id="triage-results" class="results"></div>
+        <div id="art-bar" class="art-bar" hidden></div>
         <div id="art-results" class="results" hidden></div>
       </div>
     </div>
@@ -254,6 +255,10 @@
           <input type="checkbox" id="time-accessed" checked>
           <span data-i18n="ui.tree.include_access_times"></span>
         </label>
+        <label class="check" data-i18n-title="tooltips.timeline.lists">
+          <input type="checkbox" id="time-lists" checked>
+          <span data-i18n="ui.timeline.include_lists"></span>
+        </label>
         <button class="solid" id="btn-timeline" data-i18n="ui.tree.timeline"></button>
       </div>
       <div class="view-main">
@@ -283,6 +288,7 @@
       <div id="time-bar" class="tl-bar" hidden>
         <input type="text" id="time-filter" class="dv-filter"
                data-i18n-placeholder="tooltips.timeline.filter">
+        <select id="time-only" data-i18n-title="tooltips.timeline.only" hidden></select>
         <label class="check">
           <input type="checkbox" id="time-flagged">
           <span data-i18n="ui.timeline.flagged_only"></span>

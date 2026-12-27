@@ -1562,6 +1562,7 @@ const HOLDING_KEYS = {
   file_hashes: 'ui.holdings.file_hashes',
   artefacts: 'ui.holdings.artefacts',
   attack_tags: 'ui.holdings.attack_tags',
+  report_rows: 'ui.holdings.report_rows',
   type_mismatches: 'ui.holdings.type_mismatches',
   content_index: 'ui.holdings.content_index',
 };
@@ -7531,6 +7532,7 @@ const artKey = (mode, part) => `${mode}:${part}`;
 
 // Draws the artefact list on screen again, as when the display zone changes.
 const artRedraw = () => {
+  if (listView) return showList();
   if (artPick) return showArtPick(+$('#art-scope').value);
 };
 
@@ -7567,6 +7569,171 @@ const ART_LABEL = {
 };
 
 let artPick = null;
+
+// The rows of a list as a table, to choose the ones for the report. Every
+// list has it, made by the engine from what triagelists.py says of the list.
+let listView = null;
+const LIST_PAGE = 200;
+const LIST_SECTION = { History: 'history', Recovered: 'history',
+                       Downloads: 'downloads', Cookies: 'cookies',
+                       Cache: 'cache' };
+
+function setArtPick(mode) {
+  listView = null;
+  artPick = { mode, product: null, kind: null };
+  renderArtTree();
+}
+
+function paintArtBar() {
+  const bar = $('#art-bar');
+  const part = $('#art-scope')?.value;
+  bar.hidden = !artPick || part === '' || part == null
+    || $('#art-results').hidden;
+  if (bar.hidden) return;
+  const { mode, product, kind } = artPick;
+  bar.innerHTML = `
+    <button class="ghost" id="list-open">${esc(txt(listView
+      ? 'ui.lists.back' : 'ui.lists.choose'))}</button>
+    ${S.readOnly ? '' : `<a class="ghost" id="list-export"
+      download="${esc(mode)}-${esc(part)}.zip"
+      title="${esc(txt('tooltips.lists.export'))}"
+      href="/api/lists/export?part=${encodeURIComponent(part)}&kind=${
+        encodeURIComponent(mode)}">${esc(txt('ui.lists.export'))}</a>`}`;
+  $('#list-open').addEventListener('click', () => {
+    if (listView) {
+      listView = null;
+      paintArtBar();
+      return showArtPick(+part);
+    }
+    listView = { kind: mode, part: +part, from: 0, q: product || '',
+                 section: LIST_SECTION[kind] || '', chosen: false };
+    paintArtBar();
+    showList();
+  });
+}
+
+async function showList() {
+  const v = listView;
+  const r = await api.get('lists/rows', {
+    part: v.part, kind: v.kind, section: v.section, from: v.from,
+    limit: LIST_PAGE, q: v.q || undefined, chosen: v.chosen ? 1 : undefined });
+  if (listView !== v) return;
+  if (r.error) return toast(r.error);
+  v.section = r.section;
+  const box = $('#art-results');
+  const typing = document.activeElement?.id === 'list-q';
+  const to = r.from + r.rows.length;
+  // A column with nothing in it on this page only takes up room.
+  const cols = v.chosen ? [] : r.columns.filter(c =>
+    r.rows.some(x => x.values[c.key] != null));
+  const cell = (kind, val) => val == null ? ''
+    : kind === 'time' ? val.map(t => esc(fmt.time(t))).join('<br>')
+    : kind === 'bytes' && !isNaN(val) ? esc(`${Number(val).toLocaleString()} B`)
+    : esc(String(val));
+  const from = x => `${x.source ? `<button class="ghost" data-open="${
+    esc(x.key)}"${x.entry ? '' : ' disabled'}>${esc(x.source)}</button>` : ''}${
+    x.record == null ? '' : ` ${esc(x.record)}`}`;
+  const tick = (x, on) => `<td><input type="checkbox" data-key="${esc(x.key)}"
+    aria-label="${esc(txt('ui.lists.in_report'))}" ${on ? 'checked' : ''}></td>`;
+  const head = v.chosen
+    ? [txt('ui.lists.part'), txt('ui.lists.says'), txt('ui.lists.source'),
+       txt('ui.lists.chosen_by')]
+    : cols.map(c => c.label).concat(txt('ui.lists.source'));
+  const body = r.rows.map(x => v.chosen ? `<tr>${tick(x, true)}
+      <td>${esc(x.label)}</td>
+      <td><div class="list-cell">${x.cells.map(([label, kind, val]) =>
+        `${esc(label)}: ${cell(kind, val)}`).join('<br>')}</div></td>
+      <td>${esc(x.source || '')} ${esc(x.record || '')}</td>
+      <td>${esc(x.examiner || '')}<br>${esc(fmt.time(x.chosen_at))}</td></tr>`
+    : `<tr>${tick(x, x.chosen)}${cols.map(c =>
+        `<td><div class="list-cell">${cell(c.kind, x.values[c.key])}</div></td>`)
+        .join('')}<td>${from(x)}</td></tr>`).join('');
+  box.innerHTML = `<div class="list-view">
+    <div class="results-head">${esc(r.name)} · ${esc(txt('ui.lists.read_at',
+      { when: fmt.time(r.read_at) }))}</div>
+    <p class="hint">${esc(txt('ui.lists.what'))}</p>
+    ${r.notes.length ? `<details class="notice"><summary>${
+      esc(txt('ui.lists.limits'))}</summary>${
+      r.notes.map(n => `<div>${esc(n)}</div>`).join('')}</details>` : ''}
+    <div class="runbar">
+      ${v.chosen || r.sections.length < 2 ? '' : `<select id="list-section">${
+        r.sections.map(s => `<option value="${esc(s.name)}"${
+          s.name === r.section ? ' selected' : ''}>${esc(s.label)} (${
+          s.count.toLocaleString()})</option>`).join('')}</select>`}
+      ${v.chosen ? '' : `<input type="text" id="list-q" class="dv-filter"
+        placeholder="${esc(txt('ui.lists.filter'))}" value="${esc(v.q)}">
+      <button class="ghost" id="list-all"${r.total ? '' : ' disabled'}>${
+        esc(txt('ui.lists.add_all', { n: r.total.toLocaleString() }))}</button>`}
+      <button class="ghost" id="list-chosen">${esc(v.chosen
+        ? txt('ui.lists.every_row')
+        : txt('ui.lists.chosen', { n: r.chosen.toLocaleString() }))}</button>
+      ${v.chosen && r.total ? `<button class="ghost" id="list-none">${
+        esc(txt('ui.lists.remove_all'))}</button>` : ''}
+    </div>
+    ${!r.rows.length ? `<p class="empty">${esc(txt(v.chosen
+        ? 'ui.lists.none_chosen' : 'ui.lists.none'))}</p>` : `
+    <table class="dv-list list-rows"><thead><tr>
+      <th>${esc(txt('ui.lists.in_report'))}</th>${
+        head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${body}</tbody></table>
+    <div class="actions">
+      <button class="ghost" id="list-prev"${r.from ? '' : ' disabled'}>${
+        esc(txt('ui.lists.previous'))}</button>
+      <span class="hint">${esc(txt('ui.lists.page', {
+        from: (r.from + 1).toLocaleString(), to: to.toLocaleString(),
+        n: r.total.toLocaleString() }))}</span>
+      <button class="ghost" id="list-next"${to < r.total ? '' : ' disabled'}>${
+        esc(txt('ui.lists.next'))}</button>
+    </div>`}</div>`;
+
+  const go = more => { Object.assign(v, more); showList(); };
+  const on = (id, event, fn) => $(id)?.addEventListener(event, fn);
+  const send = async what => {
+    const got = await api.post('lists/report',
+                               { part: v.part, kind: v.kind, ...what });
+    if (got.error) toast(got.error);
+    else if (listView === v && !v.chosen) {
+      $('#list-chosen').textContent = txt('ui.lists.chosen',
+                                          { n: got.chosen.toLocaleString() });
+    }
+    return !got.error;
+  };
+  on('#list-section', 'change', e => go({ section: e.target.value, from: 0 }));
+  on('#list-prev', 'click', () => go({ from: Math.max(0, r.from - LIST_PAGE) }));
+  on('#list-next', 'click', () => go({ from: to }));
+  on('#list-chosen', 'click', () => go({ chosen: !v.chosen, from: 0 }));
+  on('#list-all', 'click', async () => {
+    if (await send({ on: true, section: r.section, all: true, q: v.q })) go({});
+  });
+  on('#list-none', 'click', async () => {
+    if (await send({ on: false })) go({ from: 0 });
+  });
+  const q = $('#list-q');
+  if (q) {
+    let wait;
+    q.addEventListener('input', () => {
+      clearTimeout(wait);
+      wait = setTimeout(() => go({ q: q.value, from: 0 }), 250);
+    });
+    if (typing) {
+      q.focus();
+      q.setSelectionRange(q.value.length, q.value.length);
+    }
+  }
+  const at = new Map(r.rows.map(x => [x.key, x]));
+  $$('[data-key]', box).forEach(c => c.addEventListener('change', async () => {
+    const x = at.get(c.dataset.key);
+    const ok = await send(c.checked
+      ? { on: true, section: r.section, rows: [[x.at, x.key]] }
+      : { on: false, keys: [x.key] });
+    if (!ok) c.checked = !c.checked;
+    else if (v.chosen && listView === v) go({});
+  }));
+  $$('[data-open]', box).forEach(b => b.addEventListener('click', () => {
+    const p = partIn(null, v.part);
+    if (p) showEntry(at.get(b.dataset.open).entry, p);
+  }));
+}
 
 function artCount(mode, r) {
   if (!r || r === true) return null;
@@ -7621,6 +7788,8 @@ async function loadSavedArtefacts() {
 function renderArtTree() {
   const box = $('#art-tree');
   if (!box) return;
+  if (!artPick || (listView && listView.kind !== artPick.mode)) listView = null;
+  paintArtBar();
   const partVal = $('#art-scope')?.value;
   if (partVal === '' || partVal == null) { box.innerHTML = ''; return; }
   const part = +partVal;
@@ -7651,6 +7820,7 @@ function renderArtTree() {
   box.innerHTML = rows.length ? rows.join('')
     : `<p class="empty">${txt('ui.nothing_read_yet_pick_artefact_press_examine')}</p>`;
   $$('#art-tree .at-row').forEach(el => el.addEventListener('click', () => {
+    listView = null;
     artPick = { mode: el.dataset.mode, product: el.dataset.product || null,
                 kind: el.dataset.kind || null };
     renderArtTree();
@@ -7664,6 +7834,7 @@ function showArtPick(part) {
   if (r === undefined) return;
   $('#triage-results').hidden = true;
   $('#art-results').hidden = false;
+  paintArtBar();
   if (artPick.mode === 'browser' && artPick.product) {
     return renderBrowserSlice(r, part, artPick.product, artPick.kind);
   }
@@ -7864,6 +8035,8 @@ function showPlugin() {
   const box = $('#art-results');
   $('#triage-results').hidden = true;
   box.hidden = false;
+  artPick = null;
+  renderArtTree();
   const why = !plugins.enabled || p.past ? txt('ui.plugins.off')
     : p.problem || (plugins.lock ? '' : plugins.lock_detail);
   const runs = plugins.runs.filter(r => r.plugin === p.id);
@@ -7994,6 +8167,7 @@ async function showPluginRun(id, from = 0) {
 function showCachedArtefact(mode, part) {
   const hit = artCache.get(artKey(mode, part));
   if (!hit) return false;
+  setArtPick(mode);
   if (mode === 'usn') { usnPage = 0; usnQuery = ''; usnReason = ''; loadUsn(part); return true; }
   if (mode === 'logfile') { logPage = 0; logQuery = ''; logOp = ''; loadLogfile(part); return true; }
   const draw = ART_RENDER[mode];
@@ -8005,10 +8179,9 @@ function showCachedArtefact(mode, part) {
 function cacheArtefact(mode, part, r) {
   if (r) {
     artCache.set(artKey(mode, part), r);
-    artPick = { mode, product: null, kind: null };
     $('#triage-results').hidden = true;
     $('#art-results').hidden = false;
-    renderArtTree();
+    setArtPick(mode);
   }
   return r;
 }
@@ -8039,6 +8212,8 @@ async function doArtifacts(force = false) {
   $('#triage-results').hidden = true;
   $('#art-results').hidden = false;
   if (!force && showCachedArtefact(artMode, part)) return;
+  artPick = null;
+  renderArtTree();
   box.innerHTML = `<p class="empty">${txt('ui.preview_entry.reading')}</p>`;
   if (artMode === 'vss') {
     return renderVss(cacheArtefact('vss', part, await api.get('vss', { part })), part);
@@ -8101,6 +8276,7 @@ async function doArtifacts(force = false) {
     if (have.loaded && have.part === part) {
       usnPage = 0; usnQuery = ''; usnReason = '';
       artCache.set(artKey('usn', part), true);
+      setArtPick('usn');
       return loadUsn(part);
     }
     const t = await api.post('usn', { part });
@@ -8113,6 +8289,7 @@ async function doArtifacts(force = false) {
         `<p class="empty">${esc(r.note)}</p>`; return null; }
     usnPage = 0; usnQuery = ''; usnReason = '';
     artCache.set(artKey('usn', part), true);
+    setArtPick('usn');
     return loadUsn(part);
   }
   if (artMode === 'logfile') {
@@ -8131,6 +8308,7 @@ async function doArtifacts(force = false) {
     }
     logPage = 0; logQuery = ''; logOp = '';
     artCache.set(artKey('logfile', part), true);
+    setArtPick('logfile');
     return loadLogfile(part);
   }
   if (artMode === 'shellbags') {
@@ -9767,6 +9945,7 @@ class TimelineGraph {
       start: this.view ? this.view[0] : undefined,
       end: this.view ? this.view[1] : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
+      only: tl.only || undefined,
     }).catch(() => null);
     if (seq !== this.seq || S.timeline?.key !== tl.key) return;
     if (!r || r.error || !Array.isArray(r.bins)) {
@@ -10199,14 +10378,15 @@ async function doTimeline() {
   try {
     const t = await api.post('timeline', {
       scope: k.scope, part: k.part, ev: k.ev,
-      include_accessed: $('#time-accessed').checked });
+      include_accessed: $('#time-accessed').checked,
+      lists: $('#time-lists').checked });
     const r = await awaitTask(t, x => x.found
       ? txt('ui.timeline.building_n', { n: fmt.count(x.found) })
       : txt('ui.building_timeline'));
     if (!r) return;
     if (r.error) return toast(r.error);
     if (timelineChoice()?.key !== k.key) return;
-    await showTimeline(k, r);
+    await showTimeline(k, r, []);
   } finally {
     $('#btn-timeline').disabled = false;
   }
@@ -10224,12 +10404,19 @@ async function loadStoredTimeline() {
       `<p class="empty">${txt('ui.timeline.none')}</p>`;
     return;
   }
-  await showTimeline(k, r.summary);
+  await showTimeline(k, r.summary, r.lists_since);
 }
 
-async function showTimeline(k, summary) {
+async function showTimeline(k, summary, since) {
   timelineGraph.reset();
-  S.timeline = { ...k, summary, rows: [], cursor: null, done: false,
+  const lists = summary.lists || [];
+  $('#time-only').hidden = !lists.length;
+  $('#time-only').innerHTML = [['', txt('ui.timeline.everything')],
+    ['files', txt('ui.timeline.files_only')],
+    ...lists.filter(l => l.events).map(l => [l.kind, `${l.name} (${
+      fmt.count(l.events)})`])].map(([value, label]) =>
+      `<option value="${esc(value)}">${esc(label)}</option>`).join('');
+  S.timeline = { ...k, summary, since: since || [], only: '', rows: [], cursor: null, done: false,
                  matched: null, loading: false, range: null,
                  q: $('#time-filter').value.trim(),
                  flagged: $('#time-flagged').checked };
@@ -10272,6 +10459,20 @@ function renderTimelineSummary() {
       ? txt('ui.timeline.by_name', { n: fmt.count(r.resolved_by_name) }) : '',
     txt('ui.timeline.built', { when: fmt.time(r.built_at),
                                who: esc(r.examiner || '—') }),
+    ...(r.lists || []).filter(l => l.rows).map(l => esc([
+      txt('ui.timeline.list', {
+        name: l.name, events: fmt.count(l.events), rows: fmt.count(l.rows),
+        when: fmt.time(l.read_at) }),
+      l.untimed ? txt('ui.timeline.list_untimed',
+                      { n: fmt.count(l.untimed) }) : '',
+      l.unzoned ? txt('ui.timeline.list_unzoned',
+                      { n: fmt.count(l.unzoned) }) : '',
+    ].filter(Boolean).join('. '))),
+    S.timeline.scope === 'volume' && !(r.lists || []).length
+      ? esc(txt('ui.timeline.no_lists')) : '',
+    S.timeline.since.length ? `<span class="warn">${esc(txt(
+      'ui.timeline.lists_since', { names: S.timeline.since.join(', ') }))}</span>`
+      : '',
     esc(r.note || ''),
   ].filter(Boolean);
   const miss = r.unresolved || [];
@@ -10297,6 +10498,7 @@ async function loadTimelinePage() {
       key: tl.key, limit: PAGE_ROWS,
       cursor: tl.cursor ? JSON.stringify(tl.cursor) : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
+      only: tl.only || undefined,
       start: tl.range ? tl.range[0] : undefined,
       end: tl.range ? tl.range[1] : undefined });
     if (S.timeline !== tl) return;
@@ -10326,9 +10528,12 @@ function timelineRowHTML(e, i) {
         <span class="act ${e.source === '$FILE_NAME' ? 'fn' : ''}">${esc(e.action)}</span>
         ${e.deleted ? `<span class="flag warn">${txt('ui.timeline.deleted_flag')}</span>` : ''}
         ${e.partial ? `<span class="flag">${txt('ui.timeline.from_tag')}</span>` : ''}
+        ${e.list ? `<span class="flag">${esc(e.source)}</span>` : ''}
         ${acrossExhibits && e.exhibit ? `<span class="flag">${esc(e.exhibit)}</span>` : ''}
       </div>
-      <div class="sub">${esc(e.path || e.name || '')}</div>
+      ${e.list ? `<div class="name">${esc(e.name || '')}</div>` : ''}
+      <div class="sub">${esc(e.path || e.name || '')}${
+        e.list && e.detail ? ` · ${esc(e.detail)}` : ''}</div>
     </div>`;
 }
 
@@ -10365,6 +10570,7 @@ function refilterTimeline() {
   S.timeline = { ...tl, rows: [], cursor: null, done: false, matched: null,
                  loading: false, range: timelineGraph.range(),
                  q: $('#time-filter').value.trim(),
+                 only: $('#time-only').value,
                  flagged: $('#time-flagged').checked };
   const box = $('#time-results');
   box.innerHTML = '';
@@ -10381,6 +10587,7 @@ $('#time-filter')?.addEventListener('input', () => {
   clearTimeout(timelineFilterTimer);
   timelineFilterTimer = setTimeout(refilterTimelineAndGraph, 250);
 });
+$('#time-only')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-flagged')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-zoom')?.addEventListener('click', () => timelineGraph.zoomToSelection());
 $('#time-clear')?.addEventListener('click', () => timelineGraph.select(null));
@@ -10465,16 +10672,19 @@ function showTimelineEvent(e, flag, onMedia = false) {
     ${kv([
       [txt('ui.kv.when'), fmt.time(e.time)],
       [txt('ui.kv.what'), e.action],
-      [txt('ui.kv.recorded_in'), e.source === '$FILE_NAME'
+      [txt('ui.kv.recorded_in'), e.list
+        ? e.source : e.source === '$FILE_NAME'
         ? '$FILE_NAME (kernel maintained)'
         : 'standard metadata (user writable)'],
-      [txt('ui.kv.size'), fmt.bytes(e.size), true],
+      e.list && e.detail && [txt('ui.timeline.kv_record'), e.detail],
+      !e.list && [txt('ui.kv.size'), fmt.bytes(e.size), true],
       e.offset != null && [txt('ui.kv.on_media'), `0x${fmt.hex(e.offset, 10)}`, true],
       [txt('ui.kv.state'), e.deleted ? 'deleted' : 'live'],
       e.exhibit && [txt('ui.timeline.kv_exhibit'), e.exhibit],
       e.tags && [txt('ui.timeline.kv_tags'), e.tags],
     ])}
     ${e.partial ? `<p class="notice">${txt('help.timeline.from_tag')}</p>` : ''}
+    ${e.list ? `<p class="hint">${esc(txt('help.timeline.from_list'))}</p>` : ''}
     ${flag ? `<h3>Timestamp observations</h3>
       ${flag.observations.map(o => `<div class="obs">
         <span class="sev">${esc(o.severity)} confidence</span>${esc(o.detail)}</div>`)

@@ -54,5 +54,8 @@
   "tz.custom_tag": "Custom tag",
   "unlock.bek_path": "/path/to/key.BEK",
   "viewer.hide": "Give the panel back to the list. Anything that points at bytes brings them back.",
-  "who.password_48_digits_eight_groups": "password, or 48 digits in eight groups"
+  "who.password_48_digits_eight_groups": "password, or 48 digits in eight groups",
+  "timeline.lists": "Adds the times in the Triage lists that have been read on this volume. Read the lists first.",
+  "timeline.only": "Show every event, only file times, or only one list",
+  "lists.export": "A ZIP with every row as CSV, and a text that says what the list does not hold"
 }

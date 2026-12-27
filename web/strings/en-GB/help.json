@@ -158,5 +158,6 @@
   "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events.",
   "linuxlogs.sweep": "Reading the system journal and the text logs, compressed ones too.",
   "logins.sweep": "Reading who signed in, when, and from where.",
-  "commands.sweep": "Reading the commands that shells kept for each user."
+  "commands.sweep": "Reading the commands that shells kept for each user.",
+  "timeline.from_list": "This is a time from a record, not from the file system. The path is that of the file the record is in. The whole record is in its list under Triage."
 }

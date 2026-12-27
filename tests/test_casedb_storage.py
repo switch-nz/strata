@@ -305,7 +305,7 @@ class KeepArtefact(unittest.TestCase):
             (evidence_id,)).fetchone()
 
     def test_files_the_artefact_under_the_queried_exhibit_not_the_active_one(self):
-        other = mock.Mock(evidence_id=2)
+        other = mock.Mock(evidence_id=2, readings={})
         self.session.keep_artefact("vss", 0, {"present": True}, ev=other)
         self.assertIsNone(self.saved_for(1))
         row = self.saved_for(2)
