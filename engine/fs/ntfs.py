@@ -6,7 +6,7 @@ import struct
 import datetime
 import threading
 
-from . import lznt1, ntfsnames, wof
+from . import lznt1, ntfsnames, ntfsreplay, wof
 from .. import native
 
 STANDARD_INFORMATION = 0x10
@@ -128,6 +128,9 @@ BAD_PIECES = ("A file's list of the records that describe it is damaged, or "
               "names are missing here.")
 SHORT_RUNS = ("The list of where a file's content is ends before the content "
               "does: the rest of the file is missing here.")
+NOT_IN_LOG = ("The content of a small file was not on the disk yet when the "
+              "volume was cut off, and its log has only how long it is. It "
+              "reads as zeros here.")
 NO_BITMAP = ("The list of which file records are in use is damaged, so "
              "whether any record that cannot be read was in use is not "
              "known.")
@@ -596,7 +599,10 @@ class NtfsFS:
     root_node = ROOT
 
     def __init__(self, source):
-        self.source = source
+        # `disk` is the volume as it is; `source` is what is read, with the
+        # changes that are only in the log in their places.
+        self.source = self.disk = source
+        self.replayed = None
         b = source.read_at(0, 512)
         if len(b) < 512 or b[3:11] != b"NTFS    ":
             raise ValueError("Not an NTFS volume boot record.")
@@ -639,6 +645,46 @@ class NtfsFS:
         self._tree_progress = 0.0
         self.tree_store = None
         self._load_mft_runs()
+        kept = dict(self._cache)
+        self._replay()
+        if self.source is self.disk:
+            self._cache = kept
+
+    def _replay(self):
+        """Put the changes that are only in the log in place, in memory.
+        `replayed` is then what was done, and stays None where the volume was
+        closed cleanly or nothing can be told of it."""
+        from .. import logfile
+        try:
+            if logfile.closed(self) is not False:
+                return
+            log = logfile.find(self)
+            if log.resident:
+                return
+            self.replayed = {"changes": 0, "undone": 0, "refused": 0,
+                             "newer": 0, "blank": 0, "cut": False,
+                             "unusable": None}
+            got = ntfsreplay.Replay(
+                lambda at, n: self.read_attr_range(log, at, n), log.real_size,
+                self.disk, self.cluster_size, self.cluster_count,
+                self.record_size, self.index_size)
+        except (ntfsreplay.NotUsable, struct.error, OSError) as exc:
+            if self.replayed is not None:
+                self.replayed["unusable"] = str(exc)
+            return
+        self.replayed.update(
+            changes=got.redone, undone=got.undone, refused=len(got.refused),
+            newer=len(got.newer), blank=len(got.blank), cut=got.cut)
+        if not got.clusters:
+            return
+        self.source = ntfsreplay.Overlay(self.disk, self.cluster_size,
+                                         got.clusters)
+        self._cache.clear()
+        self.findings = []
+        self.damage = Damage()
+        self._load_mft_runs()
+        for n in got.blank:
+            self.damage.add(NOT_IN_LOG, "record %d" % n, "mft:%d" % n)
 
     def _load_mft_runs(self):
         at = self.mft_offset
@@ -1445,6 +1491,7 @@ class NtfsFS:
             "mft_record_size": self.record_size,
             "mft_records": int(self.record_count),
             "serial": "%016X" % self.serial,
+            "log_replayed": self.replayed,
             "findings": list(self.findings),
             "damage": self.damage_texts(),
         }

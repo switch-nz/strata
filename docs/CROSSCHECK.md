@@ -604,13 +604,32 @@ agree too; it does not get through all of those logs, so there it checks only a
 part. In one of them it takes two places in the middle of old records for
 records, and says itself that they are bad.
 
+The same script makes the changes in each log the way Strata does when a volume
+was not closed cleanly, from the first record that the log has from its beginning on,
+and compares the result with what Windows wrote to the disk itself. On
+the M57 "Terry" image 1,181 file records and index blocks come out as they are on the
+disk, and on the recovered Windows 11 volume below 399. None differ, and every
+change fits. Another 34 differ only in the content of small files, which the
+log does not always have. 22 are in another state on the disk and cannot be compared.
+
+By hand, volumes that were not closed cleanly were recovered with `ntfsrecover` and
+compared with Strata's replay: five Windows 11 volumes copied in use, the one whose
+power was cut, and a Windows XP disk of the M57 scenario
+(`jo-2009-11-20-oldComputer.E01`), the only one of 79 public disk images looked at that was
+not closed cleanly. The two agree but for what is not in use, the copy of
+the first file records, the sequence number of a file record that is given up, one
+unfinished change that Strata undoes and `ntfsrecover` leaves, and one file that
+`ntfsrecover` makes empty and Windows does not.
+
 `tests/crosscheck_knownstorage.py` takes a Windows 11 volume whose power was cut
 while files were being made, renamed, moved and deleted, and a copy of it after
 Windows had recovered it. All 1,388 names of the changes that Windows recovered are in
 the log as Strata reads it, and only the first of the two is said not to have been
-closed cleanly. Without the log replayed, 60 of the 325 files that Windows
-recovers are not listed there and 14 are different; on the recovered copy every
-file agrees.
+closed cleanly. With the log replayed, all 325 files are there with the content
+that Windows recovers; without it 60 were not listed and 14 were different. The file
+records and index blocks that the replay changes are as Windows left them, except for
+the times in one folder entry; 95 that Windows had changed again by the time the
+copy was made are not compared.
 
 ## Whole operating system disks
 

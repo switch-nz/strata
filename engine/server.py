@@ -1251,7 +1251,11 @@ class Session:
             parents = [p for p in parents if p != base]
         want = treecache_mod.stamp(
             base or ev.path, offset, snap=snap, parents=parents,
-            extra=getattr(ev.image, "stamp_extra", ""))
+            # An earlier version kept a listing of the same volume without
+            # the changes that are only in its log.
+            extra=getattr(ev.image, "stamp_extra", "")
+            + (" log" if getattr(fs, "disk", fs) is not
+               getattr(fs, "source", fs) else ""))
         if slot == "lost_store":
             path = os.path.splitext(path)[0] + "-lost.json"
             fs.lost_store = (lambda: treecache_mod.load_lost(path, want),

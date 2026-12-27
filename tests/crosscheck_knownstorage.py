@@ -14,17 +14,19 @@ DIR holds the samples that tests/knownstate/storage.ps1 made, unpacked:
   being changed, and ntfslog-after.img, the same after Windows had recovered it.
   The log must have the name of every file that was made, renamed, moved or
   deleted up to the change that Windows recovered it to, and only the first of
-  the two may be said not to have been closed cleanly.
+  the two may be said not to have been closed cleanly. With the log replayed,
+  the first must have the files that Windows has after it recovered it, and
+  every file record and index block the replay changed must be as Windows left
+  it, unless Windows has changed it since.
 
-Strata does not replay the log. How many of the files that Windows recovers it
-does not have as Windows does is printed, not counted. Exits with 1 when
-anything differs."""
+Exits with 1 when anything differs."""
 
 import argparse
 import collections
 import hashlib
 import json
 import os
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -126,6 +128,74 @@ def dynamic(c, folder, style):
         img.close()
 
 
+def blocks(fs, lcn):
+    """{(cluster, place in it): (LSN, content in use, the times and sizes in
+    its folder entries)} of the file records or index blocks in a cluster."""
+    out, size = {}, fs.cluster_size
+    raw = fs.source.read_at(lcn * size, size)
+    step = {b"FILE": fs.record_size, b"INDX": fs.index_size}.get(raw[:4])
+    for at in range(0, size, step or size):
+        buf = logfile.apply_fixups(raw[at:at + step]) if step else None
+        if buf is None:
+            continue
+        buf, times = bytearray(buf), []
+        usa, count = struct.unpack_from("<HH", buf, 4)
+        buf[usa:usa + 2 * count] = bytes(2 * count)
+        if raw[:4] == b"FILE":
+            end, = struct.unpack_from("<I", buf, 24)
+        else:
+            end = 24 + struct.unpack_from("<I", buf, 28)[0]
+            e = 24 + struct.unpack_from("<I", buf, 24)[0]
+            while e < end and not buf[e + 12] & 2:
+                times.append(bytes(buf[e + 24:e + 80]))
+                buf[e + 24:e + 80] = bytes(56)
+                e += struct.unpack_from("<H", buf, e + 8)[0] or end
+        out[lcn, at] = (struct.unpack_from("<Q", buf, 8)[0],
+                        bytes(buf[16:end]), times)
+    return out
+
+
+def as_recovered(c, folder):
+    """The file records and index blocks after the replay, and as Windows left
+    them. The recovered volume was opened by Windows, which changes some: a
+    block it changed has another LSN, but not one in which it only brought the
+    times and sizes of a file up to date."""
+    opened = []
+    for image in ("ntfslog.img", "ntfslog-after.img"):
+        img = ewf.open_image(os.path.join(folder, image))
+        layout = volume.scan(img)
+        opened.append(ntfs.open_fs(volume.region(img, layout, next(
+            p for p in layout["partitions"]
+            if p.get("detected") == "NTFS"))))
+    ours, windows = opened
+    did = ours.replayed or {}
+    c.eq("the replay", "ntfslog.img", "changes that did not fit, records "
+         "newer than the log, reason not to use the log",
+         (did.get("refused"), did.get("newer"), did.get("unusable")),
+         (0, 0, None))
+    c.eq("the replay", "ntfslog.img", "changes made",
+         did.get("changes", 0) > 0, True)
+    since = entries = newer = 0
+    for lcn in sorted(getattr(ours.source, "clusters", ())):
+        there = blocks(windows, lcn)
+        for place, (lsn, data, times) in blocks(ours, lcn).items():
+            if there.get(place, (None,))[0] != lsn:
+                since += 1
+                continue
+            entries += len(times)
+            newer += sum(a != b for a, b in zip(times, there[place][2]))
+            c.eq("the replay", "ntfslog.img", "block %x + %d" % place,
+                 hashlib.sha256(data).hexdigest(),
+                 hashlib.sha256(there[place][1]).hexdigest())
+    print("the replay: %d changes made, %d undone; %d file records and index "
+          "blocks were changed again by Windows since and are not compared; "
+          "%d of %d folder entries in the others have other times or sizes"
+          % (did.get("changes", 0), did.get("undone", 0), since, newer,
+             entries))
+    c.eq("the replay", "ntfslog.img", "at most one in fifty of the entries "
+         "has other times", newer * 50 <= entries, True)
+
+
 def in_log(c, folder):
     said = load(folder, "ntfslog.json")
     changes = [s for s in said["steps"] if s.get("state") == "begin"]
@@ -189,12 +259,14 @@ def in_log(c, folder):
         differ = [k for k in files if k in got and
                   got[k] != files[k]["sha256"]]
         print("%s: Windows has the files as after change %d, %d names of the "
-              "changes are in the log; of %d files %d are not listed and %d are different "
-              "without the log" % (image, last, sum(found), len(files),
-                                   len(lost), len(differ)))
-        if closed:
-            c.eq("the log", image, "files as Windows lists them",
-                 (lost, differ), ([], []))
+              "changes are in the log; %d of %d files are as Windows has them"
+              % (image, last, sum(found),
+                 len(files) - len(lost) - len(differ), len(files)))
+        c.eq("the log", image, "files as Windows lists them",
+             (lost, differ), ([], []))
+        c.eq("the log", image, "files that Windows does not list",
+             [k for k in got if k not in files and not k.startswith(
+                 (WINDOWS_OWN, "/$", "/<"))], [])
 
 
 def main():
@@ -206,6 +278,7 @@ def main():
     for style in ("mbr", "gpt"):
         dynamic(c, a.sample, style)
     in_log(c, a.sample)
+    as_recovered(c, a.sample)
     bad = [r for r in c.rows if not r[2]]
     for area in dict.fromkeys(r[0] for r in c.rows):
         rows = [r[2] for r in c.rows if r[0] == area]
