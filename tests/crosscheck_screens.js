@@ -42,6 +42,10 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   await post('open', { path: truth.disks.A, examiner: 'Tester',
                        case: path.join(work, 'case') });
   await page.reload();
+  // strings.js brings in app.js, which a slow computer may still be fetching
+  // when the page counts as loaded. Run after it, or it puts its own toast()
+  // back over the one below.
+  await page.waitForFunction(() => typeof toast === 'function');
   await page.waitForTimeout(1500);
 
   // Helpers for the page itself.
