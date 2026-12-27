@@ -658,8 +658,14 @@ takes from the log, all 4,021,722 used clusters and all 301,548 names do. Linux'
 driver (`ntfs3`, 6.8) recovered a copy of the same volume: the same clusters are in use,
 and 375 of 393 index blocks are the same. In the other 18 it keeps entries that
 do not belong there, 14 of them of files that do not have that name.
-libfsntfs reads all 186,272 names and their content in the recovered volume as
-Strata does.
+On the disk of the "Narcos-3" scenario it is the same: 9,250 changes, after which 212,274
+names and 3,105,162 clusters add up. On a used 500 GB laptop disk (the "Owl" scenario),
+all 611,366 names and 15,905,422 clusters add up, and so does the older of its two
+shadow copies. In the newer one a file that was being deleted is half gone (2 names,
+78 clusters); libvshadow reads the same bytes there.
+
+On the recovered volumes of both Narcos disks libfsntfs reads the names and the content
+as Strata does, but for three small files that it cannot decompress.
 
 ## Whole operating system disks
 

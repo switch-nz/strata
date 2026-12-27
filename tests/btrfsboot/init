@@ -7,6 +7,8 @@ export PATH=/usr/sbin:/bin:/sbin
 mount -t proc proc /proc
 mount -t devtmpfs dev /dev
 mount -t sysfs sys /sys
+# The kernel would write its own lines into the middle of these.
+echo 1 > /proc/sys/kernel/printk
 mkdir -p /tmp /mnt
 while read m; do insmod /modules/$m || echo "NOT LOADED $m"; done < /modules/order
 

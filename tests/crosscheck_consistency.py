@@ -20,6 +20,8 @@ part which does not depend on what another program makes of the log. A volume
 that is damaged, or was written by something else than Windows, can fail it by
 itself: the counts are printed, and the reason has to be looked for.
 
+The volume's shadow copies are checked in the same way.
+
 Names are printed only for published images, or with --names. Exits with 1 when
 something does not add up."""
 
@@ -31,7 +33,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import crosscheck_public as public                              # noqa: E402
-from engine import ewf, logfile, volume                         # noqa: E402
+from engine import ewf, logfile, volume, vss                         # noqa: E402
 from engine.fs import ntfs                                      # noqa: E402
 
 FILE_NAME, DATA, INDEX_ROOT, INDEX_ALLOCATION, BITMAP = \
@@ -159,7 +161,13 @@ def volumes(path):
     layout = volume.scan(img)
     for part in layout["partitions"]:
         if "NTFS" in (part.get("detected") or ""):
-            yield part["offset"], volume.region(img, layout, part)
+            source = volume.region(img, layout, part)
+            yield str(part["offset"]), source
+            # Its shadow copies are volumes too.
+            for i, copy in enumerate(vss.snapshots(source)["snapshots"]):
+                yield "%d, shadow copy of %s" % (
+                    part["offset"], copy["created_at"]), \
+                    vss.open_snapshot(source, i, {})
 
 
 def main():
@@ -183,8 +191,8 @@ def main():
     bad = 0
     for path, name, show in todo:
         try:
-            for offset, source in volumes(path):
-                bad += check(ntfs.open_fs(source), "%s at %d" % (name, offset),
+            for where, source in volumes(path):
+                bad += check(ntfs.open_fs(source), "%s at %s" % (name, where),
                              show)
         except ewf.UnsupportedContainer as exc:
             print("%s: not opened (%s)" % (name, str(exc)[:100]))
