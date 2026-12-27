@@ -395,6 +395,32 @@ def _logfile_seed():
     return b.logfile(specs)[0]
 
 
+def run_ntfs_replay(data):
+    """A volume that was cut off: with only its log damaged, it must open."""
+    from engine.ewf import OffsetReader
+    from engine.fs import ntfs
+    whole = bytearray(_whole_unclean()[0])
+    at, size = _whole_unclean()[1:]
+    data = data[:size]
+    whole[at:at + len(data)] = data
+    _walk_fs(ntfs.open_fs(OffsetReader(BytesImage(whole), 0, len(whole))))
+
+
+def _whole_unclean(_kept=[]):
+    """(the volume, where its log is, how long it is)"""
+    if not _kept:
+        import imagebuild_ntfs as n
+        import imagebuild_replay as b
+        img = b.with_unfinished()
+        _kept.append((img, b.FREE * n.CLUSTER, 10 * 4096))
+    return _kept[0]
+
+
+def _ntfs_replay_seed():
+    img, at, size = _whole_unclean()
+    return img[at:at + size]
+
+
 def run_lzfse(data):
     from engine import lzfse
     try:
@@ -1350,6 +1376,7 @@ def targets():
                      run_reglog)
     out["blockfile"] = (_blockfile_seed, run_blockfile)
     out["logfile"] = (_logfile_seed, run_logfile)
+    out["ntfs-replay"] = (_ntfs_replay_seed, run_ntfs_replay)
     out["lzbitmap"] = (_lzbitmap_seed, run_lzbitmap)
     out["lzfse"] = (_lzfse_seed, run_lzfse)
     out["dmg"] = (_dmg_seed, run_dmg)

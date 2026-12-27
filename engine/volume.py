@@ -317,7 +317,8 @@ def _ntfs_note(source, offset, size):
     from .ewf import OffsetReader
     from .fs.ntfs import open_fs
     try:
-        closed = logfile.closed(open_fs(OffsetReader(source, offset, size)))
+        fs = open_fs(OffsetReader(source, offset, size))
+        closed, did = logfile.closed(fs), fs.replayed
     except (ValueError, OSError, struct.error, AttributeError):
         return None
     if closed is None:
@@ -326,12 +327,37 @@ def _ntfs_note(source, offset, size):
                 "was not, its last changes can be missing here.")
     if closed:
         return None
-    return ("This NTFS volume was not closed cleanly: its log ($LogFile) says "
+    text = ("This NTFS volume was not closed cleanly: its log ($LogFile) says "
             "that it was still in use. That is so after a power cut or a "
             "crash, when the image was made while the system was running, and "
-            "when Windows was hibernated or shut down with Fast Startup. Its "
-            "last changes can be only in the log, which Strata does not "
-            "replay." + MISSING.replace("Linux", "Windows"))
+            "when Windows was hibernated or shut down with Fast Startup. ")
+    if did is None or did["unusable"]:
+        return (text + "Its last changes can be only in the log, which Strata "
+                "could not use%s." % (" (%s)" % did["unusable"] if did else "")
+                + MISSING.replace("Linux", "Windows"))
+    if did["changes"] or did["undone"]:
+        undone = "; unfinished ones undone: %d" % did["undone"] \
+            if did["undone"] else ""
+        text += ("Strata has replayed the log in memory (changes made: %s%s), "
+                 "as Windows does when it next mounts the volume. The "
+                 "evidence is not changed, and the raw bytes are shown "
+                 "without them." % (format(did["changes"], ","), undone))
+    else:
+        text += "No change in the log is missing from its place on the disk."
+    if did["refused"]:
+        text += (" Changes in the log that did not fit what is on the disk "
+                 "were left out (%d places)." % did["refused"])
+    if did["cut"]:
+        text += (" Part of the end of the log could not be read, so the very "
+                 "last changes can be missing.")
+    if did["newer"]:
+        text += (" Some of the volume was written after the end of the log, "
+                 "as when a disk in use is imaged, so parts of it can be of "
+                 "different moments.")
+    if did["blank"]:
+        text += (" The content of some small files (%d) is not in the log and "
+                 "reads as zeros." % did["blank"])
+    return text
 
 def _hfsplus_note(source, offset, size, detected):
     from .ewf import OffsetReader

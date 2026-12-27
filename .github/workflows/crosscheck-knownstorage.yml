@@ -11,6 +11,7 @@ on:
       - "engine/ldm.py"
       - "engine/logfile.py"
       - "engine/fs/ntfs.py"
+      - "engine/fs/ntfsreplay.py"
       - "tests/crosscheck_knownstorage.py"
       - ".github/workflows/crosscheck-knownstorage.yml"
   workflow_dispatch:
