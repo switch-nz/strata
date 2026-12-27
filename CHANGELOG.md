@@ -91,7 +91,8 @@ records, not how the code changed.
   was. On one real disk that was 116,379 of 319,450 files. This is now
   said with the file and with its hash, and in the list written beside exported files.
 - Opening a shadow copy for the first time no longer stops with an internal error.
-- File slack on APFS is shown at its right place.
+- File slack is shown at its right place on APFS, and on NTFS, ext and exFAT where space is
+  set aside beyond the end of a file.
 - The list written beside exported files (manifest.csv) names each file that could not be
   exported, and says where one was not read to its end.
 - **Exported files never replace one another.** When a folder held a deleted file and a file

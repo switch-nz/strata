@@ -6319,23 +6319,37 @@ def _entry_from_body(fs, body):
         entry["start_cluster"] = n
     return entry
 
-def _free_name(path):
-    """`path`, or the first name like it that nothing on this computer has."""
+def _inside(folder, path):
+    """`path` made absolute, refused where it is not in `folder`."""
+    path = os.path.abspath(path)
+    if not path.startswith(os.path.abspath(folder)):
+        raise ValueError("%s is not in %s" % (path, folder))
+    return path
+
+def _free_name(folder, path):
+    """`path`, or the first name like it that nothing in `folder` has."""
+    path = _inside(folder, path)
     stem, ext = os.path.splitext(path)
     n = 1
     while os.path.lexists(path):
         n += 1
-        path = "%s (%d)%s" % (stem, n, ext)
+        path = _inside(folder, "%s (%d)%s" % (stem, n, ext))
     return path
 
-def _same_content(path, sha256):
-    if not os.path.isfile(path):
-        return False
+def _keep_once(folder, path, wanted, sha256):
+    """Where an export of this digest is, once `path` is removed again if
+    `wanted`, whose name was taken, has the same content."""
+    path, wanted = _inside(folder, path), _inside(folder, wanted)
+    if path == wanted or not os.path.isfile(wanted):
+        return path
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open(wanted, "rb") as f:
         for piece in iter(lambda: f.read(1 << 20), b""):
             h.update(piece)
-    return h.hexdigest() == sha256
+    if h.hexdigest() != sha256:
+        return path
+    os.unlink(path)
+    return wanted
 
 def _index_key(offset, snap):
     """Each snapshot has a tree of its own to build, beside the volume's."""
@@ -6375,7 +6389,7 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         # A deleted file and the one that took its name have one path, and so
         # may two names this computer cannot tell apart: neither may replace
         # what was exported before it.
-        safe = _free_name(safe)
+        safe = _free_name(out_dir, safe)
     md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
     written, size = 0, _stream_size(fs, entry, stream)
     try:
@@ -6393,9 +6407,8 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
             pass
         raise
     digest = sha256.hexdigest()
-    if safe != wanted and _same_content(wanted, digest):
-        os.unlink(safe)
-        safe = wanted
+    if not dest:
+        safe = _keep_once(out_dir, safe, wanted, digest)
     session.case.log("export.item", {"path": entry.get("path"),
                                      "stream": stream or None,
                                      "dest": safe, "bytes": written,
@@ -6430,7 +6443,7 @@ def _append_manifest(out_dir, rec, session):
     cols = MANIFEST_COLS
     if not fresh:
         # One begun by an earlier Strata has fewer columns.
-        with open(path, newline="", encoding="utf-8") as f:
+        with open(_inside(out_dir, path), newline="", encoding="utf-8") as f:
             cols = next(csv.reader(f), None) or cols
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

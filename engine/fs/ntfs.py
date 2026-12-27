@@ -1,5 +1,6 @@
 from .streams import NoSuchStream
 from .damage import Damage, no_record
+from .ranges import slack_of
 import array
 import collections
 import struct
@@ -1481,15 +1482,10 @@ class NtfsFS:
                 self._whole_runs(rec, a)
             if a.name == want and not a.resident:
                 info["runs"] = self.attribute_extents(a)
-                if a.real_size % self.cluster_size:
-                    last = [r for r in info["runs"] if not r["sparse"]]
-                    if last:
-                        used_in_last = a.real_size % self.cluster_size
-                        tail = last[-1]
-                        info["slack"] = {
-                            "offset": tail["offset"] + tail["length"] - (
-                                self.cluster_size - used_in_last),
-                            "length": self.cluster_size - used_in_last}
+                slack = None if a.compressed else slack_of(
+                    info["runs"], a.real_size, self.cluster_size)
+                if slack:
+                    info["slack"] = slack
         if stream and not found:
             info["stream_missing"] = True
             info.pop("runs", None)

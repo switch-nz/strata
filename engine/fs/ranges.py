@@ -9,6 +9,21 @@ def known(run, at):
         raise ValueError(UNKNOWN % at)
 
 
+def slack_of(runs, size, unit):
+    """What follows a file's last byte in the block (of `unit` bytes) it is
+    in, or None. Runs may go on: space set aside for the file is no slack."""
+    tail, at = size % unit, 0
+    if not tail:
+        return None
+    for r in runs:
+        if at < size <= at + r["length"]:
+            if r.get("sparse") or r["offset"] is None:
+                return None
+            return {"offset": r["offset"] + size - at, "length": unit - tail}
+        at += r["length"]
+    return None
+
+
 def read_runs(source, runs, off, length):
     if off < 0 or length <= 0:
         return b""

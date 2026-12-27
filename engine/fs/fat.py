@@ -587,7 +587,7 @@ class FatFS(fatlost.Lost):
         used_in_last = entry["size"] % self.cluster_size
         if used_in_last == 0:
             return None
-        last = clusters[-1]
+        last = clusters[entry["size"] // self.cluster_size]
         off = self.cluster_offset(last) + used_in_last
         return {"offset": off, "length": self.cluster_size - used_in_last}
 

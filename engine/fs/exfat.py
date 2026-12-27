@@ -1,5 +1,5 @@
 from .streams import UnsupportedStream
-from .ranges import read_runs
+from .ranges import read_runs, slack_of
 from .damage import Damage, short_read
 from . import fatlost
 from .fat import AFTER_END, BAD_ENTRY, BROKEN, LOST
@@ -430,16 +430,7 @@ class ExfatFS(fatlost.Lost):
     def slack(self, entry):
         if entry["is_dir"] or not entry["size"]:
             return None
-        tail = entry["size"] % self.cluster_size
-        if not tail:
-            return None
-        runs = self.runs(entry)
-        if not runs:
-            return None
-        last = runs[-1]
-        return {"offset": last["offset"] + last["length"]
-                - (self.cluster_size - tail),
-                "length": self.cluster_size - tail}
+        return slack_of(self.runs(entry), entry["size"], self.cluster_size)
 
     def stat(self, entry):
         if entry.get("made"):
