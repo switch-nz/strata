@@ -1,6 +1,7 @@
 """SQLite databases, against SQLite itself: tests/crosscheck_sqlite.py makes
 them, and Python's own sqlite3 says what is in them."""
 import os
+import random
 import shutil
 import sqlite3
 import sys
@@ -149,6 +150,65 @@ class Wal(Folder):
         # Some lie where SQLite wrote again.
         self.assertGreater(len(gone & found), 0.9 * len(gone))
         self.assertEqual(got["freelist_pages"], free)
+
+    def test_nothing_is_called_deleted_that_is_not(self):
+        """What a database had at any time is kept here, and each row that is
+        recovered must be one of those, and no longer there."""
+        r = random.Random(4)
+        words = "alpha beta gamma d\u00e9lta \u6771\u4eac login mail".split()
+        path = os.path.join(self.dir, "busy.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, "
+                    "title TEXT, visits INTEGER, last INTEGER)")
+        con.execute("CREATE INDEX by_url ON urls(url)")
+        there, ever, n = {}, set(), 0
+        con.execute("BEGIN")
+        for _step in range(4000):
+            what = r.random()
+            if what < 0.6 or not there:
+                n += 1
+                there[n] = ("https://%s.example/%s?q=%d" % (
+                    r.choice(words[:3]), "/".join(r.choices(words, k=4)), n),
+                    " ".join(r.choices(words, k=r.randrange(6))) or None, 1,
+                    TIME + r.randrange(10 ** 12))
+                con.execute("INSERT INTO urls VALUES (?,?,?,?,?)",
+                            (n,) + there[n])
+                ever.add((n,) + there[n])
+                continue
+            k = r.choice(list(there))
+            if what < 0.75:
+                url, title, visits, last = there[k]
+                there[k] = (url, title, visits + 1, last + r.randrange(10**9))
+                con.execute("UPDATE urls SET visits = ?, last = ? WHERE "
+                            "id = ?", there[k][2:] + (k,))
+                ever.add((k,) + there[k])
+            else:
+                del there[k]
+                con.execute("DELETE FROM urls WHERE id = ?", (k,))
+        con.execute("COMMIT")
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()["records"]
+        rows = [x for x in got if len(x["values"]) == 5]
+        index = [x for x in got if len(x["values"]) == 2]
+        self.assertGreater(len(rows), 100)
+        self.assertEqual(len(rows) + len(index), len(got))
+        now = {(k,) + v for k, v in there.items()}
+        for x in rows:
+            k, values = x["rowid"], tuple(x["values"][1:])
+            was = {e for e in ever if e[1:] == values}
+            self.assertTrue(was, values)
+            self.assertFalse(was & now, values)
+            if k is not None:
+                self.assertIn((k,) + values, was)
+                self.assertNotIn(k, there)
+            self.assertEqual(any(e[1] == values[0] for e in now),
+                             "still there" in x.get("note", ""))
+        for x in index:
+            url, k = x["values"]
+            self.assertIn((k, url), {e[:2] for e in ever})
+            self.assertNotIn(k, there)
 
     def test_a_number_before_a_deleted_row_does_not_hide_it(self):
         path = os.path.join(self.dir, "one.db")

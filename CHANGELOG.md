@@ -54,12 +54,21 @@ records, not how the code changed.
 - **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
   Windows often does, binary, and said that they held no printable text.
 
-- **Deleted rows in SQLite databases**, in the database view and in browser history. Most
-  were missed: Strata looked at a few of the pages that SQLite gives back when rows are
-  deleted, not at the others, and in the free space of a page a number before a row could
-  hide it. In twelve test databases with 12,009 deleted rows, 399 were found; now 11,382
-  are. Rows that were not found were not reported as absent, but if you relied on there being
-  none, look again. A saved Browser result is read anew.
+- **Deleted rows in SQLite databases**, in the database view and in browser history. In all
+  versions so far, most deleted rows were missed, and most of what was listed as recovered was
+  not a row: pieces of other data, or rows that are still in the database. On the databases
+  of four used computers and a phone, nearly all of about 10,000 entries read from free
+  space were such pieces. Now:
+  - every page that SQLite has given back is searched, not only a few. In twelve test
+    databases, 11,382 of 12,009 deleted rows are found, where it was 399;
+  - a row is listed only when its length and layout hold together, and not when it is still
+    in the database. In tests against databases whose whole past was known, every row listed
+    was right;
+  - a row of which only the start is left, or whose text is also in a row that is
+    still there, says so.
+
+  Do not rely on recovered rows from earlier versions; list them again. Saved Browser results
+  are read anew. The rows of the database itself were right.
 - **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
   messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
   not list these yet; both screens now say how many there are and where. On a used Mac's

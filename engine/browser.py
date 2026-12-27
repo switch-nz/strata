@@ -293,7 +293,7 @@ def recovered_urls(db, limit=5000):
                 break
         out.append({"url": url, "title": title, "visited_at": stamp,
                     "deleted": True, "page": r.get("page"),
-                    "source": r.get("source")})
+                    "source": r.get("source"), "note": r.get("note")})
     return out
 
 # Of the folder a program keeps its profiles in, on Windows, macOS and Linux.

@@ -5290,7 +5290,8 @@ function renderSqlite(r) {
       ${recs.length ? `<table class="reg-vals"><thead><tr><th>Page</th>
         <th>Recovered from</th><th>Values</th></tr></thead><tbody>
         ${recs.map(x => `<tr class="is-del">
-          <td class="ty">${x.page}</td><td class="ty">${esc(x.source)}</td>
+          <td class="ty">${x.page}</td><td class="ty">${esc(x.source)}${
+            x.note ? '; ' + esc(x.note) : ''}</td>
           <td class="dv">${esc(x.values.map(v => v === null ? '∅'
             : String(v)).join(' | '))}</td></tr>`).join('')}
       </tbody></table>` : '<p class="empty">Nothing recoverable.</p>'}`;
