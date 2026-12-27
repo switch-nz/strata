@@ -117,7 +117,9 @@ def _value(vtype, raw, chunk=None, offset=None, depth=0):
             # SizeT: written in hex, as Windows writes it
             return "0x%x" % int.from_bytes(raw, "little")
         if vtype == 0x11:
-            return filetime(struct.unpack_from("<Q", raw, 0)[0])
+            v = struct.unpack_from("<Q", raw, 0)[0]
+            # A number too large for a date is shown, not left out.
+            return filetime(v) or ("0x%x" % v if v else None)
         if vtype == 0x12:
             y, mo, _, d, h, mi, s, ms = struct.unpack_from("<8H", raw, 0)
             return "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" % (y, mo, d, h, mi, s, ms)
@@ -466,6 +468,8 @@ def _summarise(flat, picked=None):
             return None
         picked = [pick(suffix) for _name, suffix in SUMMARY_KEYS]
     out = dict(zip([name for name, _suffix in SUMMARY_KEYS], picked))
+    if str(out["created"]).startswith("0x"):
+        out["created"] = None       # not a date; its field shows the number
     level = out["level"]
     if isinstance(level, str):
         try:

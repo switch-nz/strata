@@ -53,6 +53,8 @@ records, not how the code changed.
   size of 0 and called damaged; on a public macOS 10.15 disk that was 52,373 files.
   Saved versions of documents, whose content macOS keeps elsewhere, now show their size
   and say so. Look again at any APFS or HFS+ volume with files "flagged compressed".
+- **A date in an event that is too large to be one is shown as its number.** It was left
+  empty, as if the event had no such value.
 - **A "/" in the name of a file on HFS+ is shown as ":"**, as macOS does in paths. Shown as
   "/" it looked like another folder in every path, export and report. On a public Mac
   disk that was 407 files and folders, web history saved by Safari among them.

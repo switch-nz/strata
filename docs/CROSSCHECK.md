@@ -643,6 +643,24 @@ records and index blocks that the replay changes are as Windows left them, excep
 the times in one folder entry; 95 that Windows had changed again by the time the
 copy was made are not compared.
 
+## NTFS volumes that must add up
+
+`tests/crosscheck_consistency.py` needs no other reader. NTFS keeps the same facts in
+more than one place, and it checks that they agree as Strata reads them: the clusters
+of all files with `$Bitmap`, and the names and sequence numbers in the folders with
+those in the files' own records. The *Cross-check (public images)* workflow runs it on
+the NTFS volumes there, and all of it adds up.
+
+By hand it was run on the Windows 10 disk of the "Narcos-2" scenario (Digital Corpora),
+which nobody had looked at with Strata before and which was not closed cleanly. As the
+disk is, 6,463 clusters and 342 names do not add up. With the 21,687 changes that Strata
+takes from the log, all 4,021,722 used clusters and all 301,548 names do. Linux's own
+driver (`ntfs3`, 6.8) recovered a copy of the same volume: the same clusters are in use,
+and 375 of 393 index blocks are the same. In the other 18 it keeps entries that
+do not belong there, 14 of them of files that do not have that name.
+libfsntfs reads all 186,272 names and their content in the recovered volume as
+Strata does.
+
 ## Whole operating system disks
 
 `tests/crosscheck_osimages.py` compares every file on disks that

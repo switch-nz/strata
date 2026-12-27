@@ -29,6 +29,7 @@ on:
       - 'engine/timeline.py'
       - 'tests/crosscheck_lostfolders.py'
       - 'tests/crosscheck_ntfslog.py'
+      - 'tests/crosscheck_consistency.py'
       - 'engine/logfile.py'
       - 'engine/fs/ntfsreplay.py'
       - 'engine/fs/fatlost.py'
@@ -55,6 +56,7 @@ on:
       - 'engine/timeline.py'
       - 'tests/crosscheck_lostfolders.py'
       - 'tests/crosscheck_ntfslog.py'
+      - 'tests/crosscheck_consistency.py'
       - 'engine/logfile.py'
       - 'engine/fs/ntfsreplay.py'
       - 'engine/fs/fatlost.py'
@@ -140,6 +142,9 @@ jobs:
       - name: The log of NTFS volumes
         if: always()
         run: python3 tests/crosscheck_ntfslog.py
+      - name: NTFS volumes that must add up
+        if: always()
+        run: python3 tests/crosscheck_consistency.py
       - name: Folders on FAT that nothing names
         if: always()
         run: python3 tests/crosscheck_lostfolders.py

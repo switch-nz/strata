@@ -437,8 +437,11 @@ fn value_inner(ch: &Chunk, vtype: u8, raw: &[u8], offset: Option<u64>, depth: u3
         }
         0x11 => {
             need(raw, 8)?;
-            match filetime(le(raw, 8)) {
+            let v = le(raw, 8);
+            match filetime(v) {
                 Some(s) => Val::s(s),
+                // A number too large for a date is shown, not left out.
+                None if v != 0 => Val::s(format!("0x{:x}", v)),
                 None => Val::None,
             }
         }
