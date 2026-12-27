@@ -1,0 +1,38 @@
+name: Linux logs
+
+# Reads the journal and the sign-in records of the runner itself, which is a
+# Linux computer in use, and compares them with journalctl, utmpdump and last.
+# tests/crosscheck_linuxlogs.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "engine/journal.py"
+      - "engine/logins.py"
+      - "tests/crosscheck_linuxlogs.py"
+      - ".github/workflows/crosscheck-linuxlogs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linuxlogs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linuxlogs:
+    name: Journal and sign-ins against the system's own tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - name: Compare
+        run: |
+          sudo python3 tests/crosscheck_linuxlogs.py / | tee /tmp/results.txt
+          rc=${PIPESTATUS[0]}
+          { echo '```'; cat /tmp/results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+        shell: bash {0}

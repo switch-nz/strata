@@ -99,6 +99,27 @@ records, not how the code changed.
   package history or saved networks. Nothing said so, and the Events and Recycle Bin screens
   only said that there was nothing. Triage now names those that are on the disk.
 
+### Added
+
+- **What a Linux computer recorded.** Triage has three new views, which work on every Linux
+  volume Strata reads:
+  - **Linux logs**: systemd's journal, and the text logs `syslog`, `messages`, `auth.log`,
+    `secure` and others of `/var/log`, older compressed ones too, as one list by time. It can
+    be narrowed to sign-ins, failed sign-ins, commands run as another user, and changes to
+    accounts. Older text logs write no year and no time zone: such a line shows its time as
+    written, marked "year worked out", and the view says which clock it is on.
+  - **Sign-ins**: who was signed in, where from, and when and how it ended, failed attempts,
+    and starts and stops of the computer, from `wtmp`, `btmp` and `lastlog`.
+  - **Commands**: the histories of bash, zsh, fish and other shells, for every user. Most
+    keep no times; the view says so and gives the time by which the last one was saved.
+
+  Deleted files of these kinds are read too, and marked. On a used Ubuntu laptop, all 78,472
+  entries of the journals agree with `journalctl` in every field, and on that disk and one of
+  a Raspberry Pi all sign-ins, sessions and log times agree with `last`, `utmpdump` and Dissect.
+  Not read: journal files over 512 MB beyond that size, the text of messages in programs' own
+  log files elsewhere, and the newer databases `wtmp.db` and `lastlog2.db`, which are named
+  when present. Triage still names the Linux records that Strata does not read.
+
 ### Fixed
 
 - The Browser screen took minutes on a large ext4 volume with many deleted files, and the

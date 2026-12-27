@@ -756,6 +756,28 @@ def _evtx_seed():
     ])
 
 
+def run_linux_journal(data):
+    from engine import journal
+    j = journal.Journal(data)
+    for _ in j.entries():
+        pass
+
+
+def run_linux_text(data):
+    """The files that are read a record or a line at a time."""
+    import datetime
+    from engine import logins, shellhist, syslogs
+    rows = logins.records(data)[0]
+    logins.sessions(rows)
+    logins.failures(rows)
+    logins.last_seen(lambda at, n: data[at:at + n], len(data),
+                     logins.accounts(data))
+    text, _ = syslogs.content(data)
+    syslogs.parse(text, datetime.datetime(2022, 3, 1))
+    for shell in ("bash", "zsh", "fish"):
+        shellhist.commands(data, shell)
+
+
 def run_esedb(data):
     from engine import esedb
     db = esedb.open_db(data)
@@ -1394,6 +1416,18 @@ def targets():
     out["ewf"] = (lambda: imagebuild_ewf.build_e01()[0], run_ewf)
     out["vmdk-sparse"] = (imagebuild_vmdk.build_sparse, run_vmdk)
     out["evtx"] = (_evtx_seed, run_evtx)
+    import test_linux_records as linux
+    for compact in (False, True):
+        out["linux-journal" + "-compact" * compact] = (
+            lambda c=compact: linux.build(linux.ENTRIES, c, 2)[:-99000],
+            run_linux_journal)
+    out["linux-logins"] = (lambda: linux.utmp(2, "~", "reboot", "6.1", 9)
+                           + linux.utmp(7, "tty1", "ann", "h", 10)
+                           + linux.utmp(8, "tty1", "", "", 11), run_linux_text)
+    out["linux-syslog"] = (lambda: linux.OLD, run_linux_text)
+    out["linux-shell"] = (
+        lambda: b"#1650000000\nls\n: 1650000000:5;for i\\\ndone\n"
+                b"- cmd: a\\nb\n  when: 1650000000\n", run_linux_text)
     import test_esedb
     out["esedb"] = (lambda: test_esedb.database(4096), run_esedb)
     out["sqlite"] = (_sqlite_seed, run_sqlite)

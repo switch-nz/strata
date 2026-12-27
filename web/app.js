@@ -7540,12 +7540,13 @@ const ART_RENDER = {
   evtx: renderEvents,
   leveldb: renderLevelDbSweep, lnk: renderLnk, recyclebin: renderRecycleBin,
   wallets: renderWallets,
-  tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
+  linuxlogs: renderLinuxLogs, logins: renderLogins,
+  commands: renderCommands, tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
   snapshots: renderSnapshots,
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'tasks', 'srum', 'winsearch', 'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'evtx', 'linuxlogs', 'logins', 'commands', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -7554,7 +7555,8 @@ const ART_LABEL = {
   shellbags: 'Folders', mail: 'Mail', leveldb: 'LevelDB',
   vss: txt('ui.tree.shadow_copies'), snapshots: txt('ui.tree.apfs_snapshots'),
   wallets: 'Crypto', tasks: txt('ui.tree.tasks'), srum: txt('ui.tree.srum'),
-  winsearch: txt('ui.tree.winsearch'),
+  winsearch: txt('ui.tree.winsearch'), linuxlogs: txt('ui.tree.linuxlogs'),
+  logins: txt('ui.tree.logins'), commands: txt('ui.tree.commands'),
 };
 
 let artPick = null;
@@ -8062,7 +8064,7 @@ async function doArtifacts(force = false) {
     });
     return r ? renderPrefetch(cacheArtefact('prefetch', part, r), part) : null;
   }
-  if (artMode === 'tasks' || artMode === 'srum' || artMode === 'winsearch') {
+  if (['tasks', 'srum', 'winsearch', 'linuxlogs', 'logins', 'commands'].includes(artMode)) {
     const mode = artMode;
     const t = await api.post(mode, { part });
     const r = await awaitTask(t, ART_LABEL[mode], {
@@ -9067,6 +9069,150 @@ function renderEvents(r, part) {
   $('#ev-hide-deleted').addEventListener('change', draw);
   draw();
   tabCount('triage', events.length);
+}
+
+function renderLinuxLogs(r, part) {
+  const box = $('#art-results');
+  const logs = r.logs || [];
+  const events = r.events || [];
+  const notes = artNotes([
+    ...(r.findings || []),
+    ...(r.truncated ? [txt('ui.linuxlogs.truncated', {
+      total: fmt.count(r.total_events), kept: fmt.count(events.length) })] : []),
+    ...logs.filter(l => l.error).map(l => txt(
+      l.deleted ? 'ui.events.log_error_deleted' : 'ui.events.log_error',
+      { name: l.source || l.name, error: l.error })),
+    ...logs.flatMap(l => (l.findings || []).map(f => `${l.source || l.name}: ${f}`)),
+  ]);
+  if (!events.length) {
+    box.innerHTML = notes + `<p class="empty">${txt('ui.linuxlogs.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const withRecords = logs.map((l, i) => ({ ...l, i })).filter(l => l.records);
+  const kinds = ['signin', 'failed', 'command', 'account'];
+  box.innerHTML = notes + `
+    <div class="results-head">${esc(txt('ui.events.summary', {
+      events: fmt.count(events.length), logs: withRecords.length }))}</div>
+    <div class="events-controls">
+      <input type="text" id="ll-q" class="dv-filter"
+             placeholder="${esc(txt('ui.linuxlogs.filter'))}">
+      <select id="ll-about" aria-label="${esc(txt('ui.linuxlogs.about'))}">
+        <option value="">${txt('ui.linuxlogs.every')}</option>${kinds.map(k =>
+          `<option value="${k}">${txt('ui.linuxlogs.about.' + k)} (${
+            fmt.count(events.filter(e => e.about === k).length)})</option>`).join('')}</select>
+      <select id="ll-log" aria-label="${esc(txt('ui.linuxlogs.log'))}">
+        <option value="">${txt('ui.events.all_logs')}</option>${
+        withRecords.map(l => `<option value="${l.i}">${esc(l.source || l.name)}${
+          l.deleted ? ' ' + esc(txt('ui.events.deleted_tag')) : ''} (${
+          fmt.count(l.records)})</option>`).join('')}</select>
+    </div>
+    <div id="ll-list"></div>`;
+  const draw = () => {
+    const q = $('#ll-q').value.trim().toLowerCase();
+    const about = $('#ll-about').value;
+    const log = $('#ll-log').value;
+    const hits = [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (log !== '' && e.log !== +log) continue;
+      if (about && e.about !== about) continue;
+      if (q && ![e.text, e.program, e.host, e.pid, e.unit, e.exe]
+          .some(v => v && String(v).toLowerCase().includes(q))) continue;
+      hits.push(i);
+    }
+    const shown = hits.slice(0, EVENTS_SHOWN);
+    $('#ll-list').innerHTML = (hits.length > shown.length
+      ? `<p class="hint">${esc(txt('ui.events.showing', {
+          shown: fmt.count(shown.length), matched: fmt.count(hits.length) }))}</p>`
+      : '') + (shown.map(i => {
+        const e = events[i];
+        const l = logs[e.log] || {};
+        return `<div class="result ${e.about === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+          <div class="top"><span class="kind">${esc(e.program || '—')}${
+            e.pid ? ' · ' + esc(e.pid) : ''}</span>${
+            e.deleted ? ` <span class="flag warn" title="${esc(
+              txt('ui.events.deleted_title'))}">${
+              txt('ui.events.deleted_flag')}</span>` : ''}${
+            e.guessed ? ` <span class="flag" title="${esc(
+              txt('ui.linuxlogs.year_title'))}">${
+              txt('ui.linuxlogs.year')}</span>` : ''}
+            <span class="off">${esc(e.time ? fmt.time(e.time) : txt('ui.logins.no_time'))}</span></div>
+          <div class="name">${esc(e.text || '')}</div>
+          <div class="path">${[e.exe || e.unit, l.source || l.name, e.host]
+            .filter(Boolean).map(esc).join(' · ')}</div>
+        </div>`;
+      }).join('') || `<p class="empty">${txt('ui.art.no_match')}</p>`);
+    bindResults($('#ll-list'), el => {
+      const l = logs[events[+el.dataset.i].log];
+      if (l && l.entry) openHit({ ...l.entry, entry: l.entry }, part);
+    });
+  };
+  $('#ll-q').addEventListener('input', draw);
+  $('#ll-about').addEventListener('change', draw);
+  $('#ll-log').addEventListener('change', draw);
+  draw();
+  tabCount('triage', events.length);
+}
+
+function renderLogins(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.logins.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const what = x => txt('ui.logins.' + (x.kind === 'clock' ? 'clock_' + x.clock : x.kind));
+  const from = x => [...new Set([x.host, x.address])].filter(Boolean).join(' · ');
+  const row = (x, i) => `
+    <div class="result ${x.kind === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(what(x))}</span>${
+        x.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${esc(x.time ? fmt.time(x.time) : txt('ui.logins.no_time'))}</span></div>
+      <div class="name">${esc(x.user || x.kernel
+        || (x.uid != null ? txt('ui.logins.uid', { uid: x.uid }) : ''))}</div>
+      <div class="path">${[x.line, from(x)].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="meta">${[
+        x.end ? esc(txt(x.ended_by === 'crash' ? 'ui.logins.before' : 'ui.logins.until', { when: fmt.time(x.end) })) : null,
+        x.kind === 'session' ? esc(txt('ui.logins.how.' + (x.ended_by || 'none'))) : null,
+        esc(x.source || '')].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  const count = k => items.filter(x => x.kind === k).length;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.logins.head', {
+    sessions: fmt.count(count('session')), failed: fmt.count(count('failed')),
+    starts: fmt.count(count('boot')) }))}</div>`,
+    items, row, x => [what(x), x.user, x.line, x.host, x.address, x.kernel, x.source].join(' '),
+    part, x => x.entry);
+}
+
+function renderCommands(r, part) {
+  const box = $('#art-results');
+  const files = r.files || [];
+  if (!r.items?.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.commands.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const row = (x, i) => {
+    const f = files[x.file];
+    return `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(f.shell)} · ${
+        esc(txt('ui.commands.line', { line: x.line }))}</span>${
+        f.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${x.time ? esc(fmt.time(x.time)) : ''}</span></div>
+      <div class="name">${esc(x.command)}</div>
+      <div class="path">${esc(f.path)}</div>
+    </div>`;
+  };
+  const untimed = files.filter(f => f.commands && !f.timed).map(f =>
+    `${f.path}: ${txt('ui.commands.untimed', { when: f.modified ? fmt.time(f.modified) : '—' })}`);
+  artRows(box, artNotes([...(r.findings || []), ...untimed]) + `<div class="results-head">${
+    esc(txt('ui.commands.head', { commands: fmt.count(r.items.length), files: files.length }))}</div>`,
+    r.items, row, x => [x.command, files[x.file].path].join(' '), part, x => files[x.file].entry);
 }
 
 function renderShellbags(r, part) {
