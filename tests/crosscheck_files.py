@@ -374,11 +374,14 @@ def compare(ours, theirs, explained, x86, cas=None):
                     "%s (%s): only Strata reads it; its segment's size is "
                     "not its page count times 4 KiB, which Volatility "
                     "requires" % (label, a["name"]))
-            elif a["name"] is None:
+            elif not a["name"]:
+                # FILE_OBJECT.is_valid() there asks for a name with a length.
                 explained.append("%s (%d pages): only Strata reads it; its "
-                                 "name cannot be read, and Volatility "
-                                 "leaves such a file out"
-                                 % (label, a["pages"]))
+                                 "name %s, and Volatility leaves such a "
+                                 "file out" % (label, a["pages"],
+                                               "cannot be read"
+                                               if a["name"] is None
+                                               else "is empty"))
             else:
                 diffs.append("%s (%s, %d pages): only Strata reads it"
                              % (label, a["name"], a["pages"]))
