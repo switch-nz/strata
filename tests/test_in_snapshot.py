@@ -61,7 +61,7 @@ class InShadowCopy(Api):
         self.assertEqual(code, 200, t)
         while t.get("state") == "running" or "result" not in t:
             t = self.call("task?id=" + t["id"])[1]
-            self.assertNotEqual(t["state"], "failed", t)
+            self.assertIn(t["state"], ("running", "done"), t)
         return t["result"]
 
     def digest(self, **more):

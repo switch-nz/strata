@@ -166,6 +166,8 @@ class ExfatContiguousByNodeAlone(unittest.TestCase):
 class _FakeSessionWithOpen(FakeSession):
     """FakeSession plus the .open() _add_derived calls after logging."""
 
+    path = "disk.img"
+
     def open(self, path, add=False, logical=False):
         return {"opened": True, "path": path, "logical": logical}
 
@@ -229,6 +231,7 @@ class ExportRecordsSnapshotOrigin(unittest.TestCase):
             rows = list(csv.DictReader(fh))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["snapshot"], "1")
+        self.assertEqual(rows[0]["exhibit"], "disk.img")
 
 
 class TaggedItemsContiguousColumn(unittest.TestCase):

@@ -708,5 +708,17 @@
   "server.plugins.running": "Plugin: %s",
   "server.plugins.rows": "Rows must be a list of row numbers.",
   "server.plugins.walk_unreadable": "Some folders on this volume could not be listed, so files in them were not offered to the plugin.",
-  "server.plugins.walk_short": "The volume holds more files than Strata lists in one pass, so some were not offered to the plugin."
+  "server.plugins.walk_short": "The volume holds more files than Strata lists in one pass, so some were not offered to the plugin.",
+  "report.ev.verified_findings": "Matches, but the image has findings (%s)",
+  "report.ev.only_computed": "No stored hash to compare with; hashes computed %s",
+  "report.ev.sha1": "SHA-1 %s",
+  "report.ev.computed_md5": "Computed MD5 %s",
+  "report.ev.computed_sha1": "Computed SHA-1 %s",
+  "report.ev.more_findings": "and %d more findings",
+  "report.note.volumes_not_open": "Volumes are listed only for exhibits that were open when the report was made. Not open: %s.",
+  "server.unread.databases": "%d browser database file(s) could not be read, so what they hold is missing here: %s",
+  "server.unread.mail": "%s: this mail store could not be read.",
+  "server.unread.mail_start": "%s: only the first 512 MB of its %s was read.",
+  "server.unread.hive": "%s could not be read as a registry hive, so what it holds is missing here.",
+  "server.unread.volume": "This volume could not be read, so its registry hives were not looked for: %s"
 }

@@ -261,8 +261,10 @@ class Zip:
 
     def read(self, entry, max_bytes=MAX_ENTRY_OUT):
         if isinstance(entry, dict):
-            name = entry.get("name")
-            entry = next((e for e in self.entries if e.name == name), None)
+            # An archive can hold several of one name.
+            name, at = entry.get("name"), entry.get("offset")
+            entry = next((e for e in self.entries if e.name == name
+                          and at in (None, e.local_offset)), None)
         if entry is None:
             return b"", ["No such entry."]
         notes = []

@@ -56,7 +56,7 @@ class EscapedWhereItWasNot(unittest.TestCase):
     def test_audit_dialog_escapes_what_the_case_file_holds(self):
         self.assertFalse(self.has('<span class="when">${e.at}</span>'))
         self.assertFalse(self.has('<span class="what">${e.action}</span>'))
-        self.assertTrue(self.has('<span class="when">${esc(e.at)}</span>'))
+        self.assertTrue(self.has('<span class="when">${esc(fmt.time(e.at))}</span>'))
         self.assertTrue(self.has('<span class="what">${esc(e.action)}</span>'))
 
     def test_no_attribute_takes_a_path_unescaped(self):
