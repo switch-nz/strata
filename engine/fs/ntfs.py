@@ -192,6 +192,8 @@ def decode_runlist(data, cluster_count=None, findings=None):
 # hostile value would otherwise ask for 2^65535 clusters per unit.
 MAX_COMPRESSION_UNIT_SHIFT = 16
 MAX_COMPRESSION_UNIT_BYTES = 64 << 20
+# How much of a compressed file is tried when its details are opened.
+CHECKED_BYTES = 64 << 20
 
 
 def compression_unit_clusters(attr):
@@ -218,6 +220,7 @@ class Attribute:
         self.start_vcn = start_vcn
         self.compression_unit = compression_unit
         self._init_size = init_size
+        self.record = "?"           # its MFT record's number, for messages
 
     @property
     def init_size(self):
@@ -767,13 +770,33 @@ class NtfsFS:
         if len(allocated) == cu_clusters:
             return self._read_clusters(allocated, want)
         raw = self._read_clusters(allocated, len(allocated) * self.cluster_size)
-        try:
-            return lznt1.decompress(raw, want)
-        except Exception:
-            self.findings.append(
-                "Compression unit %d of a $DATA attribute failed to "
-                "decode; zero-filled." % unit)
-            return b"\x00" * want
+        data, bad = lznt1.decompress_checked(raw, want)
+        if bad:
+            _note(self.findings,
+                  "%s of MFT record %s is compressed, and not all of it could "
+                  "be decompressed: those parts read as zeros." % (
+                      "The stream %s" % attr.name if attr.name
+                      else "The content", attr.record))
+        return data
+
+    def _undecodable(self, attr):
+        """(bytes that cannot be decompressed, bytes looked at) of a
+        compressed attribute, from its start up to CHECKED_BYTES."""
+        cu_clusters = compression_unit_clusters(attr)
+        cu_bytes = cu_clusters * self.cluster_size if cu_clusters else 0
+        if not cu_bytes or cu_bytes > MAX_COMPRESSION_UNIT_BYTES:
+            return 0, 0
+        end = min(attr.real_size, CHECKED_BYTES)
+        vcns = self._expand_runs(attr.runs)
+        bad = 0
+        for unit in range(-(-end // cu_bytes)):
+            base = unit * cu_clusters
+            held = [c for c in vcns[base:base + cu_clusters] if c is not None]
+            if held and len(held) < cu_clusters:
+                bad += lznt1.decompress_checked(
+                    self._read_clusters(held, len(held) * self.cluster_size),
+                    min(cu_bytes, attr.real_size - unit * cu_bytes))[1]
+        return bad, end
 
     def read_compressed_range(self, attr, offset, length):
         cu_clusters = compression_unit_clusters(attr)
@@ -1051,6 +1074,7 @@ class NtfsFS:
 
     def _whole_runs(self, rec, a):
         """Note an attribute whose runs do not reach its end."""
+        a.record = rec.number
         if a.resident or a.start_vcn or not rec.in_use:
             return
         if sum(n for _lcn, n in a.runs) * self.cluster_size < a.real_size:
@@ -1412,6 +1436,18 @@ class NtfsFS:
                     "not recognise it. Use the extracted content instead."
                     % ("%d-cluster" % cu if cu else
                        "implausible (2^%d-cluster)" % a.compression_unit))
+                bad, seen = (0, 0) if a.resident else self._undecodable(a)
+                if bad:
+                    info["undecodable_bytes"] = bad
+                    info["note"] = (
+                        "%d of %s %d bytes cannot be decompressed and read as "
+                        "zeros here: %s. A hash of this content is not the "
+                        "hash of the file as it was. " % (
+                            bad, "the" if seen >= a.real_size else "the first",
+                            seen, "other data is now in the clusters this "
+                            "deleted file had" if entry.get("deleted")
+                            else "what is stored there is damaged")
+                    ) + info["note"]
             if a.name == want and a.encrypted:
                 info["note"] = ("Attribute is EFS encrypted. The runs point at "
                                 "ciphertext; this build does not decrypt.")

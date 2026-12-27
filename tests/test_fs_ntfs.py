@@ -310,7 +310,49 @@ class NtfsOnGpt(unittest.TestCase):
                          build.COMPRESSED_TEXT[600:630])
         info = self.fs.stat(e)
         self.assertTrue(info["runs_compressed"])
+        self.assertNotIn("undecodable_bytes", info)
         self.assertEqual(self.fs.findings, [])
+
+    def test_compressed_content_overwritten_since(self):
+        """Clusters that now hold something else: zeros and a word about
+        it, never the other data run through the decompressor."""
+        volume = bytearray(self.volume)
+        at = build.COMPRESSED_LCN * build.CLUSTER
+        volume[at:at + build.CLUSTER] = (b"Some other file's text. " * 200)[
+            :build.CLUSTER]
+        fs = ntfs.NtfsFS(BytesImage(bytes(volume)))
+        e = {x["name"]: x for x in fs.listdir()}["compressed.txt"]
+        size = len(build.COMPRESSED_TEXT)
+        for deleted in (False, True):
+            info = fs.stat(dict(e, deleted=deleted))
+            self.assertEqual(info["undecodable_bytes"], size)
+            self.assertIn("deleted file had" if deleted else "damaged",
+                          info["note"])
+        self.assertEqual(fs.read_file(e), bytes(size))
+        self.assertEqual(fs.read_range(e, 10, 20), bytes(20))
+        self.assertEqual(len(fs.findings), 1)
+        self.assertIn("MFT record %d " % e["mft"], fs.findings[0])
+
+    def test_lznt1_damage_is_counted_and_stays_in_place(self):
+        def stored(byte):
+            return struct.pack("<H", 0x3FFF) + byte * 4096
+        good = b"".join(stored(b) for b in (b"a", b"b", b"c"))
+        self.assertEqual(lznt1.decompress_checked(good, 12288),
+                         (b"a" * 4096 + b"b" * 4096 + b"c" * 4096, 0))
+        self.assertEqual(lznt1.decompress_checked(good + b"junk", 9000),
+                         (b"a" * 4096 + b"b" * 4096 + b"c" * 808, 0))
+        # A chunk whose tokens point before its start: 1 byte, then zeros,
+        # and what follows is still where it belongs.
+        hurt = stored(b"a") + b"\x03\xb0\x02x\xff\xff" + stored(b"c")
+        data, bad = lznt1.decompress_checked(hurt, 12288)
+        self.assertEqual(bad, 4095)
+        self.assertEqual(data[4096:8192], b"x" + bytes(4095))
+        self.assertEqual(data[8192:], b"c" * 4096)
+        # Not chunks at all, and a stream that ends too early.
+        self.assertEqual(lznt1.decompress_checked(b"text" * 9, 50),
+                         (bytes(50), 50))
+        self.assertEqual(lznt1.decompress_checked(stored(b"a"), 5000),
+                         (b"a" * 4096 + bytes(904), 904))
 
     # -- known engine bugs --------------------------------------------------
 

@@ -26,6 +26,11 @@ records, not how the code changed.
   opened as a disk with nothing on it, unless the name ended in `.mem` or `.vmem`. The
   kernel of a Windows 10 build 17763 PC is in the table that processes, handles and the
   rest are read with.
+- **NTFS-compressed files whose clusters were overwritten or damaged say so.** Mostly
+  deleted files: other data in their clusters was run through the decompressor, and
+  the result was shown, exported and hashed as the file's content without a word. The parts
+  that cannot be decompressed now read as zeros, and the file's details say how many bytes
+  that is. Files that are not damaged were not affected.
 - **NTFS hard links: each name now has its own `$FILE_NAME` times**, in the timeline and
   its timestamp observations. A file with several names was given the times of one of them
   under every name, so an observation that a file seems backdated could be raised where the
