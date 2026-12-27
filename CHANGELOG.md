@@ -19,6 +19,11 @@ records, not how the code changed.
   and hash gave an error, and the byte view stayed empty without saying why. On a used
   Mac's disk this was 148,064 of 207,374 compressed files. Searches, "hash everything" and
   the content index read them correctly. The byte view now also says why bytes are missing.
+- **The date in a downloaded file's quarantine flag (Mac).** Details of a file showed it
+  31 years late: a download of 2012 was dated 2043. The date in the flag itself, its bytes
+  and the file's own dates were right. It is now called "Quarantine flag set", since
+  programs also set the flag on files they write themselves, such as a browser's cache.
+  The program's bundle identifier is shown apart from the event's.
 - **Wallets and seed phrases.** The Crypto screen could miss a seed phrase, show a wrong
   one, or call another file a wallet. It now:
   - finds phrases written one word to a line when a word has three letters, phrases in a
@@ -39,6 +44,8 @@ records, not how the code changed.
 
 ### Fixed
 
+- A ZFS pool with a damaged key record could give an error in place of its list of
+  encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
   The message now says what was looked for.
 

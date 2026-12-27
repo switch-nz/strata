@@ -4,7 +4,8 @@ so decoding them is exactly as cross-platform as the rest of this
 project.
 
 com.apple.quarantine (LSQuarantine, set by Gatekeeper on anything
-downloaded) is a semicolon-delimited ASCII string. kMDItemWhereFroms
+downloaded, and on files that some programs write) is a semicolon-delimited
+string. kMDItemWhereFroms
 (set by Safari, Chrome and most other browsers) is a binary property
 list holding the URL a file was downloaded from, and often the page
 that linked to it.
@@ -17,49 +18,57 @@ byte layout for.
 import base64
 import datetime
 import plistlib
+import re
 
 QUARANTINE = "com.apple.quarantine"
 WHEREFROMS = "com.apple.metadata:kMDItemWhereFroms"
 
-# LSQuarantine's timestamp is Core Foundation absolute time (seconds
-# since 2001-01-01 UTC) -- a different epoch from HFS+'s own 1904-based
-# catalog timestamps, so it needs its own conversion, not mactime().
-_CF_EPOCH = datetime.datetime(2001, 1, 1, tzinfo=datetime.timezone.utc)
+_ESCAPED = re.compile(r"\\x([0-9A-Fa-f]{2})")
 
 
-def _cftime(seconds):
+def _unix(seconds):
+    """The flag's time counts from 1970. (The time of the same event in the
+    QuarantineEventsV2 database, which has seconds since 2001, is another
+    form of the same moment.)"""
     try:
-        return (_CF_EPOCH + datetime.timedelta(seconds=seconds)).isoformat()
+        return datetime.datetime.fromtimestamp(
+            seconds, datetime.timezone.utc).isoformat()
     except (OverflowError, ValueError, OSError):
         return None
 
 
 def decode_quarantine(value):
     """The quarantine flag's own fields: flags;timestamp;agent;event_id,
-    semicolon-delimited ASCII (e.g. "0083;5991b778;Safari;<uuid>"). Only
+    semicolon-delimited (e.g. "0083;5991b778;Safari;<uuid>"). Only
     the first three fields are guaranteed; the event id (a reference into
     ~/Library/Preferences/.../QuarantineEventsV2, not read here) is not
-    always present. Returns None for anything that doesn't look like
-    this shape, rather than a best guess."""
+    always present, and up to Mac OS X 10.7 the agent's bundle identifier
+    follows it after a "|". A space in the agent's name can be written \\x20.
+    Returns None for anything that doesn't look like this shape, rather than
+    a best guess."""
     try:
-        text = bytes(value).decode("ascii")
+        text = bytes(value).rstrip(b"\0").decode("utf-8")
     except UnicodeDecodeError:
         return None
     parts = text.split(";")
     if len(parts) < 3:
         return None
     flags_hex, stamp_hex, agent = parts[0], parts[1], parts[2]
+    agent = _ESCAPED.sub(lambda m: chr(int(m.group(1), 16)), agent)
     try:
         flags = int(flags_hex, 16)
     except ValueError:
         return None
     out = {"flags": "0x%04x" % flags, "agent": agent or None}
     try:
-        out["downloaded_at"] = _cftime(int(stamp_hex, 16))
+        out["quarantined_at"] = _unix(int(stamp_hex, 16))
     except ValueError:
-        out["downloaded_at"] = None
-    if len(parts) > 3 and parts[3]:
-        out["event_id"] = parts[3]
+        out["quarantined_at"] = None
+    event, _, bundle = (parts[3] if len(parts) > 3 else "").partition("|")
+    if event:
+        out["event_id"] = event
+    if bundle:
+        out["bundle_id"] = bundle
     return out
 
 
