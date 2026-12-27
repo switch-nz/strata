@@ -61,7 +61,9 @@ def decode_quarantine(value):
         return None
     out = {"flags": "0x%04x" % flags, "agent": agent or None}
     try:
-        out["quarantined_at"] = _unix(int(stamp_hex, 16))
+        # Programs that set the flag without a time write 00000000.
+        stamp = int(stamp_hex, 16)
+        out["quarantined_at"] = _unix(stamp) if stamp else None
     except ValueError:
         out["quarantined_at"] = None
     event, _, bundle = (parts[3] if len(parts) > 3 else "").partition("|")

@@ -1055,6 +1055,7 @@
   "xattr.event_id": "Event ID",
   "xattr.flags": "Flags",
   "xattr.origin_urls": "Where it came from: usually the address and the page that linked to it; for an attachment the sender, subject and message",
+  "xattr.no_quarantine_time": "The flag holds no time",
   "xattr.quarantined_at": "Quarantine flag set",
   "xattr.value_not_captured": "content not captured — stored outside the attribute record",
   "zone_observe_daylight_saving": "this zone does not observe daylight saving",

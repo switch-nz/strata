@@ -37,6 +37,11 @@ class DecodeQuarantine(unittest.TestCase):
         got = xattr.decode_quarantine(b"0083;not-a-timestamp;Safari")
         self.assertIsNone(got["quarantined_at"])
 
+    def test_a_time_of_zero_is_no_time(self):
+        got = xattr.decode_quarantine(b"0082;00000000;photolibraryd;")
+        self.assertIsNone(got["quarantined_at"])
+        self.assertEqual(got["agent"], "photolibraryd")
+
     def test_non_ascii_bytes_are_not_a_quarantine_value(self):
         self.assertIsNone(xattr.decode_quarantine(b"\xff\xfe\x00\x01"))
 

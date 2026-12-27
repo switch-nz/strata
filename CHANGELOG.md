@@ -59,7 +59,12 @@ records, not how the code changed.
   encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
   The message now says what was looked for.
-- Opening a damaged UFS volume with a snapshot file could take minutes.
+- A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
+  says that the flag holds no time.
+- An XFS volume whose damaged superblock gives no length for the log gave an error and
+  could not be opened.
+- Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
+  file or a folder's length led past the end of the disk.
 
 ## [0.26.0] - 2026-12-28
 

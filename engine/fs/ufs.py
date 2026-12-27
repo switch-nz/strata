@@ -492,6 +492,11 @@ class UfsFS(object):
                 some = True
                 b = self.source.read_at(r["offset"] + base, min(
                     self.sb.block, r["used"] - base))
+                if not b:               # past the end of what there is
+                    if told:
+                        self._note(BAD_FOLDER, ino, ", block at byte %d"
+                                   % (r["offset"] + base))
+                    break
                 for at in range(0, len(b), DIR_SECTOR):
                     if not self._sector(b, at, min(at + DIR_SECTOR, len(b)),
                                         live, left) and told:

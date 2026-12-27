@@ -349,6 +349,20 @@ class Damaged(unittest.TestCase):
         self.assertIn("inode is damaged or empty",
                       " ".join(fs.damage_texts()))
 
+    def test_a_folder_longer_than_the_volume(self):
+        v = build.Volume()
+        sub = v.folder("sub")
+        v.file("a", b"", sub)
+        data = bytearray(v.finish())
+        at = v.inode_offset(sub)
+        # A damaged flag makes it a snapshot file, which is one long run.
+        struct.pack_into("<Q", data, at + 16, 1 << 44)
+        struct.pack_into("<I", data, at + 88, 0x200000)
+        fs = ufs.UfsFS(Mem(data))
+        self.assertIn("a", named(fs, sub))
+        self.assertIn("folder's names is damaged",
+                      " ".join(fs.damage_texts()))
+
     def test_a_lost_first_superblock(self):
         for version in (1, 2):
             v = build.Volume(version)
