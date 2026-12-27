@@ -203,13 +203,10 @@ def resolve(path, rows):
 def vol_dumpfiles(python, path, symdir, outdir):
     """windows.dumpfiles rows, with each written file's SHA-256 and
     length."""
-    here = os.path.dirname(shutil.which(python) or python)
-    vol = os.path.join(here, "vol")
-    if not os.path.exists(vol):
-        vol = shutil.which("vol") or "vol"
     run = subprocess.run(
-        [vol, "--offline", "--clear-cache", "-q", "-s", symdir, "-r", "json",
-         "-o", outdir, "-f", cp.crosscheck_memory.for_reference(path),
+        [python, "-I", cp.VOL3, "--offline", "--clear-cache", "-q",
+         "-s", symdir, "-r", "json", "-o", outdir,
+         "-f", cp.crosscheck_memory.for_reference(path),
          "windows.dumpfiles"],
         capture_output=True)
     if run.returncode:
