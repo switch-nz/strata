@@ -77,6 +77,11 @@ records, not how the code changed.
   of the two was compared, so a change to the file that is there could be missed. The
   result also shows a changed created or accessed date, says how many folders could not
   be read, and says that content is not compared.
+- **Exported files never replace one another.** When a folder held a deleted file and a file
+  of the same name, or on Windows two names that differ only in case, exporting it wrote
+  both to one place and only the last was left, though the manifest listed both. The second now
+  gets a name of its own, such as "report (2).doc", and the manifest says which is which.
+  Export such folders again.
 - **Local times in the case report follow daylight saving, as on the screen.** The report applied
   one offset to every date, so in a zone with daylight saving about half of its local
   times were an hour off. The UTC time beside each was right, and so was the offset

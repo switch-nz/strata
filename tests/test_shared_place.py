@@ -60,6 +60,24 @@ class SharedPlace(Api):
         return self.call("file?" + urllib.parse.urlencode({
             "part": self.part, "entry": json.dumps(entry)}), raw=True)[1]
 
+    def test_neither_replaces_the_other_when_exported(self):
+        with tempfile.TemporaryDirectory() as out:
+            paths = []
+            # The name both had, and one of them exported once more.
+            for e in (self.now, self.gone, self.now):
+                code, got = self.call("export/file", {
+                    "part": self.part, "dir": out,
+                    "entry": dict(e, path="/HELLO.TXT")})
+                self.assertEqual(code, 200, got)
+                paths.append(os.path.relpath(got["path"], out))
+                with open(got["path"], "rb") as f:
+                    self.assertEqual(hashlib.sha256(f.read()).hexdigest(),
+                                     got["sha256"])
+            self.assertEqual(paths, ["HELLO.TXT", "HELLO (2).TXT",
+                                     "HELLO.TXT"])
+            self.assertEqual(sorted(os.listdir(out)), [
+                "HELLO (2).TXT", "HELLO.TXT", "manifest.csv"])
+
     def test_each_has_its_own_hash(self):
         self.run_task("hash", {"part": self.part, "scope": "all"})
         kept = {h["path"]: h for h in self.call("hashes")[1]["items"]}

@@ -6277,6 +6277,24 @@ def _entry_from_body(fs, body):
         entry["start_cluster"] = n
     return entry
 
+def _free_name(path):
+    """`path`, or the first name like it that nothing on this computer has."""
+    stem, ext = os.path.splitext(path)
+    n = 1
+    while os.path.lexists(path):
+        n += 1
+        path = "%s (%d)%s" % (stem, n, ext)
+    return path
+
+def _same_content(path, sha256):
+    if not os.path.isfile(path):
+        return False
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 20), b""):
+            h.update(piece)
+    return h.hexdigest() == sha256
+
 def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
                 manifest=True, stream="", snap=None):
     if dest:
@@ -6298,6 +6316,12 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         _refuse_evidence_write(session, os.path.join(out_dir, "manifest.csv"))
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(os.path.dirname(safe) or out_dir, exist_ok=True)
+    wanted = safe
+    if not dest:
+        # A deleted file and the one that took its name have one path, and so
+        # may two names this computer cannot tell apart: neither may replace
+        # what was exported before it.
+        safe = _free_name(safe)
     md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
     written = 0
     try:
@@ -6316,6 +6340,9 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
             pass
         raise
     digest = sha256.hexdigest()
+    if safe != wanted and _same_content(wanted, digest):
+        os.unlink(safe)
+        safe = wanted
     session.case.log("export.item", {"path": entry.get("path"),
                                      "stream": stream or None,
                                      "dest": safe, "bytes": written,
