@@ -11,6 +11,60 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-27
+
+This release corrects places where Strata could show something as absent when it had
+only not been looked at: in searches of the content index, in damaged registry hives, in
+very deep folders and in the NTFS log. It also says when an NTFS volume was not closed
+cleanly, and reads a few more kinds of disk.
+
+**Look again at these, if read with 0.23.0 or earlier:**
+
+- **"No matches" from the content index**, where there are files with more than 8 MB of
+  text, files that could not be read, or exhibits of the case that were not indexed.
+  Rebuild the index, or search the files themselves with "Read" set to the whole file.
+- **Registry reports and artefacts from a damaged hive.** Keys and values that could not
+  be read were left out without a word, and a section could be shown as empty.
+- **Anything in folders more than 64 levels deep.** Searches, hashes, lists and the
+  Windows records in them left it out; only the timeline said so.
+- **The view of the NTFS log (`$LogFile`)**, in 0.8.0 to 0.23.0. It could miss more than
+  half of the records and list a few that are not records at all.
+- **NTFS volumes imaged from a running computer, after a power cut, or after Windows was
+  hibernated or shut down with Fast Startup.** Recent files, renames and deletions can be
+  missing, and no earlier release gave a warning.
+- **UFS volumes of a NetBSD that crashed, or that were imaged while in use.** They could
+  be shown as they were before the last changes.
+
+Each is described below.
+
+**Known limits:**
+
+- **NTFS volumes that were not closed cleanly.** Strata now warns that the last changes
+  can be only in the volume's log, but does not apply them. On a test disk whose power
+  was cut while files were changing, 60 of the 325 files that Windows recovered are not
+  listed and 14 are different.
+- **The content index** still keeps only the first 8 MB of text of each file. Each search
+  of it now says so where that matters.
+- **Deleted registry keys and values**, in every release that lists them: some are missed,
+  and a deleted value can be shown with content that is not its own. Windows joins freed
+  areas of a hive that lie side by side, and Strata looks only at the start of each; where
+  the place of a deleted value's content is in use again, it shows what is there now. On
+  one public Windows 10 disk it lists 115 deleted keys of 283 that can be found and 310
+  values of 2,230, and 16 of those 310 have content that is not theirs. The list also ends
+  at 5,000 entries without saying so. Check a deleted entry that matters with another
+  tool. Keys and values still in use are not affected.
+- **QEMU disks with the older encryption** give no way to tell that a password is wrong,
+  and snapshots inside an encrypted disk are listed but cannot be opened.
+- **EROFS files compressed with Zstandard** were checked only on volumes built for the
+  test.
+- **Hardware RAID** was checked on sets whose records Linux wrote, not on disks from
+  a real controller.
+- **No independent check exists for some results.** ZFS could be compared with
+  OpenZFS only. Deleted files on XFS, Btrfs, HFS+ and APFS were checked on volumes whose
+  content was known, for lack of an accepted tool to compare with.
+- The other limits named in the notes of 0.22.0 and 0.21.0 still hold, apart from
+  those put right here and in 0.23.0.
+
 ### Added
 
 - **NTFS volumes that were not closed cleanly are read as Windows would recover them.** After a
