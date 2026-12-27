@@ -155,5 +155,8 @@
   "powershell.sweep": "Looking for the history files PowerShell keeps for each user.",
   "powershell.what": "Commands typed at a prompt, in the order they are in the file. No command has a time of its own: the latest was typed at or before the file’s last change. Scripts and commands run without a prompt are not here, and PowerShell leaves out commands with words such as “password”, “token” or “secret”. A user can turn the history off, edit it or delete it. The event logs may hold more.",
   "defender.sweep": "Reading the record Defender keeps of each detection.",
-  "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events."
+  "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events.",
+  "linuxlogs.sweep": "Reading the system journal and the text logs, compressed ones too.",
+  "logins.sweep": "Reading who signed in, when, and from where.",
+  "commands.sweep": "Reading the commands that shells kept for each user."
 }

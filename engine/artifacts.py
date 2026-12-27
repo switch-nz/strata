@@ -235,6 +235,27 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "linuxlogs", "label": "Linux logs", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "linuxlogs", "per_volume": True,
+        "answers": "What a Linux computer logged: its journal, and its text "
+                   "logs of sign-ins, the system and the kernel.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "logins", "label": "Linux sign-ins", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "logins", "per_volume": True,
+        "answers": "Who signed in to a Linux computer, from where and for how "
+                   "long, sign-ins that failed, and when it was started.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "commands", "label": "Shell histories", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "commands", "per_volume": True,
+        "answers": "Commands that each user typed in a terminal, on Linux "
+                   "and macOS.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "browser", "label": "Browser history", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "browser", "per_volume": True,
         "answers": "Sites visited, downloads, searches and form entries, "
