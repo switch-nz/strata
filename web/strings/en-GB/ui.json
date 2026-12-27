@@ -1414,6 +1414,7 @@
   "art.filter": "Show only rows containing…",
   "art.no_match": "Nothing matches.",
   "art.first_shown": "The first {shown} of {total} are shown. Type above to narrow them.",
+  "windows.from": "from {path}",
   "tasks.none": "No scheduled tasks on this volume.",
   "tasks.disabled": "disabled",
   "tasks.hidden": "hidden",

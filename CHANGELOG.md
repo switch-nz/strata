@@ -11,6 +11,35 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+Found by comparing a used Windows 11 disk that had been upgraded, so that the Windows
+before the upgrade was still in `Windows.old`, with other tools.
+
+**Look again at these on a computer that has a `Windows.old` folder:**
+
+- **Scheduled tasks** (since 0.16.0). The task files in `Windows.old` were compared with the
+  registry of the Windows in use. Ordinary tasks were reported as changed without Windows,
+  which reads as tampering, and old tasks were shown with the creation and last run times of
+  the present ones. A task whose file is missing from the Windows in use could go unreported
+  because the old one still had it. Each Windows folder is now read with its own registry,
+  and every row says which one it is from.
+- **ShimCache and Amcache.** Only one Windows folder on a volume was read, without saying so.
+  On the disk above, 554 ShimCache entries of the earlier Windows were left out. All are
+  now read, and each row says which one it is from. The same goes for **SRUM**.
+
+Also corrected:
+
+- **Events and shellbags from a `Windows.old` folder** were read, but nothing on their rows
+  told them from those of the Windows in use, which has logs and users of the same names. Rows
+  now name the folder.
+- **A registry hive read with its transaction logs** could be reported as having log entries
+  "beyond a gap" that were not applied, when those entries were older and already in the
+  hive. What was read from the hive was right.
+- **A deleted NTFS file with many names** could be shown as empty although its content was
+  still on the disk, when Windows had already shortened the file's list of records. One
+  file of 24,872 on the disk above.
+
 ## [0.26.0] - 2026-12-28
 
 This release corrects faults in the screens, the exports and the case report. What the

@@ -449,6 +449,23 @@ class MftRecord:
                         have.real_size = max(have.real_size, extra.real_size)
                         have.alloc_size = max(have.alloc_size, extra.alloc_size)
 
+        if not self.in_use:
+            self._data_not_in_list(records.values())
+
+    def _data_not_in_list(self, records):
+        """Adds the $DATA that a deleted file's other records still hold but
+        its list no longer names. Windows takes a file with many names apart
+        in steps, and can leave a list cut short on the way."""
+        have = {(a.type_id, a.name) for a in self.attrs}
+        for rec in records:
+            if rec is None or rec.in_use or rec.base_reference != self.number:
+                continue
+            for a in rec.attrs:
+                if a.type_id == DATA and a.start_vcn == 0 \
+                        and (DATA, a.name) not in have:
+                    have.add((DATA, a.name))
+                    self.attrs.append(a)
+
     def _broken_list(self):
         if self.in_use and getattr(self.fs, "damage", None) is not None:
             self.fs.damage.add(BAD_PIECES, "record %d" % self.number,
