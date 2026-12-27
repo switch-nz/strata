@@ -24,6 +24,17 @@ records, not how the code changed.
   recovered them; 74 of them were missing or different before.
   **Look again at such volumes** if they were read with 0.24.0 or earlier.
 
+### Fixed
+
+- **Deleted registry keys and values were missed, and some values were shown with content
+  that was not theirs.** Windows joins the space it frees in a hive, and Strata looked
+  only at the start of each free area. On a public Windows 10 disk it now finds 283
+  deleted keys where it found 115, and 2,230 values where it found 310. A deleted value
+  whose content has been overwritten since now says so: before, what is in its place
+  now was shown as its content (16 of the 310). A list that is cut because it is too
+  long says so as well; it was cut at 5,000 without a word. Look again at Deleted in any
+  hive that matters to a case. Keys and values that are not deleted were not affected.
+
 ## [0.24.0] - 2026-12-27
 
 This release corrects places where Strata could show something as absent when it had
