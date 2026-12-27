@@ -158,10 +158,14 @@ def import_hash_set(case, path, name=None, kind="known_bad"):
     if not os.path.isfile(path):
         return {"error": "File not found: %s" % path}
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            raw = f.read()
     except OSError as exc:
         return {"error": str(exc)}
+    # Windows PowerShell writes UTF-16, and spreadsheets a mark before the
+    # first column's name.
+    text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff")
+                      else "utf-8-sig", "replace")
     digests = parse_hash_list(text)
     if not digests:
         return {"error": "No hashes found in %s." % os.path.basename(path)}

@@ -74,6 +74,9 @@ class TimeZone:
         end = self.standard.occurrence(local.year)
         if start is None or end is None:
             return False
+        # Windows gives the end in the daylight time that is then in force.
+        end += datetime.timedelta(
+            minutes=self.daylight_bias - self.standard_bias)
         if start < end:
             return start <= local < end
         return local >= start or local < end
@@ -135,6 +138,23 @@ class TimeZone:
                      "must not be applied to them — doing so shifts those "
                      "timestamps twice."),
         }
+
+def offset_at(tz, when):
+    """The offset in minutes of a zone kept in the case, as the screen applies
+    it (tzOffsetAt in web/app.js), at a moment in UTC without a zone."""
+    rules = tz.get("dst_transitions")
+    if not rules or not rules.get("daylight") or not rules.get("standard"):
+        return tz.get("offset_minutes") or 0
+
+    def rule(kept):
+        return Rule(struct.pack("<8H", *[int(kept.get(k) or 0) for k in (
+            "year", "month", "dow", "week", "hour", "minute")], 0, 0))
+
+    return TimeZone(
+        bias=rules["bias"], standard_bias=rules["standard_bias"],
+        daylight_bias=rules["daylight_bias"], standard=rule(rules["standard"]),
+        daylight=rule(rules["daylight"])).offset_minutes(when)
+
 
 def _rule_info(rule):
     if rule is None or not rule.active:

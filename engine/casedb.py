@@ -2329,7 +2329,7 @@ class Case:
         cat = self.attack_catalogue()
         s["attack_catalogue"] = {"source": "imported", "version": cat[1]} if cat \
             else {"source": "built-in", "version": None}
-        s["audit"] = self.audit(limit=100000)[::-1]
+        s["audit"] = self.audit(limit=-1)[::-1]
         s["audit_integrity"] = self.verify_audit()
         s["generated_at"] = utcnow()
         return s

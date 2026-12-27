@@ -135,8 +135,10 @@ function tzOffsetAt(tz, when) {
   const local = when.getTime() + stdMinutes * 60000;
   const year = new Date(local).getUTCFullYear();
   const start = ruleFiresAt(tr.daylight, year);
-  const end = ruleFiresAt(tr.standard, year);
+  let end = ruleFiresAt(tr.standard, year);
   if (start == null || end == null) return stdMinutes;
+  // Windows gives the end in the daylight time that is then in force.
+  end -= (dstMinutes - stdMinutes) * 60000;
   const inDst = start < end
     ? (local >= start && local < end)
     : (local >= start || local < end);

@@ -77,6 +77,15 @@ records, not how the code changed.
   of the two was compared, so a change to the file that is there could be missed. The
   result also shows a changed created or accessed date, says how many folders could not
   be read, and says that content is not compared.
+- **Local times in the case report follow daylight saving, as on the screen.** The report applied
+  one offset to every date, so in a zone with daylight saving about half of its local
+  times were an hour off. The UTC time beside each was right, and so was the offset
+  printed with it. Write the report again if local times from it are quoted. On the
+  screen, only the hour after daylight saving ends was wrong once a year.
+- The case report names the exhibit of each tagged file and bookmark, and prints the details of
+  each audit entry in full; they were cut at 400 characters without a word.
+- Hash lists written by Windows PowerShell (UTF-16) can be imported, and the first column of
+  a list that starts with a byte order mark is no longer passed over.
 - **Opening an E01 or Ex01 of a large disk takes far less memory and time.** The places of its
   chunks took about 4 GB of memory for each TB of the disk, so an image of several TB
   could fail to open or stop the computer. It is now about 0.15 GB for each TB of an

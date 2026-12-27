@@ -242,6 +242,7 @@
   "report.kv.examiner": "Examiner",
   "report.kv.local_time": "Local time shown as",
   "report.kv.tagged_items": "Tagged items",
+  "report.local_time_dst": "Daylight saving is applied to each time by the rules of that zone.",
   "report.local_time_value": "%s (UTC%s%02d:%02d) — from %s",
   "report.mark.in_file": "0x%X in %s",
   "report.note.audit": "Every action taken in this case, in order. Each row is hashed together with the previous row's hash, so altering any entry breaks every link after it. This is the whole log, not a summary.",
