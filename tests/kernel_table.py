@@ -58,6 +58,10 @@ KERNELS = {
         "tests/knownstate)",
     "ntkrnlmp.pdb/69247313056076BBCB3411FD964287141":
         "narcos-1-2019-02-17.raw (Windows 10 x64, build 17763)",
+    "ntkrnlmp.pdb/70E00AFDD91A4141A2EBD2A459533D651":
+        "narcos-2-2019-02-17.raw (Windows 10 x64, build 17134)",
+    "ntkrnlmp.pdb/83DB42404EFD4AB6AFB6FA864B700CB31":
+        "narcos-3-2019-02-17.raw (Windows 10 x64, build 16299)",
 }
 
 

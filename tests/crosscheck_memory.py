@@ -33,6 +33,8 @@ Public images (download, decompress, put in one folder, pass --images):
                                   tool left out 0xC0000000 to 0xFFFFFFFF, so
                                   fetch_zip_member.py also writes a padded
                                   copy for Volatility
+    narcos-2-2019-02-17.raw,      the same of two other PCs (builds 17134 and
+    narcos-3-2019-02-17.raw       16299)
 
 Their SHA-256 values are pinned in PUBLIC; a file that differs is reported
 and skipped. Derived and damaged images are built from linux-sample-1.bin
@@ -80,6 +82,10 @@ PUBLIC = {
         "e5f7c65339c2fef679b375f0175e9bb9c5c4bacbf452737de19e1629d93c58c9",
     "narcos-1-2019-02-17.raw":
         "ff056b73ceca017128789940066dc492fb623906d4a040965cba44f021d40694",
+    "narcos-2-2019-02-17.raw":
+        "bf88389a70a952a29cdac04766eb2fe2474fa08006b11b34b1fdf99a50cdd972",
+    "narcos-3-2019-02-17.raw":
+        "c39e1043e55b170bd0eb8b7906d3fcaa7e485c7cb8609458f0ebf355994a1188",
 }
 
 # scenario -> why the readers differ there. Each must still fire.
