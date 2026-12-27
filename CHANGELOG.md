@@ -71,12 +71,14 @@ records, not how the code changed.
   of four used computers and a phone, nearly all of about 10,000 entries read from free
   space were such pieces. Now:
   - every page that SQLite has given back is searched, not only a few. In twelve test
-    databases, 11,382 of 12,009 deleted rows are found, where it was 399;
+    databases, 9,835 of 12,000 deleted rows are found, where it was 300;
   - a row is listed only when its length and layout hold together, and not when it is still
-    in the database. In tests against databases whose whole past was known, every row listed
-    was right;
+    in the database;
   - a row of which only the start is left, or whose text is also in a row that is
-    still there, says so.
+    still there, says so;
+  - the screens now warn that a recovered row can be incomplete or wrong, because parts of it
+    may have been written over. In tests against 600 databases whose whole past was known,
+    fewer than 1 in 10,000 of the rows listed held a wrong value.
 
   Do not rely on recovered rows from earlier versions; list them again. Saved Browser results
   are read anew. The rows of the database itself were right.

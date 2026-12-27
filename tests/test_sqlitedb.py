@@ -4,6 +4,7 @@ import os
 import random
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
@@ -241,6 +242,57 @@ class Wal(Folder):
             got = sqlitedb.open_db(f.read()).recover()["records"]
         self.assertIn([None, 8, 634783168.5, "Page 8", 1, 0, 0, None, None,
                        0, 0, 0, 0], [r["values"] for r in got])
+
+    def older(self, table, rows):
+        """A table's page as SQLite 3.31 and others leave it, which write
+        over the first 4 bytes of a row at the start of the page's content
+        when it is deleted, and then count it as unallocated: (the file,
+        where the last row was)."""
+        path = os.path.join(self.dir, "older.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA page_size = 4096")
+        con.execute(table)
+        for row in rows:
+            con.execute("INSERT INTO t VALUES (%s)" % ",".join(
+                "?" * len(row)), row)
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        cells, start = struct.unpack_from(">HH", data, 4096 + 3)
+        last = struct.unpack_from(">H", data, 4096 + 8 + 2 * (cells - 1))[0]
+        self.assertEqual(start, last)
+        before = struct.unpack_from(">H", data, 4096 + 8 + 2 * (cells - 2))[0]
+        struct.pack_into(">HH", data, 4096 + 3, cells - 1, before)
+        struct.pack_into(">HH", data, 4096 + last, 0, before - last)
+        return data, 4096 + last
+
+    def test_a_deleted_row_whose_start_an_older_sqlite_wrote_over(self):
+        data, _at = self.older(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, url TEXT, n INTEGER)",
+            [(n, "https://example.org/%d" % n, 1000 + n) for n in (1, 2, 3)])
+        got = sqlitedb.open_db(bytes(data)).recover()["records"]
+        self.assertEqual([(r["values"], r["source"]) for r in got],
+                         [([None, "https://example.org/3", 1003],
+                           "unallocated")])
+
+    def test_a_row_whose_end_was_written_over_is_not_listed(self):
+        rows = [(n, "https://example.org/%d" % n, 1000 + n)
+                for n in range(1, 5)]
+        table = "CREATE TABLE t (id INTEGER PRIMARY KEY, url TEXT, n INTEGER)"
+        data, last = self.older(table, rows)
+        # Row 3 goes the way of row 4, but is whole.
+        third = struct.unpack_from(">H", data, 4096 + 8 + 4)[0]
+        second = struct.unpack_from(">H", data, 4096 + 8 + 2)[0]
+        struct.pack_into(">HH", data, 4096 + 3, 2, second)
+
+        def numbers():
+            got = sqlitedb.open_db(bytes(data)).recover()["records"]
+            return sorted(r["values"][2] for r in got)
+        self.assertEqual(numbers(), [1003, 1004])
+        # A free space that begins in its last byte, up to the page's end.
+        struct.pack_into(">HH", data, 4096 + second - 1, 0, 4097 - second)
+        self.assertEqual(numbers(), [1004])
+        self.assertLess(last - 4096, third)
 
     def test_rows_it_deleted_are_recovered_from_the_file(self):
         con = self.history(wal=True)

@@ -293,7 +293,11 @@ def _is_text(v):
     return not isinstance(v, str) or not _NOT_TEXT.search(v)
 
 
-_NOT_TEXT = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
+# Every control character but tab, line feed and carriage return, and what a
+# byte that is no text is read as.
+_NOT_TEXT = re.compile("[%s]" % re.escape("".join(
+    c for c in map(chr, list(range(32)) + [0x7f, 0xfffd])
+    if c not in "\t\n\r")))
 
 
 def _texts(values):
@@ -634,7 +638,8 @@ class Database:
             h = self._page_header(buf, n)
             if not h:
                 continue
-            index = h["type"] in (PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX)
+            inner = h["type"] == PAGE_INTERIOR_INDEX
+            index = inner or h["type"] == PAGE_LEAF_INDEX
 
             fb = h["first_free"]
             guard = 0
@@ -643,7 +648,9 @@ class Database:
                 nxt, size = struct.unpack_from(">HH", buf, fb)
                 blob = buf[fb + 4: fb + max(4, size)]
                 for rec in self._carve_records(blob, layouts=layouts,
-                                               index=index, freed=True):
+                                               index=index, freed=True,
+                                               page=buf, base=fb + 4,
+                                               inner=inner):
                     rec.update({"page": n, "source": "freeblock"})
                     found.append(rec)
                 fb = nxt if nxt > fb else 0
@@ -652,7 +659,9 @@ class Database:
             gap_end = h["content_start"]
             if gap_end > gap_start and gap_end <= len(buf):
                 for rec in self._carve_records(buf[gap_start:gap_end],
-                                               layouts=layouts, index=index):
+                                               layouts=layouts, index=index,
+                                               page=buf, base=gap_start,
+                                               inner=inner):
                     rec.update({"page": n, "source": "unallocated"})
                     found.append(rec)
 
@@ -665,7 +674,9 @@ class Database:
                     buf[start:], layouts=layouts,
                     starts=self._cells(buf, n, start),
                     index=bool(h) and h["type"] in (
-                        PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX)):
+                        PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX),
+                    page=buf, base=start,
+                    inner=bool(h) and h["type"] == PAGE_INTERIOR_INDEX):
                 rec.update({"page": n, "source": "freelist"})
                 found.append(rec)
 
@@ -730,11 +741,56 @@ class Database:
                 values[-1] = values[-1].rstrip("\ufffd")
         return (rec, start + end) if all(map(_is_text, values)) else None
 
-    def _freed_row(self, blob, layouts):
+    def _begins(self, blob, at, layouts, index):
+        """Whether a row was put here, going by its lengths alone: what it
+        held may be written over as well."""
+        size, p = varint(blob, at)
+        if size < 4:
+            return False
+        if not index:
+            p = varint(blob, p)[1]
+        got = p < len(blob) and self._sizes(blob, p, size)
+        return bool(got) and got[0] + got[1] == size and (
+            got[2] > 1 if index
+            else any(got[2] == len(k) for k in layouts))
+
+    def _least(self, blob, at, values):
+        """Whether the numbers of the row whose header is at `at` are kept in
+        as few bytes as SQLite keeps them in; else something was written over
+        them."""
+        head, q = varint(blob, at)
+        for v in values:
+            if q >= at + head:
+                break
+            t, q = varint(blob, q)
+            if 2 <= t <= 6 and type(v) is int:
+                less = 8 * (0, 0, 1, 2, 3, 4, 6)[t] - 1
+                if -1 << less <= v < 1 << less:
+                    return False
+        return True
+
+    def _end_gone(self, page, end, inner):
+        """Whether the last bytes before `end` in a page are the start of
+        something put there later: of a free space (where the next one is and
+        how long this one is), or on an `inner` page the number of the page
+        below."""
+        for k in range(max(0, end - 3), end):
+            if k + 4 > len(page):
+                break
+            if inner and struct.unpack_from(">I", page, k)[0] <= \
+                    self.page_count:
+                return True
+            nxt, size = struct.unpack_from(">HH", page, k)
+            if size >= 4 and k + size <= self.page_size and (
+                    not nxt or k + size < nxt < self.page_size):
+                return True
+        return False
+
+    def _freed_row(self, blob, layouts, loose=False):
         """The row that was freed here, when the 4 bytes SQLite wrote over
         held the length of its header too: (its record, where it ends). Taken
         only if it fits one of the tables and ends where the space does, or
-        where another row begins."""
+        where another row begins; `loose`: wherever it ends."""
         for kinds in layouts:
             for lost in (0, 1):         # the kind of the first column, too
                 if lost and kinds[0] is not type(None):
@@ -759,17 +815,29 @@ class Database:
                     continue
                 end = size - len(head)
                 if end > len(blob) or bytes(12) in blob[:end] or (
-                        end != len(blob)
+                        end != len(blob) and not loose
                         and not self._whole_row(blob, end, 2)):
                     continue
                 values = self.decode_record(row[:size])
                 if (values and _shown([v for v in values
                                        if isinstance(v, str)])
                         and all(map(_is_text, values))
+                        and (loose or self._least(row, 0, values))
                         and self._fits(values, [kinds])):
                     return {"values": values, "deleted": True, "offset": 0,
                             "rowid": None, "freed": True}, end
         return None
+
+    def _freed_at(self, blob, at, layouts, loose=False):
+        """The same for a row freed at `at`, where SQLite left the place of
+        the next free space and the length of this one, or None."""
+        if at + 8 > len(blob):
+            return None
+        nxt, size = struct.unpack_from(">HH", blob, at)
+        if size < 8 or at + size > len(blob) or nxt >= self.page_size:
+            return None
+        got = self._freed_row(blob[at + 4:at + size], layouts, loose)
+        return got and (dict(got[0], offset=at + 4), at + 4 + got[1])
 
     def _fits(self, values, layouts):
         """Whether these can be a row of one of the tables or indexes."""
@@ -798,16 +866,27 @@ class Database:
         return [k for k in out if len(k) > 1]
 
     def _carve_records(self, blob, min_cols=2, layouts=(), starts=(),
-                       index=False, freed=False):
+                       index=False, freed=False, page=b"", base=0,
+                       inner=False):
         """The rows in a stretch of a page, an index's or a table's. `starts`
         are places where the page itself says that one begins. `freed`: this
         is what is left of a row SQLite freed, after the 4 bytes it wrote
-        over."""
+        over. `page` is the whole page and `base` where the stretch begins in
+        it; `inner` as in _end_gone."""
         out = []
         i = 0
         n = len(blob)
+
+        def inside(start, end):
+            """Where the first row begins that was put over the one here."""
+            return next((k for k in range(start + 1, min(end, start + 4096))
+                         if self._whole_row(blob, k, min_cols, index)
+                         or self._begins(blob, k, layouts, index)
+                         or not index and self._freed_at(
+                             blob, k, layouts, True)), None)
+
         first = self._freed_row(blob, layouts) if freed and not index else None
-        if first:
+        if first and inside(0, first[1]) is None:
             out.append(first[0])
             i = first[1]
         while i < n - 4:
@@ -823,14 +902,20 @@ class Database:
                     whole = None
             if whole:
                 rec, end = whole
-                inner = None if i in starts else next(
-                    (k for k in range(i + 1, min(end, i + 4096))
-                     if self._whole_row(blob, k, min_cols, index)), None)
-                if inner is None:
-                    out.append(rec)
+                over = None if i in starts else inside(i, end)
+                if over is None:
+                    if i in starts or "cut" in rec or (
+                            self._least(blob, rec["offset"], rec["values"])
+                            and not self._end_gone(page, base + end, inner)):
+                        out.append(rec)
                     i = end
                 else:           # written over by that one
-                    i = inner
+                    i = over
+                continue
+            row = None if index else self._freed_at(blob, i, layouts)
+            if row and inside(i + 3, row[1]) is None:
+                out.append(row[0])
+                i = row[1]
                 continue
             # The length and number were in those 4 bytes, or the number went
             # on a little after them. What follows must look like a row of
@@ -847,8 +932,9 @@ class Database:
                                         if isinstance(v, str)])
                     or not all(map(_is_text, vals))
                     or not self._fits(vals, layouts)
-                    or any(self._whole_row(blob, k, min_cols, index)
-                           for k in range(i + 1, min(end, i + 4096)))):
+                    or not self._least(blob, i, vals)
+                    or self._end_gone(page, base + end, inner)
+                    or inside(i, end) is not None):
                 i += 1
                 continue
             out.append({"values": vals, "deleted": True, "offset": i,

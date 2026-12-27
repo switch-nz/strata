@@ -7738,6 +7738,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
   }
   box.innerHTML = `<div class="results-head">${esc(product)} · ${
       items.length.toLocaleString()} ${what}</div>` +
+    (items.some(h => h.deleted && h.page) ? `<div class="notice">${
+      txt('help.recovered_browser_rows')}</div>` : '') +
     listCut(BROWSER_ROWS, items.length) +
     items.slice(0, BROWSER_ROWS).map((h, i) => asDownloads ? `
       <div class="result" data-i="${i}">
