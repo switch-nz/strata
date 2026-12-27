@@ -4779,6 +4779,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 stores, messages, findings, apple = [], [], [], []
+                unread = []
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -4790,6 +4791,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         head = fs.read_file(e, 8)
                     except Exception:
+                        unread.append(e.get("path"))
                         continue
                     if not (mbox_mod.looks_like_mbox(head)
                             or pst_mod.looks_like_pst(head)):
@@ -4822,6 +4824,9 @@ class Handler(BaseHTTPRequestHandler):
                         m["store"] = e.get("path")
                         m["store_entry"] = store_entry
                         messages.append(m)
+                if unread:
+                    findings.insert(0, _t("server.unread.mail_check",
+                                          len(unread), unread[0]))
                 if apple:
                     findings.insert(0, _t("server.unread.emlx", len(apple),
                                           apple[0]))

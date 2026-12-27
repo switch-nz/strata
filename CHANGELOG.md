@@ -117,6 +117,8 @@ records, not how the code changed.
   The message now says what was looked for.
 - A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
   says that the flag holds no time.
+- The Mail screen passed over a file it could not read without a word, so a damaged mail
+  store could be missing from the list. It now says how many files that was.
 - An XFS volume whose damaged superblock gives no length for the log gave an error and
   could not be opened.
 - Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
