@@ -11,6 +11,13 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.25.0**
+  ([docs/validation/0.25.0.md](docs/validation/0.25.0.md)). New in it: the NTFS log
+  applied, the timeline, NTFS volumes that must add up, and three more Windows 10 memory
+  images.
+
 ## [0.25.0] - 2026-12-27
 
 This release corrects faults found by comparing Strata with other readers on whole public
