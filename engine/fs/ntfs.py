@@ -825,6 +825,30 @@ class NtfsFS:
                       else "The content", attr.record))
         return data
 
+    def not_kept(self, entry, stream=""):
+        """Of a file in a shadow copy: how many bytes of what is stored of it
+        the shadow copy did not keep (see vss.SnapshotReader.not_kept)."""
+        count = getattr(self.source, "not_kept", None)
+        rec = self.record(entry["mft"]) if count is not None \
+            and entry["mft"] < LEFT else None
+        if not rec:
+            return 0
+        name = wof.STREAM if not stream and self._compact_os(rec) is not None \
+            else stream
+        lost = 0
+        for a in rec.data_attrs():
+            if a.name != name or a.resident:
+                continue
+            left = a.alloc_size if a.compressed or a.sparse else a.init_size
+            for lcn, n in a.runs:
+                size = n * self.cluster_size
+                if not (a.compressed or a.sparse):
+                    size = min(size, left)
+                    left -= size
+                if lcn is not None:
+                    lost += count(lcn * self.cluster_size, size)
+        return lost
+
     def _undecodable(self, attr):
         """(bytes that cannot be decompressed, bytes looked at) of a
         compressed attribute, from its start up to CHECKED_BYTES."""

@@ -22,7 +22,8 @@ os.environ.setdefault("STRATA_CONFIG_DIR",
 
 import imagebuild_apfs                                           # noqa: E402
 import imagebuild_vss as build                                   # noqa: E402
-from engine import server                                        # noqa: E402
+from engine import server, vss                                   # noqa: E402
+from engine.fs import ntfs                                       # noqa: E402
 from test_index_api import Api                                   # noqa: E402
 
 # What each viewer asks for, by the request it makes.
@@ -100,6 +101,52 @@ class InShadowCopy(Api):
                         raw=True)
             self.assertEqual([str(a) for a in asked], ["0"], path)
 
+    def test_a_snapshot_opens_before_its_tree_is_built(self):
+        self.assertEqual({e["name"] for e in self.listed(snap=0)},
+                         {e["name"] for e in self.listed()})
+
+    def test_a_file_that_was_not_kept_is_named(self):
+        entry = json.dumps(self.entry)
+        self.assertEqual(self.get("stat", entry=entry, snap=0)["not_kept"], 0)
+        with mock.patch.object(vss.SnapshotReader, "not_kept",
+                               lambda _self, _at, n: n):
+            lost = self.get("stat", entry=entry, snap=0)["not_kept"]
+            self.assertGreaterEqual(lost, self.entry["size"])
+            self.assertEqual(self.run_task(
+                "hash", scope="item", entry=self.entry,
+                snap=0)["rows"][0]["not_kept"], lost)
+            out = tempfile.mkdtemp(dir=self.dir)
+            done = self.run_task("export/folder", snap=0, dest=out, entry={
+                "name": "", "path": "/", "is_dir": True, "mft": 5})
+        with open(os.path.join(out, "manifest.csv"), newline="") as f:
+            notes = {r["source"]: r["note"] for r in csv.DictReader(f)}
+        self.assertIn("did not keep %d bytes" % lost,
+                      notes[self.entry["path"]])
+        self.assertEqual(done["noted"], sum(map(bool, notes.values())))
+
+    def test_the_list_of_an_export_says_what_is_missing(self):
+        def read_range(_self, _entry, off=0, _n=None, *_a):
+            if _entry["name"] == "big.bin":
+                raise ValueError("no such luck")
+            return b"x" if not off else b""
+
+        out = tempfile.mkdtemp(dir=self.dir)
+        with mock.patch.object(ntfs.NtfsFS, "read_range", read_range), \
+                mock.patch.object(ntfs.NtfsFS, "read_file", read_range):
+            done = self.run_task("export/folder", dest=out, entry={
+                "name": "", "path": "/", "is_dir": True, "mft": 5})
+        with open(os.path.join(out, "manifest.csv"), newline="") as f:
+            rows = {r["source"]: r for r in csv.DictReader(f)}
+        big = rows.pop("/big.bin")
+        self.assertEqual((big["exported_to"], big["note"]),
+                         ("", "Not exported: no such luck"))
+        self.assertGreater(done["failed"], 0)
+        cut = [r for r in rows.values() if r["exported_to"]
+               and int(r["listed_size"]) > 1]
+        for r in cut:
+            self.assertEqual(r["note"], "Only 1 of the file's %s bytes could "
+                             "be read." % r["listed_size"])
+
     def test_content_is_the_snapshots(self):
         now, then = self.digest(), self.digest(snap=0)
         self.assertNotEqual(now, then)
@@ -156,6 +203,11 @@ class InApfsSnapshot(Api):
             code, got = self.call("export/file", {
                 "part": part, "snap": name, "entry": entry, "dir": out})
             self.assertEqual(code, 200, got)
+            # Slack starts right after the file's last byte.
+            got = self.call("stat?" + urllib.parse.urlencode({
+                "part": part, "snap": name, "entry": json.dumps(entry)}))[1]
+            self.assertEqual(got["slack"]["offset"],
+                             got["runs"][-1]["offset"] + entry["size"])
             with open(os.path.join(out, "manifest.csv"), newline="") as f:
                 self.assertEqual(next(csv.DictReader(f))["snapshot"], name)
 

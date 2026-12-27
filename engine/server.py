@@ -2122,13 +2122,10 @@ class Handler(BaseHTTPRequestHandler):
                         "APFS": 2}.get(fs.name, 0)
             handle = int(node) if node not in (None, "") else root
             if getattr(fs, "index_pending", None) and fs.index_pending():
-                # Snapshot trees key their index like their tree cache:
-                # off*1024+snap keeps one slot per snapshot, never clashing
-                # with the base volume's index at the same offset.
-                ikey = off if snap is None else off * 1024 + snap
                 return self._send(200, {"building": True,
-                                        "task": s.ensure_index(ikey, fs,
-                                                               ev=ev)})
+                                        "task": s.ensure_index(
+                                            _index_key(off, snap), fs,
+                                            ev=ev)})
             if hasattr(fs, "find_lost") and fs._lost is None:
                 # Looked for while the top folder is shown already. Once
                 # stopped, only opening the folder for them starts it again.
@@ -2188,6 +2185,8 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     info["stream_unsupported"] = True
             info["partition_offset"] = off
+            if snap is not None and not entry.get("is_dir"):
+                info["not_kept"] = _not_kept(fs, entry, stream)
             if hasattr(fs, "damage_texts"):
                 damage = getattr(fs, "damage", None)
                 info["damage"] = damage.of(entry.get("id")) \
@@ -3319,8 +3318,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "error": str(exc)})
             if getattr(fs, "index_pending", None) and fs.index_pending():
                 return self._send(200, {"building": True,
-                                        "task": s.ensure_index(part, fs,
-                                                               ev=ev)})
+                                        "task": s.ensure_index(
+                                            _index_key(part, body.get("snap")),
+                                            fs, ev=ev)})
             node = body.get("node")
             handle = int(node) if node not in (None, "") else _root_node(fs)
             start = body.get("path") or "/"
@@ -5767,6 +5767,11 @@ class Handler(BaseHTTPRequestHandler):
                 rows = hashing_mod.hash_many(fs, targets, progress=progress,
                                              failures=failed)
                 hashing_mod.annotate_matches(s.case, rows)
+                if snap is not None:
+                    lost = {node_key(e): _not_kept(fs, e) for e in targets
+                            if not e.get("is_dir")}
+                    for r in rows:
+                        r["not_kept"] = lost.get(r["node"], 0)
                 # The case keeps the hashes of the volume as it is now, by
                 # file: one of the same file in a snapshot would replace it.
                 if snap is None:
@@ -5963,7 +5968,7 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 targets = hashing_mod.collect_scope(
                     fs, _root_node(fs), "folder", entry, None)
-                done = failed = written = refused = 0
+                done = failed = written = refused = noted = 0
                 for i, t in enumerate(targets):
                     progress(i / max(1, len(targets)))
                     p = t.get("path") or t.get("name") or "item"
@@ -5973,20 +5978,29 @@ class Handler(BaseHTTPRequestHandler):
                                                 snap=snap)
                         written += n
                         done += 1
+                        noted += bool(rec["note"])
                     except TaskCancelled:
                         raise
                     except EvidenceWriteRefused:
                         refused += 1
                         failed += 1
-                    except Exception:
+                    except Exception as exc:
                         failed += 1
+                        _append_manifest(out_dir, {
+                            "source": p, "listed_size": t.get("size") or 0,
+                            "deleted": bool(t.get("deleted")),
+                            "modified": t.get("modified"),
+                            "exported_at": casedb_mod.utcnow(),
+                            "examiner": s.case.examiner,
+                            "snapshot": "" if snap is None else snap,
+                            "note": _t("server.export.failed", exc)}, s)
                 s.case.log("export.folder", {"path": entry.get("path"),
                                              "dest": out_dir, "files": done,
                                              "failed": failed,
                                              "refused_evidence": refused,
                                              "snap": snap})
                 out = {"dir": out_dir, "files": done, "failed": failed,
-                       "refused_evidence": refused,
+                       "refused_evidence": refused, "noted": noted,
                        "bytes": written, "considered": len(targets)}
                 if body.get("add_exhibit") and s.case and done:
                     try:
@@ -6120,7 +6134,8 @@ _FTYP_MIME = {
 }
 
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
-                 "deleted", "modified", "exported_at", "examiner", "snapshot"]
+                 "deleted", "modified", "exported_at", "examiner", "snapshot",
+                 "listed_size", "note"]
 
 _WIN_BAD = set('<>:"|?*')
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -6322,6 +6337,18 @@ def _same_content(path, sha256):
             h.update(piece)
     return h.hexdigest() == sha256
 
+def _index_key(offset, snap):
+    """Each snapshot has a tree of its own to build, beside the volume's."""
+    return offset if snap in (None, "") else (offset, str(snap))
+
+def _not_kept(fs, entry, stream=""):
+    """Bytes of a file that the shadow copy it is read in did not keep."""
+    count = getattr(fs, "not_kept", None)
+    try:
+        return count(entry, stream) if count is not None else 0
+    except Exception:
+        return 0
+
 def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
                 manifest=True, stream="", snap=None):
     if dest:
@@ -6350,11 +6377,10 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
         # what was exported before it.
         safe = _free_name(safe)
     md5, sha1, sha256 = hashlib.md5(), hashlib.sha1(), hashlib.sha256()
-    written = 0
+    written, size = 0, _stream_size(fs, entry, stream)
     try:
         with open(safe, "wb") as f:
-            for piece in _chunks(fs, entry, stream,
-                                 _stream_size(fs, entry, stream)):
+            for piece in _chunks(fs, entry, stream, size):
                 f.write(piece)
                 md5.update(piece)
                 sha1.update(piece)
@@ -6385,7 +6411,15 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
            "modified": entry.get("modified"),
            "exported_at": casedb_mod.utcnow(),
            "examiner": session.case.examiner,
-           "snapshot": snap if snap is not None else ""}
+           "snapshot": snap if snap is not None else "",
+           "listed_size": size}
+    notes = []
+    if written < size:
+        notes.append(_t("server.export.short", written, size))
+    lost = _not_kept(fs, entry, stream) if snap is not None else 0
+    if lost:
+        notes.append(_t("server.export.not_kept", lost))
+    rec["note"] = " ".join(notes)
     if manifest:
         _append_manifest(out_dir, rec, session)
     return rec, safe, written
@@ -6393,8 +6427,13 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
 def _append_manifest(out_dir, rec, session):
     path = os.path.join(out_dir, "manifest.csv")
     fresh = not os.path.exists(path)
+    cols = MANIFEST_COLS
+    if not fresh:
+        # One begun by an earlier Strata has fewer columns.
+        with open(path, newline="", encoding="utf-8") as f:
+            cols = next(csv.reader(f), None) or cols
     with open(path, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=MANIFEST_COLS, extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         if fresh:
             w.writeheader()
         w.writerow(_csv_safe(rec))

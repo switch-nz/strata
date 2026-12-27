@@ -385,6 +385,7 @@ class SnapshotReader(object):
         self.bytes_per_sector = getattr(base, "bytes_per_sector", 512)
         self.findings = findings if findings is not None else []
         self._unused = unused
+        self.skipped = unused
         self._short = set()
         self._pos = 0
 
@@ -430,6 +431,26 @@ class SnapshotReader(object):
             if _bit(now, number) and (before is None or _bit(before, number)):
                 return None, length
         return offset, length
+
+    def not_kept(self, offset, length):
+        """How many of these bytes are in blocks Windows was told not to keep
+        for this shadow copy. Since Windows 8 a restore point leaves most
+        files outside Windows' own folders out like that: what was there then
+        is zeros here, or in an older shadow copy may be later data."""
+        if self.skipped is None:
+            return 0
+        now, before = self.skipped
+        first = self.stores[0]
+        lost, end = 0, min(offset + length, self.size)
+        while offset < end:
+            number = offset // BLOCK_SIZE
+            n = min(end, (number + 1) * BLOCK_SIZE) - offset
+            if _bit(now, number) and (before is None or _bit(before, number)) \
+                    and number not in first.blocks \
+                    and number not in first.reverse:
+                lost += n
+            offset += n
+        return lost
 
     def _fetch(self, offset, length):
         if offset is None:
@@ -510,18 +531,22 @@ def open_snapshot(source, index, cache=None):
         stores.append(cache[at])
     findings = list(report["findings"])
     unused = None
-    if index == 0 and snap["bitmap_offset"]:
+    if snap["bitmap_offset"]:
         try:
             before = snap["previous_bitmap_offset"]
             unused = (_read_bitmap(source, snap["bitmap_offset"]),
                       _read_bitmap(source, before) if before else None)
         except DamagedStore as exc:
-            findings.append("%s. Space that was free when the shadow copy was "
-                            "made may show later data." % exc)
+            if index == 0:
+                findings.append("%s. Space that was free when the shadow copy was "
+                                "made may show later data." % exc)
     size = snap["volume_size"]
     if not 0 < size <= source.size:
         findings.append("The catalog gives a volume size of %d bytes for this "
                         "shadow copy, but the volume has %d. The volume's own "
                         "size is used." % (size, source.size))
         size = source.size
-    return SnapshotReader(source, stores, size, unused, findings)
+    reader = SnapshotReader(source, stores, size,
+                            unused if index == 0 else None, findings)
+    reader.skipped = unused
+    return reader

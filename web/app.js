@@ -1170,7 +1170,8 @@ async function fetchDir(part, nodeId, path, ev, snap = null) {
 // A snapshot is carried on the part object: part.snap is a Windows shadow
 // copy's index or an APFS snapshot's name. Every request for a file or a
 // folder has to pass it on, or it is answered from the volume as it is now.
-const snapParam = part => (snapParam(part));
+const snapParam = part =>
+  (part && part.snap != null ? part.snap : undefined);
 const snapNamed = part => (snapParam(part) == null ? null
   : part.snap_name || String(part.snap));
 
@@ -2953,6 +2954,8 @@ async function showEntry(e, part, from = null, stream = null) {
     ${(st.damage || []).map(t =>
       `<div class="notice bad">${esc(t)}</div>`).join('')}
     ${st.note ? `<div class="notice">${esc(st.note)}</div>` : ''}
+    ${st.not_kept ? `<div class="notice bad">${esc(txt('ui.snaps.not_kept',
+      { size: fmt.bytes(st.not_kept) }))}</div>` : ''}
     ${runs ? `<h3>Data runs</h3>${typeof snapParam(part) === 'number'
       ? `<p class="hint">${esc(txt('ui.snaps.places'))}</p>` : ''}${runs}`
       : (st.filesystem === 'AD1' || !e.size) ? ''
@@ -5636,6 +5639,7 @@ async function exportFolder(e, part, { addExhibit = false } = {}) {
                      { files: r.files, dir: r.dir }));
   }
   toast(`Exported ${r.files} file(s)${r.failed ? `, ${r.failed} unreadable` : ''}`
+        + (r.noted ? `, ${txt('ui.snaps.noted', { n: r.noted })}` : '')
         + ` to ${r.dir}`);
 }
 
@@ -7150,7 +7154,7 @@ function renderHashes(r, part) {
         <div class="top">
           <span class="kind">${h.match_kind
             ? esc(h.match_kind.replace('_', ' ')) : 'hashed'}${
-            h.partial ? ' · partial' : ''}</span>
+            h.partial || h.not_kept ? ' · partial' : ''}</span>
           <span class="off">${fmt.bytes(h.size)}</span>
         </div>
         <div class="name ${h.deleted ? 'is-del' : ''}">${esc(h.name || '')}</div>

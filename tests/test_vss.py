@@ -14,6 +14,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -216,6 +217,17 @@ class Layered(Addressed):
         self.assertEqual(self.source(new, 6), (20, 0))
         self.assertEqual(self.source(new, 7), (7, 0))
         self.assertEqual(self.source(old, 5), (5, 0))
+
+    def test_what_was_not_kept_is_counted(self):
+        bitmap = b"\x02"        # block 1 was not to be kept
+        for index, kept, want in ((0, {}, 100), (0, {1: 0}, 0), (1, {}, 100)):
+            store = mock.Mock(blocks=kept, reverse={})
+            reader = vss.SnapshotReader(
+                BytesImage(bytes(4 * vss.BLOCK_SIZE)), [store] * (index + 1),
+                4 * vss.BLOCK_SIZE)
+            self.assertEqual(reader.not_kept(0, 4 * vss.BLOCK_SIZE), 0)
+            reader.skipped = (bitmap, None)
+            self.assertEqual(reader.not_kept(vss.BLOCK_SIZE - 50, 150), want)
 
     def test_a_long_block_list_is_read_to_its_end(self):
         rows = [self.saved(5, 20)] * (2 * build.DESCRIPTORS)

@@ -77,6 +77,23 @@ records, not how the code changed.
   of the two was compared, so a change to the file that is there could be missed. The
   result also shows a changed created or accessed date, says how many folders could not
   be read, and says that content is not compared.
+- **A file opened inside a shadow copy or an APFS snapshot is now the snapshot's everywhere.**
+  The bytes, event logs, databases, registry values, thumbnails, hashes and tags of a
+  file in a snapshot were those of the same file on the volume as it is now, and so
+  were exports from APFS snapshots; nothing on the screen said so. The preview, and
+  files and folders exported from shadow copies, were right. Going up a folder also
+  left the snapshot without a word. Look again at what was opened or hashed inside a
+  snapshot. Tags and bookmarks now keep which snapshot a file is in, in the lists and
+  the report too, and hashes of files in a snapshot no longer replace those of the volume.
+- **Strata says which files a shadow copy did not keep whole.** Since Windows 8, restore
+  points leave most files outside Windows' own folders out. Such a file is still listed,
+  but its content is zeros or later data, and its hash is not that of the file as it
+  was. On one real disk that was 116,379 of 319,450 files. This is now
+  said with the file and with its hash, and in the list written beside exported files.
+- Opening a shadow copy for the first time no longer stops with an internal error.
+- File slack on APFS is shown at its right place.
+- The list written beside exported files (manifest.csv) names each file that could not be
+  exported, and says where one was not read to its end.
 - **Exported files never replace one another.** When a folder held a deleted file and a file
   of the same name, or on Windows two names that differ only in case, exporting it wrote
   both to one place and only the last was left, though the manifest listed both. The second now

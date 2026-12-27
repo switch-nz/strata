@@ -990,11 +990,10 @@ class ApfsVolume(apfsgone.Lost):
                 info["runs"] = runs
                 size = entry.get("size") or 0
                 tail = size % self.block_size
-                if tail:
-                    last = runs[-1]
+                last = runs[-1]
+                if tail and not last["sparse"]:
                     info["slack"] = {
-                        "offset": last["offset"] + last["length"]
-                        - (self.block_size - tail),
+                        "offset": last["offset"] + last["used"],
                         "length": self.block_size - tail}
             else:
                 info["note"] = ("No file extents. The content may be stored in "
