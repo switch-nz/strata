@@ -42,6 +42,9 @@ sys.path.insert(0, os.path.dirname(HERE))
 import imagebuild_evtx                                           # noqa: E402
 import imagebuild_ewf                                            # noqa: E402
 import test_prefetch                                             # noqa: E402
+import test_applemessages                                        # noqa: E402
+import test_appusage                                             # noqa: E402
+import test_autostart                                            # noqa: E402
 import test_safari                                               # noqa: E402
 
 START = 1 << 20                        # where the partition begins on each
@@ -166,6 +169,21 @@ def fill(folder, side):
             "DownloadEntryProgressBytesSoFar": 5,
             "DownloadEntryProgressTotalToLoad": 9}]}))
     put("Users/u/Library/Safari/Bookmarks.plist", b"bplist00")
+    put("Users/u/Library/Messages/chat.db", test_applemessages.fuzz_seed())
+    put("Users/u/Library/Biome/streams/restricted/App.InFocus/local/7",
+        test_appusage.second(test_appusage.STAY, (2,)))
+    put("Users/u/Library/Biome/streams/restricted/Device.Lock/local/7", b"x")
+    put("Library/LaunchDaemons/a.plist", plistlib.dumps({
+        "Label": "nz.test.daemon", "ProgramArguments": ["/opt/tool", "-x"],
+        "RunAtLoad": True, "StartInterval": 60}))
+    put("private/var/db/com.apple.xpc.launchd/disabled.plist",
+        plistlib.dumps({"nz.test.daemon": True}))
+    put("private/var/db/com.apple.backgroundtaskmanagement/"
+        "BackgroundItems-v16.btm", test_autostart.fuzz_seed())
+    put("private/var/at/tabs/root", b"@daily /opt/tool\n")
+    know = "Users/u/Library/Application Support/Knowledge/knowledgeC.db"
+    put(know, b"")
+    test_appusage.knowledge(os.path.join(folder, know))
 
     truth = {}
     for base, _dirs, names in os.walk(folder):
@@ -383,6 +401,30 @@ def compare(seen, truth):
     c("Browsers", "Safari's downloads",
       lambda: has(seen["safariDownloads"], "~/Downloads/A.dmg",
                   "2024-05-06 07:08:00 UTC", "not finished: 5 of 9 bytes"))
+    c("Messages", "a message, its time and who sent it",
+      lambda: has(seen["messages"], "message 8 of many",
+                  "2024-01-15 08:34:40", test_applemessages.A))
+    c("Messages", "what an edited message said before",
+      lambda: has(seen["messages"], "one", "two", "Trip"))
+    c("Messages", "a deleted message, and that its number is not there",
+      lambda: has(seen["messages"], "message 3 of many", "can be incomplete or wrong", "1 to 11, 1 are not there (3)"))
+    c("App usage", "one stay in front, from when to when",
+      lambda: has(seen["appusage"], "2024-01-15 08:26:40",
+                  "2024-01-15 08:26:45", "Biome App.InFocus"))
+    c("App usage", "a web page, and an app that was removed",
+      lambda: has(seen["appusage"], "https://x.nz/", "app removed"))
+    c("App usage", "records the system wiped are counted",
+      lambda: has(seen["appusage"], "1 record(s) were deleted by the system"))
+    c("App usage", "the kinds that are not shown are counted",
+      lambda: has(seen["appusage"], "2 other kinds of record"))
+    c("Startup programs", "a launch daemon, its command and when it starts",
+      lambda: has(seen["autostart"], "nz.test.daemon", "/opt/tool -x",
+                  "when the Mac starts", "every 60 s"))
+    c("Startup programs", "whether it is on, as each of the lists has it",
+      lambda: has(seen["autostart"], "Turned off in launchd",
+                  "enabled, allowed, user was not notified", "Example Inc"))
+    c("Startup programs", "what is not read is named",
+      lambda: has(seen["autostart"], "/private/var/at/tabs/root"))
     c("Prefetch", "each recorded run is shown",
       lambda: has(seen["prefetch"], "2024-03-02 05:00:00 UTC",
                   "2024-02-01 04:00:00 UTC"))

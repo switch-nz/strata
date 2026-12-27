@@ -90,6 +90,9 @@ from . import casedb as casedb_mod
 from .casedb import Case
 from .ewf import open_image, OffsetReader
 from . import ewf as ewf_mod
+from . import applemessages as applemessages_mod
+from . import appusage as appusage_mod
+from . import autostart as autostart_mod
 from . import artifacts as artifacts_mod
 from . import sessions as sessions_mod
 from . import treecache as treecache_mod
@@ -4622,7 +4625,9 @@ class Handler(BaseHTTPRequestHandler):
                        "compatibility caches.",
                 keep=("appcompat", part)))
 
-        if path in ("/api/tasks", "/api/srum", "/api/winsearch"):
+        if path in ("/api/tasks", "/api/srum", "/api/winsearch",
+                    "/api/messages", "/api/appusage",
+                    "/api/autostart"):
             part = int(body.get("part") or 0)
             fs = s.fs(part)
             root = _root_node(fs)
@@ -4637,6 +4642,15 @@ class Handler(BaseHTTPRequestHandler):
                 "winsearch": (_read_winsearch, "Reading the search index",
                               "What Windows Search indexed, and which of it "
                               "is gone."),
+                "messages": (_read_messages, "Reading Messages",
+                             "The conversations the Messages app keeps on a "
+                             "Mac or an iPhone."),
+                "appusage": (_read_appusage, "Reading app usage",
+                             "Which apps and web pages were in front on a "
+                             "Mac or an iPhone, and when."),
+                "autostart": (_read_autostart, "Reading startup programs",
+                              "What a Mac starts by itself: launch agents "
+                              "and daemons, and login items."),
             }[kind]
             return self._send(200, s.start_task(
                 kind, lambda progress: run(s, part, fs, root, progress),
@@ -7179,6 +7193,158 @@ def _read_winsearch(s, part, fs, root, progress):
     for it in items:
         if it.get("path") and not it.get("gone"):
             it["entry"] = here.get(it["path"][2:].replace("\\", "/").lower())
+    progress(1.0)
+    return out
+
+MAX_MESSAGES = 20000
+
+def _read_messages(s, part, fs, root, progress):
+    out = {"messages": [], "findings": [], "sources": {}}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.3)
+    here = {(e.get("path") or "").lower(): e for e in entries
+            if not e.get("deleted") and not e.get("is_dir")}
+    archived = [e.get("path") for e in entries
+                if applemessages_mod.is_archived(e.get("path"))]
+    stores = [e for e in entries if not e.get("is_dir")
+              and applemessages_mod.home_of(e.get("path")) is not None]
+    for at, e in enumerate(stores):
+        path = e.get("path")
+        try:
+            db = _open_sqlite(fs, e)
+            got = applemessages_mod.read(db) if db else None
+            if got:
+                got["messages"] += applemessages_mod.recovered(db)
+        except Exception:
+            db = got = None
+        if got is None:
+            out["findings"].insert(0, _t("server.unread.messages", path))
+            continue
+        out["findings"] += ["%s: %s" % (path, f) for f in got["findings"]
+                            + [x for x in db.findings
+                               if x not in sqlitedb_mod.NOTHING_NEWER]]
+        out["sources"][path] = {"entry": e, "count": len(got["messages"])}
+        home = applemessages_mod.home_of(path)
+        for m in got["messages"]:
+            m["source"] = path
+            for a in m["attachments"]:
+                a["entry"] = here.get(
+                    applemessages_mod.place(a["path"], home).lower())
+        out["messages"] += got["messages"]
+        progress(0.3 + 0.6 * (at + 1) / len(stores))
+    if archived:
+        out["findings"].append(_t("server.unread.ichat", len(archived),
+                                  archived[0]))
+    found = out["messages"]
+    found.sort(key=lambda m: m.get("at") or "", reverse=True)
+    out["total"] = len(found)
+    if len(found) > MAX_MESSAGES:
+        out["findings"].insert(0, _t("server.messages.latest",
+                                     format(MAX_MESSAGES, ","),
+                                     format(len(found), ",")))
+        del found[MAX_MESSAGES:]
+    progress(1.0)
+    return out
+
+MAX_USAGE = 20000
+
+def _read_appusage(s, part, fs, root, progress):
+    out = {"items": [], "findings": [], "sources": {}}
+    entries = [e for e in filesearch_mod.collect(fs, root)
+               if not e.get("is_dir") and not e.get("deleted")]
+    progress(0.3)
+    rows, other, streams, unread = [], {}, {}, []
+    for e in entries:
+        path = e.get("path")
+        got = appusage_mod.stream_of(path)
+        if got and got[1] in appusage_mod.READ:
+            streams.setdefault(got, []).append(e)
+        elif got and e.get("size"):
+            other.setdefault("Biome " + got[1], 0)
+        if not appusage_mod.is_knowledge(path):
+            continue
+        try:
+            db = _open_sqlite(fs, e)
+            got = appusage_mod.knowledge(db) if db else None
+        except Exception:
+            got = None
+        if got is None:
+            unread.append(path)
+            continue
+        for r in got["rows"]:
+            r["source"] = path
+        rows += got["rows"]
+        for k, n in got["other"].items():
+            k = "KnowledgeC " + k
+            other[k] = other.get(k, 0) + n
+        out["sources"][path] = e
+        out["findings"] += ["%s: %s" % (path, f) for f in db.findings
+                            if f not in sqlitedb_mod.NOTHING_NEWER]
+    progress(0.6)
+    for (folder, name, device), files in sorted(
+            streams.items(), key=lambda x: x[0][0]):
+        files.sort(key=lambda e: e.get("path"))
+        got = appusage_mod.stream(
+            name, [fs.read_file(e, 64 << 20) for e in files], device)
+        if not got["known"]:
+            unread.append(folder)
+            continue
+        for r in got["rows"]:
+            r["source"] = folder
+        rows += got["rows"]
+        out["sources"][folder] = files[-1]
+        if got["wiped"]:
+            out["findings"].append(_t("server.usage.wiped", folder,
+                                      got["wiped"]))
+        if got["damaged"]:
+            out["findings"].append(_t("server.usage.damaged", folder,
+                                      got["damaged"]))
+    if unread:
+        out["findings"].insert(0, _t("server.unread.usage",
+                                     "; ".join(unread[:10])))
+    items = appusage_mod.together(rows)
+    items.sort(key=lambda r: r["start"] or r["end"] or "", reverse=True)
+    out["other"] = [{"name": k, "rows": n} for k, n in sorted(other.items())]
+    out["total"] = len(items)
+    if len(items) > MAX_USAGE:
+        out["findings"].insert(0, _t("server.usage.latest",
+                                     format(MAX_USAGE, ","),
+                                     format(len(items), ",")))
+        del items[MAX_USAGE:]
+    out["items"] = items
+    progress(1.0)
+    return out
+
+def _read_autostart(s, part, fs, root, progress):
+    out = {"findings": [], "sources": {}}
+    files, unread = [], []
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.5)
+    for e in entries:
+        got = None if e.get("is_dir") else autostart_mod.classify(
+            e.get("path"))
+        if not got:
+            continue
+        try:
+            data = b"" if got[0] == "other" else fs.read_file(e, 32 << 20)
+        except Exception:
+            if not e.get("deleted"):
+                unread.append(e["path"])
+            continue
+        files.append((e["path"],) + got + (data, bool(e.get("deleted"))))
+        if not e.get("deleted") or e["path"] not in out["sources"]:
+            out["sources"][e["path"]] = e
+    got = autostart_mod.together(files)
+    unread += got["unread"]
+    if unread:
+        out["findings"].append(_t("server.unread.autostart",
+                                  "; ".join(unread[:10])))
+    for kind, path, more in got["notes"]:
+        out["findings"].append(_t("server.autostart." + kind, path, more))
+    if got["other"]:
+        out["findings"].append(_t("server.autostart.other",
+                                  "; ".join(got["other"][:20])))
+    out["items"], out["total"] = got["items"], len(got["items"])
     progress(1.0)
     return out
 

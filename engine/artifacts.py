@@ -218,6 +218,31 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "appusage", "label": "App usage (Mac and iPhone)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "appusage", "per_volume": True,
+        "answers": "Which apps and web pages were in front of the user, from "
+                   "when to when, for about the last month.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "autostart", "label": "Startup programs (Mac)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "autostart", "per_volume": True,
+        "answers": "What starts by itself on a Mac: launch agents and "
+                   "daemons, and what a user has opened at login.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "messages", "label": "Messages (iMessage and SMS)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "messages", "per_volume": True,
+        "answers": "What was written in the Messages app of a Mac or an "
+                   "iPhone, to and from whom, when, and with which files, "
+                   "including messages that were edited or deleted.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "evtx", "label": "Windows event logs", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "evtx", "per_volume": True,
         "answers": "Logons, process creation, service installation and system "

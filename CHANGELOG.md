@@ -125,6 +125,28 @@ records, not how the code changed.
   deleted visits in the database and its `-wal` file, and the notes say which periods or
   addresses Safari itself records as deleted. Not read, and named when they are there:
   bookmarks, tabs, cookies and cache.
+- **Messages of Apple's Messages app (macOS and iOS): iMessage, SMS and RCS.** A new entry
+  under Artefacts lists each message of `chat.db` or `sms.db` with who sent it, the
+  conversation, when it was sent, delivered and read, the files sent with it, reactions,
+  and changes to a group. An edited message shows what it said before. What was unsent, is
+  in "Recently Deleted" or was deleted and is still in the database is marked. Gaps in the
+  numbering, which show that messages are gone, are named. Not read, and named when they
+  are there: conversations archived as `.ichat` files. Names in Contacts are not looked up.
+  Checked on iPhones with iOS 13, 16 and 17. The format is the same on a Mac, but no Mac
+  with messages on it was available to check.
+- **App usage on Macs and iPhones, from KnowledgeC and Biome.** A new entry under Artefacts
+  lists which apps and web pages were in front, from when to when, and apps installed or
+  removed, for about the last month. A stay in front that both record is listed once and
+  names each record that has it. What came from another device of the same Apple Account is
+  marked with that device. Records that the system deleted are counted, and the other kinds
+  of record in both, which are not shown, are named with how many there are.
+- **Programs that start by themselves on a Mac.** A new entry under Artefacts lists launch
+  agents, launch daemons and login items: the command, when it
+  starts, for which user, and whether it is turned off, in its own file, by launchd or in the
+  list of background items of macOS 13 and later. That list was compared with macOS's own
+  for macOS 15 and 26; Strata says so when it is of another version. A deleted agent's or
+  daemon's file that can still be read is marked. Not read, and named when they are there:
+  cron tables, the rules of `emond`, `StartupItems`, `rc.local` and `launchd.conf`.
 
 ### Fixed
 

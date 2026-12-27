@@ -21,6 +21,16 @@ from crosscheck_activity_fetch import Remote                   # noqa: E402
 WANT = [
     "System/Library/CoreServices/SystemVersion.plist",
     "Users/*/Library/Safari/*",
+    "Users/*/Library/LaunchAgents/*.plist",
+    "Users/*/Library/Preferences/com.apple.loginitems.plist",
+    "Users/*/Library/Application Support/"
+    "com.apple.backgroundtaskmanagementagent/backgrounditems.btm",
+    "Users/*/Library/Application Support/Knowledge/knowledgeC.db*",
+    "private/var/db/CoreDuet/Knowledge/knowledgeC.db*",
+    "Library/LaunchAgents/*.plist",
+    "Library/LaunchDaemons/*.plist",
+    "private/var/db/com.apple.xpc.launchd/disabled*.plist",
+    "private/var/db/launchd.db/*/overrides.plist",
 ]
 
 
@@ -67,7 +77,9 @@ def from_folder(fs, tsk, at, name, rest, out):
         full = name + [own]
         if rest[1:] and kind == tsk.TSK_FS_META_TYPE_DIR:
             files += from_folder(fs, tsk, path, full, rest[1:], out)
-        elif not rest[1:] and kind == tsk.TSK_FS_META_TYPE_REG:
+        # Also empty to TSK: files that macOS keeps compressed.
+        elif not rest[1:] and kind == tsk.TSK_FS_META_TYPE_REG \
+                and e.info.meta.size:
             with open(place(out, "/".join(full)), "wb") as dst:
                 f, done = fs.open(path), 0
                 while done < f.info.meta.size:

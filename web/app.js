@@ -7542,11 +7542,15 @@ const ART_RENDER = {
   leveldb: renderLevelDbSweep, lnk: renderLnk, recyclebin: renderRecycleBin,
   wallets: renderWallets,
   tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
+  messages: renderMessages, appusage: renderAppUsage,
+  autostart: renderAutostart,
   snapshots: renderSnapshots,
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'tasks', 'srum', 'winsearch', 'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'appusage', 'autostart',
+                   'messages',
+                   'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -7555,7 +7559,9 @@ const ART_LABEL = {
   shellbags: 'Folders', mail: 'Mail', leveldb: 'LevelDB',
   vss: txt('ui.tree.shadow_copies'), snapshots: txt('ui.tree.apfs_snapshots'),
   wallets: 'Crypto', tasks: txt('ui.tree.tasks'), srum: txt('ui.tree.srum'),
-  winsearch: txt('ui.tree.winsearch'),
+  winsearch: txt('ui.tree.winsearch'), messages: txt('ui.tree.messages'),
+  appusage: txt('ui.tree.appusage'),
+  autostart: txt('ui.tree.autostart'),
 };
 
 let artPick = null;
@@ -8067,7 +8073,7 @@ async function doArtifacts(force = false) {
     });
     return r ? renderPrefetch(cacheArtefact('prefetch', part, r), part) : null;
   }
-  if (artMode === 'tasks' || artMode === 'srum' || artMode === 'winsearch') {
+  if (['tasks', 'srum', 'winsearch', 'messages', 'appusage', 'autostart'].includes(artMode)) {
     const mode = artMode;
     const t = await api.post(mode, { part });
     const r = await awaitTask(t, ART_LABEL[mode], {
@@ -8936,6 +8942,162 @@ function renderWinsearch(r, part) {
     count: r.total ?? items.length, gone: r.gone || 0 }))}</div>`,
     items, row, x => [x.path, x.url, x.name, x.title, x.summary, x.owner, x.from, x.from_address].join(' '),
     part, x => x.entry);
+}
+
+function renderAppUsage(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  const other = (r.other || []).map(o => o.rows ? `${o.name} (${o.rows.toLocaleString()})` : o.name);
+  const unshown = other.length
+    ? `<details class="hint"><summary>${esc(txt('ui.appusage.other', { count: other.length }))}</summary>${esc(other.join(', '))}</details>` : '';
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.appusage.none')}</p>` + unshown;
+    tabCount('triage', 0);
+    return;
+  }
+  const lasted = s => s < 60 ? txt('ui.appusage.seconds', { n: Math.round(s) })
+    : txt('ui.appusage.minutes', { n: (s / 60).toFixed(1) });
+  const row = (x, i) => `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(`ui.appusage.${x.kind}`))}</span>
+        <span class="off">${x.seconds != null ? esc(lasted(x.seconds)) : ''}</span></div>
+      <div class="name">${esc(x.url || x.site || x.title || x.app || txt('ui.appusage.unnamed'))}</div>
+      <div class="path">${esc([x.url || x.site || x.title ? x.app : null, x.version].filter(Boolean).join(' '))}</div>
+      <div class="meta">${[
+        ['install', 'remove'].includes(x.kind) ? fmt.time(x.start)
+          : txt('ui.appusage.span', {
+            from: x.start ? fmt.time(x.start) : txt('ui.appusage.not_recorded'),
+            to: x.end ? fmt.time(x.end) : txt('ui.appusage.not_recorded') }),
+        x.device ? esc(txt('ui.appusage.device', { device: x.device })) : null,
+        esc(x.records.join(', '))].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.appusage.head', {
+    count: r.total ?? items.length }))}</div>
+    <p class="hint">${txt('help.appusage.what')}</p>` + unshown,
+    items, row, x => [x.app, x.url, x.site, x.title, x.device, x.start, x.source,
+      ...x.records].join(' '),
+    part, x => (r.sources || {})[x.source]);
+}
+
+function renderAutostart(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.autostart.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const two = n => String(n).padStart(2, '0');
+  // A key that is left out of a time stands for every one.
+  const time = t => [
+    t.month != null ? txt('ui.autostart.month', { n: t.month }) : null,
+    t.day != null ? txt('ui.autostart.day', { n: t.day }) : null,
+    t.weekday != null ? txt(`ui.autostart.weekday.${t.weekday % 7}`) : null,
+    t.hour != null && t.minute != null ? `${two(t.hour)}:${two(t.minute)}`
+      : t.hour != null ? txt('ui.autostart.hour', { n: two(t.hour) })
+        : t.minute != null ? txt('ui.autostart.minute', { n: two(t.minute) }) : null,
+  ].filter(Boolean).join(' ');
+  const when = (w, x) => w.at === 'load'
+    ? txt(x.kind === 'daemon' ? 'ui.autostart.when.start' : 'ui.autostart.when.login')
+    : txt(`ui.autostart.when.${w.at}`, {
+      n: w.seconds, what: w.at === 'calendar' ? w.times.map(time).join(', ') : w.what });
+  const state = s => {
+    const what = s.by === 'launchd'
+      ? txt(s.off ? 'ui.autostart.launchd_off' : 'ui.autostart.launchd_on')
+      : txt('ui.autostart.listed', { state: [
+        txt(s.enabled ? 'ui.autostart.enabled' : 'ui.autostart.disabled'),
+        txt(s.allowed ? 'ui.autostart.allowed' : 'ui.autostart.refused'),
+        txt(s.notified ? 'ui.autostart.notified' : 'ui.autostart.not_notified')].join(', ') });
+    return s.user ? txt('ui.autostart.for', { what, user: s.user }) : what;
+  };
+  const about = x => [
+    x.deleted ? txt('ui.autostart.deleted') : null,
+    x.off && !x.states.some(s => s.by === 'launchd') ? txt('ui.autostart.off_itself') : null,
+    x.kind === 'setting' ? txt('ui.autostart.no_file') : null,
+    x.missing ? txt('ui.autostart.missing', { path: x.file || '' }) : null,
+    x.earlier ? txt('ui.autostart.earlier') : null,
+    ...x.states.map(state)].filter(Boolean);
+  const row = (x, i) => `
+    <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(`ui.autostart.${x.kind}`))}</span>
+        <span class="off">${x.system ? esc(txt('ui.autostart.apple')) : ''}</span></div>
+      <div class="name">${esc(x.name || x.label || x.program || txt('ui.autostart.unnamed'))}</div>
+      <div class="path">${esc(x.arguments.length > 1 ? x.arguments.join(' ') : x.program || x.file || '')}</div>
+      ${about(x).map(n => `<div class="sub">${esc(n)}</div>`).join('')}
+      <div class="meta">${[
+        ...x.when.map(w => when(w, x)),
+        x.hidden ? txt('ui.autostart.hidden') : null,
+        x.user ? txt('ui.autostart.user', { user: x.user }) : null,
+        x.runs_as ? txt('ui.autostart.runs_as', { user: x.runs_as }) : null,
+        x.container ? txt('ui.autostart.inside', { app: x.container }) : null,
+        x.developer, x.volume ? txt('ui.autostart.volume', { name: x.volume }) : null,
+        x.source].filter(Boolean).map(esc).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.autostart.head', {
+    count: r.total ?? items.length, apple: items.filter(x => x.system).length }))}</div>
+    <p class="hint">${txt('help.autostart.what')}</p>`,
+    items, row, x => [x.name, x.label, x.program, x.file, x.user, x.developer, x.source,
+      ...x.arguments].join(' '),
+    part, x => (r.sources || {})[x.source]);
+}
+
+function renderMessages(r, part) {
+  const box = $('#art-results');
+  const items = r.messages || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.messages.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  // A file's place in the text is marked by a character that shows as a box.
+  const said = m => (m.text || '').replace(/\ufffc/g, ' ').trim();
+  const who = m => m.from_me ? txt('ui.messages.owner') : m.sender || txt('ui.messages.nobody');
+  const chat = m => m.chat_name || (m.people || []).join(', ') || m.chat || '';
+  const kind = m => [
+    m.deleted ? txt('ui.messages.recovered') : m.removed ? txt('ui.messages.deleted') : null,
+    m.kind === 'message' ? txt(m.from_me ? 'ui.messages.sent' : 'ui.messages.received')
+      : txt(`ui.messages.${m.kind}`), m.service].filter(Boolean).join(' · ');
+  const where = m => {
+    if ((m.people || []).length > 1 || m.chat_name) {
+      return txt('ui.messages.from_in', { who: who(m), chat: chat(m) });
+    }
+    return m.kind === 'message' && !m.from_me && m.sender
+      ? txt('ui.messages.from', { who: m.sender })
+      : chat(m) ? txt(m.from_me ? 'ui.messages.to' : 'ui.messages.with', { chat: chat(m) }) : '';
+  };
+  const file = a => [a.name || a.path || txt('ui.messages.unnamed'),
+    a.bytes ? fmt.bytes(a.bytes) : null,
+    a.preview ? txt('ui.messages.preview') : null,
+    a.entry ? null : txt('ui.messages.not_here')].filter(Boolean).join(', ');
+  const row = (m, i) => `
+    <div class="result ${m.deleted || m.removed ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(kind(m))}</span>
+        <span class="off">${m.at ? fmt.time(m.at) : ''}</span></div>
+      <div class="name">${esc(m.kind === 'message' ? said(m) || (m.attachments.length
+        ? txt('ui.messages.only_files') : txt('ui.messages.no_text'))
+        : `${who(m)} ${said(m)}`)}</div>
+      <div class="path">${esc(where(m))}</div>
+      ${m.attachments.map(a => `<div class="sub">${esc(txt('ui.messages.file', { file: file(a) }))}</div>`).join('')}
+      ${m.edits.map(x => `<div class="sub">${esc(txt('ui.messages.earlier', {
+        when: x.at ? fmt.time(x.at) : '', text: x.text || txt('ui.messages.no_text') }))}</div>`).join('')}
+      ${m.notes.map(n => `<div class="sub">${esc(n)}</div>`).join('')}
+      <div class="meta">${[
+        m.removed_at ? txt('ui.messages.deleted_at', { when: fmt.time(m.removed_at) }) : null,
+        m.delivered_at ? txt('ui.messages.delivered', { when: fmt.time(m.delivered_at) }) : null,
+        m.read_at ? txt(m.from_me ? 'ui.messages.read_there' : 'ui.messages.read_here', { when: fmt.time(m.read_at) }) : null,
+        m.own ? esc(txt('ui.messages.own', { own: m.own })) : null,
+        m.deleted ? esc(txt('ui.messages.place', { from: m.from, page: m.page || '' })) : null,
+        Object.keys(r.sources || {}).length > 1 ? esc(m.source) : null,
+      ].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.messages.head', {
+    count: r.total ?? items.length, deleted: items.filter(m => m.deleted || m.removed).length }))}</div>
+    ${items.some(m => m.deleted) ? `<div class="notice">${txt('help.messages.recovered')}</div>` : ''}
+    <p class="hint">${txt('help.messages.what')}</p>`,
+    items, row, m => [m.text, m.sender, m.chat, m.chat_name, m.own, m.service, kind(m),
+      ...(m.people || []), ...m.notes, ...m.edits.map(x => x.text),
+      ...m.attachments.map(a => `${a.name} ${a.path}`)].join(' '),
+    part, m => (m.attachments.find(a => a.entry) || (r.sources || {})[m.source] || {}).entry);
 }
 
 function renderPrefetch(r, part) {

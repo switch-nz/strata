@@ -148,5 +148,12 @@
   "srum.sweep": "Reading what Windows recorded each hour about each program.",
   "srum.what": "“Last running” is right to within about a minute. “Recorded” is when Windows wrote the total, about once an hour and at shutdown, not when the program ran. Bytes read and written are missing for programs that ran for less than about a minute.",
   "srum.other": "Also in the database, not shown here: {tables}. Open SRUDB.dat from the file list to see them.",
+  "appusage.sweep": "Reading what macOS or iOS recorded of the apps and web pages in front.",
+  "appusage.what": "An app in front was not always being used: nobody may have been at the screen. A time without a fraction was rounded down to the second by the system. What is older than about a month is usually gone.",
+  "autostart.sweep": "Reading launch agents, launch daemons and login items.",
+  "autostart.what": "That a program is listed does not show that it ran. A startup program of macOS itself is on the System volume of a newer Mac, not on its Data volume. Those inside an app show only where macOS 13 or later lists them. Click a line to open the file it is from.",
+  "messages.sweep": "Reading the conversations, the files sent with them and what is left of deleted messages.",
+  "messages.recovered": "Messages marked “recovered” come from the free space of the database. Such a message can be incomplete or wrong, its time and sender included, because parts of it may have been written over since. Check any that matters against another source.",
+  "messages.what": "Numbers and addresses are as the app recorded them; Strata does not look up names in Contacts. Click a message to open its file, or the database if it has none.",
   "winsearch.sweep": "Reading the index and checking which of its files are still on this volume."
 }

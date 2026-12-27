@@ -8,7 +8,11 @@ name: What people did on a Mac
 on:
   push:
     paths:
+      - "engine/applemessages.py"
+      - "engine/appusage.py"
+      - "engine/autostart.py"
       - "engine/safari.py"
+      - "engine/segb.py"
       - "engine/sqlitedb.py"
       - "tests/crosscheck_macrecords*.py"
       - "docs/CROSSCHECK-MACRECORDS-RESULTS.md"

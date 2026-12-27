@@ -31,10 +31,13 @@ BUILTIN = [
     ("T1569.002", "Service Execution",                     "execution"),
 
     ("T1053.005", "Scheduled Task",                        "persistence"),
+    ("T1543.001", "Launch Agent",                          "persistence"),
     ("T1543.003", "Windows Service",                       "persistence"),
+    ("T1543.004", "Launch Daemon",                         "persistence"),
     ("T1546.003", "WMI Event Subscription",                "persistence"),
     ("T1547.001", "Registry Run Keys / Startup Folder",    "persistence"),
     ("T1547.009", "Shortcut Modification",                 "persistence"),
+    ("T1547.015", "Login Items",                           "persistence"),
 
     ("T1548.002", "Bypass User Account Control",           "privilege-escalation"),
 
@@ -148,6 +151,8 @@ SUGGESTS = {
     "leveldb":    ["T1071.001"],
     "tasks":      ["T1053.005"],
     "srum":       ["T1204.002", "T1048"],
+    "appusage":   ["T1204.002"],
+    "autostart":  ["T1543.001", "T1543.004", "T1547.015"],
 }
 
 def suggestions_for(kind, catalogue=None):

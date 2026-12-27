@@ -271,6 +271,9 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     await sleep(300);
     return text('#art-results');
   });
+  await see('messages', () => artefact('messages'));
+  await see('appusage', () => artefact('appusage'));
+  await see('autostart', () => artefact('autostart'));
   await see('prefetch', () => artefact('prefetch'));
 
   // Asked for on one exhibit, finished with another on screen.
