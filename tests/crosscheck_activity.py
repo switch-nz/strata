@@ -1,16 +1,18 @@
 """What people did on a Windows computer, cross-checked: the registry report,
-scheduled tasks, shellbags, SRUM and browser history as Strata reads them,
-against tools other people wrote.
+scheduled tasks, last runs, camera and microphone use, shellbags, SRUM and
+browser history as Strata reads them, against tools other people wrote.
 
-  * Registry report and scheduled tasks: RECmd and its plugins.
+  * Registry report, scheduled tasks, last runs (BAM), and camera and
+    microphone use: RECmd and its plugins.
   * Shellbags: RegRipper for UsrClass.dat, Dissect for Windows XP.
   * SRUM: Dissect. Chrome history, downloads and cookies: Dissect.
     Firefox history: SQLite itself.
 
 The evidence is public. The hives are the ones tests/crosscheck_artefacts.json
-lists; the disks are Digital Corpora's: Lone Wolf (Windows 10), nps-2008-jean
-and nps-2009-domexusers (both Windows XP), of which only the files needed are
-copied (tests/crosscheck_activity_fetch.py).
+lists; the disks are Digital Corpora's: Lone Wolf, Narcos and the desktop of
+Magnet's 2019 contest (all Windows 10), nps-2008-jean and nps-2009-domexusers
+(both Windows XP), of which only the files needed are copied
+(tests/crosscheck_activity_fetch.py).
 
     python tests/crosscheck_activity.py --disks DIR --recmd RECmd.dll \\
         --regripper DIR --dissect DIR [--results FILE]
@@ -44,10 +46,13 @@ sys.path.insert(0, HERE)
 
 import crosscheck_artefacts as artefacts                       # noqa: E402
 from crosscheck_knownartefacts import Strata                   # noqa: E402
-from engine import registry, regreport, schedtasks, shellbags  # noqa: E402
+from engine import bam, capability, registry, regreport        # noqa: E402
+from engine import schedtasks, shellbags                       # noqa: E402
 
 DISKS = {"lonewolf": "Lone Wolf (Windows 10)", "jean": "jean (Windows XP)",
-         "domexusers": "domexusers (Windows XP)"}
+         "domexusers": "domexusers (Windows XP)",
+         "narcos": "Narcos (Windows 10)",
+         "magnet2019": "Magnet 2019 (Windows 10)"}
 CV = "Microsoft\\Windows\\CurrentVersion\\"
 NT = "Microsoft\\Windows NT\\CurrentVersion"
 RUN = ("Run", "RunOnce", "RunServices", "RunServicesOnce")
@@ -72,6 +77,12 @@ KEYS = [
     ("NTUSER", "Software\\" + CV + "Explorer\\UserAssist", 1),
     ("NTUSER", "Software\\" + CV + "Explorer\\RecentDocs", 1),
     ("SAM", "SAM\\Domains\\Account\\Users", 1),
+    ("SYSTEM", "ControlSet*\\Services\\bam\\UserSettings", 1),
+    ("SYSTEM", "ControlSet*\\Services\\bam\\State\\UserSettings", 1),
+    ("SYSTEM", "ControlSet*\\Services\\dam\\UserSettings", 1),
+    ("SYSTEM", "ControlSet*\\Services\\dam\\State\\UserSettings", 1),
+    ("SOFTWARE", capability.STORE, 1),
+    ("NTUSER", "Software\\" + capability.STORE, 1),
 ] + [(hive, top + CV + r, 0) for r in RUN for hive, top in (
     ("SOFTWARE", ""), ("SOFTWARE", "WOW6432Node\\"), ("NTUSER", "Software\\"))]
 
@@ -101,9 +112,12 @@ EXPLAINED = [
      "RegRipper loses characters that are not in the Latin alphabet."),
     ("Shellbags, folder names", "*", lambda r: r[1] == "folder in an archive",
      "both", "RegRipper gives the folder above it in the ZIP file."),
-    ("Shellbags, folder names", "*", lambda r: r[1:4] == (
-        "volume", "d:", "explorer"), "both",
+    ("Shellbags, folder names", "*", lambda r: r[1:4] in (
+        ("volume", "d:", "explorer"), ("volume", "e:", "explorer")), "both",
      "RegRipper does not know the form Windows 10 keeps this drive in."),
+    ("Mounted devices", "narcos/Windows/System32/config/SYSTEM",
+     lambda r: r[1] == "disk" or r[1].startswith("TrueCrypt"), "both",
+     "RECmd does not name the volumes of TrueCrypt."),
 ] + [(what, hive, lambda r: True, side, why) for hive, side, why, whats in (
     ("ez-registry/SAMBadHBinHeader", "Strata", DAMAGED, ("Accounts",)),
     ("regipy/corrupted_system_hive.xz", "Strata", DAMAGED,
@@ -410,17 +424,50 @@ def check_registry(c, hives, theirs):
         values, plugins = theirs[path]
         if report["kind"] == regreport.SYSTEM:
             check_system(c, name, rep, values, plugins)
+            check_last_runs(c, name, hive, values, plugins)
         elif report["kind"] == regreport.SAM:
             check_accounts(c, name, rep, plugins)
         else:
             user = report["kind"] == regreport.NTUSER
             check_programs(c, name, rep, user, values, plugins)
+            check_access(c, name, hive, values)
             if user:
                 check_user(c, name, rep, values, plugins)
             else:
                 check_software(c, name, rep, values, plugins)
                 check_tasks(c, name, hive, plugins)
     return n
+
+
+def check_last_runs(c, name, hive, values, plugins):
+    current = "\\controlset%03d\\" % int(values.get("select", {}).get(
+        "current") or 1)
+    c.compare("Last runs (BAM)", name,
+              [(r["user_id"], r["program"], when(r["last_run"]))
+               for r in bam.from_system(hive)],
+              [(r["BatchKeyPath"].rsplit("\\", 1)[-1], r["Program"],
+                when(r["ExecutionTime"])) for r in plugins["BamDam"]
+               if current in r["BatchKeyPath"].lower()])
+
+
+def check_access(c, name, hive, values):
+    theirs = []
+    for key, found in values.items():
+        what, _, program = key.partition("\\consentstore\\")[2].partition("\\")
+        inside = program.startswith("nonpackaged\\")
+        used = [int(found.get("lastusedtime" + n) or 0) for n in ("start",
+                                                                  "stop")]
+        # The key above the programs is the switch for all of them together.
+        if program not in ("", "nonpackaged") and ("value" in found or "lastusedtimestart" in found):
+            theirs.append((
+                what, program.replace("nonpackaged\\", "").replace("#", "\\"),
+                not inside, found.get("value"),
+                *(when(capability.appcompat.filetime(t)) for t in used)))
+    c.compare("Camera, microphone and other access", name,
+              [({"camera": "webcam"}.get(r["what"], r["what"]).lower(),
+                r["program"].lower(), r["package"], r["permission"],
+                when(r["started"]), when(r["stopped"]))
+               for r in capability.from_hive(hive)], theirs)
 
 
 # -- shellbags ----------------------------------------------------------------

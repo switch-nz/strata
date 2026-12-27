@@ -70,6 +70,23 @@ records, not how the code changed.
   not list these yet; both screens now say how many there are and where. On a used Mac's
   disk that was 431 messages, next to the 146 that were listed.
 
+### Added
+
+Four records of Windows, each with a screen under Triage. A row opens the file it was
+read from, and the screen says what is not in it.
+
+- **Last runs**: when each user last ran a program, from the Background Activity
+  Moderator (BAM) in the registry, Windows 10 1709 and later.
+- **Camera & mic**: which program used the camera, microphone, location, contacts and
+  more, when, and what the user allowed. From each user's registry and, on Windows 11,
+  the database that keeps more than the last use.
+- **PowerShell**: the commands each user typed at a prompt. Single commands have no time.
+- **Defender**: what Microsoft Defender detected, the files with their hashes, the user and
+  program, and what was done about it, from its detection history. Quarantined files and
+  Defender's text logs are not read.
+
+These lists are not in the timeline or the case report, like the other lists under Triage.
+
 ### Fixed
 
 - Firefox, Edge and Opera on macOS, and all browsers on Linux, are named in the Browser

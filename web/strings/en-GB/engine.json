@@ -725,6 +725,12 @@
   "server.windows.no_software": "No SOFTWARE registry hive could be read on this volume.",
   "server.windows.no_software_in": "No SOFTWARE registry hive could be read in %s, so nothing here says what that Windows' registry has.",
   "server.windows.tasks_moved": "%d tasks of %s are known from its registry only. An upgrade takes most task files out of that folder.",
+  "server.access.database": "%s could not be read as a database, so the history of uses it holds is missing here.",
+  "server.defender.partial": "%s was read in part only: %s. What is shown of it is right, and the rest is missing.",
+  "server.defender.unread": "%s could not be read as a detection: %s",
+  "server.powershell.cut": "%s: only the first 32 MB was read.",
+  "server.powershell.gone": "%s was deleted, and its place on the volume holds something else now.",
+  "server.powershell.unread": "%s could not be read: %s",
   "server.unread.hive": "%s could not be read as a registry hive, so what it holds is missing here.",
   "server.unread.safari": "%d file(s) with Safari's history are on this volume. Strata does not list what they hold here: %s. A History.db can be opened from the file list as a database.",
   "server.unread.volume": "This volume could not be read, so its registry hives were not looked for: %s"
