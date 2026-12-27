@@ -26,6 +26,15 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     await route.continue();
   });
 
+  // The next question about a file is answered this late.
+  let slowStat = 0;
+  await page.route('**/api/stat?*', async route => {
+    const ms = slowStat;
+    slowStat = 0;
+    if (ms) await new Promise(r => setTimeout(r, ms));
+    await route.continue();
+  });
+
   await page.goto(`http://127.0.0.1:${port}/`);
   const post = (url, body) => page.evaluate(([u, b]) => fetch('/api/' + u, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -423,6 +432,19 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     return { diff: text('#diff-results'),
              diffChanged: [...table.querySelectorAll('tr.ch')]
                .map(tr => tr.children[0].innerText) };
+  });
+
+  await see('oldLogs', () => artefact('evtx'));
+  slowStat = 1200;
+  await see(['quickInspect', 'quickBytes'], async () => {
+    await on('diskA.img');
+    const [one, two] = [await file('/long.txt'), await file('/letter.txt')];
+    showEntry(one, volume());
+    await sleep(200);
+    await showEntry(two, volume());
+    await sleep(2500);
+    return { quickInspect: text('#inspect'),
+             quickBytes: document.querySelector('#hex-scope').textContent };
   });
 
   // Techniques and tags are of the exhibit they were given on.

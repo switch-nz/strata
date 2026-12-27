@@ -2784,8 +2784,8 @@ function residentIn(e, streams, name) {
 }
 
 async function showEntry(e, part, from = null, stream = null) {
-  S.lastPick = { kind: 'entry', e, part, from, stream };
-  if (!await useOwner(part)) return;
+  const pick = S.lastPick = { kind: 'entry', e, part, from, stream };
+  if (!await useOwner(part) || S.lastPick !== pick) return;
 
   if (part && !scopedTo(part)) {
     setScope(partOffset(part), part.size ?? S.image.size, scopeLabel(part),
@@ -2798,10 +2798,13 @@ async function showEntry(e, part, from = null, stream = null) {
   const i = $('#inspect');
   i.innerHTML = `<div class="title">${esc(e.name)}</div>
     <div class="subtitle">${txt('ui.show_entry.reading')}</div>`;
+  const reading = i.firstElementChild;
   const st = await api.get('stat', { part: partOffset(part),
                                     entry: JSON.stringify(e),
                                     stream: stream ? stream.name : undefined,
                                     snap: snapParam(part) });
+  // Something else was opened meanwhile, and is not to be replaced by this.
+  if (!reading.isConnected) return;
 
   if (!st || st.error) {
     i.innerHTML = `<div class="title">${esc(e.name)}</div>
@@ -6369,8 +6372,6 @@ const profileKey = (part, scope = S.scope) => {
   return `${base}:file:${node}${scope.stream ? ':' + scope.stream : ''}${
     scope.snap != null ? `:snap:${scope.snap}` : ''}`;
 };
-let profileToken = null;
-
 let volmapToken = null;
 
 async function loadVolumeMap() {
@@ -6391,11 +6392,31 @@ async function loadVolumeMap() {
   core.draw();
 }
 
+// Those being made. The volume is in view for a moment before each file
+// opened from it, and one is enough however many are opened meanwhile.
+const profiling = new Map();
+
 async function runProfile() {
   if (!S.open) return;
   const key = profileKey(S.scope.part);
-  const token = Symbol();
-  profileToken = token;
+  if (!profiling.has(key)) {
+    const run = makeProfile().catch(() => null).then(res => {
+      // Forgotten meanwhile when another case was opened.
+      if (profiling.get(key) !== run) return;
+      profiling.delete(key);
+      if (res) profileCache.set(key, res);
+    });
+    profiling.set(key, run);
+  }
+  await profiling.get(key);
+  const res = profileCache.get(key);
+  if (!res || key !== profileKey(S.scope.part)) return;
+  S.profile = res;
+  renderLegend();
+  core.draw();
+}
+
+async function makeProfile() {
   const buckets = S.scope.file
     ? Math.max(1, Math.min(1200, S.scope.size || 1)) : 1200;
   const t = await api.post('profile', {
@@ -6403,14 +6424,7 @@ async function runProfile() {
     entry: S.scope.entry || undefined,
     stream: S.scope.stream || undefined,
     snap: S.scope.snap ?? undefined });
-  const res = await awaitTask(t, 'Profiling');
-  if (profileToken !== token) return;
-  if (res) {
-    profileCache.set(key, res);
-    S.profile = res;
-    renderLegend();
-    core.draw();
-  }
+  return awaitTask(t, 'Profiling', { anyExhibit: true });
 }
 
 function coverageLabel(p) {
@@ -11342,7 +11356,7 @@ function adoptOpened(state) {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyOpened(state);
 }
@@ -11954,7 +11968,7 @@ async function openCase(path, examiner) {
     dirCache.clear();
     walkCache.clear();
     artCache.clear();
-    profileCache.clear();
+    profileCache.clear(); profiling.clear();
     volmapCache.clear();
     busy.waiting(txt('ui.reading_volume_layout'));
     applyOpened(r);
@@ -12181,7 +12195,7 @@ async function createCase() {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyOpened(r);
   renderCases();
@@ -12210,7 +12224,7 @@ async function closeCase() {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyNoCase();
   setModule('cases');

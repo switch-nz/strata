@@ -124,6 +124,7 @@ def fill(folder, side):
     struct.pack_into("<Q", log, log.index(b"\x2a\x2a\0\0") + 16,
                      ft(2024, 1, 15, 10) + (20 * 60 + 30) * 10 ** 7)
     put("log.evtx", bytes(log))
+    put("old/SysEvent.Evt", b"\x30\0\0\0LfLe" + bytes(65528))
     put("Windows/Prefetch/TOOL.EXE-11111111.pf", test_prefetch.build(
         30, 2, [ft(2024, 3, 2, 5), ft(2024, 2, 1, 4)], ["TOOL.EXE"], []))
     put("Windows/Prefetch/BAD.EXE-22222222.pf", b"nothing like prefetch" * 9)
@@ -389,12 +390,22 @@ def compare(seen, truth):
     c("Time zone", "the event log follows it",
       lambda: has(seen["zoneEvtx"], "2024-01-15 23:20:30 +13:00"))
 
+    c("Inspector", "a file opened before the last one was ready stays",
+      lambda: (seen["quickInspect"].startswith("letter.txt")
+               and seen["quickBytes"].startswith("letter.txt"),
+               (seen["quickInspect"][:40], seen["quickBytes"])))
+
+    c("Event log", "logs of Windows XP, which are not read, are named",
+      lambda: has(seen["oldLogs"], "/old/SysEvent.Evt"))
+
     # Compare volumes
+    # The dates files were created on are those of making the disks, and may
+    # differ too.
     c("Compare", "every changed file of the two disks",
-      lambda: (sorted(set(seen["diffChanged"]) - {"/gone.txt"}) == sorted(
-          p for p in a if p != "/gone.txt" and p in b
-          and (a[p]["size"], a[p]["modified"])
-          != (b[p]["size"], b[p]["modified"])), len(seen["diffChanged"])))
+      lambda: ({p for p in a if p != "/gone.txt" and p in b
+                and (a[p]["size"], a[p]["modified"])
+                != (b[p]["size"], b[p]["modified"])}
+               <= set(seen["diffChanged"]), len(seen["diffChanged"])))
     c("Compare", "dates name their zone", lambda: has(seen["diff"], "UTC"))
     c("Compare", "an exhibit added later can be chosen",
       lambda: (seen["diffChoices"] >= 2, seen["diffChoices"]))

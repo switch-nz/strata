@@ -207,8 +207,6 @@ class InTheCase(unittest.TestCase):
                           for h in hits],
                          [(2, 512, "0", None), (1, 1024, None, 77)])
 
-    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 35),
-                     "this SQLite cannot take a column out")
     def test_a_case_of_an_earlier_version_opens(self):
         case = self.case()
         case.close()
@@ -220,7 +218,8 @@ class InTheCase(unittest.TestCase):
                               ("search_hits", "evidence_id"),
                               ("search_hits", "more_in_file"),
                               ("attack_tags", "target_label")):
-            db.execute("ALTER TABLE %s DROP COLUMN %s" % (table, column))
+            db.execute("ALTER TABLE %s RENAME COLUMN %s TO old_%s"
+                       % (table, column, column))
         db.commit()
         db.close()
         case = self.case()

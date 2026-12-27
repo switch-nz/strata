@@ -4198,10 +4198,14 @@ class Handler(BaseHTTPRequestHandler):
                 root = _root_node(fs)
 
                 def sweep(progress):
-                    found = [e for e in filesearch_mod.collect(fs, root)
+                    files = [e for e in filesearch_mod.collect(fs, root)
                              if not e.get("is_dir") and (e.get("size") or 0)
                              and (e.get("name") or "").lower()
-                             .endswith(".evtx")]
+                             .endswith((".evtx", ".evt"))]
+                    found = [e for e in files
+                             if e["name"].lower().endswith(".evtx")]
+                    old = [e.get("path") or e["name"] for e in files
+                           if e["name"].lower().endswith(".evt")]
                     # A live log sorts before a deleted one of the same path.
                     found.sort(key=lambda e: ((e.get("path") or "").lower(),
                                               bool(e.get("deleted"))))
@@ -4212,6 +4216,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = evtx_mod.sweep(logs, progress=progress)
                     for row, e in zip(r["logs"], found):
                         row["entry"] = e
+                    if old:
+                        r["note"] = " ".join(filter(None, (
+                            _t("server.unread.evt", len(old),
+                               "; ".join(old[:10])), r.get("note"))))
                     return r
 
                 return self._send(200, s.start_task(
