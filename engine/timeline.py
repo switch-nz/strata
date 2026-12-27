@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import deque
 
 from .filesearch import DEFAULT_BUDGET, MAX_DEPTH, PROGRESS_EVERY
 
@@ -60,11 +61,13 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
     if root is None:
         root = root_of(fs)
     look(fs, root)
-    stack = [(root, path, 0)]
+    # What is in deleted folders comes last: the place of one can be a new
+    # folder's by now, which must be walked as that.
+    stack, later = [(root, path, 0)], deque()
     seen = set()
     count = 0
-    while stack:
-        node, cur, depth = stack.pop()
+    while stack or later:
+        node, cur, depth = stack.pop() if stack else later.popleft()
         if node in seen:
             continue
         seen.add(node)
@@ -91,7 +94,8 @@ def walk(fs, root=None, path="/", budget=DEFAULT_BUDGET, state=None,
                     if state is not None:
                         state["too_deep"] = state.get("too_deep", 0) + 1
                     continue
-                stack.append((nid, e.get("path", cur), depth + 1))
+                (later if e.get("deleted") else stack).append(
+                    (nid, e.get("path", cur), depth + 1))
 
 def anomalies(entry):
     out = []

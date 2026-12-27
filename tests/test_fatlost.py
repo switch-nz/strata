@@ -61,10 +61,7 @@ def exfat_without_folder():
     sub = next(e for e in fs.listdir(0) if e["name"] == "Subdir")
     want = sorted(e["name"] for e in fs.listdir(sub["start_cluster"]))
     # An unused entry of another kind in place of each of its set.
-    at = sub["entry_offset"]
-    del at
-    raw = "Subdir".encode("utf-16-le")
-    k = data.index(raw) - 2 - 64
+    k = sub["entry_offset"]
     for n in range(3):
         data[k + 32 * n:k + 32 * (n + 1)] = b"\x20" + bytes(31)
     first, count = (build.EXFAT_LAYOUT["subdir"][x]
@@ -135,6 +132,63 @@ class Found(unittest.TestCase):
             fs = make(BytesImage(bytes(data)))
             self.assertEqual(under(fs, TOP), {})
             self.assertEqual(fs._lost, [])
+
+
+def reused(make):
+    """A volume with the entry of a deleted folder ahead of that of a folder
+    that has its first cluster now, and the deleted one's name."""
+    if make is fat.FatFS:
+        data = bytearray(build.build_fat(32))
+        listed = {e["name"]: e for e in make(BytesImage(bytes(data))).listdir(0)}
+        at, sub = listed["HELLO.TXT"]["entry_offset"], listed["SUBDIR"]
+        entry = build.short_entry(b"\xE5LD     TMP", 0x10,
+                                  sub["start_cluster"], 0)
+        name = "_LD.TMP"
+    else:
+        data = bytearray(build.build_exfat())
+        listed = {e["name"]: e for e in make(BytesImage(bytes(data))).listdir(0)}
+        at, sub = listed["Hello.txt"]["entry_offset"], listed["Subdir"]
+        entry = b"".join(build.exfat_file_set(
+            "Old", sub["start_cluster"], 512, attrs=0x10, deleted=True))
+        name = "Old"
+    data[at:at + len(entry)] = entry
+    return bytes(data), name, sub["name"]
+
+
+class PlaceOfAnother(unittest.TestCase):
+
+    def test_files_are_listed_where_they_are(self):
+        for make in (fat.FatFS, exfat.ExfatFS):
+            data, gone, there = reused(make)
+            walks = (
+                lambda fs: filesearch.collect(fs, fs.root_node),
+                lambda fs: list(timeline.walk(fs)))
+            for k, walk in enumerate(walks):
+                with self.subTest(make=make.__name__, walk=k):
+                    got = [(e["path"], e["deleted"])
+                           for e in walk(make(BytesImage(data)))]
+                    self.assertIn(("/" + gone, True), got)
+                    inside = [d for p, d in got
+                              if p.startswith("/%s/" % there)]
+                    self.assertIn(False, inside)
+                    self.assertFalse(
+                        [p for p, _d in got if p.startswith("/%s/" % gone)])
+                    self.assertEqual(len({p for p, _d in got}), len(got))
+
+    def test_the_deleted_folder_does_not_open_as_the_other(self):
+        for make in (fat.FatFS, exfat.ExfatFS):
+            with self.subTest(make=make.__name__):
+                data, gone, there = reused(make)
+                fs = make(BytesImage(data))
+                top = {e["name"]: e for e in fs.listdir(0)}
+                self.assertEqual(top[gone]["start_cluster"],
+                                 top[there]["start_cluster"])
+                self.assertEqual(
+                    fs.listdir(top[gone]["start_cluster"], "/" + gone), [])
+                self.assertTrue(
+                    fs.listdir(top[there]["start_cluster"], "/" + there))
+                self.assertIn("/" + there, fs.stat(top[gone])["note"])
+                self.assertNotIn("note", fs.stat(top[there]))
 
 
 class Kinds(unittest.TestCase):

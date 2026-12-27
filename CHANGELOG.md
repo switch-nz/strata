@@ -53,6 +53,15 @@ records, not how the code changed.
   size of 0 and called damaged; on a public macOS 10.15 disk that was 52,373 files.
   Saved versions of documents, whose content macOS keeps elsewhere, now show their size
   and say so. Look again at any APFS or HFS+ volume with files "flagged compressed".
+- **On FAT and exFAT, files that are there could be listed under a deleted folder and not
+  where they are.** A new folder can get the place on the disk that a deleted one had.
+  File lists, searches, hash lists and the reports made from them went into the deleted
+  folder first, listed the new folder's files under the deleted name, and then left them
+  out where they are. On the tools partition of a used laptop that was so for 412 of 416
+  files; none was missing, but the path was wrong. The timeline could have it too. Folders that
+  are there now come first, and a deleted folder whose place was taken opens empty and says
+  which folder is there now. Look again at paths below deleted folders on FAT and exFAT
+  (USB sticks, memory cards, EFI partitions).
 - **Opening an E01 or Ex01 of a large disk takes far less memory and time.** The places of its
   chunks took about 4 GB of memory for each TB of the disk, so an image of several TB
   could fail to open or stop the computer. It is now about 0.15 GB for each TB of an
