@@ -21,7 +21,7 @@ from urllib.parse import urlparse, parse_qs, urlencode, quote
 from html import escape as _html_escape
 
 from . import carve as carve_mod
-from .nodes import node_of
+from .nodes import handle_of, node_key, node_of
 from . import volmap as volmap_mod
 from . import nativedialog
 from . import attack as attack_mod
@@ -415,8 +415,7 @@ class FileRegion:
 
     def _key(self):
         e = self.entry
-        node = node_of(e)
-        return (id(self.fs), str(node),
+        return (id(self.fs), str(node_key(e)),
                 e.get("path") or e.get("name") or "", self.stream)
 
     WHOLE_MAX = 64 << 20
@@ -989,7 +988,7 @@ class Session:
         ev = ev or self.current
         if entry.get("memory_hive"):
             return self._memory_hive(entry["memory_hive"], ev)
-        key = (offset, node_of(entry), entry.get("name"))
+        key = (offset, node_key(entry), entry.get("name"))
         if key in ev.hive_cache:
             return ev.hive_cache[key]
         fs = self.fs(offset, ev=ev)
@@ -2190,8 +2189,7 @@ class Handler(BaseHTTPRequestHandler):
 
             if (s.case and s.evidence_id is not None
                     and not entry.get("is_dir") and not stream):
-                node = hashing_mod.node_key(entry)
-                got = s.case.hash_for(s.evidence_id, off, node) if node else None
+                got = s.case.hash_for(s.evidence_id, off, entry)
                 if got:
                     digests = [got.get("md5"), got.get("sha1"),
                                got.get("sha256")]
@@ -2367,6 +2365,15 @@ class Handler(BaseHTTPRequestHandler):
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
             return self._send(200, hive.carve_deleted())
+
+        if path == "/api/entry":
+            try:
+                fs = s.fs_at(self._q("part", 0, int),
+                             snap=self._q("snap", "") or None)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            return self._send(200, {"entry": _kept_entry(
+                fs, json.loads(self._q("kept", "{}")))})
 
         if path == "/api/file":
             off = self._q("part", 0, int)
@@ -3381,10 +3388,14 @@ class Handler(BaseHTTPRequestHandler):
                     "diff": d,
                     "a": {"ev": getattr(ev_a, "evidence_id", None),
                           "part": part_a, "snap": snap_a,
-                          "truncated": bool(state_a.get("truncated"))},
+                          "truncated": bool(state_a.get("truncated")),
+                          "unreadable": state_a.get("unreadable", 0)
+                          + state_a.get("too_deep", 0)},
                     "b": {"ev": getattr(ev_b, "evidence_id", None),
                           "part": part_b, "snap": snap_b,
-                          "truncated": bool(state_b.get("truncated"))},
+                          "truncated": bool(state_b.get("truncated")),
+                          "unreadable": state_b.get("unreadable", 0)
+                          + state_b.get("too_deep", 0)},
                 }
 
             return self._send(200, s.start_task(
@@ -5882,7 +5893,7 @@ class Handler(BaseHTTPRequestHandler):
                 fs = s.fs(part) if snap is None else s.snapshot_fs(part, snap)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
-            entry = body.get("entry") or _entry_from_body(fs, body)
+            entry = body.get("entry") or _kept_entry(fs, body)
             out_dir = body.get("dir") or _default_export_dir(s)
             try:
                 rec, safe, n = _export_one(
@@ -6206,6 +6217,23 @@ def _stream_size(fs, entry, stream):
             return st.get("size") or 0
     return 0 if stream else (entry.get("size") or 0)
 
+def _kept_entry(fs, row):
+    """The listed entry that something kept in the case is about (a tag, a
+    search hit, an event), by its path and handle. Where that no longer finds
+    it, what the row itself says."""
+    pending = getattr(fs, "index_pending", None)
+    if row.get("path") and row.get("node") not in (None, "", "None", "null") \
+            and not (pending and pending()):
+        try:
+            entry, how = timeline_mod.resolve(
+                fs, row["path"], row["node"], deleted=row.get("deleted"))
+        except Exception:
+            entry, how = None, ""
+        if entry is not None and how == "handle":
+            return entry
+    return dict(_entry_from_body(fs, row), is_dir=bool(row.get("is_dir")))
+
+
 def _entry_from_body(fs, body):
     """Reconstruct a minimal entry from a bare node handle: a caller that
     has only the filesystem handle (mft/inode/oid/start_cluster) rather than
@@ -6218,7 +6246,8 @@ def _entry_from_body(fs, body):
     is exFAT-specific: a NoFatChain stream is read by extent rather than by
     walking the FAT (#94)."""
     node = body.get("node")
-    n = None if node in (None, "", "null") else int(node)
+    n = None if node in (None, "", "None", "null") \
+        else int(handle_of(node))
     lookup = getattr(fs, "entry_by_node", None)
     if lookup is not None and n is not None:
         # A reader whose entries carry what is needed to read them (HFS+
@@ -6240,7 +6269,7 @@ def _entry_from_body(fs, body):
     elif fsname.startswith(("EXT", "XFS", "BTRFS", "ZFS", "UDF",
                             "UFS", "EROFS")):
         entry["inode"] = n
-    elif fsname.startswith("APFS") or fsname.startswith("LOGICAL"):
+    elif fsname.startswith(("APFS", "LOGICAL", "ISO", "AD1")):
         entry["oid"] = n
     elif fsname.startswith("HFS"):
         entry["cnid"] = n

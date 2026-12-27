@@ -30,6 +30,37 @@ def _differs(a, b):
     return False
 
 
+def _by_path(entries, fold):
+    out = {}
+    for e in entries:
+        out.setdefault(_key(e, fold), []).append(e)
+    return out
+
+
+def _pairs(a, b):
+    """What to compare at one path, as (entry of a or None, entry of b or
+    None). Deleted files often have the path of one that is there, or of each
+    other: what is the same on both sides belongs together, then the files that
+    are there, then what is left, in the order it is listed."""
+    if len(a) == len(b) == 1:
+        return [(a[0], b[0])]
+    left, out = list(b), []
+    rest = []
+    for x in a:
+        y = next((y for y in left if not _differs(x, y)), None)
+        if y is None:
+            rest.append(x)
+        else:
+            left.remove(y)
+            out.append((x, y))
+    rest.sort(key=lambda e: bool(e.get("deleted")))
+    left.sort(key=lambda e: bool(e.get("deleted")))
+    for n in range(max(len(rest), len(left))):
+        out.append((rest[n] if n < len(rest) else None,
+                    left[n] if n < len(left) else None))
+    return out
+
+
 def compare(entries_a, entries_b, ignore_case=False, ignore_case_a=None,
             ignore_case_b=None):
     """Compare two filesearch listings per path.
@@ -50,7 +81,7 @@ def compare(entries_a, entries_b, ignore_case=False, ignore_case_a=None,
        "removed":  [row...],   # only in a;  row = {"path", "a": fields}
        "changed":  [row...],   # in both, differs; row = {"path", "a": f, "b": f}
        "unchanged_count": N,
-       "compared": len(union of keys)}
+       "compared": N}           # rows, of which a path can have several
     where fields = {"size", "modified", "created", "accessed", "deleted"}.
     Rows sorted by path. mft/inode/oid are NOT compared (they differ across
     acquisitions -- ROADMAP debt note). A row is "changed" iff any compared
@@ -59,29 +90,20 @@ def compare(entries_a, entries_b, ignore_case=False, ignore_case_a=None,
     """
     fold_a = ignore_case if ignore_case_a is None else ignore_case_a
     fold_b = ignore_case if ignore_case_b is None else ignore_case_b
-    a = {}
-    b = {}
-    for e in entries_a:
-        k = _key(e, fold_a)
-        if k not in a:
-            a[k] = e
-    for e in entries_b:
-        k = _key(e, fold_b)
-        if k not in b:
-            b[k] = e
-
+    a, b = _by_path(entries_a, fold_a), _by_path(entries_b, fold_b)
     added, removed, changed = [], [], []
-    unchanged = 0
+    unchanged = compared = 0
     for k in sorted(set(a) | set(b)):
-        ea, eb = a.get(k), b.get(k)
-        if eb is None:
-            removed.append({"path": _key(ea, False), "a": _fields(ea)})
-        elif ea is None:
-            added.append({"path": _key(eb, False), "b": _fields(eb)})
-        elif _differs(ea, eb):
-            changed.append({"path": _key(ea, False),
-                            "a": _fields(ea), "b": _fields(eb)})
-        else:
-            unchanged += 1
+        for ea, eb in _pairs(a.get(k, []), b.get(k, [])):
+            compared += 1
+            if eb is None:
+                removed.append({"path": _key(ea, False), "a": _fields(ea)})
+            elif ea is None:
+                added.append({"path": _key(eb, False), "b": _fields(eb)})
+            elif _differs(ea, eb):
+                changed.append({"path": _key(ea, False),
+                                "a": _fields(ea), "b": _fields(eb)})
+            else:
+                unchanged += 1
     return {"added": added, "removed": removed, "changed": changed,
-            "unchanged_count": unchanged, "compared": len(set(a) | set(b))}
+            "unchanged_count": unchanged, "compared": compared}

@@ -20,6 +20,7 @@ on:
       - "engine/memproc.py"
       - "engine/memvirt.py"
       - "tests/crosscheck_processes.py"
+      - "tests/vol3_cli.py"
       - "engine/memmod.py"
       - "tests/crosscheck_modules.py"
       - "engine/memhandle.py"

@@ -3438,6 +3438,36 @@ function nodeValue(e) {
 
 const nodeOf = e => String(nodeValue(e) ?? '');
 
+// The key tags and hashes are kept under. A first cluster is a place, not a
+// file: a deleted file and the one there now share it, so the entry's own
+// place is in the key too.
+function nodeKey(e) {
+  const v = nodeValue(e);
+  return e.id != null && v != null && NODE_KEYS.every(
+    k => k === 'start_cluster' || e[k] == null) ? `${v}@${e.id}` : String(v);
+}
+
+const handleOf = key => String(key).split('@')[0];
+
+// Whether something kept under a key is about this entry (kept_for in
+// engine/nodes.py). Where one of the two has only the handle, as in older
+// cases, the path has to fit too.
+function keptFor(key, row, e) {
+  const own = nodeKey(e);
+  return key === own || (own.includes('@') !== key.includes('@')
+    && handleOf(key) === handleOf(own)
+    && row.path === e.path && !!row.deleted === !!e.deleted);
+}
+
+function hashRow(e) {
+  const own = nodeKey(e), map = hashMap.map;
+  if (map[own]) return map[own];
+  const key = own.includes('@') ? handleOf(own)
+    : e.start_cluster == null ? own
+      : Object.keys(map).find(k => keptFor(k, map[k], e));
+  return map[key] && keptFor(key, map[key], e) ? map[key] : null;
+}
+
 const PAGE_ROWS = 400;
 
 const PAGE_AHEAD = 600;
@@ -3496,12 +3526,12 @@ function enterCase(next) {
 }
 
 function hashOf(e, which = 'sha256') {
-  const h = hashMap.map[nodeOf(e)];
+  const h = hashRow(e);
   return h ? h[which] : null;
 }
 
 function matchOf(e) {
-  const h = hashMap.map[nodeOf(e)];
+  const h = hashRow(e);
   return h ? h.match_kind : null;
 }
 
@@ -4328,27 +4358,26 @@ function triageAction(act, part) {
   if (act === 'unlock') return $('.tab[data-view="sources"]')?.click();
 }
 
-function nodeEntry(fsName, n) {
-  const fs = (fsName || '').toUpperCase();
-  if (fs.startsWith('NTFS')) return { mft: n };
-  if (fs.startsWith('EXT')) return { inode: n };
-  if (fs.startsWith('HFS')) return { cnid: n };
-  if (fs.startsWith('APFS') || fs === 'AD1' || fs.startsWith('LOGICAL')) {
-    return { oid: n };
-  }
-  return { start_cluster: n };
+// The entry that something kept in the case is about: the server finds it by
+// its path and handle, and knows which handle each file system uses.
+async function entryOf(kept, part) {
+  if (!await useOwner(part)) return null;
+  const r = await api.get('entry', { part: partOffset(part),
+                                     kept: JSON.stringify(kept),
+                                     snap: snapParam(part) }).catch(() => null);
+  if (r && r.entry) return r.entry;
+  toast((r && r.error) || txt('messages.mark_file_not_readable'));
+  return null;
 }
 
-function openTriageItem(d) {
+async function openTriageItem(d) {
   const part = d.part === '' ? S.scope.part : +d.part;
   const p = partIn(d.evidence, part);
   if (!p) return toast(txt('messages.toast.partition_open_exhibit'));
-  const entry = { name: d.name, path: d.path, size: +d.size,
-                  is_dir: false, deleted: d.deleted === '1' };
-  const n = d.node === '' || d.node === 'None' ? null : Number(d.node);
-  const fsName = (p.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, p);
+  const entry = await entryOf({ name: d.name, path: d.path, size: +d.size,
+                                is_dir: false, deleted: d.deleted === '1',
+                                node: d.node }, p);
+  if (entry) showEntry(entry, p);
 }
 
 async function runFileTypes() {
@@ -5783,11 +5812,8 @@ $('#btn-attack-import')?.addEventListener('click', async () => {
   toast(txt('help.techniques_techniques_imported_attributions_already_made_unchanged', { techniques: r.techniques.toLocaleString() }));
 });
 
-const nodeIdOf = e => String(nodeValue(e));
-
 function tagsFor(entry) {
-  const id = nodeIdOf(entry);
-  return (S.tags || []).filter(t => t.node === id);
+  return (S.tags || []).filter(t => keptFor(t.node, t, entry));
 }
 
 function renderTagStrip(entry) {
@@ -5904,13 +5930,12 @@ function renderTags() {
 async function openTagged(t) {
   const part = partIn(t.evidence_id, t.part);
   if (!part) return toast(txt('messages.toast.partition_evidence'));
-  const entry = { name: t.name, path: t.path, size: t.size,
-                  is_dir: !!t.is_dir, deleted: !!t.deleted,
-                  contiguous: !!t.contiguous };
-  const n = t.node === 'null' ? null : Number(t.node);
-  const fsName = (part.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, part);
+  const entry = await entryOf({ name: t.name, path: t.path, size: t.size,
+                                is_dir: !!t.is_dir, deleted: !!t.deleted,
+                                contiguous: !!t.contiguous, node: t.node,
+                                modified: t.modified, accessed: t.accessed,
+                                created: t.file_created }, part);
+  if (entry) showEntry(entry, part);
 }
 
 const tray = { open: false, timer: null, tasks: [] };
@@ -6993,7 +7018,7 @@ function renderFileHits(hits, part, headline, prefix = '') {
   tabCount('find', hits.length);
 }
 
-function openHit(h, part) {
+async function openHit(h, part) {
   if (!h) return;
   if (h.kind === 'usn' && h.deleted) {
     return toast(txt('help.name_survives_only_change_journal_file_open', { name: h.name, there: h.context || 'recorded there' }));
@@ -7006,12 +7031,10 @@ function openHit(h, part) {
   const p = partIn(h.evidence, key);
   if (!p) return toast(txt('messages.toast.partition_evidence'));
   if (h.entry) return showEntry(h.entry, p);
-  const entry = { name: h.name, path: h.path, size: h.size,
-                  is_dir: !!h.is_dir, deleted: !!h.deleted };
-  const n = h.node == null || h.node === 'null' ? null : Number(h.node);
-  const fsName = (p.detected || '').toUpperCase();
-  Object.assign(entry, nodeEntry(fsName, n));
-  showEntry(entry, p);
+  const entry = await entryOf({ name: h.name, path: h.path, size: h.size,
+                                is_dir: !!h.is_dir, deleted: !!h.deleted,
+                                modified: h.modified, node: h.node }, p);
+  if (entry) showEntry(entry, p);
 }
 
 async function doHash() {
@@ -7900,9 +7923,19 @@ function renderDiffResult(r) {
     txt('ui.diff.removed', { n: (d.removed || []).length }) } · ${
     txt('ui.diff.changed', { n: (d.changed || []).length }) } · ${
     txt('ui.diff.unchanged', { n: d.unchanged_count || 0 })}</div>`;
+  const trunc = [r.a, r.b].some(x => x && x.truncated)
+    ? `<div class="notice">${txt('help.diff.truncated_budget')}</div>`
+    : '';
+  const unread = [r.a, r.b].map((x, i) => x && x.unreadable
+    ? `<div class="notice">${txt('help.diff.unreadable', {
+        n: x.unreadable, side: txt(i ? 'ui.diff.side_b' : 'ui.diff.side_a') })}</div>`
+    : '').join('');
+  const notes = trunc + unread
+    + `<p class="hint">${txt('help.diff.not_content')}</p>`;
   if (!(d.added || []).length && !(d.removed || []).length
       && !(d.changed || []).length) {
-    box.innerHTML = head + `<p class="empty">${txt('ui.diff.no_changes')}</p>`;
+    box.innerHTML = head + notes
+      + `<p class="empty">${txt('ui.diff.no_changes')}</p>`;
     return;
   }
   const row = (cls, path, a, b) =>
@@ -7910,7 +7943,12 @@ function renderDiffResult(r) {
   const field = (f, name) => f == null ? '' : esc(String(f));
   const size = f => f && f.size != null ? fmt.bytes(f.size) : '';
   const mod = f => f && f.modified ? esc(String(f.modified)) : '';
-  const del = f => f && f.deleted ? '✓' : '';
+  const del = f => f && f.deleted ? ` ${txt('ui.diff.deleted')}` : '';
+  // The other two dates, when it is one of those that changed.
+  const other = (x, k) => ['created', 'accessed']
+    .filter(f => x.a[f] !== x.b[f])
+    .map(f => ` · ${txt(`ui.diff.${f}`)} ${esc(String(x[k][f] ?? '–'))}`)
+    .join('');
   const table = (title, rows, columns) => `
     <div class="results-head">${esc(title)}</div>
     <table class="diff-table"><thead><tr>${columns.map(c =>
@@ -7922,28 +7960,22 @@ function renderDiffResult(r) {
     row('rm', x.path, `${size(x.a)}${del(x.a)}`, ''));
   const changed = (d.changed || []).slice(0, cap).map(x =>
     row('ch', x.path,
-        `${size(x.a)} · ${mod(x.a)}${del(x.a)}`,
-        `${size(x.b)} · ${mod(x.b)}${del(x.b)}`));
+        `${size(x.a)} · ${mod(x.a)}${other(x, 'a')}${del(x.a)}`,
+        `${size(x.b)} · ${mod(x.b)}${other(x, 'b')}${del(x.b)}`));
   const listed = [d.added, d.removed, d.changed]
     .reduce((n, l) => n + (l || []).length, 0);
   const foot = [d.added, d.removed, d.changed]
     .some(l => (l || []).length > cap)
     ? `<p class="hint">${txt('ui.diff.showing_n_of_m', { n: cap, m: listed })}</p>`
     : '';
-  const trunc = [r.a && r.a.truncated, r.b && r.b.truncated]
-    .some(Boolean)
-    ? `<p class="hint">${txt('help.diff.truncated_budget')}</p>`
-    : '';
-  box.innerHTML = head + trunc
+  box.innerHTML = head + notes
     + (added.length ? table(txt('ui.diff.added', { n: (d.added || []).length }),
         added, ['Path', 'Size', '']) : '')
     + (removed.length ? table(txt('ui.diff.removed', { n: (d.removed || []).length }),
         removed, ['Path', 'Size', '']) : '')
     + (changed.length ? table(txt('ui.diff.changed', { n: (d.changed || []).length }),
         changed, ['Path', 'A', 'B']) : '')
-    + foot
-    + (!added.length && !removed.length && !changed.length
-        ? `<p class="empty">${txt('ui.diff.no_changes')}</p>` : '');
+    + foot;
 }
 
 
@@ -9736,11 +9768,11 @@ async function showEventBytes(e) {
   const part = partIn(e.ev, e.part);
   if (!part) return;
   const seq = ++eventBytesSeq;
-  const n = e.node == null || e.node === '' ? null : Number(e.node);
-  const entry = { name: e.name || '', path: e.path || '', size: e.size,
-                  is_dir: !!e.is_dir, deleted: !!e.deleted,
-                  ...nodeEntry(part.detected, n) };
-  const st = n == null ? null
+  const entry = e.node == null || e.node === '' ? null
+    : await entryOf({ name: e.name || '', path: e.path || '', size: e.size,
+                      is_dir: !!e.is_dir, deleted: !!e.deleted,
+                      node: e.node }, part);
+  const st = !entry ? null
     : await api.get('stat', { part: partOffset(part),
                               entry: JSON.stringify(entry),
                               snap: snapParam(part) }).catch(() => null);
@@ -9880,10 +9912,8 @@ async function openMark(d) {
   const p = partIn(S.activeId, part);
   if (!p) return toast(txt('messages.mark_file_not_in_this_exhibit'));
   const node = d.node;
-  const entry = { name: '', path: '' };
-  const fsName = (p.detected || '').toUpperCase();
-  const n = node === '' ? null : Number(node);
-  Object.assign(entry, nodeEntry(fsName, n));
+  const entry = await entryOf({ name: '', path: '', node }, p);
+  if (!entry) return;
   const st = await api.get('stat', { part: partOffset(p),
                                      entry: JSON.stringify(entry),
                                      stream: d.stream || undefined,

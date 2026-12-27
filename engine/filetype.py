@@ -1,6 +1,6 @@
 import struct
 
-from .nodes import node_of
+from .nodes import node_key
 
 SIGNATURES = [
     (0, b"\xFF\xD8\xFF", "jpeg"),
@@ -282,7 +282,7 @@ def scan(fs, entries, read=None, progress=None, limit=None):
                 "name": e.get("name"), "path": e.get("path"),
                 "size": size, "deleted": bool(e.get("deleted")),
                 "modified": e.get("modified"),
-                "node": node_of(e),
+                "node": node_key(e),
                 **{k: got[k] for k in ("extension", "extension_says",
                                        "detected", "content_is", "why",
                                        "severity")},

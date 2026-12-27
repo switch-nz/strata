@@ -14,7 +14,7 @@ from . import casepref
 from . import fuzzyhash
 from . import version as version_mod
 from .text import t as _t
-from .nodes import node_of
+from .nodes import handle_of, kept_for, node_key
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -1729,7 +1729,7 @@ class Case:
 
     @_writes
     def tag_item(self, evidence_id, item, tag, note="", part=0):
-        node = str(node_of(item))
+        node = str(node_key(item))
         cur = self.db.execute(
             "INSERT INTO tagged_items (evidence_id,part,node,path,name,size,"
             "is_dir,deleted,tag,note,created_at,examiner,modified,accessed,"
@@ -1875,7 +1875,7 @@ class Case:
             "deleted,where_found,term,context,file_offset,encoding,modified) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(sid, h.get("name"), h.get("path"),
-              str(node_of(h)),
+              str(node_key(h.get("entry") or h)),
               h.get("size"), int(bool(h.get("is_dir"))),
               int(bool(h.get("deleted"))), h.get("where"), h.get("term"),
               h.get("context"), h.get("file_offset"), h.get("encoding"),
@@ -1915,12 +1915,18 @@ class Case:
 
     @_writes
     def record_hashes(self, evidence_id, rows, part=0):
+        # What an older version kept by the first cluster alone can be a mix
+        # of two files (FAT, exFAT).
+        self.db.executemany(
+            "DELETE FROM file_hashes WHERE evidence_id=? AND part=? AND node=?",
+            {(evidence_id, part, handle_of(r["node"])) for r in rows
+             if "@" in (r["node"] or "")})
         self.db.executemany(
             "INSERT INTO file_hashes (evidence_id,part,node,path,name,size,"
             "deleted,md5,sha1,sha256,fuzzy,read_bytes,computed_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node) DO UPDATE SET "
-            "md5=excluded.md5, sha1=excluded.sha1, sha256=excluded.sha256, "
+            "size=excluded.size, md5=excluded.md5, sha1=excluded.sha1, sha256=excluded.sha256, "
             "fuzzy=excluded.fuzzy, "
             "read_bytes=excluded.read_bytes, computed_at=excluded.computed_at",
             [(evidence_id, part, r["node"], r.get("path"), r.get("name"),
@@ -2169,17 +2175,25 @@ class Case:
 
     def hash_map(self, evidence_id, part):
         return {r["node"]: {"md5": r["md5"], "sha1": r["sha1"],
-                            "sha256": r["sha256"], "fuzzy": r["fuzzy"]}
+                            "sha256": r["sha256"], "fuzzy": r["fuzzy"],
+                            "path": r["path"], "deleted": bool(r["deleted"])}
                 for r in self.db.execute(
-                    "SELECT node,md5,sha1,sha256,fuzzy FROM file_hashes "
+                    "SELECT node,path,deleted,md5,sha1,sha256,fuzzy "
+                    "FROM file_hashes "
                     "WHERE evidence_id=? AND part=?", (evidence_id, part))
                 if r["node"] is not None}
 
-    def hash_for(self, evidence_id, part, node):
-        r = self.db.execute(
-            "SELECT * FROM file_hashes WHERE evidence_id=? AND part=? AND node=?",
-            (evidence_id, part, str(node))).fetchone()
-        return dict(r) if r else None
+    def hash_for(self, evidence_id, part, entry):
+        key = node_key(entry)
+        if key is None:
+            return None
+        rows = [dict(r) for r in self.db.execute(
+            "SELECT * FROM file_hashes WHERE evidence_id=? AND part=? "
+            "AND (node IN (?,?) OR node GLOB ?)",
+            (evidence_id, part, key, handle_of(key),
+             handle_of(key) + "@*" if "@" not in key else key))]
+        rows.sort(key=lambda r: r["node"] != key)
+        return next((r for r in rows if kept_for(r, entry)), None)
 
     def duplicate_files(self):
         """Files whose SHA-256 was seen under more than one evidence item

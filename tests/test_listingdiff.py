@@ -46,6 +46,26 @@ class Compare(unittest.TestCase):
             self.assertEqual(len(d["changed"]), 1, field)
             self.assertEqual(d["changed"][0]["path"], "/x")
 
+    def test_a_deleted_file_with_the_same_path_does_not_hide_the_one_there(self):
+        gone = entry("/x", size=7, deleted=True)
+        for first in (0, 1):
+            a = [entry("/x", size=1), gone]
+            b = [entry("/x", size=2), gone]
+            if first:
+                a.reverse()
+            d = listingdiff.compare(a, b)
+            self.assertEqual([(r["a"]["size"], r["b"]["size"])
+                              for r in d["changed"]], [(1, 2)])
+            self.assertEqual((d["added"], d["removed"]), ([], []))
+            self.assertEqual((d["unchanged_count"], d["compared"]), (1, 2))
+
+    def test_a_file_saved_again_is_a_change_and_a_deleted_file(self):
+        d = listingdiff.compare(
+            [entry("/x", size=1)],
+            [entry("/x", size=1, deleted=True), entry("/x", size=2)])
+        self.assertEqual(d["changed"][0]["b"]["size"], 2)
+        self.assertEqual([r["b"]["deleted"] for r in d["added"]], [True])
+
     def test_node_number_only_difference_is_not_a_change(self):
         # ROADMAP debt note: node identity is unstable across acquisitions;
         # two entries that differ only in mft must compare unchanged.

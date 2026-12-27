@@ -47,7 +47,7 @@ def _parse(ts):
 
 from .filesearch import look
 from .fs import fatlost
-from .nodes import node_of as _node_id
+from .nodes import handle_of, node_key, node_of as _node_id
 
 def root_of(fs):
     root = getattr(fs, "root_node", None)
@@ -828,7 +828,10 @@ def build_volume(writer, fs, ev=None, exhibit=None, part_offset=0,
     out.update(extra or {})
     return writer.finish(out)
 
-def resolve(fs, path, node=None, cache=None):
+def resolve(fs, path, node=None, cache=None, deleted=None):
+    """(the entry at a path with that handle or key, how it was found) or
+    (None, why not). `deleted` decides between a file and a deleted one of the
+    same name and place."""
     names = [p for p in (path or "").split("/") if p]
     if not names:
         return None, "not_found"
@@ -851,8 +854,11 @@ def resolve(fs, path, node=None, cache=None):
             return None, "not_found"
         if i == len(names) - 1:
             if want is not None:
-                hit = next((e for e in cands if str(_node_id(e)) == want),
-                           None)
+                fit = [e for e in cands if node_key(e) == want] or [
+                    e for e in cands if str(_node_id(e)) == handle_of(want)]
+                hit = next((e for e in fit if deleted is None or
+                            bool(e.get("deleted")) == bool(deleted)), None) \
+                    or next(iter(fit), None)
                 if hit is not None:
                     return hit, "handle"
             if len(cands) == 1:
@@ -897,8 +903,8 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
     volumes, caches, folders = {}, {}, []
 
     def emit(entry, fs, ev, label, part, tags, partial):
-        nid = _node_id(entry)
-        key = (ev, part, ("n", str(nid)) if nid is not None
+        nid = node_key(entry)
+        key = (ev, part, ("n", nid) if nid is not None
                else ("p", entry.get("path")))
         if key in written:
             return

@@ -62,6 +62,21 @@ records, not how the code changed.
   are there now come first, and a deleted folder whose place was taken opens empty and says
   which folder is there now. Look again at paths below deleted folders on FAT and exFAT
   (USB sticks, memory cards, EFI partitions).
+- **On FAT and exFAT, a file could be recorded with the hash of a deleted one.** The case kept
+  hashes and tags by a file's first cluster. A deleted file and the file that has its place
+  now have the same one, so both shared one entry: it had the path of one and the digests
+  of whichever was hashed last, and a tag on one showed on the other. All empty files
+  shared one entry too. Each now has its own. **Hash FAT and exFAT volumes again** in cases
+  where a hash matters; doing so replaces the old entries. Hashes of exported files were
+  right, and other file systems were not affected.
+- **Tagged files, saved search hits, type mismatches and timeline events on XFS, Btrfs, ZFS,
+  UDF, UFS, EROFS and ISO 9660 can be opened from their lists.** The details stayed empty
+  with an error. On all file systems the list entry itself is now opened, with all its
+  dates, and exporting tagged files from a disc (ISO 9660) works.
+- **Comparing two volumes no longer skips a file when a deleted one has the same path.** Only one
+  of the two was compared, so a change to the file that is there could be missed. The
+  result also shows a changed created or accessed date, says how many folders could not
+  be read, and says that content is not compared.
 - **Opening an E01 or Ex01 of a large disk takes far less memory and time.** The places of its
   chunks took about 4 GB of memory for each TB of the disk, so an image of several TB
   could fail to open or stop the computer. It is now about 0.15 GB for each TB of an
