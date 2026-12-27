@@ -22,8 +22,14 @@ concurrency:
 
 jobs:
   linuxlogs:
-    name: Journal and sign-ins against the system's own tools
-    runs-on: ubuntu-latest
+    name: Journal and sign-ins against the system's own tools (${{ matrix.os }})
+    # The newest writes the newest journals; the older one still has utmpdump
+    # and last.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

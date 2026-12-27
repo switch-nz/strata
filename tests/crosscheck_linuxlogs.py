@@ -9,7 +9,8 @@ and compares what Strata reads of
     /var/log/wtmp                        with last, session by session
 
 The files are copied first: those of a running computer change. Any
-difference fails it.
+difference fails it. Newer systems come without utmpdump and last: what cannot
+be compared is said, and does not fail it.
 
     python3 tests/crosscheck_linuxlogs.py [folder]
 """
@@ -130,6 +131,10 @@ def check_sessions(path):
            if x not in got])
 
 
+TOOLS = {check_journal: "journalctl", check_records: "utmpdump",
+         check_sessions: "last"}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("folder", nargs="?", default="/")
@@ -147,6 +152,11 @@ def main():
                     continue
                 copy = shutil.copy(path, work)
                 for check in checks:
+                    tool = TOOLS[check]
+                    if not shutil.which(tool, path=ENV["PATH"]):
+                        print("%-16s not compared, there is no %s here  %s"
+                              % (check.__name__[6:], tool, path))
+                        continue
                     count, wrong = check(copy)
                     entries += count if check is check_journal else 0
                     bad += len(wrong)
