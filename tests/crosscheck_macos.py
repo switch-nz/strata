@@ -494,10 +494,6 @@ def compare(c, area, img, layout, part, truth, hfs, ignore=()):
             continue
         c.add(area, "each path once", path not in found, repr(path))
         found[path] = e
-    if hfs:
-        # A slash that people see in a name is on an HFS+ volume as a slash,
-        # and in these calls a colon.
-        truth = {p.replace(":", "/"): r for p, r in truth.items()}
     for path in sorted(set(truth) - set(found)):
         c.add(area, "paths macOS lists", False, repr(path))
     for path in sorted(set(found) - set(truth)):

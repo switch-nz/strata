@@ -197,11 +197,13 @@ class BTree:
             self.fs.damage.add(FEWER % (self.leaf_records - found, self.name))
 
 def _uni_name(data, off):
+    """(name, offset after it). A "/" is allowed in a name, and is shown as
+    ":", as macOS does in paths: it does not begin another folder."""
     if off + 2 > len(data):
         return "", off
     n = struct.unpack_from(">H", data, off)[0]
     raw = data[off + 2: off + 2 + n * 2]
-    return raw.decode("utf-16-be", "replace").replace(":", "/"), off + 2 + n * 2
+    return raw.decode("utf-16-be", "replace").replace("/", ":"), off + 2 + n * 2
 
 class HfsPlus:
     name = "HFS+"
@@ -918,7 +920,9 @@ class HfsPlus:
                 data_off += data_off & 1
                 if data_off + 2 <= len(node) and struct.unpack_from(
                         ">H", node, data_off)[0] == REC_FOLDER:
-                    return _uni_name(node, off + 6)[0] or None
+                    # A volume's name is not part of a path here.
+                    return _uni_name(node, off + 6)[0].replace(
+                        ":", "/") or None
         except (struct.error, ValueError):
             return None
         return None

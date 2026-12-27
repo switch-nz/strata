@@ -242,6 +242,12 @@ class Compression(unittest.TestCase):
         self.assertTrue(any("method Strata does not know" in f
                             for f in self.fs.info()["findings"]))
 
+    def test_a_slash_in_a_name_is_not_a_folder(self):
+        fs = mount(hb.build([hb.Dir("d", [hb.File("urn/ietf", b"x")])]))
+        folder = find(fs, "d")
+        e = fs.listdir(folder["cnid"], "/d")[0]
+        self.assertEqual((e["name"], e["path"]), ("urn:ietf", "/d/urn:ietf"))
+
     def test_an_attribute_with_blocks_of_its_own(self):
         value = bytes(range(251)) * 40                # too long for a record
         fs = mount(hb.build([hb.File("a", xattrs={
