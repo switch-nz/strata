@@ -266,6 +266,11 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     return { mail, mailLong: text('#art-results .mail-detail') };
   });
   await see('browser', () => artefact('browser'));
+  await see('safariDownloads', async () => {
+    document.querySelector('[data-product="Safari"][data-kind="Downloads"]').click();
+    await sleep(300);
+    return text('#art-results');
+  });
   await see('prefetch', () => artefact('prefetch'));
 
   // Asked for on one exhibit, finished with another on screen.

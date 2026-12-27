@@ -62,6 +62,7 @@ BROWSER_PROFILE_PATHS = (
     ("AppData", "Local", "Microsoft", "Edge", "User Data"),
     ("AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"),
     ("AppData", "Roaming", "Mozilla", "Firefox", "Profiles"),
+    ("Library", "Safari"),
 )
 
 _NON_USER_DIRS = ("public", "default", "default user", "all users")
@@ -80,7 +81,9 @@ def presence_browser(fs, root):
         for segs in BROWSER_PROFILE_PATHS:
             node, path = _find_dir(fs, _node_of(u), *segs)
             if node is not None:
-                profiles.append({"user": u["name"], "browser": segs[-2],
+                profiles.append({"user": u["name"],
+                                 "browser": segs[-1] if segs[-1] == "Safari"
+                                 else segs[-2],
                                  "path": path})
     return {"found": bool(profiles), "profiles": profiles}
 

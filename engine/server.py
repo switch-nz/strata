@@ -65,6 +65,7 @@ from . import sqlitedb as sqlitedb_mod
 from . import lnk as lnk_mod
 from . import jumplist as jumplist_mod
 from . import esedb as esedb_mod
+from . import safari as safari_mod
 from . import schedtasks as schedtasks_mod
 from . import srum as srum_mod
 from . import winsearch as winsearch_mod
@@ -4367,6 +4368,7 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
                 notes, unread, lost, safari = [], [], [], []
+                others = []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4380,8 +4382,11 @@ class Handler(BaseHTTPRequestHandler):
                     if browser_mod.is_internet_explorer(e.get("path")):
                         unread.append(e.get("path"))
                         continue
-                    if browser_mod.is_safari(e.get("path")):
-                        safari.append(e.get("path"))
+                    if safari_mod.classify(e.get("path")):
+                        safari.append(e)
+                        continue
+                    if safari_mod.is_other(e.get("path")):
+                        others.append(e.get("path"))
                         continue
                     if not (nm in _BROWSER_FILES or nm.endswith(".sqlite")):
                         continue
@@ -4428,6 +4433,14 @@ class Handler(BaseHTTPRequestHandler):
                             r["product"] = product
                             r["db"] = e.get("path")
                             history.append(r)
+                for e, got in _read_safari(fs, entries, safari,
+                                           body.get("recover"), notes):
+                    if got is None:
+                        lost.append(e.get("path"))
+                        continue
+                    found.append(got["file"])
+                    history += got["history"]
+                    downloads += got["downloads"]
                 got = browsercache_mod.collect(fs, entries)
                 cache, cache_skipped = got["rows"], got["skipped"]
                 cache.sort(key=lambda c: c.get("last_modified")
@@ -4445,9 +4458,9 @@ class Handler(BaseHTTPRequestHandler):
                                      len(unread), "s"[:len(unread) > 1],
                                      unread[0],
                                      "them" if len(unread) > 1 else "it"))
-                if safari:
-                    notes.insert(0, _t("server.unread.safari", len(safari),
-                                       "; ".join(safari[:10])))
+                if others:
+                    notes.append(_t("server.unread.safari", len(others),
+                                    "; ".join(others[:10])))
                 if lost:
                     notes.insert(0, _t("server.unread.databases", len(lost),
                                        "; ".join(lost[:10])))
@@ -7183,6 +7196,60 @@ def _open_sqlite(fs, entry):
     if db and (entry.get("size") or 0) > MAX_SQLITE:
         db.findings.append("Only the first 1 GB of this database was read.")
     return db
+
+def _read_safari(fs, entries, files, recover, notes):
+    """What each of Safari's files holds: (its entry, {file, history,
+    downloads}), or (its entry, None) for one that cannot be read. What there
+    is to say of a file is added to `notes`."""
+    names = {}
+    if any(safari_mod.profile_folder(e.get("path")) for e in files):
+        for e in entries:
+            if (e.get("name") or "").lower() == "safaritabs.db":
+                try:
+                    db = _open_sqlite(fs, e)
+                except Exception:
+                    db = None
+                if db:
+                    names.update(safari_mod.profile_names(db))
+    for e in files:
+        path = e.get("path")
+        kind = safari_mod.classify(path)
+        folder = safari_mod.profile_folder(path)
+        product = "Safari"
+        if folder:
+            product = "Safari (%s)" % names.get(folder.upper(), folder)
+        history, downloads = [], []
+        try:
+            if kind == "history_db":
+                db = _open_sqlite(fs, e)
+                if not db or not safari_mod.is_history(db):
+                    yield e, None
+                    continue
+                history = safari_mod.history(db)
+                said = [x for x in db.findings
+                        if x not in sqlitedb_mod.NOTHING_NEWER]
+                said += safari_mod.cleared(db)
+                notes.extend("%s: %s" % (path, x) for x in said)
+                if recover:
+                    history += safari_mod.recovered(db)
+            else:
+                data = fs.read_file(e, 64 << 20)
+                if kind == "history_plist":
+                    history = safari_mod.history_plist(data)
+                else:
+                    downloads = safari_mod.downloads(data)
+        except Exception:
+            history = None
+        if history is None or downloads is None:
+            yield e, None
+            continue
+        for r in history + downloads:
+            r["product"] = product
+            r["db"] = path
+        yield e, {"history": history, "downloads": downloads,
+                  "file": {"path": path, "name": e.get("name"),
+                           "kind": "safari_" + kind, "product": product,
+                           "size": e.get("size")}}
 
 # The largest whole number a browser reads exactly.
 _WHOLE = (1 << 53) - 1

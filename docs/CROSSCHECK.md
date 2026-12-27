@@ -317,6 +317,17 @@ form that was sent, so Strata cannot tell these apart.
 Addresses typed into Firefox are read as typed. Not checked: profiles with a
 password or sync, and Firefox's encrypted cache, which Strata does not read.
 
+## What people did on a Mac
+
+`tests/crosscheck_macrecords.py` compares Safari's history and downloads with
+DLEAPP and mac_apt, on published copies of two used Macs (Mac OS X 10.7 in
+2012, macOS 11.2 in 2021) and Plaso's test files. Only the files needed are
+copied out of them, over HTTP. Results are in
+[`CROSSCHECK-MACRECORDS-RESULTS.md`](CROSSCHECK-MACRECORDS-RESULTS.md).
+
+Not checked against another tool: visits recovered after they were deleted, and
+the dates in `Downloads.plist`, which the others do not show.
+
 ## BitLocker
 
 `tests/crosscheck_knownbitlocker.py` compares 11 BitLocker volumes made on

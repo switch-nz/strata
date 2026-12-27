@@ -822,6 +822,25 @@ def run_sqlite(data):
     browser.recovered_urls(db)
 
 
+def _safari_seed():
+    import test_safari
+    return b"\x00" + test_safari.fuzz_seed()
+
+
+def run_safari(data):
+    """The first byte says which file it is."""
+    from engine import safari, sqlitedb
+    if data[:1] == b"\x01":
+        safari.history_plist(data[1:])
+        safari.downloads(data[1:])
+        return
+    db = sqlitedb.open_db(data[1:])
+    if db is not None and safari.is_history(db):
+        safari.history(db)
+        safari.cleared(db)
+        safari.recovered(db, 500)
+
+
 def run_vhd(data):
     run_ewf(data, name="disk.vhd")
 
@@ -1397,6 +1416,7 @@ def targets():
     import test_esedb
     out["esedb"] = (lambda: test_esedb.database(4096), run_esedb)
     out["sqlite"] = (_sqlite_seed, run_sqlite)
+    out["safari"] = (_safari_seed, run_safari)
     import imagebuild_vhd
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)

@@ -116,6 +116,16 @@ records, not how the code changed.
   package history or saved networks. Nothing said so, and the Events and Recycle Bin screens
   only said that there was nothing. Triage now names those that are on the disk.
 
+### Added
+
+- **Safari's history and downloads (macOS and iOS).** The Browser screen lists each visit
+  in `History.db`, with redirects, pages that did not load and those sent a form; what
+  `History.plist` has from before 2014, which is one time for each address; and the
+  downloads in `Downloads.plist`. Safari's profiles are named. "Recover deleted" finds
+  deleted visits in the database and its `-wal` file, and the notes say which periods or
+  addresses Safari itself records as deleted. Not read, and named when they are there:
+  bookmarks, tabs, cookies and cache.
+
 ### Fixed
 
 - The Browser screen took minutes on a large ext4 volume with many deleted files, and the

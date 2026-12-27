@@ -1485,6 +1485,7 @@
   "browser.pick_left": "Downloads, cookies and cached files are listed under each browser on the left.",
   "browser.cache_fetched": "fetched {when}",
   "browser.cache_modified": "modified on the server {when}",
+  "browser.download_ended": "ended {when}",
   "prefetch.failed": "{count} prefetch file(s) could not be read.",
   "prefetch.earlier": "earlier runs {when}",
   "leveldb.unreadable": "{count} LevelDB file(s) could not be read.",

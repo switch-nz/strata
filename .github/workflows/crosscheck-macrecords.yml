@@ -1,0 +1,90 @@
+name: What people did on a Mac
+
+# Reads the records in published copies of Macs with Strata, DLEAPP and
+# mac_apt, and compares them. See tests/crosscheck_macrecords.py. The evidence
+# never changes, so the results must be exactly
+# docs/CROSSCHECK-MACRECORDS-RESULTS.md.
+
+on:
+  push:
+    paths:
+      - "engine/safari.py"
+      - "engine/sqlitedb.py"
+      - "tests/crosscheck_macrecords*.py"
+      - "docs/CROSSCHECK-MACRECORDS-RESULTS.md"
+      - ".github/workflows/crosscheck-macrecords.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crosscheck-macrecords-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CORPORA: https://digitalcorpora.s3.amazonaws.com/corpora/scenarios
+
+jobs:
+  macrecords:
+    name: Mac records against other tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install DLEAPP and mac_apt (pinned commits)
+        run: |
+          get() {
+            git init -q ~/"$1"
+            git -C ~/"$1" fetch -q --depth 1 "$2" "$3"
+            git -C ~/"$1" checkout -q FETCH_HEAD
+            python3 -m venv ~/"$1-python"
+          }
+          get dleapp https://github.com/abrignoni/DLEAPP.git \
+            b08c6bae44ffd76e2c1e361be72bfa7eca6c8dc1
+          get mac_apt https://github.com/ydkhatri/mac_apt.git \
+            0056bfa4e1d09c0ec6c944b793a862c466376c5e
+          cd ~/dleapp
+          ~/dleapp-python/bin/pip install -q -r requirements.txt
+          cd ~/mac_apt                  # its list names a file by its place
+          ~/mac_apt-python/bin/pip install -q -r requirements.txt
+      - name: Restore the published files
+        uses: actions/cache@v6
+        with:
+          path: crosscheck-cache/macrecords
+          key: crosscheck-macrecords-${{ hashFiles('tests/crosscheck_macrecords_fetch.py') }}
+      - name: Copy the files needed out of the published disks
+        run: |
+          get() {
+            [ -d "crosscheck-cache/macrecords/$1" ] && return
+            ~/mac_apt-python/bin/python -I tests/crosscheck_macrecords_fetch.py \
+              "crosscheck-cache/part-$1" "${@:2}"
+            mkdir -p crosscheck-cache/macrecords
+            mv "crosscheck-cache/part-$1" "crosscheck-cache/macrecords/$1"
+          }
+          get lion2012 "$CORPORA"/2012-ngdc/tracy-home/tracy-home-2012-07-16-final.E0{1,2}
+          get bigsur2021 "$CORPORA/magnet/2021%20CTF%20-%20MacOS.zip"
+          if [ ! -d crosscheck-cache/macrecords/plaso ]; then
+            to=crosscheck-cache/part-plaso/Users/x/Library/Safari
+            mkdir -p "$to"
+            for name in History.db History.db-wal; do
+              curl -sSf --retry 5 -o "$to/$name" \
+                "https://raw.githubusercontent.com/log2timeline/plaso/c714c260a1f56e259141bf859ef8873fb06f49ff/test_data/safari/$name"
+            done
+            mv crosscheck-cache/part-plaso crosscheck-cache/macrecords/plaso
+          fi
+      - name: Compare
+        run: |
+          python3 tests/crosscheck_macrecords.py \
+            --samples crosscheck-cache/macrecords \
+            --dleapp ~/dleapp-python/bin/python ~/dleapp/dleapp.py \
+            --mac-apt ~/mac_apt-python/bin/python \
+              ~/mac_apt/mac_apt_artifact_only.py \
+            --results docs/CROSSCHECK-MACRECORDS-RESULTS.md
+          cat docs/CROSSCHECK-MACRECORDS-RESULTS.md >> "$GITHUB_STEP_SUMMARY"
+          git diff --exit-code docs/CROSSCHECK-MACRECORDS-RESULTS.md

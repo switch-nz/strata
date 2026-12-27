@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import signal
 import socket
@@ -41,6 +42,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import imagebuild_evtx                                           # noqa: E402
 import imagebuild_ewf                                            # noqa: E402
 import test_prefetch                                             # noqa: E402
+import test_safari                                               # noqa: E402
 
 START = 1 << 20                        # where the partition begins on each
 SIZE = 48 << 20
@@ -155,6 +157,15 @@ def fill(folder, side):
     con.commit()
     con.close()
     put(profile + "Web Data", b"SQLite format 3\0" + b"\xff" * 4000)
+    put("Users/u/Library/Safari/History.db", test_safari.fuzz_seed())
+    put("Users/u/Library/Safari/Downloads.plist", plistlib.dumps({
+        "DownloadHistory": [{
+            "DownloadEntryURL": "https://example.com/%s.dmg" % side,
+            "DownloadEntryPath": "~/Downloads/%s.dmg" % side,
+            "DownloadEntryDateAddedKey": datetime.datetime(2024, 5, 6, 7, 8),
+            "DownloadEntryProgressBytesSoFar": 5,
+            "DownloadEntryProgressTotalToLoad": 9}]}))
+    put("Users/u/Library/Safari/Bookmarks.plist", b"bplist00")
 
     truth = {}
     for base, _dirs, names in os.walk(folder):
@@ -362,6 +373,16 @@ def compare(seen, truth):
       lambda: has(seen["browser"], "1 cookies"))
     c("Browsers", "a database that could not be read is named",
       lambda: has(seen["browser"], "Web Data"))
+    c("Browsers", "Safari's visits, with one that was deleted",
+      lambda: has(seen["browser"], "2021-02-12 00:39:21.5",
+                  "https://example.com/1", "Page 8", "Safari · deleted"))
+    c("Browsers", "what Safari says of deleted history",
+      lambda: has(seen["browser"], "the history of all addresses was deleted"))
+    c("Browsers", "files of Safari's that are not read are named",
+      lambda: has(seen["browser"], "Safari/Bookmarks.plist"))
+    c("Browsers", "Safari's downloads",
+      lambda: has(seen["safariDownloads"], "~/Downloads/A.dmg",
+                  "2024-05-06 07:08:00 UTC", "not finished: 5 of 9 bytes"))
     c("Prefetch", "each recorded run is shown",
       lambda: has(seen["prefetch"], "2024-03-02 05:00:00 UTC",
                   "2024-02-01 04:00:00 UTC"))

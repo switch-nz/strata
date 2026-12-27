@@ -7750,6 +7750,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
         <div class="name">${esc(h.target || h.url || '')}</div>
         <div class="path">${esc(h.url || '')}</div>
         <div class="meta">${h.started_at ? fmt.time(h.started_at) : 'no timestamp'}${
+          h.finished_at ? ' · ' + txt('ui.browser.download_ended',
+                                       { when: fmt.time(h.finished_at) }) : ''}${
           h.state ? ' · ' + esc(String(h.state)) : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
       </div>` : `

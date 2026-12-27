@@ -310,12 +310,6 @@ PROFILE_HINTS = [
     ("microsoftteams", "Teams"), ("\\dropbox\\", "Dropbox"),
 ]
 
-def is_safari(path):
-    """Whether this is Safari's list of visited pages, in the form of any
-    version."""
-    return bool(re.search(r"[\\/]Safari[\\/]History\.(db|plist)$",
-                          path or "", re.I))
-
 def is_internet_explorer(path):
     """Whether this is a history database of Internet Explorer (index.dat up
     to version 9, WebCacheV*.dat after) or of Edge before 2020."""

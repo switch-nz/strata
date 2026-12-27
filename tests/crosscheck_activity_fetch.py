@@ -10,6 +10,7 @@ much was read."""
 
 import collections
 import concurrent.futures
+import http.client
 import io
 import os
 import re
@@ -85,7 +86,7 @@ class Remote(io.RawIOBase):
                     data = r.read()
                 if r.status == 206 and len(data) == last - first + 1:
                     return data
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             time.sleep(2 ** attempt)
         raise OSError("%s: no bytes %d-%d" % (self.url, first, last))
