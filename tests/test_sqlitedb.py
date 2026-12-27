@@ -79,6 +79,21 @@ class AgainstSqlite(Folder):
         self.assertEqual(got["columns"], ["a,b", "c", "d e"])
         self.assertEqual(got["defaults"]["d e"], "x, y")
 
+    def test_a_header_or_schema_that_cannot_be_right(self):
+        path = os.path.join(self.dir, "t.db")
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE t (a)")
+        con.execute("INSERT INTO t VALUES (1)")
+        con.commit()
+        con.execute("PRAGMA writable_schema=ON")
+        con.execute("UPDATE sqlite_master SET rootpage='x'")
+        con.commit()
+        con.close()
+        with open(path, "rb") as f:
+            data = f.read()
+        self.assertEqual(sqlitedb.open_db(data).read_table("t")["rows"], [])
+        for size in (b"\0\0", b"\0\7", b"\3\0"):
+            self.assertIsNone(sqlitedb.open_db(data[:16] + size + data[18:]))
 
     # Older versions of SQLite answer some of these differently: for a text
     # column's DEFAULT true, one gave the number 1 and 3.45.1 gives "1".

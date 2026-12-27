@@ -317,6 +317,9 @@ class Database:
         self.page_size = struct.unpack_from(">H", data, 16)[0]
         if self.page_size == 1:
             self.page_size = 65536
+        if self.page_size < 512 or self.page_size & (self.page_size - 1):
+            self.valid = False
+            return
         self.reserved = data[20]
         self.page_count = len(data) // self.page_size
         counter, valid_for = (struct.unpack_from(">I", data, 24)[0],
@@ -457,7 +460,7 @@ class Database:
             if isinstance(n, tuple):
                 yield n
                 continue
-            if n in seen or n < 1:
+            if not isinstance(n, int) or n in seen or n < 1:
                 continue
             seen.add(n)
             buf = self.page(n)
