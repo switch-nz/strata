@@ -117,6 +117,27 @@ def num(row, name):
     return v if isinstance(v, int) and v > 0 else 0
 
 
+# What read() gives as rows, each of which is one Windows installation's.
+LISTS = ("programs", "network", "usage", "timeline", "connected")
+
+
+def add_to(out, more):
+    """Puts what read() gave for another Windows on the same volume beside
+    what is in `out`. Nothing is added together: they are two computers' worth
+    of records as far as the totals go."""
+    for k in LISTS:
+        out[k] += more[k]
+    for k, n in more["counts"].items():
+        out["counts"][k] = out["counts"].get(k, 0) + n
+    out["other"] += more["other"]
+    out["findings"] += [f for f in more["findings"]
+                        if f not in out["findings"]]
+    for k, pick in (("first", min), ("last", max)):
+        times = [x[k] for x in (out, more) if x.get(k)]
+        if times:
+            out[k] = pick(times)
+
+
 def read(data, software=None):
     """Everything shown, or None if this is not an ESE database."""
     db = esedb.open_db(data)
