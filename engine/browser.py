@@ -305,6 +305,7 @@ PROFILE_HINTS = [
     ("\\com.operasoftware.", "Opera"), ("\\vivaldi", "Vivaldi"),
     ("\\firefox\\", "Firefox"), ("\\thunderbird\\", "Thunderbird"),
     ("\\.thunderbird\\", "Thunderbird"), ("\\chromium\\", "Chromium"),
+    ("\\discord\\", "Discord"), ("\\spotify\\", "Spotify"),
     ("\\microsoft\\olk\\", "Outlook web view"),
     ("microsoftteams", "Teams"), ("\\dropbox\\", "Dropbox"),
 ]

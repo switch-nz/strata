@@ -30,8 +30,9 @@ LOST = ("No folder names this file any more, so its name is not known, and "
 IN_USE = ("No folder names this file, though its inode says that it is in use. "
           "The folder that did is damaged, or its name was lost in another way.")
 MOST = 200000
-INODE_UNINIT, EA_INODE = 1, 0x200000
+INODE_UNINIT, INODE_ZEROED, EA_INODE = 1, 4, 0x200000
 READ = 1 << 20
+PAST = 1 << 16          # read past the end that is said to be used, at a time
 
 
 class Lost(object):
@@ -154,17 +155,25 @@ def _tables(fs):
         d = raw[g * fs.desc_size:(g + 1) * fs.desc_size]
         many = fs.inodes_per_group
         if counted and len(d) >= 32 and fs._descriptor_ok(g, d):
-            if d[18] & INODE_UNINIT:
-                continue
             unused, = struct.unpack_from("<H", d, 28)
             if fs.desc_size >= 64:
                 unused |= struct.unpack_from("<H", d, 50)[0] << 16
-            many -= min(many, unused)
+            many = 0 if d[18] & INODE_UNINIT else many - min(many, unused)
         at, size = gd["inode_table"] * fs.block_size, fs.inode_size
         step = max(1, READ // size)
         for n in range(0, many, step):
             yield g * fs.inodes_per_group + n + 1, fs.source.read_at(
                 at + n * size, min(step, many - n) * size)
+        # e2fsck counts the inodes that were deleted at the end as never
+        # used. They are still there, until a piece with none.
+        if not counted or len(d) < 32 or not d[18] & INODE_ZEROED:
+            continue
+        for n in range(many, fs.inodes_per_group, PAST // size):
+            raw_past = fs.source.read_at(
+                at + n * size, min(PAST // size, fs.inodes_per_group - n) * size)
+            if not any(raw_past):
+                break
+            yield g * fs.inodes_per_group + n + 1, raw_past
 
 
 def _candidates(fs, named, progress):

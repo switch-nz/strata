@@ -694,6 +694,17 @@ class Journal(Ext4Fixture):
         self.assertEqual(self.fs.read_file(self.root["deleted.txt"]),
                          build.CONTENT["deleted.txt"])
 
+    def test_a_copy_of_another_file_with_the_number_is_not_used(self):
+        image = bytearray(build.build_ext4())
+        at = build.Ext4Image.inode_offset(build.INO_DELETED)
+        image[at + 100:at + 104] = b"\x07\0\0\0"       # its generation
+        fs = mount(bytes(image))
+        e, = [e for e in fs.listdir() if e["name"] == "deleted.txt"
+              and not e["inode"] >> 32]
+        self.assertIsNone(fs.journal.recover(build.INO_DELETED))
+        self.assertEqual(fs.read_file(e), b"")
+        self.assertNotIn("journal_recovery", fs.stat(e))
+
     def test_no_recovery_for_inode_not_in_journal(self):
         self.assertIsNone(self.fs.journal.recover(build.INO_EXTENT))
 

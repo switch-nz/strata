@@ -365,31 +365,27 @@ class Collect(unittest.TestCase):
         self.assertIn("the-real-index", joined)
         self.assertIn("could not be read or parsed", joined)
 
-    def test_limit_stops_parsing_but_keeps_counters(self):
-        files = {
-            "/c/Cache_Data/0123456789abcdef_0":
-                simple_entry(url=b"https://a.example/1"),
-            "/c/Cache_Data/1111111111111111_0":
-                simple_entry(url=b"https://b.example/2"),
-        }
-        entries = [entry_for(files, "/c/Cache_Data/0123456789abcdef_0"),
-                   entry_for(files, "/c/Cache_Data/1111111111111111_0")]
-        reads = []
+    def test_the_latest_are_kept_and_what_is_left_out_is_said(self):
+        files, entries = {}, []
+        for n in range(3):
+            path = "/c/cache2/entries/%040X" % n
+            files[path] = cache2_entry(key=b":https://%d.example/" % n,
+                                       modified=1000 + n)
+            entries.append(entry_for(files, path))
+        out = bc.collect(FakeFs(files), entries, limit=2)
+        self.assertEqual([r["url"] for r in out["rows"]],
+                         ["https://2.example/", "https://1.example/"])
+        self.assertEqual((out["count"], out["skipped"]), (3, 0))
+        self.assertIn("Only 2 of the 3 cache entries read are listed: the "
+                      "latest.", out["findings"])
 
-        class CountingFs(FakeFs):
-            def read_file(self, entry, max_bytes=None, stream=""):
-                reads.append(entry["path"])
-                return super().read_file(entry, max_bytes, stream)
-
-        out = bc.collect(CountingFs(files), entries, limit=1)
-        self.assertEqual(out["count"], 1)
-        self.assertEqual(len(out["rows"]), 1)
-        self.assertEqual(out["rows"][0]["url"], "https://a.example/1")
-        # The second entry is never read once the limit is reached...
-        self.assertEqual(reads, ["/c/Cache_Data/0123456789abcdef_0"])
-        # ...but the cap still shows in skipped.
-        self.assertEqual(out["skipped"], 1)
-        self.assertIn("could not be read or parsed", " ".join(out["findings"]))
+    def test_an_entry_from_a_deleted_file_says_so(self):
+        path = "/c/Cache_Data/0123456789abcdef_0"
+        files = {path: simple_entry(url=b"https://a.example/1")}
+        row = bc.collect(FakeFs(files), [
+            dict(entry_for(files, path), deleted=True)])["rows"][0]
+        self.assertTrue(row["deleted"])
+        self.assertIn("from a deleted file", row["note"])
 
     def test_oversized_entries_are_skipped_without_a_read(self):
         files = {}

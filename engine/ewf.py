@@ -1,4 +1,5 @@
 import bisect
+import datetime
 import io
 import os
 import re
@@ -672,8 +673,16 @@ class EwfImage:
                     "ov": "acquiry_os", "m": "acquisition_date",
                     "u": "system_date", "p": "password_hash", "dc": "unknown_dc",
                     "pid": "process_id", "r": "compression",
+                    "md": "drive_model", "sn": "drive_serial_number",
+                    "l": "drive_label",
                 }
                 for k, v in zip(keys, vals):
+                    # The newer kind of header counts seconds since 1970; the
+                    # older one has "2026 9 16 10 0 0", with no zone.
+                    if k in ("m", "u") and re.match(r"\d{9,10}$", v):
+                        v = (datetime.datetime(1970, 1, 1)
+                             + datetime.timedelta(seconds=int(v))).strftime(
+                                 "%Y-%m-%d %H:%M:%S UTC")
                     if v:
                         self.header[names.get(k, k)] = v
                 break
