@@ -927,6 +927,7 @@
   "lists.col.received": "Received",
   "lists.col.recorded_first": "First total recorded",
   "lists.col.recorded_last": "Last total recorded",
+  "lists.col.registry_hive": "Registry hive with its record and run times",
   "lists.col.registered": "Registered",
   "lists.col.remarks": "Remarks",
   "lists.col.resources": "What it was found in",

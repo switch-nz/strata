@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from engine import server, srum                                 # noqa: E402
+from engine import server, srum, triagelists                   # noqa: E402
 from crosscheck_knownartefacts import Strata                    # noqa: E402
 from test_appcompat import win10_shimcache                      # noqa: E402
 from test_windows_artefacts import Hive                         # noqa: E402
@@ -106,6 +106,13 @@ class TwoWindows(unittest.TestCase):
         self.assertIn("file is gone", rows[NEW, "\\T"][0])
         self.assertEqual(rows[OLD, "\\T"], [])
         self.assertEqual(rows[OLD, "\\U"], [])
+        # A row says the file it was read from, with or without a task file.
+        said = {(r.values["windows"], r.values["task"]): (
+            r.source, r.values["registry_hive"])
+            for r in triagelists.Reading("tasks", got).rows()}
+        hive = OLD + "/System32/config/SOFTWARE"
+        self.assertEqual(said[OLD, "\\T"], (OLD + "/System32/Tasks/T", hive))
+        self.assertEqual(said[OLD, "\\U"], (hive, hive))
         self.assertTrue(any(f.startswith("1 tasks of " + OLD)
                             for f in got["findings"]), got["findings"])
 

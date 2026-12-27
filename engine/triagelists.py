@@ -830,9 +830,9 @@ LISTS = {
                    if r.get("enabled") is None else _t(
                        "lists.yes" if r["enabled"] else "lists.no")),
             _yes("hidden"), Column("remarks", get=_joined("findings", " ")),
-            "windows"),
+            Column("registry_hive", get=lambda r: r.get("hive")), "windows"),
         lambda r: r.get("path"),
-        lambda r: r.get("source") or _t("lists.source.hive", "SOFTWARE"),
+        lambda r: r.get("source") or _hive("SOFTWARE")(r),
         _ref("key", "id"))]),
 
     "srum": List([Section(

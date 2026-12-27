@@ -7292,8 +7292,14 @@ def _read_tasks(s, part, fs, root, progress):
         users = srum_mod.user_names(hive)
         out["findings"] += _lost_notes(
             hive, _named("SOFTWARE", where, several))
+        software = next((w["software"]["path"] for w in folders
+                         if hive is not None and w.get("software")
+                         and (w["path"] or "").lower() == where.lower()),
+                        None)
         for r in items:
             r["user_name"] = users.get(r.get("user"))
+            if r.get("id"):
+                r["hive"] = software
             if several:
                 r["windows"] = where or "/"
         names = [r for r in items if r.pop("name_only", False)]
