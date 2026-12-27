@@ -45,12 +45,15 @@ jobs:
           - name: FreeBSD 14.1 (ZFS)
             kind: ZFS
             url: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-zfs.raw.xz
+            sha256: e2c4c42a4abbd10c970d516598ede01a0bbdbb0612c41631a8ec2bf5521e7ab0
           - name: FreeBSD 14.1 (UFS)
             kind: UFS
             url: https://archive.freebsd.org/old-releases/VM-IMAGES/14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-ufs.raw.xz
+            sha256: f2eb6f0033e573f580d43f0cf5a0e9c17c6994de9e502c711fd2325dac3b8f69
           - name: FreeBSD 14.1 installer (UFS in a slice)
             kind: UFS
             url: https://archive.freebsd.org/old-releases/amd64/amd64/ISO-IMAGES/14.1/FreeBSD-14.1-RELEASE-amd64-mini-memstick.img.xz
+            sha256: d9f7d959b73de41f8aae9dc5f3492db0b15a35f9a5d7ccc05249f2f6de7e1121
           - name: NetBSD 10.1 (UFS)
             kind: UFS
             url: https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/images/NetBSD-10.1-amd64-live.img.gz
@@ -77,9 +80,15 @@ jobs:
       - name: Download the disk
         env:
           URL: ${{ matrix.url }}
+          FREEBSD_SHA256: ${{ matrix.sha256 }}
         run: |
           mkdir ~/d && cd ~/d
-          curl -sSfL --retry 5 --retry-all-errors -o "$(basename "$URL")" "$URL"
+          if [ -n "$FREEBSD_SHA256" ]; then
+            "$GITHUB_WORKSPACE/.github/scripts/fetch-freebsd.sh" \
+              "${URL#*/old-releases/}" "$FREEBSD_SHA256" "$(basename "$URL")"
+          else
+            curl -sSfL --retry 5 --retry-all-errors -o "$(basename "$URL")" "$URL"
+          fi
           sha256sum -- *
           case "$URL" in *.xz) unxz -T0 -- *.xz ;; *.gz) gunzip -- *.gz ;; esac
       # The references read a raw copy, which Linux may bring up to date from
