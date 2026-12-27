@@ -35,6 +35,13 @@ records, not how the code changed.
   long says so as well; it was cut at 5,000 without a word. Look again at Deleted in any
   hive that matters to a case. Keys and values that are not deleted were not affected.
 
+### Validation
+
+- **Examiner validation pack for 0.24.0**
+  ([docs/validation/0.24.0.md](docs/validation/0.24.0.md)). New in it: the NTFS log, an
+  NTFS volume that lost power, dynamic disks made by Windows 11, EROFS and NetBSD's
+  journal.
+
 ## [0.24.0] - 2026-12-27
 
 This release corrects places where Strata could show something as absent when it had
