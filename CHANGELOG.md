@@ -76,6 +76,8 @@ records, not how the code changed.
   could not be opened.
 - Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
   file or a folder's length led past the end of the disk.
+- Damaged Btrfs and ext4 volumes could also take minutes, or give an error in place of the
+  list of deleted files, when a block length or the number of inodes was damaged.
 - Events and shellbags from a `Windows.old` folder were read, but nothing on their rows
   told them from those of the Windows in use, which has logs and users of the same names. Rows
   now name the folder.

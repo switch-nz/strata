@@ -195,6 +195,11 @@ class Directories(Ext4Fixture):
                           ("legacy.txt", build.INO_LEGACY),
                           ("inline.txt", build.INO_INLINE)])
 
+    def test_a_block_the_image_ends_in_is_not_whole(self):
+        fs = mount(build.build_ext4())
+        for size in (1, 3, 7):
+            self.assertFalse(fs._names_whole(bytes([2]) + bytes(size - 1), 2))
+
 
 class FileContent(Ext4Fixture):
     def read(self, name):
