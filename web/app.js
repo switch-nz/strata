@@ -7629,7 +7629,7 @@ async function showList() {
   const cell = (kind, val) => val == null ? ''
     : kind === 'time' ? val.map(t => esc(fmt.time(t))).join('<br>')
     : kind === 'bytes' && !isNaN(val) ? esc(`${Number(val).toLocaleString()} B`)
-    : esc(String(val));
+    : escText(val);
   const from = x => `${x.source ? `<button class="ghost" data-open="${
     esc(x.key)}"${x.entry ? '' : ' disabled'}>${esc(x.source)}</button>` : ''}${
     x.record == null ? '' : ` ${esc(x.record)}`}`;

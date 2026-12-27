@@ -279,8 +279,9 @@ CATALOGUE = [
     {
         "id": "timeline", "label": "Timeline", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "timeline", "per_volume": True,
-        "answers": "Every parser's timestamps in one ordered sequence, with "
-                   "timestomping checks against the $FILE_NAME set.",
+        "answers": "File times, and those of the Triage lists already read, "
+                   "in one ordered sequence, with timestomping checks "
+                   "against the $FILE_NAME set.",
         "needs": ["filesystem walk"],
     },
     {

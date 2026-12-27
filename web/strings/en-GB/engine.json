@@ -1047,7 +1047,7 @@
   "lists.ref.visit": "visit %s",
   "lists.ref.row": "row %s",
   "lists.ref.page": "database page %s, deleted record",
-  "lists.ref.shim": "control set %s, position %s",
+  "lists.ref.shim": "%s, position %s from 0",
   "lists.ref.key": "%s",
   "lists.ref.usn": "USN %s",
   "lists.ref.lsn": "LSN %s, offset %s",

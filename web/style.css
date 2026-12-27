@@ -2070,6 +2070,7 @@ tr.is-match-known_good td.nm { color: var(--good); }
 }
 .tl-bar[hidden] { display: none; }
 .tl-bar #time-filter { width: auto; flex: 1 1 200px; min-width: 0; }
+.tl-bar #time-only { flex: 0 1 240px; width: auto; min-width: 0; }
 .tl-bar .check, #time-count { flex: 0 0 auto; white-space: nowrap; }
 .tl-bar .check { margin: 0; }
 .mod-main .tl-summary { flex: 0 1 auto; min-height: 0; max-height: 9em; overflow: auto; }

@@ -101,6 +101,25 @@ records, not how the code changed.
 
 ### Added
 
+- **Triage lists in the case report, the timeline and a file.** Until now, what a list under
+  Triage showed had to be copied across by hand. Every list there, from the Recycle Bin to
+  the shell histories, now has two buttons:
+  - **Choose rows for the report** shows the list as a table with a box on each row. Nothing
+    goes into the report by itself. The report prints each chosen row with the file and the
+    record it came from, who chose it and when the list was read, how many rows the list had,
+    and what the list does not say. A row stays as it was read when the list is read again.
+  - **Export this list** saves every row as CSV in a ZIP, with a text that explains the
+    columns, says what the list does not hold and gives the SHA-256 of each file.
+
+  **Build timeline** adds the times of the lists that have been read on that volume. It says
+  how many each one gave, which rows have no time, and which lists were read since. It can
+  show file times only, or one list only. A time goes in only when the record says that
+  something happened then: an expiry date, a build date in a program, or an end that Strata
+  worked out stays out. A program's last run is one event, not proof of every run. Times
+  without a time zone are shown as written and placed as if they were UTC, and counted.
+  Timelines built before stay as they are until built again. Tagged items across exhibits
+  have file times only. The registry report is not one of these lists.
+
 Four records of Windows, each with a screen under Triage. A row opens the file it was
 read from, and the screen says what is not in it.
 
@@ -113,8 +132,6 @@ read from, and the screen says what is not in it.
 - **Defender**: what Microsoft Defender detected, the files with their hashes, the user and
   program, and what was done about it, from its detection history. Quarantined files and
   Defender's text logs are not read.
-
-These lists are not in the timeline or the case report, like the other lists under Triage.
 
 - **What a Linux computer recorded.** Triage has three new views, which work on every Linux
   volume Strata reads:

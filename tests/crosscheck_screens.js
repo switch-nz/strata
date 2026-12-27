@@ -268,6 +268,58 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   await see('browser', () => artefact('browser'));
   await see('prefetch', () => artefact('prefetch'));
 
+  // The same lists in the report, the timeline and a file.
+  await page.evaluate(() => on('diskA.img'));
+  seen.lists = {};
+  for (const kind of ['mail', 'prefetch', 'evtx']) {
+    try {
+      // A list read before is shown again, one that was not is read.
+      await page.evaluate(async mode => {
+        document.querySelector('.tab[data-view="triage"]').click();
+        document.querySelector(`.dv-mode[data-art="${mode}"]`).click();
+        pick('#art-scope', String(volume().offset));
+        await doArtifacts(false);
+      }, kind);
+      const saved = path.join(work, `${kind}.zip`);
+      const [file] = await Promise.all([
+        page.waitForEvent('download', { timeout: 20000 }),
+        page.click('#list-export')]);
+      await file.saveAs(saved);
+      await page.click('#list-open');
+      await page.waitForSelector('.list-rows tbody tr', { timeout: 20000 });
+      const got = { saved, table: await page.innerText('.list-rows') };
+      await page.click('.list-rows tbody tr:first-child input');
+      await page.waitForFunction(() => / 1$/.test(
+        document.querySelector('#list-chosen').textContent), null,
+                                 { timeout: 10000 });
+      await page.click('#list-chosen');
+      await page.waitForSelector('#list-none', { timeout: 10000 });
+      got.chosen = await page.innerText('.list-rows');
+      await page.click('#list-open');
+      seen.lists[kind] = got;
+    } catch (err) {
+      seen.problems['lists ' + kind] = String(err).slice(0, 400);
+    }
+  }
+  await see('listTimeline', async () => {
+    document.querySelector('.tab[data-view="time"]').click();
+    pick('#time-scope', String(volume().offset));
+    await doTimeline();
+    const out = { summary: text('#time-summary') };
+    for (const only of ['prefetch', 'mail', 'evtx', 'files']) {
+      pick('#time-only', only);
+      await sleep(1500);
+      out[only] = text('#time-results');
+    }
+    pick('#time-only', 'prefetch');
+    await sleep(1500);
+    document.querySelector('#time-results .result').click();
+    await sleep(1000);
+    out.inspect = text('#inspect');
+    pick('#time-only', '');
+    return out;
+  });
+
   // Asked for on one exhibit, finished with another on screen.
   const late = async (key, run, look) => {
     await page.evaluate(() => on('diskA.img'));

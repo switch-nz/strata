@@ -151,7 +151,9 @@ well-known registry keys, shellbags, Amcache and ShimCache, browser history
 each user's last run of a program (BAM), camera, microphone and location use by
 program, PowerShell command history, Microsoft Defender's detections, Windows event logs, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before
-it runs, and a triage set covers the quick ones in a single pass.
+it runs, and a triage set covers the quick ones in a single pass. Rows of any
+list under Triage can be chosen for the case report, and the whole list saved as
+CSV.
 
 Also read: SQLite databases including recovery of deleted records, ESE/EDB
 databases, LevelDB stores, PST and mbox mail, Office documents (OOXML and
@@ -164,7 +166,9 @@ pending changes are applied and reported, and recovery of deleted keys and
 values from free cells.
 
 **Timeline** — every timestamp on a volume, or across tagged items from every
-exhibit, on one activity graph with range selection and filtering. NTFS
+exhibit, on one activity graph with range selection and filtering. The times in
+the lists under Triage that have been read on a volume go in too, each with the
+file and record it came from. NTFS
 timestamp-consistency observations are raised where `$STANDARD_INFORMATION`
 and `$FILE_NAME` disagree.
 
