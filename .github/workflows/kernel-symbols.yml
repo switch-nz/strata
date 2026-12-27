@@ -131,6 +131,10 @@ jobs:
             unzip -q -o "$z.zip" && rm "$z.zip"
           done
           find . -mindepth 2 -type f -name "*.winddramimage" -exec mv -n {} . \;
+          # The memory of a Windows 10 PC, out of a 10 GB archive.
+          python3 "$GITHUB_WORKSPACE/tests/fetch_zip_member.py" \
+            https://digitalcorpora.s3.amazonaws.com/corpora/scenarios/2019-narcos/Narcos-1.zip \
+            'Narcos-Mem-1\.\d+$' narcos-1-2019-02-17.raw
           ls -la
       - name: Compare process lists
         id: compare

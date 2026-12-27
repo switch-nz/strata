@@ -21,6 +21,11 @@ records, not how the code changed.
   now was shown as its content (16 of the 310). A list that is cut because it is too
   long says so as well; it was cut at 5,000 without a word. Look again at Deleted in any
   hive that matters to a case. Keys and values that are not deleted were not affected.
+- **Raw memory images of Windows PCs without a BIOS are recognised as memory** whatever
+  the file is called, also when they are split into parts (`.001`, `.002`, ...). They were
+  opened as a disk with nothing on it, unless the name ended in `.mem` or `.vmem`. The
+  kernel of a Windows 10 build 17763 PC is in the table that processes, handles and the
+  rest are read with.
 
 ## [0.24.0] - 2026-12-27
 

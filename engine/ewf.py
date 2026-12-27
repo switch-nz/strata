@@ -1581,7 +1581,7 @@ def _open_image(path, password=None):
     if known:
         raise UnsupportedContainer(*known)
     raw = RawImage(path)
-    reason = mem_mod.raw_memory_reason(path, head)
+    reason = mem_mod.raw_memory_reason(path, head, raw)
     if reason:
         return mem_mod.RawMemory(raw, reason)
     return raw

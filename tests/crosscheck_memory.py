@@ -27,6 +27,9 @@ Public images (download, decompress, put in one folder, pass --images):
   corpora/scenarios/2009-m57-patents/ram/):
     jo-2009-12-11.winddramimage   unzip; 32-bit complete crash dump (XP)
     terry-2009-12-07.winddramimage  unzip; 32-bit complete crash dump (Vista)
+  Digital Corpora, 2019 Narcos scenario (corpora/scenarios/2019-narcos/):
+    narcos-1-2019-02-17.raw       the parts Narcos-Mem-1.001 to .003 joined;
+                                  raw, from a Windows 10 PC with UEFI
 
 Their SHA-256 values are pinned in PUBLIC; a file that differs is reported
 and skipped. Derived and damaged images are built from linux-sample-1.bin
@@ -72,6 +75,8 @@ PUBLIC = {
         "41b1d9311ef9890acc4be5a91885cb984ff72171f041b4e276d1b2491053215b",
     "jo-2009-12-11.winddramimage":
         "e5f7c65339c2fef679b375f0175e9bb9c5c4bacbf452737de19e1629d93c58c9",
+    "narcos-1-2019-02-17.raw":
+        "ff056b73ceca017128789940066dc492fb623906d4a040965cba44f021d40694",
 }
 
 # scenario -> why the readers differ there. Each must still fire.

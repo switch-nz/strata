@@ -553,6 +553,30 @@ class RawRecognition(unittest.TestCase):
         self.assertEqual(volume.scan(img)["scheme"], "None (memory image)")
         img.close()
 
+    @staticmethod
+    def low_megabyte(target=0xFFFFF80443229460, tables=0x1AD000):
+        """The start of the memory of a PC with UEFI: no interrupt table, and
+        at 0x13000 the block Windows starts the other processors from."""
+        low = bytearray(2 * MiB)
+        low[0x13000:0x13008] = bytes.fromhex("e94d060001000000")
+        struct.pack_into("<Q", low, 0x13070, target)
+        struct.pack_into("<Q", low, 0x130A0, tables)
+        return bytes(low)
+
+    def test_windows_start_block(self):
+        img = ewf.open_image(self.write("Mem-1.001", self.low_megabyte()))
+        self.assertIsInstance(img, memimage.RawMemory)
+        self.assertIn("starts the other processors", img.findings[-1])
+        img.close()
+
+    def test_no_start_block_without_kernel_code_and_page_tables(self):
+        for low in (self.low_megabyte(target=0x7FF612340000),
+                    self.low_megabyte(tables=0),
+                    self.low_megabyte(tables=0x1AD008)):
+            img = ewf.open_image(self.write("Disk-1.001", low))
+            self.assertNotIsInstance(img, memimage.RawMemory)
+            img.close()
+
     def test_extension(self):
         p = self.write("capture.vmem", b"\0" * MiB)
         img = ewf.open_image(p)

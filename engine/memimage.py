@@ -1047,13 +1047,35 @@ def looks_like_ivt(head):
     return sum(1 for s in segs if s >= 0xC000) >= 28 and len(set(segs)) <= 6
 
 
-def raw_memory_reason(path, head):
+def windows_start_block(raw):
+    """Whether the first megabyte holds the block from which 64-bit Windows
+    starts a computer's other processors: a jump, a mark, the address of
+    kernel code to go to and the page tables to use. Windows writes it below
+    one megabyte on every start, and on a computer without a BIOS nothing
+    else there says that this is memory."""
+    low = raw.read_at(0, 1 << 20)
+    for at in range(0, len(low) - PAGE + 1, PAGE):
+        if struct.unpack_from("<Q", low, at)[0] & 0xFFFFFFFFFFFF00FF \
+                != 0x00000001000600E9:
+            continue
+        target = struct.unpack_from("<Q", low, at + 0x70)[0]
+        tables = struct.unpack_from("<Q", low, at + 0xA0)[0]
+        if target >= 0xFFFFF80000000000 \
+                and tables and not tables & 0xFFF and tables < 1 << 52:
+            return True
+    return False
+
+
+def raw_memory_reason(path, head, raw=None):
     if looks_like_ivt(head):
         return "the file starts with a PC interrupt vector table, as " \
                "physical address 0 does"
     if os.path.splitext(path)[1].lower() in RAW_EXTENSIONS:
         return "the %s extension, which memory capture tools use" % \
                os.path.splitext(path)[1].lower()
+    if raw is not None and windows_start_block(raw):
+        return "the first megabyte holds the block from which Windows " \
+               "starts the other processors, as memory does while it runs"
     return None
 
 
