@@ -13,6 +13,17 @@ records, not how the code changed.
 
 **Look again at these, if done with 0.26.0 or earlier:**
 
+- **Scheduled tasks on a computer with a `Windows.old` folder** (since 0.16.0). An upgrade
+  leaves the Windows before it there. The task files in `Windows.old` were compared with the
+  registry of the Windows in use. Ordinary tasks were reported as changed without Windows,
+  which reads as tampering, and old tasks were shown with the creation and last run times of
+  the present ones. A task whose file is missing from the Windows in use could go unreported
+  because the old one still had it. Each Windows folder is now read with its own registry,
+  and every row says which one it is from.
+- **ShimCache and Amcache on such a computer.** Only one Windows folder on a volume was
+  read, without saying so.
+  On a used Windows 11 disk, 554 ShimCache entries of the earlier Windows were left out. All are
+  now read, and each row says which one it is from. The same goes for **SRUM**.
 - **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
   own files and keeps the small ones inside the file's record. On HFS+ and APFS, these
   could not be shown, exported or hashed from the file list: the export
@@ -93,6 +104,15 @@ records, not how the code changed.
   encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
   The message now says what was looked for.
+- Events and shellbags from a `Windows.old` folder were read, but nothing on their rows
+  told them from those of the Windows in use, which has logs and users of the same names. Rows
+  now name the folder.
+- A registry hive read with its transaction logs could be reported as having log entries
+  "beyond a gap" that were not applied, when those entries were older and already in the
+  hive. What was read from the hive was right.
+- A deleted NTFS file with many names could be shown as empty although its content was
+  still on the disk, when Windows had already shortened the file's list of records. This
+  was one file of 24,872 on a used Windows 11 disk.
 
 ## [0.26.0] - 2026-12-28
 

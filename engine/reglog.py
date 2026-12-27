@@ -178,7 +178,15 @@ def recover(hive, logs):
 
     start = seq2
     if start not in entries:
-        oldest = min(entries)
+        newer = [n for n in entries if n > start]
+        if not newer:
+            report["findings"].append(
+                "The hive is dirty, at sequence %d, and the logs beside it "
+                "hold only older changes, up to %d, which it already has. "
+                "What the last transaction changed is not recoverable from "
+                "them." % (seq2, max(entries)))
+            return None, report
+        oldest = min(newer)
         report["findings"].append(
             "The hive is at sequence %d but the oldest surviving log entry is "
             "%d. The transactions in between have been overwritten — a "
@@ -192,11 +200,14 @@ def recover(hive, logs):
     while want in entries:
         ordered.append(entries[want])
         want += 1
-    if len(ordered) != len(entries):
+    # Windows writes its two logs in turn, so one of them usually holds older
+    # entries, which are in the hive already.
+    beyond = sum(1 for n in entries if n >= want)
+    if beyond:
         report["findings"].append(
-            "%d log entr%s beyond a gap in the sequence were not applied."
-            % (len(entries) - len(ordered),
-               "y" if len(entries) - len(ordered) == 1 else "ies"))
+            "%d log entr%s beyond a gap in the sequence %s not applied."
+            % (beyond, "y" if beyond == 1 else "ies",
+               "was" if beyond == 1 else "were"))
 
     out = bytearray(hive)
     pages = written = 0

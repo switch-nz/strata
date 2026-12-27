@@ -4556,43 +4556,50 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 out = {"amcache": None, "shimcache": [], "findings": []}
-                wanted = {"amcache.hve": None, "system": None}
                 entries = filesearch_mod.collect(fs, root)
-                total = max(1, len(entries))
-                for i, e in enumerate(entries):
-                    if i % 128 == 0:
-                        progress(0.6 * i / total)
-                    nm = (e.get("name") or "").lower()
-                    pth = (e.get("path") or "").lower()
-                    if nm == "amcache.hve" and "appcompat" in pth:
-                        wanted["amcache.hve"] = _live_first(
-                            wanted["amcache.hve"], e)
-                    elif nm == "system" and "config" in pth and "regback" not in pth:
-                        wanted["system"] = _live_first(wanted["system"], e)
                 progress(0.65)
-                if wanted["amcache.hve"]:
-                    h = s.hive(part, wanted["amcache.hve"])
-                    if not h:
-                        out["findings"].append(_t(
-                            "server.unread.hive", wanted["amcache.hve"]["path"]))
-                    else:
-                        out["amcache"] = appcompat_mod.parse_amcache(h)
-                        out["findings"] += _replay_notes(h, "Amcache.hve") \
-                            + _lost_notes(h, "Amcache.hve")
-                else:
+                folders = [w for w in _windows_folders(entries)
+                           if w.get("amcache") or w.get("system")]
+                several = len(folders) > 1
+                out["findings"] += _several_windows(
+                    [w["path"] for w in folders])
+                if not any(w.get("amcache") for w in folders):
                     out["findings"].append("No Amcache.hve on this volume.")
-                progress(0.85)
-                if wanted["system"]:
-                    h = s.hive(part, wanted["system"])
-                    if not h:
-                        out["findings"].append(_t(
-                            "server.unread.hive", wanted["system"]["path"]))
-                    else:
-                        out["shimcache"] = appcompat_mod.shimcache_from_system(h)
-                        out["findings"] += _replay_notes(h, "SYSTEM") \
-                            + _lost_notes(h, "SYSTEM")
-                else:
+                if not any(w.get("system") for w in folders):
                     out["findings"].append("No SYSTEM hive on this volume.")
+                for i, w in enumerate(folders):
+                    progress(0.65 + 0.35 * i / len(folders))
+                    if w.get("amcache"):
+                        name = _named("Amcache.hve", w["path"], several)
+                        h = s.hive(part, w["amcache"])
+                        if not h:
+                            out["findings"].append(_t(
+                                "server.unread.hive", w["amcache"]["path"]))
+                        else:
+                            got = appcompat_mod.parse_amcache(h)
+                            if several:
+                                for r in got["files"] + got["programs"]:
+                                    r["windows"] = w["path"] or "/"
+                            if out["amcache"] is None:
+                                out["amcache"] = got
+                            else:
+                                for k in ("files", "programs", "findings"):
+                                    out["amcache"][k] += got[k]
+                            out["findings"] += _replay_notes(h, name) \
+                                + _lost_notes(h, name)
+                    if w.get("system"):
+                        name = _named("SYSTEM", w["path"], several)
+                        h = s.hive(part, w["system"])
+                        if not h:
+                            out["findings"].append(_t(
+                                "server.unread.hive", w["system"]["path"]))
+                        else:
+                            for c in appcompat_mod.shimcache_from_system(h):
+                                if several:
+                                    c["windows"] = w["path"] or "/"
+                                out["shimcache"].append(c)
+                            out["findings"] += _replay_notes(h, name) \
+                                + _lost_notes(h, name)
                 progress(1.0)
                 return out
 
@@ -6915,25 +6922,85 @@ def _beside(fs, entry, endings):
     except Exception:
         return []
 
-def _software_hive(s, part, entries, out):
-    """The SOFTWARE hive among `entries`, or None, with notes on it."""
+def _windows_folder(path):
+    """The Windows folder a file of Windows' own is in, or None when its path
+    does not tell."""
+    low = path.lower()
+    at = max(low.rfind("/system32/"), low.rfind("/appcompat/"))
+    return path[:at] if at >= 0 else None
+
+def _windows_folders(entries):
+    """Each Windows folder whose registry or usage records are on a volume,
+    the one in use first: [{"path", "software", "system", "amcache", "srum"}],
+    where "path" is None for files that were collected without their folders.
+    An upgrade leaves the Windows before it in Windows.old, with a registry
+    and records of its own."""
+    found = {}
     for e in entries:
-        low = (e.get("path") or "").lower()
-        if low.endswith("system32/config/software") and not e.get("deleted"):
-            try:
-                hive = s.hive(part, e)
-            except Exception:
-                hive = None
-            if hive is not None:
-                out["findings"] += _replay_notes(hive, "SOFTWARE")
-                return hive
-    out["findings"].append("No SOFTWARE registry hive could be read on this "
-                           "volume.")
+        name = (e.get("name") or "").lower()
+        if name not in ("software", "system", "amcache.hve", "srudb.dat") \
+                or e.get("is_dir"):
+            continue
+        path = e.get("path") or ""
+        low = path.lower()
+        if (name == "software"
+                and not low.endswith("system32/config/software")) \
+                or (name == "system"
+                    and ("config" not in low or "regback" in low)) \
+                or (name == "amcache.hve" and "appcompat" not in low):
+            continue
+        root = _windows_folder(path)
+        w = found.setdefault((root or "").lower(), {"path": root})
+        kind = {"amcache.hve": "amcache", "srudb.dat": "srum"}.get(name, name)
+        w[kind] = _live_first(w.get(kind), e)
+
+    def there(w):
+        return any(not e.get("deleted") for k, e in w.items() if k != "path")
+
+    whole = [w for w in found.values() if there(w)]
+    return sorted(whole or found.values(), key=lambda w: (
+        _earlier_windows(w["path"]), (w["path"] or "").count("/"),
+        (w["path"] or "").lower()))
+
+def _earlier_windows(path):
+    return "/windows.old" in (path or "").lower()
+
+def _several_windows(paths):
+    """The note for a volume with more than one Windows folder, as a list."""
+    paths = [p or "/" for p in paths]
+    return [_t("server.windows.several", len(paths), ", ".join(paths))] \
+        if len(paths) > 1 else []
+
+def _named(name, path, several):
+    """A file's name for a note, with its folder where there are several."""
+    return "%s (%s)" % (name, path or "/") if several else name
+
+def _software_hive(s, part, folders, path, out):
+    """The SOFTWARE hive of the Windows folder `path`, or None, with notes on
+    it. Never another Windows' hive: it would say wrong things of this one."""
+    mine = [w for w in folders if w.get("software")
+            and not w["software"].get("deleted")]
+    if path is not None:
+        mine = [w for w in mine if (w["path"] or "").lower() == path.lower()]
+    if len(mine) == 1:
+        try:
+            hive = s.hive(part, mine[0]["software"])
+        except Exception:
+            hive = None
+        if hive is not None:
+            out["findings"] += _replay_notes(
+                hive, _named("SOFTWARE", mine[0]["path"], len(folders) > 1))
+            return hive
+    out["findings"].append(
+        _t("server.windows.no_software_in", path)
+        if path is not None and len(folders) > 1
+        else _t("server.windows.no_software"))
     return None
 
 def _read_tasks(s, part, fs, root, progress):
     out = {"items": [], "findings": []}
-    files, jobs, failed = [], [], 0
+    # Each Windows folder's tasks, against its own registry.
+    tasks, failed = {}, 0
     entries = filesearch_mod.collect(fs, root)
     progress(0.4)
     for e in entries:
@@ -6942,31 +7009,61 @@ def _read_tasks(s, part, fs, root, progress):
         if e.get("is_dir") or e.get("deleted") or not e.get("size"):
             continue
         at = low.find("/system32/tasks/")
-        job = low.endswith(".job") and "/windows/tasks/" in low
-        if at < 0 and not job:
+        job = low.find("/windows/tasks/") if low.endswith(".job") else -1
+        if at < 0 and job < 0:
             continue
         try:
             data = fs.read_file(e, schedtasks_mod.MAX_FILE)
         except Exception:
             failed += 1
             continue
-        if job:
-            jobs.append(("\\" + e["name"], e, data))
+        where = path[:at] if at >= 0 else path[:job + 8]
+        t = tasks.setdefault(where.lower(), {"path": where, "files": [],
+                                             "jobs": []})
+        if at >= 0:
+            t["files"].append((path[at + 15:].replace("/", "\\"), e, data))
         else:
-            files.append((path[at + 15:].replace("/", "\\"), e, data))
+            t["jobs"].append(("\\" + e["name"], e, data))
     progress(0.7)
-    hive = _software_hive(s, part, entries, out)
-    records = schedtasks_mod.from_registry(hive) if hive is not None else None
-    out["items"], unread = schedtasks_mod.merge(files, jobs, records)
-    users = srum_mod.user_names(hive)
-    out["findings"] += _lost_notes(hive, "SOFTWARE")
-    for r in out["items"]:
-        r["user_name"] = users.get(r.get("user"))
-    names = [r for r in out["items"] if r.pop("name_only", False)]
-    if names:
-        out["items"] = [r for r in out["items"] if r not in names]
+    folders = _windows_folders(entries)
+    for w in folders:
+        if w.get("software") and not w["software"].get("deleted"):
+            tasks.setdefault((w["path"] or "").lower(), {
+                "path": w["path"] or "", "files": [], "jobs": []})
+    if not tasks:
+        _software_hive(s, part, folders, None, out)
+    ordered = sorted(tasks.values(), key=lambda t: (
+        _earlier_windows(t["path"]), t["path"].count("/"), t["path"].lower()))
+    several = len(ordered) > 1
+    out["findings"] += _several_windows([t["path"] for t in ordered])
+    unread, left_out = 0, []
+    for t in ordered:
+        where = t["path"]
+        hive = _software_hive(s, part, folders, where, out)
+        records = schedtasks_mod.from_registry(hive) \
+            if hive is not None else None
+        items, bad = schedtasks_mod.merge(t["files"], t["jobs"], records,
+                                          _earlier_windows(where))
+        unread += bad
+        users = srum_mod.user_names(hive)
+        out["findings"] += _lost_notes(
+            hive, _named("SOFTWARE", where, several))
+        for r in items:
+            r["user_name"] = users.get(r.get("user"))
+            if several:
+                r["windows"] = where or "/"
+        names = [r for r in items if r.pop("name_only", False)]
+        if names:
+            items = [r for r in items if r not in names]
+            left_out += [(r["path"], where) for r in names]
+        moved = sum(1 for r in items if r.pop("file_moved", False))
+        if moved:
+            out["findings"].append(
+                _t("server.windows.tasks_moved", moved, where or "/"))
+        out["items"] += items
+    if left_out:
         # Those Windows does not come with are the ones to be told of.
-        names = sorted((r["path"] for r in names), key=lambda x: (
+        names = sorted({n for n, _ in left_out}, key=lambda x: (
             x.lower().startswith("\\microsoft\\"), x.lower()))
         out["name_only"] = names
         out["findings"].append(
@@ -6984,11 +7081,14 @@ def _read_srum(s, part, fs, root, progress):
     out = {"programs": [], "findings": []}
     entries = filesearch_mod.collect(fs, root)
     progress(0.4)
-    for e in entries:
-        if (e.get("name") or "").lower() != "srudb.dat" or e.get("deleted") \
-                or not e.get("size"):
-            continue
-        hive = _software_hive(s, part, entries, out)
+    folders = _windows_folders(entries)
+    kept = [w for w in folders if w.get("srum") and w["srum"].get("size")
+            and not w["srum"].get("deleted")]
+    several = len(kept) > 1
+    out["findings"] += _several_windows([w["path"] for w in kept])
+    for w in kept:
+        e = w["srum"]
+        hive = _software_hive(s, part, folders, w["path"], out)
         progress(0.6)
         try:
             got = srum_mod.read(fs.read_file(e, 512 << 20), hive)
@@ -7000,10 +7100,20 @@ def _read_srum(s, part, fs, root, progress):
             out["findings"] += (got or {}).get("findings", []) or [
                 "%s holds no SRUM records." % e.get("path")]
             continue
+        if several:
+            got["findings"] = ["%s: %s" % (e.get("path"), f)
+                               for f in got["findings"]]
+            for k in srum_mod.LISTS:
+                for r in got[k]:
+                    r["windows"] = w["path"] or "/"
+        if out.get("source"):
+            srum_mod.add_to(out, got)
+            out["entries"][w["path"] or "/"] = e
+            continue
         got["findings"] = out["findings"] + got["findings"]
         got["source"], got["entry"] = e.get("path"), e
-        progress(1.0)
-        return got
+        got["entries"] = {w["path"] or "/": e}
+        out = got
     progress(1.0)
     return out
 
