@@ -8,13 +8,37 @@ name: Cross-check (public artefact files)
 # among them, and fails on any difference that
 # tests/crosscheck_artefacts_baseline.json does not explain.
 # About 250 MB is downloaded once and cached; each file is checked against its
-# sha256. Run by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
+# sha256. Runs when a reader it checks changes, and by hand; see docs/CROSSCHECK.md and docs/CROSSCHECK-RESULTS.md.
 
 on:
+  push:
+    paths:
+      - "engine/appcompat.py"
+      - "engine/evtx.py"
+      - "engine/fs/ntfs.py"
+      - "engine/jumplist.py"
+      - "engine/lnk.py"
+      - "engine/lzxpress.py"
+      - "engine/ole2.py"
+      - "engine/prefetch.py"
+      - "engine/pst.py"
+      - "engine/recyclebin.py"
+      - "engine/registry.py"
+      - "engine/usnjrnl.py"
+      - "tests/crosscheck.py"
+      - "tests/crosscheck_artefacts*"
+      - "tests/crosscheck_ez.py"
+      - "tests/crosscheck_refs.py"
+      - "tests/eztools_build.sh"
+      - ".github/workflows/crosscheck-artefacts.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: crosscheck-artefacts-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   crosscheck-artefacts:
