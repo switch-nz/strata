@@ -114,8 +114,8 @@ records, not how the code changed.
     keep no times; the view says so and gives the time by which the last one was saved.
 
   Deleted files of these kinds are read too, and marked. On a used Ubuntu laptop, all 78,472
-  entries of the journals agree with `journalctl` in every field, and on that disk and one of
-  a Raspberry Pi all sign-ins, sessions and log times agree with `last`, `utmpdump` and Dissect.
+  entries of the journals agree with `journalctl` in the 11 fields compared. On that disk and
+  that of a Raspberry Pi, all sign-ins and sessions agree with `last`, `utmpdump` and Dissect.
   Not read: journal files over 512 MB beyond that size, the text of messages in programs' own
   log files elsewhere, and the newer databases `wtmp.db` and `lastlog2.db`, which are named
   when present. Triage still names the Linux records that Strata does not read.
