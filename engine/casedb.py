@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     -- than looked up later so the report quotes the record instead of
     -- re-deriving it from evidence that may since have been removed.
     mark_in TEXT,
+    snap TEXT,
+    snap_name TEXT,
     created_at TEXT NOT NULL,
     examiner TEXT);
 
@@ -104,6 +106,8 @@ CREATE TABLE IF NOT EXISTS tagged_items (
     accessed TEXT,
     file_created TEXT,
     contiguous INTEGER,
+    snap TEXT,
+    snap_name TEXT,
     UNIQUE (evidence_id, part, node, tag));
 
 -- Where a volume's tags came from. One row per detected filesystem per
@@ -688,10 +692,12 @@ class Case:
 
     def _migrate_tagged_items(self):
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(tagged_items)")}
-        if "contiguous" not in cols:
-            self.db.execute(
-                "ALTER TABLE tagged_items ADD COLUMN contiguous INTEGER")
-            self.db.commit()
+        for name, kind in (("contiguous", "INTEGER"), ("snap", "TEXT"),
+                           ("snap_name", "TEXT")):
+            if name not in cols:
+                self.db.execute("ALTER TABLE tagged_items ADD COLUMN %s %s"
+                                % (name, kind))
+        self.db.commit()
 
     def _migrate_bookmarks(self):
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(bookmarks)")}
@@ -721,7 +727,8 @@ class Case:
             self.db.execute("ALTER TABLE bookmarks ADD COLUMN "
                             "frame TEXT NOT NULL DEFAULT 'media'")
         for name, kind in (("part", "INTEGER"), ("node", "TEXT"),
-                           ("stream", "TEXT"), ("mark_in", "TEXT")):
+                           ("stream", "TEXT"), ("mark_in", "TEXT"),
+                           ("snap", "TEXT"), ("snap_name", "TEXT")):
             if name not in cols:
                 self.db.execute("ALTER TABLE bookmarks ADD COLUMN %s %s"
                                 % (name, kind))
@@ -1655,18 +1662,19 @@ class Case:
     def add_bookmark(self, evidence_id, offset, length=1, label="", note="",
                      tags=None, source="", category="", colour="",
                      in_report=True, frame="media", part=None, node=None,
-                     stream=None, mark_in=None):
+                     stream=None, mark_in=None, snap=None, snap_name=None):
         frame = frame if frame in ("file", "volume") else "media"
         cur = self.db.execute(
             "INSERT INTO bookmarks (evidence_id,offset,length,label,note,tags,"
             "source,category,colour,in_report,frame,part,node,stream,"
-            "mark_in,created_at,examiner) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "mark_in,created_at,examiner,snap,snap_name) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (evidence_id, offset, length, label, note,
              ",".join(tags or []), source, category or "", colour or "",
              int(bool(in_report)), frame, part,
              None if node is None else str(node), stream or None,
-             mark_in or None, utcnow(), self.examiner))
+             mark_in or None, utcnow(), self.examiner,
+             None if snap is None else str(snap), snap_name))
         self.db.commit()
         self.log("bookmark.add", {"evidence_id": evidence_id, "offset": offset,
                                   "length": length, "label": label,
@@ -1674,6 +1682,7 @@ class Case:
                                   "frame": frame, "part": part,
                                   "node": None if node is None else str(node),
                                   "in_file": mark_in or None,
+                                  "snap": snap_name,
                                   "in_report": bool(in_report)})
         return cur.lastrowid
 
@@ -1728,22 +1737,27 @@ class Case:
         return True
 
     @_writes
-    def tag_item(self, evidence_id, item, tag, note="", part=0):
+    def tag_item(self, evidence_id, item, tag, note="", part=0, snap=None,
+                 snap_name=None):
         node = str(node_key(item))
+        if snap is not None:
+            # The same file in a snapshot is an item of its own.
+            node = "%s@snapshot:%s" % (node, snap)
         cur = self.db.execute(
             "INSERT INTO tagged_items (evidence_id,part,node,path,name,size,"
             "is_dir,deleted,tag,note,created_at,examiner,modified,accessed,"
-            "file_created,contiguous) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "file_created,contiguous,snap,snap_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node,tag) DO UPDATE SET note=excluded.note",
             (evidence_id, part, node, item.get("path"), item.get("name"),
              item.get("size"), int(bool(item.get("is_dir"))),
              int(bool(item.get("deleted"))), tag, note, utcnow(), self.examiner,
              item.get("modified"), item.get("accessed"), item.get("created"),
              int(bool(item.get("contiguous")))
-             if item.get("contiguous") is not None else None))
+             if item.get("contiguous") is not None else None,
+             None if snap is None else str(snap), snap_name))
         self.db.commit()
         self.log("item.tag", {"path": item.get("path"), "name": item.get("name"),
-                              "tag": tag, "node": node})
+                              "tag": tag, "node": node, "snap": snap_name})
         return cur.lastrowid
 
     @_writes

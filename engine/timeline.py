@@ -902,9 +902,9 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
     state = {}
     volumes, caches, folders = {}, {}, []
 
-    def emit(entry, fs, ev, label, part, tags, partial):
+    def emit(entry, fs, ev, label, part, tags, partial, snap=None):
         nid = node_key(entry)
-        key = (ev, part, ("n", nid) if nid is not None
+        key = (ev, part, snap, ("n", nid) if nid is not None
                else ("p", entry.get("path")))
         if key in written:
             return
@@ -914,9 +914,13 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
             counts["deleted"] += 1
         offset = None if partial else _offset_of(fs, entry, part)
         evs, marks = events_of(entry, offset, include_accessed, lo, hi)
+        if snap is not None:
+            # A place or a handle would open the file as it is now.
+            for e in evs:
+                e["offset"] = e["node"] = None
         writer.add_events(evs, ev, label, part,
                           ", ".join(tags) if tags else None, partial)
-        if marks and not partial:
+        if marks and not partial and snap is None:
             writer.add_flag(flag_record(entry, offset, marks), ev, part)
         if progress is not None and counts["files"] % PROGRESS_EVERY == 1:
             progress(counts["files"])
@@ -928,39 +932,44 @@ def build_tagged(writer, rows, open_volume, include_accessed=True,
         if counts["files"] >= budget:
             state["truncated"] = True
             break
-        vol = volumes.get((ev, part))
+        snap = it.get("snap")
+        vol = volumes.get((ev, part, snap))
         if vol is None:
             try:
-                vol = open_volume(ev, part)
+                vol = open_volume(ev, part) if snap is None \
+                    else open_volume(ev, part, snap)
             except LookupError as exc:
                 vol = exc
-            volumes[(ev, part)] = vol
+            volumes[(ev, part, snap)] = vol
         label = it.get("exhibit")
+        if snap is not None:
+            label = " · ".join(x for x in (label, it.get("snap_name")) if x)
         if isinstance(vol, LookupError):
             entry, how = None, str(vol.args[0] if vol.args else "not_found")
         else:
             entry, how = resolve(vol, path, node,
-                                 caches.setdefault((ev, part), {}))
+                                 caches.setdefault((ev, part, snap), {}))
         if entry is None:
             unresolved.append({"path": path, "name": it.get("name"),
                                "exhibit": label, "part": part,
                                "reason": how, "tags": it["tags"]})
-            emit(entry_from_tag(it), None, ev, label, part, it["tags"], True)
+            emit(entry_from_tag(it), None, ev, label, part, it["tags"], True,
+                 snap)
             continue
         if how == "name":
             counts["by_name"] += 1
-        emit(entry, vol, ev, label, part, it["tags"], False)
+        emit(entry, vol, ev, label, part, it["tags"], False, snap)
         if entry.get("is_dir"):
-            folders.append((vol, entry, ev, label, part, it["tags"]))
+            folders.append((vol, entry, ev, label, part, it["tags"], snap))
 
-    for fs, entry, ev, label, part, tags in folders:
+    for fs, entry, ev, label, part, tags, snap in folders:
         nid = _node_id(entry)
         if nid is None or state.get("truncated"):
             continue
         for child in walk(fs, root=nid, path=entry.get("path") or "/",
                           budget=max(0, budget - counts["files"]),
                           state=state):
-            emit(child, fs, ev, label, part, tags, False)
+            emit(child, fs, ev, label, part, tags, False, snap)
 
     names = sorted({v.name for v in volumes.values()
                     if not isinstance(v, LookupError)})

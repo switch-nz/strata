@@ -126,6 +126,10 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         label = exhibits.get(row.get("evidence_id"))
         return _e("%s · " % label if label else "")
 
+    def in_snapshot(row):
+        name = row.get("snap_name")
+        return _e(" (%s)" % _t("report.in_snapshot", name)) if name else ""
+
     out = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
            "<title>%s</title>" % _t("report.doc_title", _e(name)),
            "<style>%s</style></head><body>" % CSS]
@@ -257,7 +261,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                 _e(item.get("name")),
                 (' <span class=del>%s</span>' % _t("report.deleted"))
                 if item.get("deleted") else "",
-                of_exhibit(item) + _e(item.get("path"))),
+                of_exhibit(item) + _e(item.get("path")) + in_snapshot(item)),
             _bytes(item.get("size")),
             _when(item.get("modified"), tz),
             "%s<br><span class=note>%s</span>" % (
@@ -324,7 +328,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
             _e(b.get("mark_in") or _t("report.a_file")))
          if b.get("frame") in ("file", "volume") else "0x%X" % (b.get("offset") or 0)),
         str(b.get("length") or 1),
-        of_exhibit(b) + _e(b.get("source") or ""),
+        of_exhibit(b) + _e(b.get("source") or "") + in_snapshot(b),
         "%s<br><span class=note>%s</span>" % (_e(b.get("examiner")),
                                               _when(b.get("created_at"), tz)),
         _e(b.get("note") or ""),

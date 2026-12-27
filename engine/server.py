@@ -984,14 +984,14 @@ class Session:
             return ev.image
         return OffsetReader(ev.image, offset, size or (ev.image.size - offset))
 
-    def hive(self, offset, entry, ev=None):
+    def hive(self, offset, entry, ev=None, snap=None):
         ev = ev or self.current
         if entry.get("memory_hive"):
             return self._memory_hive(entry["memory_hive"], ev)
-        key = (offset, node_key(entry), entry.get("name"))
+        key = (offset, node_key(entry), entry.get("name"), snap)
         if key in ev.hive_cache:
             return ev.hive_cache[key]
-        fs = self.fs(offset, ev=ev)
+        fs = self.fs_at(offset, snap=snap, ev=ev)
         data = fs.read_file(entry, MAX_HIVE)
         data, replay = self._replay(fs, entry, data)
         h = registry_mod.open_hive(data, entry.get("path") or entry.get("name", ""))
@@ -1216,6 +1216,18 @@ class Session:
             self._attach_tree_cache(fs, ev, offset, snap=snap_index)
             ev.snapshot_cache[key] = fs
             return fs
+
+    def snapshot_label(self, offset, snap):
+        """What to call a snapshot where something kept in the case is of a
+        file in it: its own name (APFS), or when it was made (Windows)."""
+        try:
+            index = int(snap)
+        except (TypeError, ValueError):
+            return snap
+        found = vss_mod.snapshots(self.region(offset))["snapshots"]
+        made = found[index].get("created_at") \
+            if 0 <= index < len(found) else None
+        return _t("server.snapshot.shadow", made or index)
 
     def fs_at(self, offset, snap=None, ev=None):
         """The base filesystem, or a snapshot of it -- VSS snapshots are
@@ -2188,7 +2200,8 @@ class Handler(BaseHTTPRequestHandler):
                     s.volumes, off, info["slack"]["offset"])
 
             if (s.case and s.evidence_id is not None
-                    and not entry.get("is_dir") and not stream):
+                    and not entry.get("is_dir") and not stream
+                    and snap is None):
                 got = s.case.hash_for(s.evidence_id, off, entry)
                 if got:
                     digests = [got.get("md5"), got.get("sha1"),
@@ -2292,7 +2305,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t(
                     "server.memory.hive_unreadable"
@@ -2316,7 +2330,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry/value":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
             vk_offset = self._q("offset", -1, int)
@@ -2330,7 +2345,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/mail/attachment":
             off = self._q("part", 0, int)
-            fs = s.fs(off)
+            fs = s.fs_at(off, snap=self._q("snap", "") or None)
             entry = json.loads(self._q("entry", "{}"))
             data = fs.read_file(entry, 512 << 20)
             p = pst_mod.open_pst(data) if pst_mod.looks_like_pst(data[:8]) \
@@ -2361,7 +2376,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/registry/deleted":
             off = self._q("part", 0, int)
             entry = json.loads(self._q("entry", "{}"))
-            hive = s.hive(off, entry)
+            hive = s.hive(off, entry,
+                          snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
             return self._send(200, hive.carve_deleted())
@@ -2399,7 +2415,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/thumbnail":
             off = self._q("part", 0, int)
-            fs = s.fs(off)
+            try:
+                fs = s.fs_at(off, snap=self._q("snap", "") or None)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
             entry = json.loads(self._q("entry", "{}"))
             try:
                 sample = fs.read_file(entry, 1 << 20)
@@ -2965,11 +2984,10 @@ class Handler(BaseHTTPRequestHandler):
     def _region_from_query(self):
         sess = self._session()
         part = self._q("part", None, int)
-        snap = self._q("snap", None, int)
+        snap = self._q("snap", "") or None
         raw = self._q("entry", "")
         if raw:
-            fs = sess.fs(part or 0) if snap is None \
-                else sess.snapshot_fs(part or 0, snap)
+            fs = sess.fs_at(part or 0, snap=snap)
             entry = json.loads(raw)
             stream = self._q("stream", "")
             try:
@@ -2986,7 +3004,7 @@ class Handler(BaseHTTPRequestHandler):
             return sess.image
         if snap is not None:
             region = sess.region(part)
-            return vss_mod.open_snapshot(region, snap)
+            return vss_mod.open_snapshot(region, int(snap))
         return sess.region(part)
 
     def _readonly_refusal(self, s, path):
@@ -3294,7 +3312,7 @@ class Handler(BaseHTTPRequestHandler):
             part = int(body.get("part") or 0)
             ev = s.evidence(body.get("ev")) or s.current
             try:
-                fs = s.fs(part, ev=ev)
+                fs = s.fs_at(part, snap=body.get("snap"), ev=ev)
             except ntfs_mod.EncryptedVolume as exc:
                 return self._send(200, {"entries": [], "encrypted": True,
                                         "kind": exc.kind, "part": part,
@@ -3746,7 +3764,7 @@ class Handler(BaseHTTPRequestHandler):
             part = body.get("part")
             entry = body.get("entry")
             if entry:
-                fs = s.fs(part or 0)
+                fs = s.fs_at(part or 0, snap=body.get("snap"))
                 stream = body.get("stream") or ""
                 try:
                     info = fs.stat(entry, stream) if stream else fs.stat(entry)
@@ -3899,12 +3917,12 @@ class Handler(BaseHTTPRequestHandler):
                 label = _t("server.timeline.tagged_label")
 
                 def run(progress):
-                    def open_volume(ev_id, part):
+                    def open_volume(ev_id, part, snap=None):
                         ev = s.items.get(ev_id)
                         if ev is None:
                             raise LookupError("exhibit_not_open")
                         try:
-                            fs = s.fs(part, ev=ev)
+                            fs = s.fs_at(part, snap=snap, ev=ev)
                         except ntfs_mod.EncryptedVolume:
                             raise LookupError("volume_locked")
                         except Exception:
@@ -4003,7 +4021,10 @@ class Handler(BaseHTTPRequestHandler):
                 in_report=body.get("in_report", True),
                 frame=body.get("frame", "media"),
                 part=body.get("part"), node=body.get("node"),
-                stream=body.get("stream"), mark_in=body.get("mark_in"))
+                stream=body.get("stream"), mark_in=body.get("mark_in"),
+                snap=body.get("snap"),
+                snap_name=None if body.get("snap") is None else
+                s.snapshot_label(int(body.get("part") or 0), body["snap"]))
             return self._send(200, {"id": bid})
 
         if path == "/api/bookmark/update":
@@ -4026,8 +4047,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": _t("server.tag.tag_needs_name")})
             if not items:
                 return self._send(400, {"error": _t("server.tag.nothing_tag")})
+            part, snap = int(body.get("part") or 0), body.get("snap")
+            named = None if snap is None else s.snapshot_label(part, snap)
             ids = [s.case.tag_item(s.evidence_id, it, tag, body.get("note", ""),
-                                   int(body.get("part") or 0)) for it in items]
+                                   part, snap=snap, snap_name=named)
+                   for it in items]
             return self._send(200, {"ids": ids, "count": len(ids),
                                     "counts": s.case.tag_counts()})
 
@@ -4120,7 +4144,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/evtx":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 # No file named: every event log on the volume, as one
@@ -4167,7 +4191,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/sqlite":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 return self._send(400, {"error": _t("server.sqlite.pick_database")})
@@ -4207,7 +4231,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/ese":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
             if not entry:
                 return self._send(400, {"error": _t("server.sqlite.pick_database")})
@@ -4373,7 +4397,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/leveldb":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
             entry = body.get("entry")
 
             def run(progress):
@@ -5726,7 +5750,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/hash":
             part = int(body.get("part") or 0)
-            fs = s.fs(part)
+            fs = s.fs_at(part, snap=body.get("snap"))
+            snap = body.get("snap")
             root = _root_node(fs)
             scope = body.get("scope", "all")
             entry = body.get("entry")
@@ -5742,9 +5767,12 @@ class Handler(BaseHTTPRequestHandler):
                 rows = hashing_mod.hash_many(fs, targets, progress=progress,
                                              failures=failed)
                 hashing_mod.annotate_matches(s.case, rows)
-                s.case.record_hashes(s.evidence_id, rows, part)
+                # The case keeps the hashes of the volume as it is now, by
+                # file: one of the same file in a snapshot would replace it.
+                if snap is None:
+                    s.case.record_hashes(s.evidence_id, rows, part)
                 if failed:
-                    s.case.log("hash.failed", {"part": part,
+                    s.case.log("hash.failed", {"part": part, "snap": snap,
                                                "count": len(failed),
                                                "files": failed[:200]})
                 counts = {}
@@ -5753,13 +5781,14 @@ class Handler(BaseHTTPRequestHandler):
                         counts[r["match_kind"]] = counts.get(r["match_kind"], 0) + 1
                 return {"hashed": len(rows), "rows": rows[:2000],
                         "match_counts": counts,
-                        "truncated": len(rows) > 2000,
+                        "truncated": len(rows) > 2000, "snap": snap,
                         "failed": len(failed), "failures": failed[:200]}
 
             t = s.start_task("hash", run, label="Hashing files",
                               detail="MD5, SHA-1, SHA-256 and a fuzzy hash "
                                       "in one pass per file.")
-            s.case.log("hash.run", {"part": part, "scope": scope})
+            s.case.log("hash.run", {"part": part, "scope": scope,
+                                    "snap": snap})
             return self._send(200, t)
 
         if path == "/api/hashset/import":
@@ -5888,9 +5917,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export/file":
             part = int(body.get("part") or 0)
             snap = body.get("snap")
-            snap = int(snap) if snap is not None else None
             try:
-                fs = s.fs(part) if snap is None else s.snapshot_fs(part, snap)
+                fs = s.fs_at(part, snap=snap)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             entry = body.get("entry") or _kept_entry(fs, body)
@@ -5918,9 +5946,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/export/folder":
             part = int(body.get("part") or 0)
             snap = body.get("snap")
-            snap = int(snap) if snap is not None else None
             try:
-                fs = s.fs(part) if snap is None else s.snapshot_fs(part, snap)
+                fs = s.fs_at(part, snap=snap)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             entry = body.get("entry")
