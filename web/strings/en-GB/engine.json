@@ -723,5 +723,19 @@
   "server.unread.mail_start": "%s: only the first 512 MB of its %s was read.",
   "server.unread.hive": "%s could not be read as a registry hive, so what it holds is missing here.",
   "server.unread.safari": "%d file(s) with Safari's history are on this volume. Strata does not list what they hold here: %s. A History.db can be opened from the file list as a database.",
-  "server.unread.volume": "This volume could not be read, so its registry hives were not looked for: %s"
+  "server.unread.volume": "This volume could not be read, so its registry hives were not looked for: %s",
+  "server.unread.trash": "This volume has a Linux desktop's own bin, with %d record(s) of deleted files. Strata does not read these records, so they are not in this list. The files can be opened in the file list: %s",
+  "server.unread.linux_logs": "This volume has logs that Linux keeps for itself. Strata does not read these, so their events are not here: %s",
+  "server.unread.linux_title": "Linux keeps records here that Strata does not read",
+  "server.unread.linux_detail": "These records are on the volume, but no screen and no report of Strata takes anything from them. An empty list elsewhere does not mean that nothing happened. The text files among them can be opened and searched one at a time; read the rest with another tool.",
+  "server.unread.linux.journal": "System journal (systemd)",
+  "server.unread.linux.logs": "System and sign-in logs",
+  "server.unread.linux.logins": "Sign-in history (wtmp, btmp, lastlog)",
+  "server.unread.linux.shell": "Commands typed in a terminal",
+  "server.unread.linux.trash": "Files put in the desktop's bin",
+  "server.unread.linux.recent": "Recently opened files",
+  "server.unread.linux.ssh": "SSH: known computers and allowed keys",
+  "server.unread.linux.scheduled": "Scheduled jobs (cron)",
+  "server.unread.linux.packages": "Software installed and removed",
+  "server.unread.linux.networks": "Saved networks"
 }

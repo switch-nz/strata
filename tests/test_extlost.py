@@ -115,6 +115,17 @@ class Lost(unittest.TestCase):
         self.assertEqual([e["path"] for e in filesearch.collect(again, 2)],
                          want)
 
+    def test_past_the_end_that_is_said_to_be_used(self):
+        """e2fsck counts deleted inodes at the end of a table as never used."""
+        image = bytearray(volume())
+        struct.pack_into("<I", image, 1024 + 100, 0x10)
+        for flags, there in ((extlost.INODE_ZEROED, True), (0, False)):
+            struct.pack_into("<HI6xHH", image, 2 * build.BLOCK_SIZE + 16,
+                             0, flags, build.INODES_PER_GROUP - 12, 0)
+            fs = mount(bytes(image))
+            numbers = {e["number"] for e in filesearch.collect(fs, 2)}
+            self.assertEqual({13, 14, 17} <= numbers, there)
+
     def test_a_sound_volume_has_no_such_folder(self):
         fs = mount(build.build_ext2_legacy())
         self.assertEqual([e["path"] for e in filesearch.collect(fs, 2)],
