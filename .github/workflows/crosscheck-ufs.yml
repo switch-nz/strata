@@ -16,6 +16,7 @@ on:
       - "tests/crosscheck_wapbl.py"
       - "tests/wapblboot/**"
       - ".github/workflows/crosscheck-ufs.yml"
+      - ".github/scripts/fetch-freebsd.sh"
   workflow_dispatch:
 
 permissions:

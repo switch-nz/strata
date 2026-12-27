@@ -15,6 +15,7 @@ on:
       - "engine/bsdlabel.py"
       - "tests/crosscheck_osimages.py"
       - ".github/workflows/crosscheck-osimages.yml"
+      - ".github/scripts/fetch-freebsd.sh"
   workflow_dispatch:
 
 permissions:
