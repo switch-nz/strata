@@ -191,6 +191,20 @@ class InTheCase(unittest.TestCase):
         self.assertEqual(verdict.of_case_row(row)["verdict"], "verified")
         self.assertIsNone(verdict.of_case_row(dict(row, verified_at=None)))
 
+    def test_damage_an_earlier_version_found_is_read_from_the_audit_log(self):
+        case = self.case()
+        ids = [case.add_evidence("/e/%d.E01" % n, {"format": "E01"})
+               for n in (1, 2)]
+        result = {"computed_md5": "aa", "stored_md5": "aa", "md5_match": True}
+        case.record_verification(ids[0], dict(result, findings=["bad chunk"]))
+        case.record_verification(ids[1], dict(result, findings=[]))
+        case.db.execute("UPDATE evidence SET verification=NULL")
+        case.db.commit()
+        got = {e["id"]: e["verification"] for e in case.summary()["evidence"]}
+        self.assertEqual(got[ids[0]]["verdict"], "verified_with_findings")
+        self.assertEqual(got[ids[0]]["findings"], ["bad chunk"])
+        self.assertEqual(got[ids[1]]["verdict"], "verified")
+
     def test_a_time_with_an_offset_is_the_same_moment_in_the_report(self):
         text = report._when("2024-01-15T10:00:00+13:00")
         self.assertIn("2024-01-14 21:00:00", text)

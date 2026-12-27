@@ -686,6 +686,23 @@ class Case:
     def cache_dir(self, create=False):
         return cache_dir(self.path, create=create)
 
+    def _verification(self, row):
+        """What the last verification of an exhibit said. Versions before
+        0.26.0 kept only the hashes with it, and the whole result, with the
+        damage found, in the audit log."""
+        if row["verified_at"] and not row["verification"]:
+            for entry in self.db.execute(
+                    "SELECT detail FROM audit WHERE action='evidence.verify' "
+                    "ORDER BY seq DESC"):
+                try:
+                    said = json.loads(entry["detail"])
+                except ValueError:
+                    continue
+                if isinstance(said, dict) \
+                        and said.get("evidence_id") == row["id"]:
+                    return verdict_mod.to_keep(said)
+        return verdict_mod.of_case_row(row)
+
     def _add_columns(self, table, *columns):
         cols = {r[1] for r in self.db.execute(
             "PRAGMA table_info(%s)" % table)}
@@ -1219,7 +1236,7 @@ class Case:
         return {"name": self.get("name"), "created_at": self.get("created_at"),
                 "created_by": self.get("created_by"), "path": self.path,
                 "examiner": self.examiner,
-                "evidence": [dict(r, verification=verdict_mod.of_case_row(r))
+                "evidence": [dict(r, verification=self._verification(r))
                              for r in self.db.execute(
                                  "SELECT * FROM evidence ORDER BY id")],
                 "bookmark_count": self.db.execute(
