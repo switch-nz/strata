@@ -10,6 +10,7 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 | `win-xp-laptop-2005-06-25.img` | `ntoskrnl.pdb/32962337F0F646388B39535CD8DD70E82` | 13 / 13 | 831 / 831 | 4 | 0 | 4 |
 | `terry-2009-12-07.winddramimage` | `ntkrnlmp.pdb/79682A989AB049B491E4E18B258C7A1C2` | 13 / 13 | 678 / 678 | 4 | 0 | 2 |
 | `jo-2009-12-11.winddramimage` | `ntoskrnl.pdb/1B2D0DFE2FB942758D615C901BE046922` | 13 / 13 | 614 / 614 | 4 | 0 | 4 |
+| `narcos-1-2019-02-17.raw` | `-` | 0 / 0 | 0 / 0 | 0 | 1 | 0 |
 
 - `win-10_19041-2025_03.dmp`: 8 explained differences:
 - `win-10_19041-2025_03.dmp`:   hive 0xC2041EF45000: Strata reads none of its keys because its base block and the page holding its root key were not captured; Volatility lists 1 entries from it (it assumes the root key is the cell at offset 0x20)
@@ -30,6 +31,8 @@ Keys and values are compared too, as each tool reads the hive from memory: every
 - `jo-2009-12-11.winddramimage`:   24 keys or values have a name with a NUL inside it (or sit under one); Strata keeps the characters after the NUL, Volatility stops at it; compared up to the NUL
 - `jo-2009-12-11.winddramimage`:   1 string values hold binary data (a NUL before the end); Volatility shows the bytes in hex, Strata the text up to the first NUL; the bytes agree
 - `jo-2009-12-11.winddramimage`:   15 values have a type number with no name; Strata shows the number, Volatility shows REG_UNKNOWN
+- `narcos-1-2019-02-17.raw`: could not be compared: ReferenceError_: Volatility windows.registry.hivelist failed (exit 1): Volatility 3 Framework 2.28.2
+Unable to validate the plugin requirements: ['plugins.HiveList.kernel.layer_name', 'plugins.HiveList.kernel.symbol_table_name']
 
 ## `win-10_19041-2025_03.dmp`
 
