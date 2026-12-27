@@ -42,6 +42,10 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   await post('open', { path: truth.disks.A, examiner: 'Tester',
                        case: path.join(work, 'case') });
   await page.reload();
+  // strings.js brings in app.js, which a slow computer may still be fetching
+  // when the page counts as loaded. Run after it, or it puts its own toast()
+  // back over the one below.
+  await page.waitForFunction(() => typeof S !== 'undefined' && S.volumes);
   await page.waitForTimeout(1500);
 
   // Helpers for the page itself.
@@ -320,7 +324,7 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       .filter(x => x.path === '/notes/renamed.txt');
     const b = S.exhibits.find(x => x.path.endsWith('diskB.img')).evidence_id;
     items[rows.findIndex(x => x.evidence_id === b)].click();
-    await sleep(1500);
+    await till(() => S.scope.file && S.scope.entry?.name === 'renamed.txt');
     const bytes = await rangeBytes(0, S.scope.size);
     return textOf(bytes);
   });

@@ -341,8 +341,18 @@ def _folder_of(path):
     return (path or "").rstrip("/").rsplit("/", 1)[0]
 
 
+def _latest(rows, limit):
+    """At most `limit` of the rows, the latest; in the order they came when
+    there are no more."""
+    if len(rows) <= limit:
+        return rows
+    return sorted(rows, key=lambda r: r.get("last_modified")
+                  or r.get("last_fetched") or "", reverse=True)[:limit]
+
+
 def collect(fs, entries, progress=None, limit=20000):
-    """Parse cache entry files out of an already-collected walk.
+    """Parse cache entry files out of an already-collected walk. `count` is
+    how many were read, `rows` the latest `limit` of them.
 
     Returns {"rows", "count", "skipped", "findings", "blockfile",
     "index_present"}; never raises.
@@ -371,9 +381,6 @@ def collect(fs, entries, progress=None, limit=20000):
         if (e.get("size") or 0) > READ_CAP:
             skipped += 1
             continue
-        if len(rows) >= limit:
-            skipped += 1
-            continue
         locked = False
         try:
             data = fs.read_file(e, READ_CAP)
@@ -386,8 +393,14 @@ def collect(fs, entries, progress=None, limit=20000):
         elif row is None:
             skipped += 1
         else:
+            if e.get("deleted"):
+                row["deleted"] = True
+                row["note"] = "; ".join(filter(None, (
+                    row.get("note"), "from a deleted file")))
             rows.append(row)
             parsed += 1
+            if len(rows) >= 5 * limit:
+                rows = _latest(rows, limit)
     block_rows = block_folders = sparse = 0
     for folder, readers in sorted(folders.items()):
         try:
@@ -398,10 +411,8 @@ def collect(fs, entries, progress=None, limit=20000):
             continue
         block_folders += 1
         sparse += left_out
-        room = max(0, limit - len(rows))
-        rows.extend(got[:room])
-        parsed += min(len(got), room)
-        skipped += max(0, len(got) - room)
+        rows = _latest(rows + got, 5 * limit)
+        parsed += len(got)
         block_rows += len(got)
     if blockfile:
         findings.append(
@@ -423,6 +434,11 @@ def collect(fs, entries, progress=None, limit=20000):
             "%d Firefox cache entr%s encrypted by Firefox and %s not read."
             % (encrypted, "y is" if encrypted == 1 else "ies are",
                "was" if encrypted == 1 else "were"))
+    rows = _latest(rows, limit)
+    if parsed > len(rows):
+        findings.append(
+            "Only %s of the %s cache entries read are listed: the latest."
+            % (format(len(rows), ","), format(parsed, ",")))
     if skipped:
         findings.append(
             "%d cache entry file%s could not be read or parsed."

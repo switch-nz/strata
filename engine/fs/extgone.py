@@ -47,6 +47,7 @@ class Gone(object):
         self.fs = fs
         self.journal = fs.journal
         self._tables = {}
+        self._named = {}        # what names() gave for a folder
         self._bitmaps = {}
 
     # --- older copies ----------------------------------------------------------
@@ -283,6 +284,13 @@ class Gone(object):
     def names(self, ino, live):
         """Deleted entries of a folder: [(name, kind, node, _File)]. `live`
         is what the folder lists now, as {(inode, name)}."""
+        key = ino.num, ino.generation, (ino.origin or {}).get("where")
+        got = self._named.get(key)
+        if got is None:
+            got = self._named[key] = self._names(ino, live)
+        return got
+
+    def _names(self, ino, live):
         fs = self.fs
         found = {}          # (inode, generation) -> {name: (seq, kind, file)}
         bare = {}           # names whose inode is not known

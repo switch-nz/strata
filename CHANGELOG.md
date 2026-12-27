@@ -13,6 +13,17 @@ records, not how the code changed.
 
 **Look again at these, if done with 0.26.0 or earlier:**
 
+- **Lists and lookups in a case, with Python 3.12 or later** (every release). When two
+  requests asked the case for the same thing at the same moment, each could take rows from
+  the other. A list could come back short or with a row twice, a lookup could give another
+  item's value, or an error could appear, and only the error was visible. It is rare in
+  use. It touches what is read from the case: findings, tags, notes, recorded hashes, the
+  case report. The evidence itself is not read this way.
+  - **The audit log** could be reported as altered when nobody had altered it, either
+    because it was misread, which passes when it is checked again, or because an entry had
+    been chained to the wrong value, which stays. If a log made with an earlier version is
+    reported as broken, this is one possible cause, and does not rule out the others.
+  - Compare a report that matters with one written by this version.
 - **Scheduled tasks on a computer with a `Windows.old` folder** (since 0.16.0). An upgrade
   leaves the Windows before it there. The task files in `Windows.old` were compared with the
   registry of the Windows in use. Ordinary tasks were reported as changed without Windows,
@@ -54,13 +65,47 @@ records, not how the code changed.
 - **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
   Windows often does, binary, and said that they held no printable text.
 
+- **Times in summer, on Linux and Mac disks.** The time zone found on such a disk was
+  applied with its winter offset all year, so local times in summer were an hour out on the
+  screen and in the case report. A zone that Strata had no offset for was offered as UTC.
+  Strata now reads the zone's own file on the disk, with every change since 1970, and
+  offers no offset if that file is missing. The times in UTC were right. In a case where
+  such a zone was applied, apply it again.
+- **Deleted files on ext3 and ext4 volumes.** When a file's number had been used again,
+  the content of an older file could be shown, hashed and exported under a newer deleted
+  one, listed in $OrphanFiles. On a used Linux laptop this was 16 of 56,661 deleted files.
+  A second fault left out deleted files whose numbers lie past the point the volume says is
+  in use: 49 on the same disk.
+- **LevelDB, on every system: local storage of Chrome, Edge, Discord and others.** Many
+  keys were shown with eight stray bytes at the end, keys that had been deleted were shown
+  as present with nothing in them, and values in UTF-16 were left out without a word: of 49
+  keys in one Discord store, 7 were right. Older values of a key are now marked as such.
+- **Names that differ only in upper and lower case.** On Linux volumes "Cache" and
+  "cache" are two files. A file looked for by its path, or the log beside a database, could
+  be taken from the other one.
+- **Browser records from deleted files.** History, cookies, downloads and cache entries
+  read from a deleted database or cache file were not marked as such.
+- **Browser cache.** Of more than 20,000 entries, those past the limit were reported as
+  files that could not be read, and which were left out was a matter of chance. The latest
+  20,000 are now listed, and the screen says how many there are.
+
 - **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
   messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
   not list these yet; both screens now say how many there are and where. On a used Mac's
   disk that was 431 messages, next to the 146 that were listed.
 
+- **What Linux itself keeps.** Strata does not read Linux's system journal, its logs,
+  sign-in history, shell histories, desktop bin, recent files, SSH records, cron jobs,
+  package history or saved networks. Nothing said so, and the Events and Recycle Bin screens
+  only said that there was nothing. Triage now names those that are on the disk.
+
 ### Fixed
 
+- The Browser screen took minutes on a large ext4 volume with many deleted files, and the
+  file list was slow. Both are several times faster.
+- An image made with Guymager and others showed when it was made as a number. It is now a
+  date in UTC, and the drive's model and serial number are named.
+- Discord and Spotify are named in the Browser screen.
 - Firefox, Edge and Opera on macOS, and all browsers on Linux, are named in the Browser
   screen, where the name was missing. The number of databases counts those of browsers only.
 - A page in Firefox's or Chrome's database that was never visited, such as a bookmark that
@@ -87,6 +132,12 @@ records, not how the code changed.
 - A deleted NTFS file with many names could be shown as empty although its content was
   still on the disk, when Windows had already shortened the file's list of records. This
   was one file of 24,872 on a used Windows 11 disk.
+
+### Validation
+
+- **Examiner validation pack for 0.26.0**
+  ([docs/validation/0.26.0.md](docs/validation/0.26.0.md)). New in it: the screens, exports
+  and the report, checked in a browser.
 
 ## [0.26.0] - 2026-12-28
 

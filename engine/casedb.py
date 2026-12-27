@@ -466,6 +466,18 @@ def _case_lock(path):
             lock = _CASE_LOCKS[key] = threading.RLock()
         return lock
 
+def _connect_shared(path, **kw):
+    """A connection that every thread of the server uses.
+
+    Python keeps the statements it has prepared and gives them out again by
+    their text. From Python 3.12 on, two threads asking the same question at
+    the same moment can get the same one, and each then takes rows from the
+    other: a list comes back short, or with rows twice, and nothing says so.
+    With none kept, every question has a statement of its own."""
+    return sqlite3.connect(path, check_same_thread=False, timeout=30.0,
+                           cached_statements=0, **kw)
+
+
 def _writes(fn):
     @functools.wraps(fn)
     def wrapper(self, *a, **kw):
@@ -609,8 +621,7 @@ class Case:
             # so SQLite itself refuses every write and no -journal/-wal/-shm
             # sibling can appear.
             uri = "file:%s?mode=ro" % pathname2url(os.path.abspath(self.db_path))
-            self.db = sqlite3.connect(uri, uri=True, check_same_thread=False,
-                                      timeout=30.0)
+            self.db = _connect_shared(uri, uri=True)
             self.db.row_factory = sqlite3.Row
             add_index_functions(self.db)
             self.index_reset = False
@@ -622,8 +633,7 @@ class Case:
             return
         fresh = not os.path.isfile(self.db_path)
         os.makedirs(path, exist_ok=True)
-        self.db = sqlite3.connect(self.db_path, check_same_thread=False,
-                                  timeout=30.0)
+        self.db = _connect_shared(self.db_path)
         self.db.row_factory = sqlite3.Row
         _run_schema(self.db, SCHEMA)
         # Older cases kept unlocked volume keys here. A key decrypts the
@@ -814,8 +824,7 @@ class Case:
         return os.path.join(self.cache_dir(create=True), INDEX_NAME)
 
     def _connect_index(self):
-        conn = sqlite3.connect(self._index_path(), check_same_thread=False,
-                               timeout=30.0)
+        conn = _connect_shared(self._index_path())
         conn.row_factory = sqlite3.Row
         add_index_functions(conn)
         return conn
