@@ -62,6 +62,7 @@ BROWSER_PROFILE_PATHS = (
     ("AppData", "Local", "Microsoft", "Edge", "User Data"),
     ("AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"),
     ("AppData", "Roaming", "Mozilla", "Firefox", "Profiles"),
+    ("Library", "Safari"),
 )
 
 _NON_USER_DIRS = ("public", "default", "default user", "all users")
@@ -80,7 +81,9 @@ def presence_browser(fs, root):
         for segs in BROWSER_PROFILE_PATHS:
             node, path = _find_dir(fs, _node_of(u), *segs)
             if node is not None:
-                profiles.append({"user": u["name"], "browser": segs[-2],
+                profiles.append({"user": u["name"],
+                                 "browser": segs[-1] if segs[-1] == "Safari"
+                                 else segs[-2],
                                  "path": path})
     return {"found": bool(profiles), "profiles": profiles}
 
@@ -260,6 +263,31 @@ CATALOGUE = [
         "scope": "volume", "method": "POST", "route": "browser", "per_volume": True,
         "answers": "Sites visited, downloads, searches and form entries, "
                    "including rows deleted from the databases.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "appusage", "label": "App usage (Mac and iPhone)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "appusage", "per_volume": True,
+        "answers": "Which apps and web pages were in front of the user, from "
+                   "when to when, for about the last month.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "autostart", "label": "Startup programs (Mac)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "autostart", "per_volume": True,
+        "answers": "What starts by itself on a Mac: launch agents and "
+                   "daemons, and what a user has opened at login.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "messages", "label": "Messages (iMessage and SMS)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "messages", "per_volume": True,
+        "answers": "What was written in the Messages app of a Mac or an "
+                   "iPhone, to and from whom, when, and with which files, "
+                   "including messages that were edited or deleted.",
         "needs": ["filesystem walk"],
     },
     {

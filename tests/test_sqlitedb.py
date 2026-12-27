@@ -1,8 +1,10 @@
 """SQLite databases, against SQLite itself: tests/crosscheck_sqlite.py makes
 them, and Python's own sqlite3 says what is in them."""
 import os
+import random
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
@@ -78,6 +80,21 @@ class AgainstSqlite(Folder):
         self.assertEqual(got["columns"], ["a,b", "c", "d e"])
         self.assertEqual(got["defaults"]["d e"], "x, y")
 
+    def test_a_header_or_schema_that_cannot_be_right(self):
+        path = os.path.join(self.dir, "t.db")
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE t (a)")
+        con.execute("INSERT INTO t VALUES (1)")
+        con.commit()
+        con.execute("PRAGMA writable_schema=ON")
+        con.execute("UPDATE sqlite_master SET rootpage='x'")
+        con.commit()
+        con.close()
+        with open(path, "rb") as f:
+            data = f.read()
+        self.assertEqual(sqlitedb.open_db(data).read_table("t")["rows"], [])
+        for size in (b"\0\0", b"\0\7", b"\3\0"):
+            self.assertIsNone(sqlitedb.open_db(data[:16] + size + data[18:]))
 
     # Older versions of SQLite answer some of these differently: for a text
     # column's DEFAULT true, one gave the number 1 and 3.45.1 gives "1".
@@ -124,6 +141,158 @@ class Wal(Folder):
             alone = sqlitedb.open_db(f.read())
         self.assertEqual(len(browser.history(alone)), 1)
         self.assertIn(sqlitedb.NO_WAL, alone.findings)
+
+    def test_rows_of_pages_given_back_are_recovered(self):
+        path = os.path.join(self.dir, "many.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, "
+                    "time REAL, title TEXT, a INTEGER, b INTEGER)")
+        con.execute("BEGIN")
+        for n in range(2000):
+            con.execute("INSERT INTO t VALUES (?,?,?,?,0,1)",
+                        (n, n * 3, 6e8 + n / 8, "Title %d" % n))
+        con.execute("COMMIT")
+        con.execute("DELETE FROM t WHERE id >= 200")
+        free = con.execute("PRAGMA freelist_count").fetchone()[0]
+        self.assertGreater(free, 5)
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()
+        found = {tuple(r["values"][1:]) for r in got["records"]
+                 if len(r["values"]) == 6 and None not in r["values"][1:]}
+        gone = {(n * 3, 6e8 + n / 8, "Title %d" % n, 0, 1)
+                for n in range(200, 2000)}
+        # Some lie where SQLite wrote again.
+        self.assertGreater(len(gone & found), 0.9 * len(gone))
+        self.assertEqual(got["freelist_pages"], free)
+
+    def test_nothing_is_called_deleted_that_is_not(self):
+        """What a database had at any time is kept here, and each row that is
+        recovered must be one of those, and no longer there."""
+        r = random.Random(4)
+        words = "alpha beta gamma d\u00e9lta \u6771\u4eac login mail".split()
+        path = os.path.join(self.dir, "busy.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, "
+                    "title TEXT, visits INTEGER, last INTEGER)")
+        con.execute("CREATE INDEX by_url ON urls(url)")
+        there, ever, n = {}, set(), 0
+        con.execute("BEGIN")
+        for _step in range(4000):
+            what = r.random()
+            if what < 0.6 or not there:
+                n += 1
+                there[n] = ("https://%s.example/%s?q=%d" % (
+                    r.choice(words[:3]), "/".join(r.choices(words, k=4)), n),
+                    " ".join(r.choices(words, k=r.randrange(6))) or None, 1,
+                    TIME + r.randrange(10 ** 12))
+                con.execute("INSERT INTO urls VALUES (?,?,?,?,?)",
+                            (n,) + there[n])
+                ever.add((n,) + there[n])
+                continue
+            k = r.choice(list(there))
+            if what < 0.75:
+                url, title, visits, last = there[k]
+                there[k] = (url, title, visits + 1, last + r.randrange(10**9))
+                con.execute("UPDATE urls SET visits = ?, last = ? WHERE "
+                            "id = ?", there[k][2:] + (k,))
+                ever.add((k,) + there[k])
+            else:
+                del there[k]
+                con.execute("DELETE FROM urls WHERE id = ?", (k,))
+        con.execute("COMMIT")
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()["records"]
+        rows = [x for x in got if len(x["values"]) == 5]
+        index = [x for x in got if len(x["values"]) == 2]
+        self.assertGreater(len(rows), 100)
+        self.assertEqual(len(rows) + len(index), len(got))
+        now = {(k,) + v for k, v in there.items()}
+        for x in rows:
+            k, values = x["rowid"], tuple(x["values"][1:])
+            was = {e for e in ever if e[1:] == values}
+            self.assertTrue(was, values)
+            self.assertFalse(was & now, values)
+            if k is not None:
+                self.assertIn((k,) + values, was)
+                self.assertNotIn(k, there)
+            self.assertEqual(any(e[1] == values[0] for e in now),
+                             "still there" in x.get("note", ""))
+        for x in index:
+            url, k = x["values"]
+            self.assertIn((k, url), {e[:2] for e in ever})
+            self.assertNotIn(k, there)
+
+    def test_a_number_before_a_deleted_row_does_not_hide_it(self):
+        path = os.path.join(self.dir, "one.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, item INTEGER, "
+                    "time REAL, title TEXT, %s)" % ", ".join(
+                        "c%d INTEGER" % n for n in range(9)))
+        for n in range(1, 9):       # row 8: 8 is the length of a header, too
+            con.execute("INSERT INTO t VALUES (?,?,?,?,1,0,0,NULL,NULL,"
+                        "0,0,0,0)", (n, n, 634783160.5 + n, "Page %d" % n))
+        con.execute("DELETE FROM t WHERE id = 8")
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()["records"]
+        self.assertIn([None, 8, 634783168.5, "Page 8", 1, 0, 0, None, None,
+                       0, 0, 0, 0], [r["values"] for r in got])
+
+    def older(self, table, rows):
+        """A table's page as SQLite 3.31 and others leave it, which write
+        over the first 4 bytes of a row at the start of the page's content
+        when it is deleted, and then count it as unallocated: (the file,
+        where the last row was)."""
+        path = os.path.join(self.dir, "older.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA page_size = 4096")
+        con.execute(table)
+        for row in rows:
+            con.execute("INSERT INTO t VALUES (%s)" % ",".join(
+                "?" * len(row)), row)
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        cells, start = struct.unpack_from(">HH", data, 4096 + 3)
+        last = struct.unpack_from(">H", data, 4096 + 8 + 2 * (cells - 1))[0]
+        self.assertEqual(start, last)
+        before = struct.unpack_from(">H", data, 4096 + 8 + 2 * (cells - 2))[0]
+        struct.pack_into(">HH", data, 4096 + 3, cells - 1, before)
+        struct.pack_into(">HH", data, 4096 + last, 0, before - last)
+        return data, 4096 + last
+
+    def test_a_deleted_row_whose_start_an_older_sqlite_wrote_over(self):
+        data, _at = self.older(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, url TEXT, n INTEGER)",
+            [(n, "https://example.org/%d" % n, 1000 + n) for n in (1, 2, 3)])
+        got = sqlitedb.open_db(bytes(data)).recover()["records"]
+        self.assertEqual([(r["values"], r["source"]) for r in got],
+                         [([None, "https://example.org/3", 1003],
+                           "unallocated")])
+
+    def test_a_row_whose_end_was_written_over_is_not_listed(self):
+        rows = [(n, "https://example.org/%d" % n, 1000 + n)
+                for n in range(1, 5)]
+        table = "CREATE TABLE t (id INTEGER PRIMARY KEY, url TEXT, n INTEGER)"
+        data, last = self.older(table, rows)
+        # Row 3 goes the way of row 4, but is whole.
+        third = struct.unpack_from(">H", data, 4096 + 8 + 4)[0]
+        second = struct.unpack_from(">H", data, 4096 + 8 + 2)[0]
+        struct.pack_into(">HH", data, 4096 + 3, 2, second)
+
+        def numbers():
+            got = sqlitedb.open_db(bytes(data)).recover()["records"]
+            return sorted(r["values"][2] for r in got)
+        self.assertEqual(numbers(), [1003, 1004])
+        # A free space that begins in its last byte, up to the page's end.
+        struct.pack_into(">HH", data, 4096 + second - 1, 0, 4097 - second)
+        self.assertEqual(numbers(), [1004])
+        self.assertLess(last - 4096, third)
 
     def test_rows_it_deleted_are_recovered_from_the_file(self):
         con = self.history(wal=True)

@@ -844,6 +844,86 @@ def run_sqlite(data):
     browser.recovered_urls(db)
 
 
+def _safari_seed():
+    import test_safari
+    return b"\x00" + test_safari.fuzz_seed()
+
+
+def run_safari(data):
+    """The first byte says which file it is."""
+    from engine import safari, sqlitedb
+    if data[:1] == b"\x01":
+        safari.history_plist(data[1:])
+        safari.downloads(data[1:])
+        return
+    db = sqlitedb.open_db(data[1:])
+    if db is not None and safari.is_history(db):
+        safari.history(db)
+        safari.cleared(db)
+        safari.recovered(db, 500)
+
+
+def _messages_seed():
+    import test_applemessages
+    return b"\x00" + test_applemessages.fuzz_seed()
+
+
+def run_messages(data):
+    """The first byte says whether it is a database or one message's text."""
+    from engine import applemessages, sqlitedb
+    if data[:1] == b"\x01":
+        applemessages.archived_text(data[1:])
+        return
+    db = sqlitedb.open_db(data[1:])
+    if db is not None and applemessages.is_messages(db):
+        applemessages.read(db)
+        applemessages.recovered(db, 500)
+
+
+def _knowledge_seed():
+    import tempfile
+    import test_appusage
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "k.db")
+        test_appusage.knowledge(path)
+        with open(path, "rb") as f:
+            return f.read()
+
+
+def run_knowledge(data):
+    from engine import appusage, sqlitedb
+    db = sqlitedb.open_db(data)
+    got = appusage.knowledge(db) if db is not None else None
+    if got:
+        appusage.together(got["rows"])
+
+
+def _biome_seed():
+    import test_appusage
+    return test_appusage.second(test_appusage.STAY, (2,))
+
+
+def run_biome(data):
+    from engine import appusage
+    for name in appusage.READ:
+        appusage.together(appusage.stream(name, [data])["rows"])
+
+
+def run_autostart(data):
+    from engine import autostart
+    autostart.background(data)
+    autostart.agent_items(data)
+    autostart.bookmark(data)
+    autostart.alias(data)
+    autostart.login_items({"SessionItems": {"CustomListItems": [
+        {"Alias": data}]}})
+    held = autostart.plist(data)
+    if held:
+        autostart.launch(held)
+        autostart.login_items(held)
+        autostart.overrides(held)
+
+
 def run_vhd(data):
     run_ewf(data, name="disk.vhd")
 
@@ -1431,6 +1511,19 @@ def targets():
     import test_esedb
     out["esedb"] = (lambda: test_esedb.database(4096), run_esedb)
     out["sqlite"] = (_sqlite_seed, run_sqlite)
+    out["safari"] = (_safari_seed, run_safari)
+    import test_autostart
+    out["autostart"] = (test_autostart.fuzz_seed, run_autostart)
+    out["bookmark"] = (lambda: test_autostart.bookmark(
+        ["Applications", "New.app"], "New"), run_autostart)
+    out["alias"] = (lambda: test_autostart.alias(
+        "Applications/Old.app", "Old.app"), run_autostart)
+    out["knowledge"] = (_knowledge_seed, run_knowledge)
+    out["biome"] = (_biome_seed, run_biome)
+    import test_appusage
+    out["biome-older"] = (lambda: test_appusage.first(
+        test_appusage.STAY, (2,)), run_biome)
+    out["messages"] = (_messages_seed, run_messages)
     import imagebuild_vhd
     out["vhd-dynamic"] = (lambda: imagebuild_vhd.sparse(
         5 * 4096, _vhd_blocks())[0], run_vhd)

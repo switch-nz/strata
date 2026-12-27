@@ -144,10 +144,10 @@ alongside the classification, and the measurement window is always stated.
 
 ## Analysis
 
-**Artefacts** — twenty-four parsers: volume layout, encrypted volumes, the change
+**Artefacts** — twenty-seven parsers: volume layout, encrypted volumes, the change
 journal (`$UsnJrnl`), the NTFS log (`$LogFile`, shown as recorded), prefetch, shortcuts and Jump Lists, Recycle Bin,
 well-known registry keys, shellbags, Amcache and ShimCache, browser history
-(Chrome, Edge, Firefox and their relatives; not Internet Explorer's), scheduled tasks, SRUM usage records, the Windows 11 search index,
+(Chrome, Edge, Firefox and their relatives, and Safari; not Internet Explorer's), Apple's Messages, app usage on Macs and iPhones (KnowledgeC and Biome), startup programs on Macs, scheduled tasks, SRUM usage records, the Windows 11 search index,
 each user's last run of a program (BAM), camera, microphone and location use by
 program, PowerShell command history, Microsoft Defender's detections, Windows event logs, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before

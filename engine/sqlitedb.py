@@ -130,7 +130,7 @@ def table_layout(sql):
     order they were named, in the order they are kept, the one that is the
     row's number, and the values of those added later."""
     out = {"columns": [], "stored": [], "alias": None, "defaults": {},
-           "real": set(), "rowid": True}
+           "real": set(), "kinds": {}, "rowid": True}
     words = _tokens(sql or "")
     if "(" not in words:
         return out
@@ -183,7 +183,7 @@ def table_layout(sql):
                 break
             kind.append(_unquoted(w))
         kinds[name] = kind = " ".join(kind)
-        affinity = _affinity(kind)
+        out["kinds"][name] = affinity = _affinity(kind)
         if affinity == "real":
             out["real"].add(name)
         depth = 0
@@ -282,6 +282,32 @@ def read_wal(wal, page_size):
             notes)
 
 
+def _shown(values):
+    """Whether there is something in a row to know it by."""
+    return any(isinstance(v, (str, bytes)) and len(v) >= 4 for v in values)
+
+
+def _is_text(v):
+    """Whether a value that should be text is, and not what was written over
+    it."""
+    return not isinstance(v, str) or not _NOT_TEXT.search(v)
+
+
+# Every control character but tab, line feed and carriage return, and what a
+# byte that is no text is read as.
+_NOT_TEXT = re.compile("[%s]" % re.escape("".join(
+    c for c in map(chr, list(range(32)) + [0x7f, 0xfffd])
+    if c not in "\t\n\r")))
+
+
+def _texts(values):
+    return [v for v in values if isinstance(v, str) and v]
+
+
+def _key(values):
+    return tuple((type(v), v) for v in values)
+
+
 class Database:
     def __init__(self, data, wal=None):
         self.data = data
@@ -295,6 +321,9 @@ class Database:
         self.page_size = struct.unpack_from(">H", data, 16)[0]
         if self.page_size == 1:
             self.page_size = 65536
+        if self.page_size < 512 or self.page_size & (self.page_size - 1):
+            self.valid = False
+            return
         self.reserved = data[20]
         self.page_count = len(data) // self.page_size
         counter, valid_for = (struct.unpack_from(">I", data, 24)[0],
@@ -391,16 +420,24 @@ class Database:
                 vals.append(None)
         return vals
 
-    def _payload(self, buf, pos, payload_size, index=False):
+    def _local(self, payload_size, index):
+        """How much of a row is in its own page: (bytes, the same with the
+        number of the page where it goes on)."""
         usable = self.page_size - self.reserved
         max_local = (usable - 12) * 64 // 255 - 23 if index else usable - 35
         if payload_size <= max_local:
-            return buf[pos:pos + payload_size], pos + payload_size
-
+            return payload_size, payload_size
         min_local = ((usable - 12) * 32 // 255) - 23
         local = min_local + (payload_size - min_local) % (usable - 4)
         if local > max_local:
             local = min_local
+        return local, local + 4
+
+    def _payload(self, buf, pos, payload_size, index=False):
+        usable = self.page_size - self.reserved
+        local, _ = self._local(payload_size, index)
+        if local == payload_size:
+            return buf[pos:pos + payload_size], pos + payload_size
         out = bytearray(buf[pos:pos + local])
         pos += local
         nxt = struct.unpack_from(">I", buf, pos)[0] if pos + 4 <= len(buf) else 0
@@ -427,7 +464,7 @@ class Database:
             if isinstance(n, tuple):
                 yield n
                 continue
-            if n in seen or n < 1:
+            if not isinstance(n, int) or n in seen or n < 1:
                 continue
             seen.add(n)
             buf = self.page(n)
@@ -547,6 +584,38 @@ class Database:
                                 "values": vals})
         return out
 
+    def _free_pages(self):
+        """The pages given back to the database, each with where the rows
+        it had can start. Some of these name the next of them and list
+        others, which keep all they had."""
+        out, seen, nxt = [], set(), self.freelist_head
+        while nxt and nxt not in seen:
+            seen.add(nxt)
+            trunk = self.page(nxt)
+            if not trunk:
+                break
+            above, count = struct.unpack_from(">II", trunk, 0)
+            count = min(count, len(trunk) // 4 - 2)
+            out.append((nxt, 8 + 4 * count))
+            for n in struct.unpack_from(">%dI" % count, trunk, 8):
+                buf = self.page(n) if n not in seen else None
+                if buf:
+                    seen.add(n)
+                    h = self._page_header(buf, n)
+                    out.append((n, h["cell_array"] + h["cells"] * 2
+                                if h else 0))
+            nxt = above
+        return out
+
+    def _cells(self, buf, n, start):
+        """Where the rows of a page begin, counted from `start`."""
+        h = self._page_header(buf, n)
+        if not h or h["cell_array"] + h["cells"] * 2 != start or \
+                start > len(buf):
+            return ()
+        return {p - start for p in struct.unpack_from(
+            ">%dH" % h["cells"], buf, h["cell_array"])}
+
     def recover(self, limit=20000):
         found = []
         counts = {"freeblock": 0, "freelist": 0, "unallocated": 0, "wal": 0}
@@ -557,15 +626,20 @@ class Database:
                           "source": "deleted in the -wal file"})
             counts["wal"] += 1
 
+        layouts = self._layouts()
+        free = self._free_pages()
+        given_back = {n for n, _start in free}
         for n in range(1, self.page_count + 1):
             if len(found) >= limit:
                 break
-            buf = self.page(n)
+            buf = None if n in given_back else self.page(n)
             if not buf:
                 continue
             h = self._page_header(buf, n)
             if not h:
                 continue
+            inner = h["type"] == PAGE_INTERIOR_INDEX
+            index = inner or h["type"] == PAGE_LEAF_INDEX
 
             fb = h["first_free"]
             guard = 0
@@ -573,69 +647,353 @@ class Database:
                 guard += 1
                 nxt, size = struct.unpack_from(">HH", buf, fb)
                 blob = buf[fb + 4: fb + max(4, size)]
-                for rec in self._carve_records(blob):
+                for rec in self._carve_records(blob, layouts=layouts,
+                                               index=index, freed=True,
+                                               page=buf, base=fb + 4,
+                                               inner=inner):
                     rec.update({"page": n, "source": "freeblock"})
                     found.append(rec)
-                    counts["freeblock"] += 1
                 fb = nxt if nxt > fb else 0
 
             gap_start = h["cell_array"] + h["cells"] * 2
             gap_end = h["content_start"]
             if gap_end > gap_start and gap_end <= len(buf):
-                for rec in self._carve_records(buf[gap_start:gap_end]):
+                for rec in self._carve_records(buf[gap_start:gap_end],
+                                               layouts=layouts, index=index,
+                                               page=buf, base=gap_start,
+                                               inner=inner):
                     rec.update({"page": n, "source": "unallocated"})
                     found.append(rec)
-                    counts["unallocated"] += 1
 
-        nxt = self.freelist_head
-        seen = set()
-        while nxt and nxt not in seen and len(found) < limit:
-            seen.add(nxt)
-            pg = self.page(nxt)
-            if not pg:
+        for n, start in free:
+            if len(found) >= limit:
                 break
-            nxt = struct.unpack_from(">I", pg, 0)[0]
-            for rec in self._carve_records(pg[8:]):
-                rec.update({"page": list(seen)[-1], "source": "freelist"})
+            buf = self.page(n)
+            h = self._page_header(buf, n)
+            for rec in self._carve_records(
+                    buf[start:], layouts=layouts,
+                    starts=self._cells(buf, n, start),
+                    index=bool(h) and h["type"] in (
+                        PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX),
+                    page=buf, base=start,
+                    inner=bool(h) and h["type"] == PAGE_INTERIOR_INDEX):
+                rec.update({"page": n, "source": "freelist"})
                 found.append(rec)
-                counts["freelist"] += 1
 
+        found = self._drop_live(found, given_back)
+        for rec in found:
+            if rec["source"] in counts:
+                counts[rec["source"]] += 1
         return {"records": found, "counts": counts,
-                "freelist_pages": len(seen)}
+                "freelist_pages": len(free)}
 
-    def _carve_records(self, blob, min_cols=2):
+    def _sizes(self, blob, at, most):
+        """(length of the header at `at`, of the values after it, how many
+        there are, where they start), or None when there is no header or
+        the values are longer than `most`."""
+        head, q = varint(blob, at)
+        if head < 2 or at + head > len(blob):
+            return None
+        total, columns, end = 0, 0, at + head
+        while q < end:
+            t, q = varint(blob, q)
+            if t < 0 or t in (10, 11):
+                return None
+            total += ((t - 12) // 2 if t >= 12
+                      else (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)[t])
+            if total > most:
+                return None
+            columns += 1
+        return (head, total, columns, end) if q == end else None
+
+    def _whole_row(self, blob, at, min_cols, index=False, starts=()):
+        """The row at `at` as it stands in a page, its length first, then its
+        number unless the page is an index's: (its record, where it ends).
+        None when there is no such row, or only numbers in it."""
+        if blob[at] <= min_cols:                # as in long runs of zeros
+            return None
+        size, first = varint(blob, at)
+        if size < min_cols + 1 or size > 1 << 31:
+            return None
+        number, start = (None, first) if index else varint(blob, first)
+        if start >= len(blob) or blob[start] <= min_cols or \
+                varint(blob, start)[0] > size:
+            return None
+        got = self._sizes(blob, start, size)
+        if not got or got[0] + got[1] != size or got[2] < min_cols:
+            return None
+        kept, end = self._local(size, index)
+        if start + kept > len(blob):
+            return None
+        values = self.decode_record(blob[start:start + kept])
+        if not values or not _shown(values):
+            return None
+        if bytes(12) in blob[start:start + kept] and at not in starts:
+            return None                 # wiped in part, or cannot be told
+        rec = {"values": values, "deleted": True, "offset": start,
+               "rowid": number}
+        if kept < size:
+            # The rest was on other pages, which may hold something else by
+            # now.
+            rec["cut"] = True
+            rec["note"] = "only its start was found"
+            if isinstance(values[-1], str):
+                values[-1] = values[-1].rstrip("\ufffd")
+        return (rec, start + end) if all(map(_is_text, values)) else None
+
+    def _begins(self, blob, at, layouts, index):
+        """Whether a row was put here, going by its lengths alone: what it
+        held may be written over as well."""
+        size, p = varint(blob, at)
+        if size < 4:
+            return False
+        if not index:
+            p = varint(blob, p)[1]
+        got = p < len(blob) and self._sizes(blob, p, size)
+        # One of next to nothing but its header is what a row of empty columns
+        # and small numbers looks like from within, too.
+        return bool(got) and got[1] > 3 and got[0] + got[1] == size and (
+            got[2] > 1 if index
+            else any(got[2] == len(k) for k in layouts))
+
+    def _least(self, blob, at, values):
+        """Whether the numbers of the row whose header is at `at` are kept in
+        as few bytes as SQLite keeps them in; else something was written over
+        them."""
+        head, q = varint(blob, at)
+        for v in values:
+            if q >= at + head:
+                break
+            t, q = varint(blob, q)
+            if 2 <= t <= 6 and type(v) is int:
+                less = 8 * (0, 0, 1, 2, 3, 4, 6)[t] - 1
+                if -1 << less <= v < 1 << less:
+                    return False
+        return True
+
+    def _end_gone(self, page, end, inner):
+        """Whether the last bytes before `end` in a page are the start of
+        something put there later: of a free space (where the next one is and
+        how long this one is), or on an `inner` page the number of the page
+        below."""
+        for k in range(max(0, end - 3), end):
+            if k + 4 > len(page):
+                break
+            if inner and struct.unpack_from(">I", page, k)[0] <= \
+                    self.page_count:
+                return True
+            nxt, size = struct.unpack_from(">HH", page, k)
+            if size >= 4 and k + size <= self.page_size and (
+                    not nxt or k + size < nxt < self.page_size):
+                return True
+        return False
+
+    def _freed_row(self, blob, layouts, loose=False):
+        """The row that was freed here, when the 4 bytes SQLite wrote over
+        held the length of its header too: (its record, where it ends). Taken
+        only if it fits one of the tables and ends where the space does, or
+        where another row begins; `loose`: wherever it ends."""
+        for kinds in layouts:
+            for lost in (0, 1):         # the kind of the first column, too
+                if lost and kinds[0] is not type(None):
+                    continue            # what it was is not known
+                head = bytes([len(kinds) + 1]) + bytes(lost)
+                # Longer texts have kinds of more than one byte.
+                for more in range(9):
+                    if head[0] + more > 127:
+                        break
+                    row = bytes([head[0] + more]) + head[1:] + blob
+                    got = self._sizes(row, 0, len(blob))
+                    if got and got[2] == len(kinds):
+                        break
+                else:
+                    continue
+                if not got or got[2] != len(kinds):
+                    continue
+                size = got[0] + got[1]
+                gone = 4 - len(head)    # what the length and number took
+                if not (1 if size < 128 else 2) < gone or \
+                        self._local(size, False)[0] != size:
+                    continue
+                end = size - len(head)
+                if end > len(blob) or bytes(12) in blob[:end] or (
+                        end != len(blob) and not loose
+                        and not self._whole_row(blob, end, 2)):
+                    continue
+                values = self.decode_record(row[:size])
+                if (values and _shown([v for v in values
+                                       if isinstance(v, str)])
+                        and all(map(_is_text, values))
+                        and (loose or self._least(row, 0, values))
+                        and self._fits(values, [kinds])):
+                    return {"values": values, "deleted": True, "offset": 0,
+                            "rowid": None, "freed": True}, end
+        return None
+
+    def _freed_at(self, blob, at, layouts, loose=False):
+        """The same for a row freed at `at`, where SQLite left the place of
+        the next free space and the length of this one, or None."""
+        if at + 8 > len(blob):
+            return None
+        nxt, size = struct.unpack_from(">HH", blob, at)
+        if size < 8 or at + size > len(blob) or nxt >= self.page_size:
+            return None
+        got = self._freed_row(blob[at + 4:at + size], layouts, loose)
+        return got and (dict(got[0], offset=at + 4), at + 4 + got[1])
+
+    def _fits(self, values, layouts):
+        """Whether these can be a row of one of the tables or indexes."""
+        return any(len(values) == len(kinds) and all(
+            v is None or k is None or isinstance(v, k)
+            for v, k in zip(values, kinds)) for kinds in layouts)
+
+    def _fits_index(self, values, layouts):
+        """Whether these can be in an index: text and the number of the row
+        it is in, or else a row of a table that is kept as one."""
+        return (type(values[-1]) is int
+                and any(isinstance(v, str) and len(v) > 3 for v in values)
+                or self._fits(values, layouts))
+
+    def _layouts(self):
+        """What each table keeps in its columns, as Python types; None where
+        any kind is possible."""
+        kinds = {"integer": int, "real": (int, float), "text": str}
+        out = []
+        for t in self.tables():
+            layout = t["layout"]
+            # The column that is the row's number is kept empty.
+            out.append([type(None) if c == layout["alias"]
+                        else kinds.get(layout["kinds"].get(c))
+                        for c in layout["stored"]])
+        return [k for k in out if len(k) > 1]
+
+    def _carve_records(self, blob, min_cols=2, layouts=(), starts=(),
+                       index=False, freed=False, page=b"", base=0,
+                       inner=False):
+        """The rows in a stretch of a page, an index's or a table's. `starts`
+        are places where the page itself says that one begins. `freed`: this
+        is what is left of a row SQLite freed, after the 4 bytes it wrote
+        over. `page` is the whole page and `base` where the stretch begins in
+        it; `inner` as in _end_gone."""
         out = []
         i = 0
         n = len(blob)
+
+        def inside(start, end):
+            """Where the first row begins that was put over the one here."""
+            return next((k for k in range(start + 1, min(end, start + 4096))
+                         if self._whole_row(blob, k, min_cols, index)
+                         or self._begins(blob, k, layouts, index)
+                         or not index and self._freed_at(
+                             blob, k, layouts, True)), None)
+
+        first = self._freed_row(blob, layouts) if freed and not index else None
+        if first and inside(0, first[1]) is None:
+            out.append(first[0])
+            i = first[1]
         while i < n - 4:
-            hdr_size, p = varint(blob, i)
-            if hdr_size < 2 or hdr_size > 0x7FFF or i + hdr_size > n:
+            # A row that is still whole says how long it is, which chance
+            # hardly ever gets right.
+            whole = self._whole_row(blob, i, min_cols, index, starts)
+            if whole and i not in starts:
+                values = whole[0]["values"]
+                if (not self._fits_index(values, layouts) if index
+                        else "cut" not in whole[0]
+                        and any(len(k) == len(values) for k in layouts)
+                        and not self._fits(values, layouts)):
+                    whole = None
+            if whole:
+                rec, end = whole
+                over = None if i in starts else inside(i, end)
+                if over is None:
+                    if i in starts or "cut" in rec or (
+                            self._least(blob, rec["offset"], rec["values"])
+                            and not self._end_gone(page, base + end, inner)):
+                        out.append(rec)
+                    i = end
+                else:           # written over by that one
+                    i = over
+                continue
+            row = None if index else self._freed_at(blob, i, layouts)
+            if row and inside(i + 3, row[1]) is None:
+                out.append(row[0])
+                i = row[1]
+                continue
+            # The length and number were in those 4 bytes, or the number went
+            # on a little after them. What follows must look like a row of
+            # one of the tables, and have some text to know it by.
+            got = self._sizes(blob, i, n - i) if (
+                freed and i < 7 and not index) else None
+            if (not got or got[2] < 3 or got[3] + got[1] > n
+                    or not any(got[2] == len(k) for k in layouts)):
                 i += 1
                 continue
-            types = []
-            q = p
-            ok = True
-            while q < i + hdr_size:
-                t, q = varint(blob, q)
-                if t < 0 or t > 0x7FFFFF:
-                    ok = False
-                    break
-                types.append(t)
-            if not ok or len(types) < min_cols or q != i + hdr_size:
+            end = got[3] + got[1]
+            vals = self.decode_record(blob[i:end])
+            if (not vals or bytes(12) in blob[i:end] or not _shown([v for v in vals
+                                        if isinstance(v, str)])
+                    or not all(map(_is_text, vals))
+                    or not self._fits(vals, layouts)
+                    or not self._least(blob, i, vals)
+                    or self._end_gone(page, base + end, inner)
+                    or inside(i, end) is not None):
                 i += 1
                 continue
-            vals = self.decode_record(blob[i:])
-            if not vals or len(vals) < min_cols:
-                i += 1
-                continue
-            useful = [v for v in vals
-                      if isinstance(v, (str, bytes)) and len(v) >= 4]
-            if not useful:
-                i += 1
-                continue
-            out.append({"values": vals, "deleted": True, "offset": i})
-            i += max(1, hdr_size)
+            out.append({"values": vals, "deleted": True, "offset": i,
+                        "rowid": None, "freed": True})
+            i = end
         return out
+
+    def _drop_live(self, found, free):
+        """Takes out of `found` the rows that are still in the database.
+        SQLite leaves copies behind when it moves or changes a row; one with
+        the number and the texts of a row that is there was not deleted."""
+        rows, bare, alike = {}, {}, {}
+        for at, r in enumerate(found):
+            if r["source"] == "deleted in the -wal file" or r.get("cut"):
+                continue
+            if r["rowid"] is None:
+                bare.setdefault(_key(r["values"]), []).append(at)
+                if r.get("freed"):
+                    alike.setdefault(tuple(_texts(r["values"])), []).append(r)
+            else:
+                rows.setdefault(r["rowid"], []).append(
+                    (at, _texts(r["values"])))
+        if not rows and not bare:
+            return found
+        gone = set()
+        for n in range(1, self.page_count + 1):
+            buf = None if n in free else self.page(n)
+            h = self._page_header(buf, n) if buf else None
+            if not h or h["type"] == PAGE_INTERIOR_TABLE:
+                continue
+            index = h["type"] in (PAGE_LEAF_INDEX, PAGE_INTERIOR_INDEX)
+            for i in range(h["cells"]):
+                o = h["cell_array"] + i * 2
+                if o + 2 > len(buf):
+                    break
+                p = struct.unpack_from(">H", buf, o)[0]
+                if h["type"] == PAGE_INTERIOR_INDEX:
+                    p += 4
+                size, p = varint(buf, p)
+                rowid = None
+                if not index:
+                    rowid, p = varint(buf, p)
+                if size <= 0 or not bare and rowid not in rows:
+                    continue
+                payload, _ = self._payload(buf, p, size, index)
+                values = self.decode_record(payload)
+                if not values:
+                    continue
+                gone.update(bare.get(_key(values), ()))
+                for r in alike.get(tuple(_texts(values)), ()):
+                    r["note"] = ("a row with the same text is still there, so "
+                                 "this may be an earlier copy of it")
+                if rowid in rows:
+                    texts = _texts(values)
+                    gone.update(at for at, had in rows[rowid]
+                                if had == texts)
+        return [r for at, r in enumerate(found) if at not in gone]
 
     def info(self):
         return {

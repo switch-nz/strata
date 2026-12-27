@@ -33,6 +33,7 @@ def one(kind, row, section=None, **more):
         "recyclebin": "items", "prefetch": "items", "tasks": "items",
         "winsearch": "items", "bam": "items", "access": "items",
         "defender": "items", "logins": "items", "mail": "messages",
+        "messages": "messages", "appusage": "items", "autostart": "items",
         "leveldb": "local_storage", "vss": "snapshots",
         "snapshots": "snapshots", "usn": "records", "logfile": "records",
         "srum": "programs"}
@@ -89,6 +90,15 @@ class Declared(unittest.TestCase):
             source = fh.read()
         want |= {"lists.ref." + x
                  for x in re.findall(r'_ref\("(\w+)"', source)}
+        # What happened, where the name is made from the record's kind.
+        want |= {"lists.ev.app_%s%s" % (k, end) for k in (
+            "front", "used", "web", "media") for end in ("", "_end")}
+        want |= {"lists.ev." + x for x in (
+            "app_install", "app_remove", "msg_sent", "msg_received",
+            "msg_reaction", "msg_event", "msg_recovered", "msg_read_here",
+            "msg_read_there", "login_session", "login_failed", "login_boot",
+            "login_stop", "login_last", "login_clock_old",
+            "login_clock_new", "login_end")}
         want |= set(re.findall(r'"(lists\.[a-z_.]*[a-z])"', source))
         self.assertEqual(sorted(want - set(have)), [])
 
@@ -162,6 +172,20 @@ class Times(unittest.TestCase):
             ("powershell", {"command": "dir"}, None, {"modified": T1}, []),
             ("logfile", {"lsn": 1, "names": [{"name": "a", "times": {
                 "created": T1}}]}, None, {}, []),
+            ("browser", {"visited_at": T1, "place": 2}, "history", {},
+             [(T1, "last_visit")]),
+            ("messages", {"at": T1, "kind": "message", "from_me": True,
+                          "delivered_at": T2, "read_at": T3}, None, {},
+             [(T1, "msg_sent"), (T2, "msg_delivered"),
+              (T3, "msg_read_there")]),
+            ("messages", {"at": T1, "kind": "message", "deleted": True,
+                          "from": "free space", "page": 3,
+                          "edits": [{"at": T2, "text": "x"}]}, None, {},
+             [(T1, "msg_recovered")]),
+            ("appusage", {"kind": "front", "start": T1, "end": T2}, None, {},
+             [(T1, "app_front"), (T2, "app_front_end")]),
+            ("appusage", {"kind": "install", "start": T1, "end": T2}, None,
+             {}, [(T1, "app_install")]),
             ("tasks", {"registered": T1, "last_run": T2}, None, {},
              [(T2, "task_run")]),
         ):
@@ -196,6 +220,35 @@ class Times(unittest.TestCase):
 
 
 class Rows(unittest.TestCase):
+
+    def test_recovered_rows_come_with_their_warning(self):
+        for kind, section, key in (
+                ("browser", "history", "recovered_browser_rows"),
+                ("messages", None, "messages.recovered")):
+            warning = text.page("help.json", key)
+            self.assertTrue(warning)
+            for more, there in (({"page": 9}, True), ({}, False),
+                                ({"from": "deleted in the -wal file"}, True)):
+                got = triagelists.Reading(kind, one(
+                    kind, dict(more, deleted=True), section))
+                self.assertEqual(warning in got.notes(), there)
+                row = next(got.rows())
+                said = "can be wrong" in str(row.values)
+                self.assertEqual(said, there, (kind, more))
+
+    def test_when_a_startup_program_starts(self):
+        row = next(triagelists.Reading("autostart", one("autostart", {
+            "kind": "daemon", "label": "a.b", "arguments": ["/x", "-y"],
+            "when": [{"at": "load"}, {"at": "interval", "seconds": 60},
+                     {"at": "calendar", "times": [
+                         {"weekday": 7, "hour": 3, "minute": 5}]}],
+            "states": [{"by": "launchd", "off": True, "user": "ann"}]
+        })).rows()).values
+        self.assertEqual(row["starts"], "when the Mac starts; every 60 s; "
+                                        "at set times: Sunday 03:05")
+        self.assertEqual(row["command"], "/x -y")
+        self.assertIn("ann", row["state"])
+        self.assertNotIn("{", "".join(str(v) for v in row.values()))
 
     def test_a_key_is_the_same_after_keeping_and_differs_by_record(self):
         rows = [{"program": "C:\\a.exe", "user_id": u, "moderator": "BAM",

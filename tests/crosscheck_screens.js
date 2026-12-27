@@ -266,6 +266,14 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     return { mail, mailLong: text('#art-results .mail-detail') };
   });
   await see('browser', () => artefact('browser'));
+  await see('safariDownloads', async () => {
+    document.querySelector('[data-product="Safari"][data-kind="Downloads"]').click();
+    await sleep(300);
+    return text('#art-results');
+  });
+  await see('messages', () => artefact('messages'));
+  await see('appusage', () => artefact('appusage'));
+  await see('autostart', () => artefact('autostart'));
   await see('prefetch', () => artefact('prefetch'));
 
   // The same lists in the report, the timeline and a file.

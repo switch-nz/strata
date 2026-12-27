@@ -207,24 +207,47 @@ def _jump_notes(got):
 
 def _browser_notes(got):
     out = []
+    if any(map(_recovered, got.get("history") or [])):
+        out.append(text_mod.page("help.json", "recovered_browser_rows"))
     for key, count in (("history", "history_count"),
                        ("cookies", "cookie_count")):
         out += _cut_note(key, count)(got)
     return out
 
 
+def _recovered(r):
+    """Whether a row is from the free space of a database, or was put out of
+    use by its -wal file, and so may be wrong. One from a deleted file is
+    read like any other."""
+    return bool(r.get("deleted")
+                and (r.get("page") is not None or r.get("from")))
+
+
+def _recovered_ref(r):
+    return _t("lists.ref.page", r["page"]) if r.get("page") is not None \
+        else r.get("from")
+
+
+def _how_gone(r):
+    return None if not r.get("deleted") else \
+        _t("lists.state." + ("recovered" if _recovered(r) else "deleted"))
+
+
 def _visit_ref(r):
-    if r.get("deleted") and r.get("page") is not None:
-        return _t("lists.ref.page", r["page"])
-    return _ref("visit", "visit")(r) or _ref("row", "row")(r)
+    return _recovered_ref(r) if _recovered(r) else (
+        _ref("visit", "visit")(r) or _row_ref(r))
+
+
+def _row_ref(r):
+    return _ref("row", "row")(r) or _ref("place", "place")(r)
 
 
 def _visit(r):
-    if r.get("deleted") and r.get("page") is not None:
+    if _recovered(r):
         return "visit_recovered"
-    # The database says when the page was last seen, without a visit of it.
-    return "last_visit" if (r.get("note") or "").startswith("no visit") \
-        else "visit"
+    # The record says when the page was last seen, without a visit of it.
+    return "last_visit" if r.get("place") is not None \
+        or (r.get("note") or "").startswith("no visit") else "visit"
 
 
 def _hive(name):
@@ -411,6 +434,174 @@ def _wallet_notes(got):
     return out
 
 
+def _ui(key, **named):
+    """A text of the screens, for what is worded there already."""
+    said = text_mod.page("ui.json", key)
+    for k, v in named.items():
+        said = said.replace("{%s}" % k, str(v))
+    return said
+
+
+def _messages(got):
+    held = got.get("sources") or {}
+    for r in got.get("messages") or []:
+        yield dict(r, entry=(held.get(r.get("source")) or {}).get("entry"))
+
+
+def _message_what(r):
+    kind = r.get("kind") or "message"
+    return ("sent" if r.get("from_me") else "received") \
+        if kind == "message" else kind
+
+
+def _message_time(r):
+    # Without a kind there is only a time, and no telling of what.
+    if not r.get("kind"):
+        return None
+    return "msg_recovered" if _recovered(r) else "msg_" + _message_what(r)
+
+
+def _message_read(r):
+    return "msg_read_there" if r.get("from_me") else "msg_read_here"
+
+
+def _message_text(r):
+    # A character stands where a file sent with the message is in its text.
+    return (r.get("text") or "").replace("\ufffc", " ").strip()
+
+
+def _message_from(r):
+    return _ui("messages.owner") if r.get("from_me") else \
+        r.get("sender") or _ui("messages.nobody")
+
+
+def _message_state(r):
+    return _t("lists.state.recovered") if _recovered(r) else \
+        _ui("messages.deleted") if r.get("removed") else _how_gone(r)
+
+
+def _message_files(r):
+    return "; ".join(
+        (a.get("path") or a.get("name") or _ui("messages.unnamed"))
+        + ("" if a.get("entry") else ", " + _ui("messages.not_here"))
+        for a in r.get("attachments") or []) or None
+
+
+def _message_notes(got):
+    out = _cut_note("messages", "total")(got)
+    if any(map(_recovered, got.get("messages") or [])):
+        out.append(text_mod.page("help.json", "messages.recovered"))
+    return out
+
+
+def _usage(got):
+    held = got.get("sources") or {}
+    for r in got.get("items") or []:
+        yield dict(r, entry=held.get(r.get("source")))
+
+
+def _usage_start(r):
+    return "app_%s" % r["kind"] if r.get("kind") else None
+
+
+def _usage_end(r):
+    if r.get("kind") in (None, "install", "remove") \
+            or r.get("end") == r.get("start"):
+        return None
+    return "app_%s_end" % r["kind"]
+
+
+def _usage_title(r):
+    said = " ".join(dict.fromkeys(str(x) for x in (
+        r.get("app"), r.get("url") or r.get("site") or r.get("title")) if x)) \
+        or _ui("appusage.unnamed")
+    return "%s (%s)" % (said, _ui("appusage.device", device=r["device"])) \
+        if r.get("device") else said
+
+
+def _usage_ref(r):
+    return ", ".join(list(r.get("records") or [])
+                     + [x for x in [_ref("row", "row")(r)] if x]) or None
+
+
+def _usage_notes(got):
+    other = got.get("other") or []
+    return _cut_note("items", "total")(got) + ([_t(
+        "lists.usage.other", ", ".join("%s (%d)" % (o["name"], o["rows"])
+                                       if o.get("rows") else o["name"]
+                                       for o in other))] if other else [])
+
+
+def _set_time(t):
+    """A time in a launch agent's calendar. A part that is not given stands
+    for every one."""
+    hour, minute = t.get("hour"), t.get("minute")
+    out = [_ui("autostart." + k, n=t[k]) for k in ("month", "day")
+           if t.get(k) is not None]
+    if t.get("weekday") is not None:
+        out.append(_ui("autostart.weekday.%d" % (t["weekday"] % 7)))
+    if hour is not None and minute is not None:
+        out.append("%02d:%02d" % (hour, minute))
+    elif hour is not None or minute is not None:
+        out.append(_ui("autostart.hour", n="%02d" % hour)
+                   if hour is not None
+                   else _ui("autostart.minute", n="%02d" % minute))
+    return " ".join(out)
+
+
+def _starts(r):
+    out = []
+    for w in r.get("when") or []:
+        at = w.get("at")
+        if at == "load":
+            at = "start" if r.get("kind") == "daemon" else "login"
+        what = ", ".join(map(_set_time, w.get("times") or [])) \
+            if at == "calendar" else w.get("what")
+        out.append(_ui("autostart.when.%s" % at, n=w.get("seconds"),
+                       what=what))
+    return "; ".join(out) or None
+
+
+def _setting(s):
+    if s.get("by") == "launchd":
+        what = _ui("autostart.launchd_off" if s.get("off")
+                   else "autostart.launchd_on")
+    else:
+        what = _ui("autostart.listed", state=", ".join(_ui("autostart." + (
+            yes if s.get(key) else no)) for key, yes, no in (
+                ("enabled", "enabled", "disabled"),
+                ("allowed", "allowed", "refused"),
+                ("notified", "notified", "not_notified"))))
+    return _ui("autostart.for", what=what, user=s["user"]) \
+        if s.get("user") else what
+
+
+def _start_state(r):
+    states = r.get("states") or []
+    out = []
+    if r.get("deleted"):
+        out.append(_ui("autostart.deleted"))
+    if r.get("off") and not any(s.get("by") == "launchd" for s in states):
+        out.append(_ui("autostart.off_itself"))
+    if r.get("kind") == "setting":
+        out.append(_ui("autostart.no_file"))
+    if r.get("missing"):
+        out.append(_ui("autostart.missing", path=r.get("file") or ""))
+    if r.get("earlier"):
+        out.append(_ui("autostart.earlier"))
+    return "; ".join(out + [_setting(s) for s in states]) or None
+
+
+def _start_name(r):
+    return r.get("name") or r.get("label") or r.get("program") \
+        or _ui("autostart.unnamed")
+
+
+def _command(r):
+    return " ".join(r.get("arguments") or []) or r.get("program") \
+        or r.get("file")
+
+
 _SHOWN_USER = Column("user", get=lambda r: r.get("user") or r.get("user_id"))
 _WINDOWS = Column("windows")
 _WALLET = dict(source=lambda r: r.get("path"), record=_ref("offset", "offset"))
@@ -454,7 +645,8 @@ LISTS = {
     "browser": List([Section(
         "history", _of("history"), _cols(
             "url", "title", _time("visited_at", _visit), "transition",
-            _num("visit_count"), "product", _yes("deleted"), "note"),
+            _num("visit_count"), "product",
+            Column("deleted", get=_how_gone), "note"),
         lambda r: r.get("title") or r.get("url"), lambda r: r.get("db"),
         _visit_ref),
         Section(
@@ -464,7 +656,7 @@ LISTS = {
             Column("status", get=lambda r: r.get("state")), "product",
             _yes("deleted"), "note"),
         lambda r: r.get("target") or r.get("url"), lambda r: r.get("db"),
-        _ref("row", "row")),
+        _row_ref),
         Section(
         "cookies", _of("cookies"), _cols(
             "host", "name", Column("cookie_path", get=lambda r: r.get("path")),
@@ -668,6 +860,55 @@ LISTS = {
             _yes("gone"), "summary"),
         lambda r: r.get("path") or r.get("title") or r.get("name")
         or r.get("url"), lambda r: r.get("source"), _ref("row", "id"))]),
+
+    "messages": List([Section(
+        "messages", _messages, _cols(
+            _time("at", _message_time),
+            Column("what", get=lambda r: _ui(
+                "messages." + _message_what(r))),
+            Column("from", get=_message_from),
+            Column("chat", get=lambda r: r.get("chat_name") or r.get("chat")),
+            Column("people", get=_joined("people")),
+            Column("body", get=_message_text),
+            Column("earlier", get=lambda r: "\n".join(
+                "%s: %s" % (x.get("at") or "?", x.get("text") or _ui(
+                    "messages.no_text")) for x in r.get("edits") or [])),
+            Column("attachments", get=_message_files), "service",
+            Column("own_address", get=lambda r: r.get("own")),
+            _time("delivered", "msg_delivered",
+                  lambda r: r.get("delivered_at")),
+            _time("read_at", _message_read),
+            _time("removed_at", "msg_deleted"),
+            Column("state", get=_message_state),
+            Column("note", get=_joined("notes", "; "))),
+        lambda r: "%s: %s" % (_message_from(r), _message_text(r) or _ui(
+            "messages.only_files" if r.get("attachments")
+            else "messages.no_text")), lambda r: r.get("source"),
+        lambda r: _recovered_ref(r) if _recovered(r)
+        else _ref("message", "id")(r))], _message_notes),
+
+    "appusage": List([Section(
+        "items", _usage, _cols(
+            Column("what", get=lambda r: _ui("appusage.%s" % r.get("kind"))),
+            Column("app", get=lambda r: r.get("app")),
+            _time("started", _usage_start, lambda r: r.get("start")),
+            _time("end", _usage_end), _num("seconds"), "url", "site",
+            "title", "version", "device"),
+        _usage_title, lambda r: r.get("source"), _usage_ref)],
+        _usage_notes),
+
+    "autostart": List([Section(
+        "items", lambda got: _usage(got), _cols(
+            Column("name", get=_start_name),
+            Column("item", get=lambda r: _ui(
+                "autostart.%s" % r.get("kind"))),
+            Column("command", get=_command), Column("starts", get=_starts),
+            Column("state", get=_start_state), "user", "runs_as", "container",
+            "developer", "volume", _yes("hidden"),
+            Column("system", get=lambda r: _t("lists.yes")
+                   if r.get("system") else None)),
+        _start_name, lambda r: r.get("source"),
+        lambda r: r.get("label") or r.get("identifier"))]),
 
     "bam": List([Section(
         "items", _of("items"), _cols(

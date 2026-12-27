@@ -295,7 +295,7 @@ def recovered_urls(db, limit=5000):
                 break
         out.append({"url": url, "title": title, "visited_at": stamp,
                     "deleted": True, "page": r.get("page"),
-                    "source": r.get("source")})
+                    "source": r.get("source"), "note": r.get("note")})
     return out
 
 # Of the folder a program keeps its profiles in, on Windows, macOS and Linux.
@@ -311,12 +311,6 @@ PROFILE_HINTS = [
     ("\\microsoft\\olk\\", "Outlook web view"),
     ("microsoftteams", "Teams"), ("\\dropbox\\", "Dropbox"),
 ]
-
-def is_safari(path):
-    """Whether this is Safari's list of visited pages, in the form of any
-    version."""
-    return bool(re.search(r"[\\/]Safari[\\/]History\.(db|plist)$",
-                          path or "", re.I))
 
 def is_internet_explorer(path):
     """Whether this is a history database of Internet Explorer (index.dat up
