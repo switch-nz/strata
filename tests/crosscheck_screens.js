@@ -42,6 +42,9 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   await post('open', { path: truth.disks.A, examiner: 'Tester',
                        case: path.join(work, 'case') });
   await page.reload();
+  // app.js comes after the page has loaded, and would replace the toast() that
+  // the helpers put in its place.
+  await page.waitForFunction(() => typeof S !== 'undefined' && S.volumes);
   await page.waitForTimeout(1500);
 
   // Helpers for the page itself.
