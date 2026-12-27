@@ -279,7 +279,8 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
   // The same lists in the report, the timeline and a file.
   await page.evaluate(() => on('diskA.img'));
   seen.lists = {};
-  for (const kind of ['mail', 'prefetch', 'evtx']) {
+  for (const kind of ['mail', 'prefetch', 'evtx', 'messages', 'appusage',
+                      'autostart']) {
     try {
       // A list read before is shown again, one that was not is read.
       await page.evaluate(async mode => {

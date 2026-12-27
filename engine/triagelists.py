@@ -89,8 +89,9 @@ class List:
         kind does not say."""
         out = [got.get("note")] + list(got.get("findings") or [])
         out += self._notes(got) if self._notes else []
-        about = text_mod.page("help.json", "%s.what" % kind) \
-            or text_mod.page("engine.json", "lists.about." + kind)
+        # The screens' own text, unless it also says what to click.
+        about = text_mod.page("engine.json", "lists.about." + kind) \
+            or text_mod.page("help.json", "%s.what" % kind)
         return [str(x) for x in dict.fromkeys(out + [about]) if x]
 
 

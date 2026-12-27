@@ -455,6 +455,21 @@ def compare(seen, truth):
                       ["time", "event_id", "provider", "source_file"],
                       [["2024-01-15T10:20:30Z", "4624", "Test-Provider",
                         "/log.evtx"]]))
+    c("Lists", "the exported message has its time and sender, and one that "
+      "was recovered says so",
+      lambda: every(has_row(lists["messages"]["saved"], {
+          "at": "2024-01-15T08:34:40.123456Z", "body": "message 8 of many",
+          "from": "'+6421000001"}),
+                    has_row(lists["messages"]["saved"], {
+                        "body": "message 3 of many"}, "can be wrong")))
+    c("Lists", "the exported app usage has the time in front and the record",
+      lambda: has_row(lists["appusage"]["saved"], {
+          "started": "2024-01-15T08:26:40Z", "end": "2024-01-15T08:26:45Z"},
+                      "Biome App.InFocus"))
+    c("Lists", "the exported startup program has its command and settings",
+      lambda: has_row(lists["autostart"]["saved"], {
+          "command": "/opt/tool -x"}, "when the Mac starts", "every 60 s",
+                      "Turned off in launchd"))
     c("Lists", "the row chosen for the report is the one that was ticked",
       lambda: has(lists["prefetch"]["chosen"], "TOOL.EXE",
                   "2024-02-01 04:00:00 UTC", "Tester"))
@@ -564,13 +579,26 @@ def compare(seen, truth):
     return c.rows
 
 
-def rows_of(saved, columns, want):
+def has_row(saved, values, *said):
+    """Whether a row of an exported list has these values, and these words
+    anywhere in it."""
+    got = exported(saved)
+    ok = any(all(r[k] == v for k, v in values.items())
+             and all(w in " ".join(map(str, r.values())) for w in said)
+             for r in got)
+    return ok, "" if ok else "no such row in: %s" % str(got)[:1500]
+
+
+def exported(saved):
     """The rows of the only CSV file in an exported list."""
     with zipfile.ZipFile(saved) as z:
         name, = [n for n in z.namelist() if n.endswith(".csv")]
         text = z.read(name).decode("utf-8-sig")
-    got = [[r[c] for c in columns]
-           for r in csv.DictReader(io.StringIO(text, newline=""))]
+    return list(csv.DictReader(io.StringIO(text, newline="")))
+
+
+def rows_of(saved, columns, want):
+    got = [[r[c] for c in columns] for r in exported(saved)]
     return sorted(got) == sorted(want), got
 
 

@@ -836,7 +836,7 @@
   "lists.col.created_at": "Created",
   "lists.col.dataless": "Holds no files",
   "lists.col.date": "Date",
-  "lists.col.date_raw": "Date as written",
+  "lists.col.date_raw": "Date in the header, with its zone",
   "lists.col.dealt_with": "Dealt with",
   "lists.col.deleted": "Deleted",
   "lists.col.deleted_at": "Deleted at",
@@ -1193,5 +1193,7 @@
   "lists.ev.app_media": "Media started",
   "lists.ev.app_media_end": "Media stopped",
   "lists.ev.app_install": "App installed or updated",
-  "lists.ev.app_remove": "App removed"
+  "lists.ev.app_remove": "App removed",
+  "lists.about.messages": "Numbers and addresses are as the app recorded them. Names in Contacts are not looked up.",
+  "lists.about.autostart": "That a program is listed does not show that it ran, and no time is given. A startup program of macOS itself is on the System volume of a newer Mac, not on its Data volume. Those inside an app show only where macOS 13 or later lists them."
 }
