@@ -80,6 +80,12 @@ records, not how the code changed.
   still on the disk, when Windows had already shortened the file's list of records. This
   was one file of 24,872 on a used Windows 11 disk.
 
+### Validation
+
+- **Examiner validation pack for 0.26.0**
+  ([docs/validation/0.26.0.md](docs/validation/0.26.0.md)). New in it: the screens, exports
+  and the report, checked in a browser.
+
 ## [0.26.0] - 2026-12-28
 
 This release corrects faults in the screens, the exports and the case report. What the

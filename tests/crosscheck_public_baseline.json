@@ -227,6 +227,14 @@
     "reason": "libluksde reads LUKS1 only and refuses every LUKS2 volume. Dissect reads them, and agrees with Strata on every byte."
   },
   {
+    "case": "public:luks1-sha1",
+    "facet": "decrypt",
+    "kind": "error",
+    "key": "luks@0/*:refused",
+    "reference": "libluksde",
+    "reason": "libluksde 20261227 and later refuse a key slot with more than 4,194,303 iterations; this volume's has 5,777,278. libluksde 20260902 opens it and agrees with Strata on every byte, as Dissect does."
+  },
+  {
     "case": "public:aff4-striped-1",
     "facet": "container",
     "kind": "error",
