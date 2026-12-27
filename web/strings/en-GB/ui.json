@@ -1024,8 +1024,14 @@
   "volume_root": "volume root",
   "walk_truncated_results_incomplete": "WALK TRUNCATED — results incomplete",
   "wallets.addresses": {
-    "one": "{n} address or key, checksum verified",
-    "other": "{n} addresses and keys, checksum verified"
+    "one": "{n} address or key",
+    "other": "{n} addresses and keys"
+  },
+  "wallets.checked": "{n} with a checksum that holds",
+  "wallets.unchecked": "{n} Ethereum-style, by shape only",
+  "wallets.coverage": {
+    "one": "{n} file was read.",
+    "other": "{n} files were read."
   },
   "wallets.near_miss": {
     "one": "{n} run of wordlist words whose checksum did not validate — not a seed phrase, but worth looking at",

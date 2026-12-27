@@ -11,6 +11,37 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+**Look again at these, if done with 0.26.0 or earlier:**
+
+- **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
+  own files and keeps the small ones inside the file's record. On HFS+ and APFS, these
+  could not be shown, exported or hashed from the file list: the export
+  and hash gave an error, and the byte view stayed empty without saying why. On a used
+  Mac's disk this was 148,064 of 207,374 compressed files. Searches, "hash everything" and
+  the content index read them correctly. The byte view now also says why bytes are missing.
+- **Wallets and seed phrases.** The Crypto screen could miss a seed phrase, show a wrong
+  one, or call another file a wallet. It now:
+  - finds phrases written one word to a line when a word has three letters, phrases in a
+    program's list with quotes, and phrases further into a file: it reads up to 64 MB of
+    each file, where it had looked at the first 1 MB of text;
+  - gives every stretch of words that passes the check. When words such as "wallet seed
+    phrase" stood before a phrase, a stretch that passed by chance could be shown and the
+    real phrase left out;
+  - gives positions in the file. They were positions in text taken from it;
+  - calls a Berkeley DB or SQLite file a Bitcoin Core wallet only when its content is one,
+    and a JSON file a keystore only when it holds one;
+  - says how many files were read, read in part or not readable, and what is not looked in;
+  - no longer counts Ethereum-style addresses among those with a checksum that holds, and
+    no longer writes private keys to the case. Cases where this screen found private keys
+    with an earlier version still hold them: run it again to replace them.
+- **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
+  Windows often does, binary, and said that they held no printable text.
+
+### Fixed
+
+- A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
+  The message now says what was looked for.
+
 ## [0.26.0] - 2026-12-28
 
 This release corrects faults in the screens, the exports and the case report. What the

@@ -4,6 +4,7 @@ one that holds compressed files: the compressed data is either in the
 com.apple.decmpfs attribute itself or, for the resource-fork types, in a
 com.apple.ResourceFork attribute whose value is a data stream."""
 
+import json
 import os
 import struct
 import sys
@@ -159,6 +160,13 @@ class Compressed(unittest.TestCase):
             e = self.v.entry(name)
             self.assertEqual(e["size"], len(want), name)
             self.assertEqual(self.fs.read_file(e), want, name)
+
+    def test_an_entry_that_went_to_the_screen_and_back(self):
+        for name, want in (("z-inline", SMALL), ("l-inline", SMALL),
+                           ("z-fork", BIG), ("lzfse", LZ_PLAIN)):
+            e = json.loads(json.dumps(self.v.entry(name)))
+            self.fs.__dict__.pop("_compressed", None)
+            self.assertEqual(self.fs.read_range(e, 0, len(want)), want, name)
 
     def test_ranges_and_limits(self):
         e = self.v.entry("z-fork")

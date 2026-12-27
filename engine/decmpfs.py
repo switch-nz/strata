@@ -82,6 +82,11 @@ def parse_header(value):
             "payload": bytes(value[HEADER_SIZE:])}
 
 
+def without_payload(header):
+    """What a listing says of the header; a reader looks the bytes up again."""
+    return {k: v for k, v in header.items() if k != "payload"}
+
+
 def describe(header):
     """A short phrase for an examiner: what this file is compressed with."""
     if header["codec"]:
@@ -284,6 +289,8 @@ class Compressed:
     be decoded reads as zeros, and `findings` says so."""
 
     def __init__(self, header, resource=None, resource_size=0):
+        if header is None:
+            raise DecmpfsError(_t("hfsplus.compressed_lost"))
         if not header["supported"]:
             raise DecmpfsError(_t("decmpfs.unsupported") % describe(header))
         self.header = header

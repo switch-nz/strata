@@ -499,12 +499,7 @@ class HfsPlus:
                 if rec["is_dir"] or not rec.get("_owner_flags", 0) & UF_COMPRESSED:
                     continue
                 cnid = rec.get("_content_cnid", rec["cnid"])
-                value = None
-                for x in self._xattrs_index().get(cnid, ()):
-                    if x["name"] == DECMPFS_XATTR:
-                        value = self._decmpfs_value(x)
-                        break
-                header = decmpfs.parse_header(value)
+                header = self._compression_header(cnid)
                 if header is None:
                     damaged += 1
                     rec["compression_damaged"] = True
@@ -512,7 +507,9 @@ class HfsPlus:
                 rec["compression"] = decmpfs.describe(header)
                 rec["uncompressed_size"] = header["size"]
                 if header["supported"]:
-                    rec["_decmpfs"] = header
+                    # Without the bytes: an entry goes to the screen and
+                    # comes back as text.
+                    rec["_decmpfs"] = decmpfs.without_payload(header)
                 else:
                     unsupported += 1
                     rec["compression_unsupported"] = True
@@ -521,6 +518,13 @@ class HfsPlus:
             self.findings.append(_t("hfsplus.compression_unsupported") % unsupported)
         if damaged:
             self.findings.append(_t("hfsplus.compression_damaged") % damaged)
+
+    def _compression_header(self, cnid):
+        """The decmpfs header of a file, with the bytes that follow it."""
+        for x in self._xattrs_index().get(cnid, ()):
+            if x["name"] == DECMPFS_XATTR:
+                return decmpfs.parse_header(self._decmpfs_value(x))
+        return None
 
     def _decmpfs_value(self, x):
         """The value of a com.apple.decmpfs attribute, wherever it is."""
@@ -733,6 +737,9 @@ class HfsPlus:
         got = cache.get(key)
         if got is None:
             rsize = entry.get("resource_size") or 0
+            if not header["in_resource_fork"]:
+                header = self._compression_header(
+                    entry.get("_content_cnid", key))
             got = decmpfs.Compressed(
                 header, lambda off, n: self.read_range(entry, off, n, "rsrc"),
                 rsize)
