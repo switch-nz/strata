@@ -7,17 +7,22 @@ const IS_MAC = /mac|iphone|ipad/i.test(
 const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl';
 const MOD_LABEL = k => IS_MAC ? MOD_KEY + k : MOD_KEY + '+' + k;
 
+// The exhibit a request is about: the one on screen when it was asked for,
+// whatever the engine has moved to since.
+const forExhibit = id => (id == null ? {} : { 'X-Strata-Exhibit': String(id) });
+
 const api = {
-  async get(path, params = {}) {
+  async get(path, params = {}, exhibit = S.activeId) {
     const q = new URLSearchParams(
       Object.entries(params).filter(([, v]) => v !== undefined && v !== null));
-    const r = await fetch(`/api/${path}?${q}`);
+    const r = await fetch(`/api/${path}?${q}`,
+                          { headers: forExhibit(exhibit) });
     return r.json();
   },
-  async post(path, body = {}) {
+  async post(path, body = {}, exhibit = S.activeId) {
     const r = await fetch(`/api/${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...forExhibit(exhibit) },
       body: JSON.stringify(body),
     });
     return r.json();
@@ -78,6 +83,11 @@ const fmt = {
     // Recorded with no zone (FAT, DOS times, exFAT without an offset): shown
     // as-is, neither labelled UTC nor converted to the display zone.
     if (!hasZone(t)) return t.replace('T', ' ');
+    // A time with an offset of its own is said in UTC like the rest.
+    if (!/Z$/.test(t)) {
+      const d = new Date(t);
+      if (!isNaN(d)) t = d.toISOString().replace(/\.000Z$/, 'Z');
+    }
     const utc = t.replace('T', ' ').replace('Z', '');
     if (!S.tz || timeDisplay === 'utc') return utc + ' UTC';
     const local = fmt.localOf(t);
@@ -89,7 +99,7 @@ const fmt = {
   count(n) { return Number(n || 0).toLocaleString(); },
   localOf(t) {
     if (!S.tz || !t || !hasZone(t)) return null;
-    const d = new Date(t.endsWith('Z') ? t : t + 'Z');
+    const d = new Date(t);
     if (isNaN(d)) return null;
     const shifted = new Date(d.getTime() + tzOffsetAt(S.tz, d) * 60000);
     return shifted.toISOString().replace('T', ' ').replace(/\.\d+Z$|Z$/, '');
@@ -148,7 +158,7 @@ function tzOffsetAt(tz, when) {
 function tzLabelAt(t) {
   if (!S.tz) return '';
   if (!S.tz.dst_transitions) return S.tz.label;
-  const d = new Date(String(t).endsWith('Z') ? t : t + 'Z');
+  const d = new Date(hasZone(t) ? t : t + 'Z');
   if (isNaN(d)) return S.tz.label;
   return tzLabel(tzOffsetAt(S.tz, d));
 }
@@ -1146,7 +1156,7 @@ async function fetchDir(part, nodeId, path, ev, snap = null) {
                                  snap: snap ?? undefined });
   if (r.building) {
     const mft = r.task.name === 'mft-index';
-    const done = await awaitTask(r.task, mft ? 'Indexing MFT' : r.task.label, {
+    const done = await awaitTask(r.task, mft ? 'Indexing MFT' : r.task.label, { anyExhibit: true,
       modal: {
         title: mft ? txt('ui.indexing_master_file_table') : r.task.label,
         detail: mft ? txt('help.strata_reads_directory_tree_file_name_parent')
@@ -1832,24 +1842,31 @@ function setFileScope(entry, part, size, label, stream = null,
   if (S.profile) { renderLegend(); core.draw(); } else runProfile();
 }
 
+// Most of what is listed this way is text from the evidence, so it is escaped
+// here: `Smith <a@b>` is a name, not markup. A cell that is markup says so.
+const markup = html => ({ html });
+
 function kv(pairs) {
+  const cell = v => (v && typeof v === 'object' && 'html' in v ? v.html
+    : esc(v == null ? '' : v));
   return `<dl class="kv">${pairs.filter(Boolean).map(([k, v, num]) =>
-    `<dt>${k}</dt><dd class="${num ? 'num' : ''}">${v}</dd>`).join('')}</dl>`;
+    `<dt>${cell(k)}</dt><dd class="${num ? 'num' : ''}">${cell(v)}</dd>`)
+    .join('')}</dl>`;
 }
 
 // What a RAID set is made of, as the inspector lists it.
 function raidRows(a) {
   if (a['snapshot id']) {
-    return [[txt('ui.kv.snapshot'), esc(a.snapshot)],
+    return [[txt('ui.kv.snapshot'), a.snapshot],
             [txt('ui.kv.snapshot_taken'), fmt.time(a['snapshot taken'])],
-            [txt('ui.kv.snapshot_in'), esc(a['member 1'])]];
+            [txt('ui.kv.snapshot_in'), a['member 1']]];
   }
-  const rows = [[txt('ui.kv.raid_level'), esc(a.level || '')]];
+  const rows = [[txt('ui.kv.raid_level'), a.level || '']];
   if (a['chunk size']) rows.push([txt('ui.kv.raid_chunk'), fmt.bytes(a['chunk size'])]);
-  if (a.layout) rows.push([txt('ui.kv.raid_layout'), esc(a.layout)]);
-  if (a['read from']) rows.push([txt('ui.kv.raid_read_from'), esc(a['read from'])]);
+  if (a.layout) rows.push([txt('ui.kv.raid_layout'), a.layout]);
+  if (a['read from']) rows.push([txt('ui.kv.raid_read_from'), a['read from']]);
   for (const k of Object.keys(a).filter(k => /^member \d+$/.test(k))) {
-    rows.push([k.replace('member', txt('ui.kv.raid_member')), esc(a[k])]);
+    rows.push([k.replace('member', txt('ui.kv.raid_member')), a[k]]);
   }
   return rows;
 }
@@ -1859,9 +1876,9 @@ function raidRows(a) {
 function snapshotRows(img) {
   if (!(img.snapshots || []).length) return '';
   return `<h3>${esc(txt('ui.snapshots.title'))}</h3>
-    ${kv(img.snapshots.map((s, i) => [esc(s.name || s.id),
-      `${fmt.time(s.taken)} <button type="button" class="ghost" data-inner="${i}">${
-        esc(txt('ui.snapshots.open'))}</button>`]))}`;
+    ${kv(img.snapshots.map((s, i) => [s.name || s.id,
+      markup(`${esc(fmt.time(s.taken))} <button type="button" class="ghost" data-inner="${i}">${
+        esc(txt('ui.snapshots.open'))}</button>`)]))}`;
 }
 
 async function openInnerSnapshot(img, s, path) {
@@ -1880,7 +1897,7 @@ function memoryRows(img) {
                         'physical runs', 'address space']);
   const extra = Object.entries(img.acquisition || {})
     .filter(([k]) => !skip.has(k))
-    .map(([k, v]) => [esc(k), esc(typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v))]);
+    .map(([k, v]) => [k, typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v)]);
   return `<h3>${txt('ui.show_partition.memory')}</h3>
     ${kv([
       [txt('ui.kv.captured'), fmt.bytes(m.captured_bytes)],
@@ -2512,20 +2529,20 @@ function bindMemPdb(key) {
 function memIdentRows(r) {
   const k = r.kernel;
   const rows = [
-    [txt('ui.mem.os_found'), esc(r.os || txt('ui.mem.not_identified'))],
-    r.windows_version && [txt('ui.mem.windows_version'), esc(r.windows_version)],
-    k && [txt('ui.mem.kernel'), esc(k.pdb)],
-    k && [txt('ui.mem.symbols'), esc(`${k.guid}${Number(k.age).toString(16).toUpperCase()}`)],
-    k && [txt('ui.mem.kernel_base'), esc(k.base)],
-    r.linux && [txt('ui.mem.linux_release'), esc(r.linux.release)],
-    r.linux?.build_id && [txt('ui.mem.linux_build'), esc(r.linux.build_id)],
-    r.mode_text && [txt('ui.mem.paging'), esc(r.mode_text)],
-    r.dtb && [txt('ui.mem.dtb'), esc(`${r.dtb} (${r.dtb_source})`)],
-    r.linux?.types && [txt('ui.mem.layout'), esc(txt('ui.mem.linux_layout',
-      { types: r.linux.types.toLocaleString(), symbols: r.linux.symbols.toLocaleString() }))],
-    r.layout?.available && [txt('ui.mem.layout'), esc(r.layout.file
+    [txt('ui.mem.os_found'), r.os || txt('ui.mem.not_identified')],
+    r.windows_version && [txt('ui.mem.windows_version'), r.windows_version],
+    k && [txt('ui.mem.kernel'), k.pdb],
+    k && [txt('ui.mem.symbols'), `${k.guid}${Number(k.age).toString(16).toUpperCase()}`],
+    k && [txt('ui.mem.kernel_base'), k.base],
+    r.linux && [txt('ui.mem.linux_release'), r.linux.release],
+    r.linux?.build_id && [txt('ui.mem.linux_build'), r.linux.build_id],
+    r.mode_text && [txt('ui.mem.paging'), r.mode_text],
+    r.dtb && [txt('ui.mem.dtb'), `${r.dtb} (${r.dtb_source})`],
+    r.linux?.types && [txt('ui.mem.layout'), txt('ui.mem.linux_layout',
+      { types: r.linux.types.toLocaleString(), symbols: r.linux.symbols.toLocaleString() })],
+    r.layout?.available && [txt('ui.mem.layout'), r.layout.file
       ? txt('ui.mem.layout_examiner', { file: r.layout.file })
-      : txt('ui.mem.layout_shipped'))],
+      : txt('ui.mem.layout_shipped')],
   ];
   const notes = [...(r.findings || [])];
   if (r.dtb_note) notes.push(r.dtb_note);
@@ -2545,6 +2562,33 @@ function memIdentRows(r) {
     ${notes.length ? `<div class="notice">${notes.map(esc).join('<br>')}</div>` : ''}${pdb}`;
 }
 
+// What the image says of how it was made, beyond the fields named above.
+const ACQ_SHOWN = new Set(['case_number', 'evidence_number', 'examiner',
+  'acquisition_date', 'acquiry_software', 'parent', 'parent found by']);
+
+function acquisitionRest(a) {
+  return Object.entries(a)
+    .filter(([k, v]) => !ACQ_SHOWN.has(k) && v != null && v !== ''
+      && typeof v !== 'object')
+    .map(([k, v]) => [k.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()),
+                      String(v)]);
+}
+
+// The last verification of an exhibit: what was read, and what it came to.
+function verificationRows(ev) {
+  const verdict = verdictOf(ev);
+  if (!verdict) return '';
+  const v = ev.verification || {};
+  return `<h3>${txt('ui.verification')}</h3>
+    ${kv([
+      [txt('ui.kv.result'), txt('ui.verdict.' + verdict)],
+      [txt('ui.kv.computed_md5'), ev.verified_md5 || '—'],
+      [txt('ui.kv.computed_sha_1'), ev.verified_sha1 || '—'],
+      [txt('ui.kv.computed'), fmt.time(ev.verified_at)],
+      v.note && [txt('ui.kv.note'), v.note],
+    ])}`;
+}
+
 function showPartition(p) {
   const i = $('#inspect');
   if (p === S.image || p.format) {
@@ -2554,33 +2598,37 @@ function showPartition(p) {
       <div class="subtitle">${esc(S.image.format)}</div>
       ${kv([
         [txt('ui.kv.size'), fmt.bytes(S.image.size), true],
-        [txt('ui.kv.sectors'), (S.image.sector_count || 0).toLocaleString()],
+        [txt('ui.kv.sectors'), (S.image.sector_count || Math.floor(
+          S.image.size / (S.image.bytes_per_sector || 512))).toLocaleString()],
         [txt('ui.kv.sector_size'), (S.image.bytes_per_sector || 512) + ' B'],
         S.image.chunk_count && [txt('ui.kv.chunks'), S.image.chunk_count.toLocaleString()],
         S.image.segments.length > 1 && [txt('ui.kv.segments'), S.image.segments.length],
       ])}
       <h3>${txt('ui.show_partition.acquisition')}</h3>
       ${kv([
-        a.case_number && [txt('ui.kv.case'), esc(a.case_number)],
-        a.evidence_number && [txt('ui.kv.evidence'), esc(a.evidence_number)],
-        a.examiner && [txt('ui.kv.examiner'), esc(a.examiner)],
-        a.acquisition_date && [txt('ui.kv.acquired'), esc(a.acquisition_date)],
-        a.acquiry_software && [txt('ui.kv.tool'), esc(a.acquiry_software)],
-        a.parent && [txt('ui.kv.parent_disk'), esc(a.parent)],
+        a.case_number && [txt('ui.kv.case'), a.case_number],
+        a.evidence_number && [txt('ui.kv.evidence'), a.evidence_number],
+        a.examiner && [txt('ui.kv.examiner'), a.examiner],
+        a.acquisition_date && [txt('ui.kv.acquired'), a.acquisition_date],
+        a.acquiry_software && [txt('ui.kv.tool'), a.acquiry_software],
+        a.parent && [txt('ui.kv.parent_disk'), a.parent],
         a.parent && a['parent found by']
-          && [txt('ui.kv.parent_found_by'), esc(a['parent found by'])],
-        ...(S.image.raid ? raidRows(a) : []),
+          && [txt('ui.kv.parent_found_by'), a['parent found by']],
+        ...(S.image.raid ? raidRows(a) : acquisitionRest(a)),
       ])}
       ${snapshotRows(S.image)}
       ${S.image.memory ? memoryRows(S.image) + '<div id="mem-ident"></div>' : ''}
       <h3>${txt('ui.stored_hashes')}</h3>
       ${kv([
-        [txt('ui.kv.md5'), esc(S.image.stored_md5 || 'not stored')],
-        [txt('ui.kv.sha_1'), esc(S.image.stored_sha1 || 'not stored')],
+        [txt('ui.kv.md5'), S.image.stored_md5 || 'not stored'],
+        [txt('ui.kv.sha_1'), S.image.stored_sha1 || 'not stored'],
       ])}
       ${(S.image.findings || []).length ? `<div class="notice bad">
         <strong>${S.image.findings.length} structural finding(s)</strong><br>
-        ${S.image.findings.slice(0, 6).map(esc).join('<br>')}</div>` : ''}
+        ${S.image.findings.slice(0, 200).map(esc).join('<br>')}${
+          S.image.findings.length > 200 ? '<br>' + esc(txt('ui.cut.list', {
+            shown: 200, total: fmt.count(S.image.findings.length) })) : ''}</div>` : ''}
+      ${verificationRows(S.caseInfo?.evidence?.find(e => e.id === S.activeId))}
       <div class="actions">
         <button class="ghost" id="btn-verify">${txt('ui.verify_hashes')}</button>
       </div>`;
@@ -2601,7 +2649,7 @@ function showPartition(p) {
                                                                          
                                                                         
                               
-      [txt('ui.kv.volume_name'), p.label ? esc(p.label) : 'none'],
+      [txt('ui.kv.volume_name'), p.label ? p.label : 'none'],
       [txt('ui.kv.offset'), `0x${fmt.hex(p.offset, 10)}`, true],
       [txt('ui.kv.size'), fmt.bytes(p.size), true],
       [txt('ui.kv.start_sector'), (p.start_sector || 0).toLocaleString()],
@@ -2729,9 +2777,15 @@ function scopeLabel(part) {
   return partLabel(part, S.volumes?.partitions);
 }
 
+// Whether NTFS keeps this content in the file's own record.
+function residentIn(e, streams, name) {
+  const s = (streams || []).find(x => (x.default ? '' : x.name) === (name || ''));
+  return s ? !!s.resident : e.mft !== undefined && !!e.resident;
+}
+
 async function showEntry(e, part, from = null, stream = null) {
-  S.lastPick = { kind: 'entry', e, part, from, stream };
-  if (!await useOwner(part)) return;
+  const pick = S.lastPick = { kind: 'entry', e, part, from, stream };
+  if (!await useOwner(part) || S.lastPick !== pick) return;
 
   if (part && !scopedTo(part)) {
     setScope(partOffset(part), part.size ?? S.image.size, scopeLabel(part),
@@ -2744,10 +2798,13 @@ async function showEntry(e, part, from = null, stream = null) {
   const i = $('#inspect');
   i.innerHTML = `<div class="title">${esc(e.name)}</div>
     <div class="subtitle">${txt('ui.show_entry.reading')}</div>`;
+  const reading = i.firstElementChild;
   const st = await api.get('stat', { part: partOffset(part),
                                     entry: JSON.stringify(e),
                                     stream: stream ? stream.name : undefined,
                                     snap: snapParam(part) });
+  // Something else was opened meanwhile, and is not to be replaced by this.
+  if (!reading.isConnected) return;
 
   if (!st || st.error) {
     i.innerHTML = `<div class="title">${esc(e.name)}</div>
@@ -2765,15 +2822,15 @@ async function showEntry(e, part, from = null, stream = null) {
     ? `<div class="runbar sparse"><span>${txt('ui.show_entry.sparse')}</span>
         <span class="len">${fmt.bytes(r.length)}</span></div>`
     : r.initialised === false
-    ? `<div class="runbar slack" data-off="${r.offset}">
+    ? `<div class="runbar slack" data-off="${r.offset}" data-len="${r.length}">
         <span>run ${n + 1} · uninitialised · 0x${fmt.hex(r.offset, 10)}</span>
         <span class="len">${fmt.bytes(r.length)}</span></div>`
-    : `<div class="runbar" data-off="${r.offset}">
+    : `<div class="runbar" data-off="${r.offset}" data-len="${r.length}">
         <span>run ${n + 1} · 0x${fmt.hex(r.offset, 10)}</span>
         <span class="len">${fmt.bytes(r.length)}</span></div>`).join('');
 
   const jr = st.journal_recovery ? `<h3>${txt('ui.recovered_journal')}</h3>
-    <div class="notice">${st.recovery}</div>
+    <div class="notice">${esc(st.recovery || '')}</div>
     ${kv([
       [txt('ui.kv.transaction'), jr_seq(st)],
       [txt('ui.kv.committed'), st.journal_recovery.committed ? 'yes' : 'no'],
@@ -2783,7 +2840,7 @@ async function showEntry(e, part, from = null, stream = null) {
     ])}` : '';
 
   const slack = st.slack ? `<h3>${txt('ui.show_entry.slack')}</h3>
-    <div class="runbar slack" data-off="${st.slack.offset}">
+    <div class="runbar slack" data-off="${st.slack.offset}" data-len="${st.slack.length}">
       <span>0x${fmt.hex(st.slack.offset, 10)}</span>
       <span class="len">${st.slack.length} B</span></div>
     <p class="hint">${txt('help.bytes_after_end_file_inside_final_cluster')}</p>` : '';
@@ -2810,10 +2867,10 @@ async function showEntry(e, part, from = null, stream = null) {
       return `<ul class="xattr-urls">${d.map(u => `<li class="mono">${esc(u)}</li>`).join('')}</ul>`;
     }
     return kv([
-      d.flags != null && [txt('ui.xattr.flags'), esc(d.flags)],
-      d.agent != null && [txt('ui.xattr.agent'), esc(d.agent)],
-      d.downloaded_at != null && [txt('ui.xattr.downloaded_at'), esc(d.downloaded_at)],
-      d.event_id != null && [txt('ui.xattr.event_id'), esc(d.event_id)],
+      d.flags != null && [txt('ui.xattr.flags'), d.flags],
+      d.agent != null && [txt('ui.xattr.agent'), d.agent],
+      d.downloaded_at != null && [txt('ui.xattr.downloaded_at'), d.downloaded_at],
+      d.event_id != null && [txt('ui.xattr.event_id'), d.event_id],
     ]);
   };
   const xattrs = !xattrList.length ? '' : `<h3>${txt('ui.extended_attributes')}</h3>
@@ -2858,9 +2915,9 @@ async function showEntry(e, part, from = null, stream = null) {
 
   const hb = st.hashes;
   const hashRows = !hb ? '' : kv([
-    [txt('ui.kv.md5'), `<span class="mono">${esc(hb.md5 || '')}</span>`],
-    [txt('ui.kv.sha_1'), `<span class="mono">${esc(hb.sha1 || '')}</span>`],
-    [txt('ui.kv.sha_256'), `<span class="mono">${esc(hb.sha256 || '')}</span>`],
+    [txt('ui.kv.md5'), markup(`<span class="mono">${esc(hb.md5 || '')}</span>`)],
+    [txt('ui.kv.sha_1'), markup(`<span class="mono">${esc(hb.sha1 || '')}</span>`)],
+    [txt('ui.kv.sha_256'), markup(`<span class="mono">${esc(hb.sha256 || '')}</span>`)],
     [txt('ui.kv.computed'), fmt.time(hb.computed_at)],
     hb.partial && [txt('ui.hashed_over'), `${fmt.bytes(hb.read_bytes)} of ${
       fmt.bytes(hb.claimed_size)}`],
@@ -2944,6 +3001,12 @@ async function showEntry(e, part, from = null, stream = null) {
       [txt('ui.kv.modified'), fmt.time(e.modified)],
       [txt('ui.kv.accessed'), fmt.time(e.accessed)],
       e.mft_modified && [txt('ui.kv.mft_changed'), fmt.time(e.mft_modified)],
+      ...['changed', 'attr_modified', 'deleted_at', 'added', 'backed_up']
+        .map(k => (e[k] || st[k]) && [txt('ui.kv.time_' + k),
+                                      fmt.time(e[k] || st[k])]),
+      ...['fn_created', 'fn_modified', 'fn_accessed', 'fn_mft_modified']
+        .map(k => e[k] && !e.name_only
+          && [txt('ui.kv.time_' + k), fmt.time(e[k])]),
     ])}
     ${streams}
     ${access}
@@ -2965,10 +3028,12 @@ async function showEntry(e, part, from = null, stream = null) {
                                                                             
                                                                           
                                                                   
-      : `<div class="notice">${e.inline
+      : `<div class="notice">${e.inline || st.mapping === 'inline'
         ? 'Content is inline — stored inside the inode, with no blocks allocated.'
-        : 'Content is resident — stored inside the MFT record itself, with no '
-          + 'clusters allocated.'}</div>`}
+        : residentIn(e, stList, here)
+          ? 'Content is resident — stored inside the MFT record itself, with no '
+            + 'clusters allocated.'
+          : esc(txt('ui.show_entry.no_runs'))}</div>`}
     ${jr}
     ${slack}
     <div class="actions">
@@ -2995,11 +3060,10 @@ async function showEntry(e, part, from = null, stream = null) {
     showEntry(e, part, from, want && want.name ? want : null);
   }));
 
-  $$('.runbar[data-off]', i).forEach(el => el.addEventListener('click', () => {
-    S.cursor = +el.dataset.off;
-    hex.reveal(S.cursor);
-    updateStatus();
-  }));
+  // A place in the volume, and the bytes on screen are the file's own.
+  $$('.runbar[data-off]', i).forEach(el => el.addEventListener('click', () =>
+    jumpTo(partOffset(part), +el.dataset.off, +el.dataset.len || 1,
+           part && part.ev_id)));
   $('#btn-goto-file')?.addEventListener('click',
     () => gotoEntry(st, part, e, stream));
 
@@ -3066,8 +3130,8 @@ async function rangeBytes(start, length) {
                              entry: JSON.stringify(S.scope.entry),
                              stream: S.scope.stream || undefined,
                              snap: snap ?? undefined })
-    : await api.get('hex', { offset: start + (S.scope.part || 0),
-                             length, part: null, snap: snap ?? undefined });
+    : await api.get('hex', { offset: start, length, part: S.scope.part,
+                             snap: snap ?? undefined });
   if (r.error) throw new Error(r.error);
   return b64ToBytes(r.data);
 }
@@ -3184,7 +3248,16 @@ function hexMenu(ev) {
 
 const PV_MAX = 1 << 20;
 
-function printableRuns(bytes, min = 4, cap = 200) {
+const STRINGS_SHOWN = 200;
+
+function stringsNote(strs, bytes, size) {
+  return `<p class="hint">${esc(strs.length >= STRINGS_SHOWN
+    ? txt('ui.cut.strings', { shown: strs.length })
+    : txt(size > bytes.length ? 'ui.cut.strings_part' : 'ui.cut.strings_all',
+          { read: fmt.bytes(bytes.length), size: fmt.bytes(size) }))}</p>`;
+}
+
+function printableRuns(bytes, min = 4, cap = STRINGS_SHOWN) {
   const out = [];
   let cur = '';
   for (const c of bytes) {
@@ -3377,8 +3450,15 @@ function typedCard(kind, e, truncated) {
   </div>`;
 }
 
+// A picture or a page is asked for by address alone, so that names it too.
+function nameExhibit(q, part) {
+  const id = (part && part.ev_id) ?? S.activeId;
+  if (id != null) q.set('exhibit', String(id));
+}
+
 function fileURL(entry, part) {
   const q = new URLSearchParams({ part: part.offset, entry: JSON.stringify(entry) });
+  nameExhibit(q, part);
   const snap = snapParam(part);
   if (snap != null) q.set('snap', String(snap));
   return `/api/file?${q}`;
@@ -3386,6 +3466,7 @@ function fileURL(entry, part) {
 
 function thumbnailURL(entry, part) {
   const q = new URLSearchParams({ part: part.offset, entry: JSON.stringify(entry) });
+  nameExhibit(q, part);
   const snap = snapParam(part);
   if (snap != null) q.set('snap', String(snap));
   return `/api/thumbnail?${q}`;
@@ -3673,7 +3754,7 @@ async function listAllBelow(part, e = null) {
 
   let t = await ask();
   if (t.building) {
-    const done = await awaitTask(t.task, 'Indexing MFT', {
+    const done = await awaitTask(t.task, 'Indexing MFT', { anyExhibit: true,
       modal: { title: txt('ui.indexing_master_file_table'),
                detail: txt('help.strata_reads_directory_tree_file_name_parent') },
     });
@@ -4128,14 +4209,13 @@ async function previewEntry(e, part, from = null, stream = null) {
   if (stream) {
     const head = kind ? `${kind.ext} · ` : '';
     if (looksTextual(bytes)) {
-      const text = decodeText(bytes);
-      const cut = text.length > 20000 ? text.slice(0, 20000) : text;
       return pvSet(label, `${head}stream${truncated ? ' · truncated' : ''}`,
-        `<pre class="pv-text">${escText(cut)}</pre>`);
+        textHTML(decodeText(bytes), 'pv-text', truncated));
     }
     const strs = printableRuns(bytes);
     return pvSet(label, `${head}stream · strings`,
-      (strs.length ? `<pre class="pv-text">${escText(strs.join('\n'))}</pre>` : '')
+      (strs.length ? stringsNote(strs, bytes, size)
+        + `<pre class="pv-text">${escText(strs.join('\n'))}</pre>` : '')
       + `<p class="pv-note">${strs.length
           ? txt('ui.stream.note', { size: fmt.bytes(size) })
           : txt('ui.stream.note_no_strings', { size: fmt.bytes(size) })}</p>`);
@@ -4183,15 +4263,14 @@ async function previewEntry(e, part, from = null, stream = null) {
   }
 
   if (looksTextual(bytes)) {
-    const text = decodeText(bytes);
-    const cut = text.length > 20000 ? text.slice(0, 20000) : text;
     return pvSet(e.name, [kind?.ext, 'text', truncated && 'truncated']
-      .filter(Boolean).join(' · '), `<pre class="pv-text">${escText(cut)}</pre>`);
+      .filter(Boolean).join(' · '),
+      textHTML(decodeText(bytes), 'pv-text', truncated));
   }
 
   const strs = printableRuns(bytes);
   pvSet(e.name, 'binary · strings',
-    strs.length ? `<pre class="pv-text">${escText(strs.join('\n'))}</pre>`
+    strs.length ? stringsNote(strs, bytes, size) + `<pre class="pv-text">${escText(strs.join('\n'))}</pre>`
       : `<p class="pv-note">${txt('ui.binary_size_printable_strings_first_value', { size: fmt.bytes(e.size), value: fmt.bytes(bytes.length) })}</p>`);
 }
 
@@ -4309,7 +4388,7 @@ async function loadTriage() {
       ${x.items && x.items.length ? `<div class="tri-items">${
         x.items.slice(0, 40).map(it => triageItem(x.kind, it)).join('')}${
         x.items.length > 40 ? `<div class="tri-more">and ${
-          x.items.length - 40} more</div>` : ''}</div>` : ''}
+          fmt.count((x.items_total ?? x.items.length) - 40)} more</div>` : ''}</div>` : ''}
       ${x.action ? `<button class="linkish" data-act="${x.action}"${
         x.part === undefined || x.part === null ? '' : ` data-part="${x.part}"`}
         >${actionLabel(x.action, x.not_run)}</button>` : ''}
@@ -4345,7 +4424,8 @@ function triageItem(kind, it) {
     return `<div class="tri-item ${it.severity === 'high' ? 'is-high' : ''}"
         data-path="${esc(it.path || '')}" data-part="${it.part ?? ''}"
         data-node="${esc(String(it.node ?? ''))}" data-name="${esc(it.name || '')}"
-        data-size="${it.size ?? 0}" data-deleted="${it.deleted ? 1 : 0}">
+        data-size="${it.size ?? 0}" data-deleted="${it.deleted ? 1 : 0}"
+        data-evidence="${it.evidence_id ?? ''}">
       <span class="tri-name">${esc(it.name)}</span>
       <span class="tri-says">.${esc(it.extension || '')} says ${
         esc(it.extension_says || '?')} → <b>${esc(it.content_is || '?')}</b></span>
@@ -4408,7 +4488,7 @@ async function openTriageItem(d) {
 async function runFileTypes() {
   const all = $('#ft-all')?.checked;
   const t = await api.post('filetypes/scan', { all_evidence: !!all });
-  const r = await awaitTask(t, txt('ui.verifying_file_types'), {
+  const r = await awaitTask(t, txt('ui.verifying_file_types'), { anyExhibit: true,
     modal: { title: txt('ui.verifying_file_types'),
              detail: txt('help.reading_first_few_hundred_bytes_every_file') },
   });
@@ -4427,7 +4507,7 @@ async function runFileTypes() {
 async function runRegistry() {
   const all = $('#ft-all')?.checked;
   const t = await api.post('registry/report', { all_evidence: !!all });
-  const r = await awaitTask(t, txt('ui.reading_registry'), {
+  const r = await awaitTask(t, txt('ui.reading_registry'), { anyExhibit: true,
     modal: { title: txt('ui.reading_well_known_registry_keys'),
              detail: txt('help.machine_identity_usb_storage_attached_networks_joined') },
   });
@@ -4470,15 +4550,27 @@ function renderRegistryReport() {
           ${sec.error ? `<p class="hint warn">${esc(sec.error)}</p>` : ''}
           ${sec.damage ? `<p class="hint warn">${esc(sec.damage)}</p>` : ''}
           ${sec.note ? `<p class="hint">${esc(sec.note)}</p>` : ''}
-          ${sec.rows && sec.rows.length ? `<table class="reg-vals"><thead><tr>${
-            Object.keys(sec.rows[0]).map(k => `<th>${esc(k)}</th>`).join('')
-          }</tr></thead><tbody>${sec.rows.map(row => `<tr>${
-            Object.values(row).map(v => `<td class="dv">${esc(v ?? '')}</td>`).join('')
-          }</tr>`).join('')}</tbody></table>` : ''}
+          ${sec.rows && sec.rows.length ? rowsTable(sec.rows) : ''}
         </details>`).join('')}
     </div>`).join('');
   pvSet(txt('ui.registry_well_known_keys'),
         txt('ui.count.hives', { count: hives.length }), body);
+}
+
+// A row as text: times read like any other, lists on one line.
+const plainRow = row => Object.fromEntries(Object.entries(row)
+  .filter(([, v]) => v != null && v !== '')
+  .map(([k, v]) => [k, typeof v === 'string' && hasZone(v) && /^\d{4}-\d\d-\d\dT/.test(v)
+    ? fmt.time(v) : typeof v === 'object' ? JSON.stringify(v) : v]));
+
+// Rows that do not all have the same fields, each value under its own heading.
+function rowsTable(rows) {
+  const cols = [...new Set(rows.flatMap(row => Object.keys(row)))];
+  return `<table class="reg-vals"><thead><tr>${
+    cols.map(k => `<th>${esc(k)}</th>`).join('')
+  }</tr></thead><tbody>${rows.map(row => `<tr>${
+    cols.map(k => `<td class="dv">${esc(row[k] ?? '')}</td>`).join('')
+  }</tr>`).join('')}</tbody></table>`;
 }
 
 function switchTo(state, { keepTree = false } = {}) {
@@ -4490,6 +4582,14 @@ function switchTo(state, { keepTree = false } = {}) {
   S.findHits = [];
   const staleFind = $('#find-results');
   if (staleFind) staleFind.innerHTML = '';
+  $('#find-actions').hidden = true;
+  tabCount('find', null);
+  S.carveHits = [];
+  $('#carve-results').innerHTML = '';
+  tabCount('carve', null);
+  S.hashRows = [];
+  $('#hash-results').innerHTML = '';
+  tabCount('hash', null);
   S.structures = [];
   S.lastEntry = null;
   applyOpened(state, { tree: !keepTree });
@@ -4650,12 +4750,36 @@ function tzDialog() {
 }
 
 function redrawDates() {
-  if (S.lastEntry) showEntry(S.lastEntry, partObj(S.scope.part));
+  if (inspecting.entry) {
+    showEntry(inspecting.entry, inspecting.part, inspecting.from,
+              inspecting.stream);
+  }
+  if (dirView.entries.length) renderDirView();
   if (S.timeline) redrawTimelineRows();
-  if (S.fileHits?.length) renderFileHits(S.fileHits, S.scope.part,
-                                         `${S.fileHits.length} hits`);
+  if (S.fileHits?.length && fileHitsShown) {
+    renderFileHits(S.fileHits, fileHitsShown.part, fileHitsShown.headline,
+                   fileHitsShown.prefix);
+  }
+  if (S.marks.length) renderMarks();
   renderTags?.();
+  if (!$('#art-results').hidden) artRedraw();
 }
+
+// The start of a long text, and that it is only that.
+const TEXT_SHOWN = 20000;
+function textHTML(text, cls = 'pv-text', more = false) {
+  const cut = text.length > TEXT_SHOWN;
+  return (cut || more ? `<p class="hint">${esc(cut
+    ? txt(more ? 'ui.cut.text_of_more' : 'ui.cut.text',
+          { shown: fmt.count(TEXT_SHOWN), total: fmt.count(text.length) })
+    : txt('ui.cut.part_read'))}</p>` : '')
+    + `<pre class="${cls}">${escText(cut ? text.slice(0, TEXT_SHOWN) : text)}</pre>`;
+}
+
+// Said above a list that has more than it shows.
+const listCut = (shown, total) => (total > shown
+  ? `<p class="hint">${esc(txt('ui.cut.list',
+      { shown: fmt.count(shown), total: fmt.count(total) }))}</p>` : '');
 
 async function openArchive(e, part) {
   const r = await api.get('archive', { part: partOffset(part),
@@ -4686,7 +4810,7 @@ async function openArchive(e, part) {
       <span class="zsize">${fmt.bytes(x.size)}</span>
       <span class="zmeta">${esc(x.method)}${x.encrypted ? ' · locked' : ''}${
         x.modified ? ' · ' + esc(x.modified.replace('T', ' ')) : ''}</span>
-      ${x.findings.length ? `<span class="zwarn">${esc(x.findings[0])}</span>` : ''}
+      ${x.findings.length ? `<span class="zwarn">${x.findings.map(esc).join('<br>')}</span>` : ''}
     </div>`).join('');
 
   pvSet(e.name, head, `
@@ -4704,7 +4828,8 @@ async function openArchiveEntry(i) {
   const item = a.info.items.filter(x => !x.is_dir)[i];
   if (!item) return;
   const r = await api.get('archive', {
-    part: a.part, entry: JSON.stringify(a.entry), inner: item.name,
+    part: partOffset(a.part), entry: JSON.stringify(a.entry),
+    inner: item.name, at: item.offset ?? undefined,
     snap: snapParam(a.part) });
   if (r.error) return toast(r.error);
   const bytes = Uint8Array.from(atob(r.preview || ''), c => c.charCodeAt(0));
@@ -4726,7 +4851,7 @@ async function openArchiveEntry(i) {
       kind.mime};base64,${b64}"></div>`);
   }
   if (looksTextual(bytes)) {
-    return show(`<pre class="pv-text">${escText(decodeText(bytes).slice(0, 20000))}</pre>`);
+    return show(textHTML(decodeText(bytes), 'pv-text', !!r.truncated));
   }
   show(`<p class="pv-note">${txt('help.binary_size_inline_viewer_type_inside_archive', { Binary: esc(kind?.label || kind?.ext || 'Binary'), size: fmt.bytes(item.size) })}</p>`);
 }
@@ -4765,6 +4890,7 @@ function partIn(evId, offset) {
 function renderURL(e, part, as) {
   const q = new URLSearchParams({ part: String(partOffset(part)),
                                   entry: JSON.stringify(e) });
+  nameExhibit(q, part);
   if (as) q.set('as', as);
   const snap = snapParam(part);
   if (snap != null) q.set('snap', String(snap));
@@ -4811,7 +4937,7 @@ async function openPdf(e, part) {
     : `<p class="pv-note">${info.encrypted
         ? txt('ui.pdf.not_rendered_encrypted')
         : txt('ui.pdf.not_rendered_active')}</p>
-       ${info.text ? `<pre class="pv-text">${escText(info.text.slice(0, 20000))}</pre>`
+       ${info.text ? textHTML(info.text)
          : '<p class="hint">No extractable text either.</p>'}`;
 
   pvSet(e.name, `pdf · ${meta}`, `
@@ -4904,9 +5030,9 @@ function renderRegistry(r) {
         <button class="ghost reg-del" id="reg-del">${txt('ui.render_registry.deleted')}</button>
       </div>
       ${rp ? `<div class="notice${rp.recovered ? ' ok' : ''}">${
-        esc(rp.summary || '')}${(rp.findings || []).length
-          ? '<br>' + esc(rp.findings[0]) : ''}</div>`
-        : info.dirty ? `<div class="notice">${esc(info.findings[0] || '')}</div>`
+        esc(rp.summary || '')}${(rp.findings || [])
+          .map(f => '<br>' + esc(f)).join('')}</div>`
+        : info.dirty ? `<div class="notice">${(info.findings || []).map(esc).join('<br>')}</div>`
         : reg.entry.memory_hive && (info.findings || []).length
           ? `<div class="notice">${info.findings.map(esc).join('<br>')}</div>` : ''}
       ${info.lost ? `<div class="notice bad">${esc(info.lost)}</div>` : ''}
@@ -5008,7 +5134,7 @@ async function openEventLog(entry, part, offset = 0) {
 
   const rows = recs.map((x, i) => `
     <tr data-i="${i}" class="${x.unsupported ? 'is-del' : ''}">
-      <td class="dt">${esc((x.written_at || '').replace('T', ' ').slice(0, 19))}</td>
+      <td class="dt">${esc(fmt.time(x.written_at))}</td>
       <td class="sz">${esc(x.event_id ?? '—')}</td>
       <td class="nm">${esc(x.level || '')}</td>
       <td class="nm">${esc(x.provider || '')}</td>
@@ -5077,6 +5203,10 @@ async function openEventLog(entry, part, offset = 0) {
     }));
 }
 
+const SQLITE_ROWS = 5000;
+// No value at all, which an empty text is not.
+const NULL_CELL = '<td class="dv"><span class="dim">NULL</span></td>';
+
 const sq = { entry: null, part: null, table: null, info: null, tables: [],
              raw: false, last: null };
 
@@ -5084,7 +5214,7 @@ async function openSqlite(entry, part, table = null, recover = false) {
   const token = Symbol();
   pvToken = token;
   const t = await api.post('sqlite', {
-    part: part.offset, entry, table, recover, limit: 5000,
+    part: part.offset, entry, table, recover, limit: SQLITE_ROWS, recover_limit: SQLITE_ROWS,
     snap: snapParam(part) });
   const r = await awaitTask(t, txt('ui.reading_database'));
   if (pvToken !== token) return;
@@ -5115,12 +5245,14 @@ function renderSqlite(r) {
     const recs = r.recovered.records || [];
     const c = r.recovered.counts || {};
     body = `<div class="reg-meta">${txt('help.recovered_free_space_freeblock_deleted_cells_unallocated', { freeblock: c.freeblock || 0, unallocated: c.unallocated || 0, freelist: c.freelist || 0 })}</div>
+      ${recs.length >= SQLITE_ROWS ? `<p class="hint">${esc(txt('ui.cut.first',
+        { shown: fmt.count(recs.length) }))}</p>` : ''}
       ${recs.length ? `<table class="reg-vals"><thead><tr><th>Page</th>
         <th>Recovered from</th><th>Values</th></tr></thead><tbody>
-        ${recs.slice(0, 2000).map(x => `<tr class="is-del">
+        ${recs.map(x => `<tr class="is-del">
           <td class="ty">${x.page}</td><td class="ty">${esc(x.source)}</td>
           <td class="dv">${esc(x.values.map(v => v === null ? '∅'
-            : String(v)).join(' | ').slice(0, 300))}</td></tr>`).join('')}
+            : String(v)).join(' | '))}</td></tr>`).join('')}
       </tbody></table>` : '<p class="empty">Nothing recoverable.</p>'}`;
   } else if (r.table) {
     const cols = r.table.columns?.length ? r.table.columns
@@ -5135,18 +5267,24 @@ function renderSqlite(r) {
       <button class="linkish" id="sq-raw">${sq.raw ? 'show decoded'
         : 'show stored values'}</button>.</p>` : '';
 
-    body = r.table.rows.length ? legend + `<table class="reg-vals">
+    const cut = r.table.truncated ? `<p class="hint">${esc(txt('ui.cut.first',
+      { shown: fmt.count(r.table.rows.length) }))}</p>` : '';
+    const lost = r.table.note
+      ? `<div class="notice bad">${esc(r.table.note)}</div>` : '';
+
+    body = r.table.rows.length ? lost + cut + legend + `<table class="reg-vals">
       <thead><tr>${cols.map(c => `<th>${esc(c)}${
         dcol[c] ? '<span class="dq" title="interpreted for display">*</span>' : ''
         }</th>`).join('')}</tr></thead>
-      <tbody>${r.table.rows.slice(0, 2000).map((row, i) => `<tr>${cols.map(c => {
-        const stored = String(row[c] ?? '');
+      <tbody>${r.table.rows.map((row, i) => `<tr>${cols.map(c => {
+        if (row[c] == null) return NULL_CELL;
+        const stored = String(row[c]);
         const d = dec[i] && dec[i][c];
         if (d == null || sq.raw) return `<td class="dv">${esc(stored)}</td>`;
         return `<td class="dv is-dec" title="stored: ${esc(stored)}">${
           esc(String(d))}</td>`;
       }).join('')}</tr>`).join('')}</tbody></table>`
-      : `<p class="empty">${txt('ui.table_empty')}</p>`;
+      : lost + `<p class="empty">${txt('ui.table_empty')}</p>`;
   } else {
     body = `<p class="empty">${txt('ui.render_sqlite.pick_table')}</p>`;
   }
@@ -5229,7 +5367,8 @@ function renderEse(r) {
         <thead><tr>${tb.columns.map(c =>
           `<th title="${esc(tb.types?.[c] || '')}">${esc(c)}</th>`).join('')}</tr></thead>
         <tbody>${tb.rows.map(row => `<tr>${tb.columns.map(c =>
-          `<td class="dv">${esc(eseCell(row[c]))}</td>`).join('')}</tr>`).join('')}</tbody>
+          (row[c] === null ? NULL_CELL
+            : `<td class="dv">${esc(eseCell(row[c]))}</td>`)).join('')}</tr>`).join('')}</tbody>
       </table>` : `<p class="empty">${txt('ui.table_empty')}</p>`);
   } else {
     body = `<p class="empty">${txt('ui.render_sqlite.pick_table')}</p>`;
@@ -5256,6 +5395,14 @@ function renderEse(r) {
     openEse(eseView.entry, eseView.part, null));
 }
 
+const LEVELDB_ROWS = 3000;
+
+function cutValue(value, most) {
+  const v = String(value ?? '');
+  return esc(v.slice(0, most)) + (v.length > most ? ` <span class="dim">${
+    esc(txt('ui.cut.value', { more: fmt.count(v.length - most) }))}</span>` : '');
+}
+
 async function openLevelDb(entry, part) {
   const token = Symbol();
   pvToken = token;
@@ -5274,16 +5421,17 @@ async function openLevelDb(entry, part) {
   pvSet(entry.name, `${r.count} entries${isLs ? ' · local storage' : ''}`, `
     <div class="pv-dir">
       ${(r.findings || []).map(f => `<div class="notice">${esc(f)}</div>`).join('')}
+      ${listCut(LEVELDB_ROWS, rows.length)}
       <div class="dv-body">
         <table class="reg-vals">
           <thead><tr>${isLs ? '<th>Origin</th><th>Key</th>'
             : '<th>Key</th>'}<th>${txt('ui.open_level_db.value')}</th></tr></thead>
-          <tbody>${rows.slice(0, 3000).map(x => `
+          <tbody>${rows.slice(0, LEVELDB_ROWS).map(x => `
             <tr class="${x.deleted ? 'is-del' : ''}">
               ${isLs ? `<td class="nm">${esc(x.origin || '')}</td>` : ''}
               <td class="nm">${esc(x.key || '')}</td>
               <td class="dv">${x.deleted ? '<em>deleted</em>'
-                : esc(String(x.value ?? '').slice(0, 300))}</td>
+                : cutValue(x.value, 2000)}</td>
             </tr>`).join('')}</tbody>
         </table>
       </div>
@@ -5411,7 +5559,7 @@ async function maybeUnlock(part, asked = true) {
         ? { part: part.offset, memory_keys: true }
         : dlg.returnValue === 'autounlock' ? { part: part.offset, auto_unlock: true }
         : { part: part.offset, secret, keyfile });
-      const r = await awaitTask(t, 'Unlocking', {
+      const r = await awaitTask(t, 'Unlocking', { anyExhibit: true,
         modal: { title: txt('ui.unlocking_volume'),
                  detail: dlg.returnValue === 'autounlock' ? txt('ui.unlock.auto_unlock_wait') : txt('help.deriving_key_entered_format_specifies_about_million') },
       });
@@ -5627,7 +5775,7 @@ async function exportFolder(e, part, { addExhibit = false } = {}) {
     add_exhibit: addExhibit,
     snap: snapParam(part) });
   if (t.error) return toast(t.error);
-  const r = await awaitTask(t, 'Exporting ' + (e.name || 'folder'), {
+  const r = await awaitTask(t, 'Exporting ' + (e.name || 'folder'), { anyExhibit: true,
     modal: { title: 'Exporting ' + (e.name || 'folder'),
              detail: txt('messages.every_file_beneath_each_hashed_recorded_manifest') },
   });
@@ -5652,17 +5800,23 @@ async function pickPath({ mode = 'open', title = '', dir = '', file = '',
 }
 
 function rangeMenu({ offset, length, part = null, label = 'range', ext = '',
-                     fragments = null }) {
+                     fragments = null, partial = false, evidence = null }) {
   const len = Math.max(1, length || 1);
   const items = [
-    { label: txt('ui.show_bytes'), action: () => jumpTo(part, offset, len) },
+    { label: txt('ui.show_bytes'), action: () => jumpTo(part, offset, len, evidence) },
     { sep: true },
     { label: 'Mark…',
-      action: () => markIn(part, offset, len, label, 'result') },
+      action: async () => {
+        if (await useOwner({ ev_id: evidence })) {
+          markIn(part, offset, len, label, 'result');
+        }
+      } },
     { label: txt('ui.export_bytes'), exportOnly: true,
-      action: () => exportRange({ offset, length: len, part, ext, fragments }) },
+      action: () => exportRange({ offset, length: len, part, ext, fragments,
+                                    partial, evidence }) },
     { label: txt('ui.export_bytes_2'), exportOnly: true,
-      action: () => exportRangeAs({ offset, length: len, part, ext, label, fragments }) },
+      action: () => exportRangeAs({ offset, length: len, part, ext, label,
+                                      fragments, partial, evidence }) },
     { sep: true },
     { label: txt('ui.copy_offset'), action: () => copyText('0x' + fmt.hex(offset, 8)) },
   ];
@@ -5670,11 +5824,18 @@ function rangeMenu({ offset, length, part = null, label = 'range', ext = '',
 }
 
 async function exportRange({ offset, length, part = null, ext = '', dest = null,
-                             fragments = null }) {
+                             fragments = null, partial = false,
+                             evidence = null }) {
   const r = await api.post('export', { part: part ?? undefined, offset, length,
-                                       ext: ext || undefined, dest, fragments });
+                                       ext: ext || undefined, dest, fragments,
+                                       partial },
+                           evidence ?? S.activeId);
   if (r.error) return toast(r.error);
   toast(txt('messages.toast.exported_with_digest', { size: fmt.bytes(r.bytes), digest: (r.sha256 || '').slice(0, 16) }), 'action');
+  if (r.short) {
+    toast(txt('messages.export.short', { got: fmt.bytes(r.bytes),
+                                         asked: fmt.bytes(r.bytes + r.short) }));
+  }
 }
 
 async function exportRangeAs(spec) {
@@ -5803,7 +5964,7 @@ function renderAttackList() {
           <span class="off">${esc(r.target_kind)}</span>
         </div>
         <div class="name">${esc(r.technique_name || '')}</div>
-        <div class="path">${esc(r.target_ref)}${r.note ? ' · ' + esc(r.note) : ''}</div>
+        <div class="path">${esc(r.target_label || r.target_ref)}${r.note ? ' · ' + esc(r.note) : ''}</div>
         <div class="meta">${r.asserted
           ? `asserted by ${esc(r.examiner || 'unattributed')}`
           : `proposed by the tool — not confirmed`} · ${fmt.time(r.created_at)}
@@ -5888,14 +6049,14 @@ async function tagDialog(entry, part) {
 }
 
 async function attackArtefactDialog(kind, index, label, part) {
-  $('#attack-artefact-item').textContent = label || `${kind} #${index}`;
+  $('#attack-artefact-item').textContent = label || `${kind} ${index}`;
   const dlg = $('#dlg-attack-artefact');
   dlg.dataset.kind = kind;
   dlg.dataset.index = index;
   dlg.dataset.part = part ?? 0;
   $('#attack-artefact-technique').value = '';
   $('#attack-artefact-text').value = '';
-  const r = await loadAttack(kind);
+  const r = await loadAttack(kind === 'shimcache' ? 'appcompat' : kind);
   fillAttackPicker(r && r.suggestions, 'attack-artefact-technique',
                    'attack-artefact-note');
   dlg.showModal();
@@ -6140,9 +6301,15 @@ $('#busy-cancel').addEventListener('click', async () => {
   pollTasks();
 });
 
+// `anyExhibit` is for work that is not about the exhibit on screen alone. The
+// result of any other is dropped once another exhibit is on screen, so that it
+// is never shown there as that one's.
 async function awaitTask(task, label, { modal = null, onPartial = null,
-                                        indeterminate = false } = {}) {
+                                        indeterminate = false,
+                                        anyExhibit = false } = {}) {
   if (task.error) { toast(task.error); return null; }
+  const asked = S.activeId;
+  const moved = () => !anyExhibit && asked != null && S.activeId !== asked;
   const mine = modal ? busy.open(modal.title, modal.detail, task.id) : null;
   pollTasks();
   let wait = 30;
@@ -6154,7 +6321,7 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
                                                 : { id: task.id });
       if (onPartial && t.new && t.new.length) {
         seen += t.new.length;
-        onPartial(t.new, t);
+        if (!moved()) onPartial(t.new, t);
       }
       trackTask(task.id, nameOf(t), t.progress || 0);
       if (modal) {
@@ -6167,6 +6334,12 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
         }
       }
       if (t.state !== 'running') noteDamage(t.damage, true);
+      if (t.state === 'done' && moved()) {
+        const ev = S.exhibits.find(x => x.evidence_id === asked);
+        toast(txt('messages.task.other_exhibit', {
+          what: nameOf(t), exhibit: (ev && ev.label) || asked }));
+        return null;
+      }
       if (t.state === 'done') return t.result;
       if (t.state === 'cancelled') { toast(txt('messages.toast.cancelled'), 'task'); return null; }
       if (t.state === 'error') { toast(t.error); return null; }
@@ -6199,8 +6372,6 @@ const profileKey = (part, scope = S.scope) => {
   return `${base}:file:${node}${scope.stream ? ':' + scope.stream : ''}${
     scope.snap != null ? `:snap:${scope.snap}` : ''}`;
 };
-let profileToken = null;
-
 let volmapToken = null;
 
 async function loadVolumeMap() {
@@ -6221,11 +6392,31 @@ async function loadVolumeMap() {
   core.draw();
 }
 
+// Those being made. The volume is in view for a moment before each file
+// opened from it, and one is enough however many are opened meanwhile.
+const profiling = new Map();
+
 async function runProfile() {
   if (!S.open) return;
   const key = profileKey(S.scope.part);
-  const token = Symbol();
-  profileToken = token;
+  if (!profiling.has(key)) {
+    const run = makeProfile().catch(() => null).then(res => {
+      // Forgotten meanwhile when another case was opened.
+      if (profiling.get(key) !== run) return;
+      profiling.delete(key);
+      if (res) profileCache.set(key, res);
+    });
+    profiling.set(key, run);
+  }
+  await profiling.get(key);
+  const res = profileCache.get(key);
+  if (!res || key !== profileKey(S.scope.part)) return;
+  S.profile = res;
+  renderLegend();
+  core.draw();
+}
+
+async function makeProfile() {
   const buckets = S.scope.file
     ? Math.max(1, Math.min(1200, S.scope.size || 1)) : 1200;
   const t = await api.post('profile', {
@@ -6233,14 +6424,7 @@ async function runProfile() {
     entry: S.scope.entry || undefined,
     stream: S.scope.stream || undefined,
     snap: S.scope.snap ?? undefined });
-  const res = await awaitTask(t, 'Profiling');
-  if (profileToken !== token) return;
-  if (res) {
-    profileCache.set(key, res);
-    S.profile = res;
-    renderLegend();
-    core.draw();
-  }
+  return awaitTask(t, 'Profiling', { anyExhibit: true });
 }
 
 function coverageLabel(p) {
@@ -6262,19 +6446,30 @@ function renderLegend() {
     + coverageLabel(S.profile);
 }
 
+// What a verification came to: every stored hash and what the reader found
+// wrong with the container, as the engine weighed them.
+function verdictOf(ev) {
+  if (!ev || !ev.verified_at) return null;
+  return (ev.verification && ev.verification.verdict) || 'no_stored_hash';
+}
+
 // The hash badge for one exhibit, from what the case has on record: a
 // verification outlives the session that ran it.
 function showIntegrity(ev) {
   const badge = $('#integrity');
   badge.hidden = false;
   const ran = ev && ev.verified_at;
+  const verdict = verdictOf(ev);
   if (!ran) {
     badge.dataset.state = 'unchecked';
     badge.textContent = txt('ui.hashes_unchecked');
-  } else if (ev.stored_md5 && ev.verified_md5 === ev.stored_md5) {
+  } else if (verdict === 'verified') {
     badge.dataset.state = 'verified';
     badge.textContent = txt('ui.hashes_verified');
-  } else if (ev.stored_md5) {
+  } else if (verdict === 'verified_with_findings') {
+    badge.dataset.state = 'failed';
+    badge.textContent = txt('ui.hashes_verified_findings');
+  } else if (verdict === 'mismatch') {
     badge.dataset.state = 'failed';
     badge.textContent = txt('ui.hash_mismatch');
   } else {
@@ -6284,26 +6479,29 @@ function showIntegrity(ev) {
 }
 
 async function runVerify() {
+  const asked = S.activeId;
   const t = await api.post('verify');
-  const r = await awaitTask(t, 'Verifying');
+  const r = await awaitTask(t, 'Verifying', { anyExhibit: true });
   if (!r) return;
-  const ev = S.caseInfo?.evidence?.find(e => e.id === S.activeId);
+  const ev = S.caseInfo?.evidence?.find(e => e.id === asked);
+  const kept = { verified_at: new Date().toISOString(),
+                 verified_md5: r.computed_md5, verified_sha1: r.computed_sha1,
+                 stored_md5: r.stored_md5, stored_sha1: r.stored_sha1,
+                 verification: r.kept || { verdict: r.verdict,
+                                           findings: r.findings || [] } };
   if (ev) {
-    ev.verified_md5 = r.computed_md5;
-    ev.verified_sha1 = r.computed_sha1;
-    ev.verified_at = new Date().toISOString();
-    if (!ev.stored_md5 && r.stored_md5) ev.stored_md5 = r.stored_md5;
-    showIntegrity(ev);
-  } else {
-    showIntegrity({ verified_at: 'now', stored_md5: r.stored_md5,
-                    verified_md5: r.computed_md5 });
+    Object.assign(ev, kept, {
+      stored_md5: ev.stored_md5 || r.stored_md5,
+      stored_sha1: ev.stored_sha1 || r.stored_sha1 });
   }
+  const here = S.activeId === asked;
+  if (here) showIntegrity(ev || kept);
   // The verdict weighs every stored hash and what the reader found wrong
   // with the container; md5_match alone said "match" over a damaged image.
   const nFind = (r.findings || []).length;
   // Damage to a chunk is only seen when it is read, so the full read just
   // done may have found more than opening did; the image panel shows these.
-  if (r.findings && S.image) S.image.findings = r.findings.slice();
+  if (here && r.findings && S.image) S.image.findings = r.findings.slice();
   const verdict = r.verdict || (r.md5_match ? 'verified' : 'no_stored_hash');
   if (verdict === 'verified') {
     toast(txt('messages.acquisition_hashes_match_media'));
@@ -6317,7 +6515,8 @@ async function runVerify() {
     toast(txt('messages.no_stored_hash_computed', { md5: r.computed_md5 })
           + (r.note ? ' ' + r.note : ''));
   }
-  showPartition(S.image);
+  renderTree();
+  if (here) showPartition(S.image);
 }
 
 function scopeOptions() {
@@ -6417,7 +6616,8 @@ function renderCarve(part) {
     const h = S.carveHits[+el.dataset.i];
     return h && rangeMenu({ offset: h.offset, length: h.length,
                             part: carvePart(el), ext: h.ext,
-                            fragments: h.fragments,
+                            fragments: h.fragments, partial: !!h.partial,
+                            evidence: h.evidence,
                             label: carveLabel(h) });
   });
   core.draw();
@@ -6453,15 +6653,15 @@ function showCarveHit(h, part) {
       <button class="ghost" id="btn-carve-export"${S.readOnly ? ' disabled' : ''}>${txt('ui.show_entry.export')}</button>
       <button class="ghost" id="btn-carve-mark">${txt('ui.show_carve_hit.mark')}</button>
     </div>`;
-  $('#btn-carve-export').addEventListener('click', async () => {
-    const r = await api.post('export', { part, offset: h.offset,
-      length: h.length, ext: h.ext, fragments: h.fragments,
-      partial: !!h.partial });
-    toast(txt('messages.toast.exported_with_digest', { size: fmt.bytes(r.bytes), digest: r.sha256.slice(0, 16) }), 'action');
+  $('#btn-carve-export').addEventListener('click', () =>
+    exportRange({ part, offset: h.offset, length: h.length, ext: h.ext,
+                  fragments: h.fragments, partial: !!h.partial,
+                  evidence: h.evidence }));
+  $('#btn-carve-mark').addEventListener('click', async () => {
+    if (await useOwner({ ev_id: h.evidence })) {
+      markIn(part, h.offset, h.length, carveLabel(h), 'carver');
+    }
   });
-  $('#btn-carve-mark').addEventListener('click', () =>
-    markIn(part, h.offset, h.length, carveLabel(h),
-             'carver'));
 }
 
 const CARVE_CATEGORY = {
@@ -6815,6 +7015,7 @@ async function doFind() {
     el => rangeMenu({ offset: +el.dataset.off,
                       length: +(el.dataset.len || 1),
                       part: el.dataset.part === '' ? null : +el.dataset.part,
+                      evidence: (S.findHits[+el.dataset.i] || {}).evidence,
                       label: txt('ui.search_hit') }));
   tabCount('find', r.hits.length);
 }
@@ -6870,7 +7071,7 @@ async function doFileFind(part, terms, encodings, mode) {
     tabCount('find', 0);
     return;
   }
-  renderFileHits(r.hits, part, `${r.hits.length} hits${
+  renderFileHits(S.fileHits, part, `${r.hits.length} hits${
     where ? ' across ' + where : ''} · ${r.searched} files read`
     + ` · ${fmt.bytes(r.bytes_read)}${r.truncated ? ' · hit limit reached' : ''}`,
     coverage);
@@ -6896,9 +7097,8 @@ async function refreshIndexState() {
 
 async function buildIndex() {
   const t = await api.post('search/index',
-                           { filters: currentFilters(), full: true,
-                             whole_disk: true });
-  const r = await awaitTask(t, 'Indexing', {
+                           { full: true, whole_disk: true });
+  const r = await awaitTask(t, 'Indexing', { anyExhibit: true,
     modal: { title: txt('ui.indexing_whole_disk'),
              detail: txt('help.every_partition_plus_unallocated_space_gaps_runs') },
   });
@@ -6955,7 +7155,7 @@ async function doIndexedFind(part, terms) {
     $('#find-actions').hidden = true;
     tabCount('find', 0);
   } else {
-    renderFileHits(r.hits, part, `${r.hits.length} hits from ${
+    renderFileHits(S.fileHits, part, `${r.hits.length} hits from ${
       r.indexed_documents.toLocaleString()} indexed documents${
       r.truncated ? ' · truncated' : ''}`, note);
   }
@@ -6993,14 +7193,17 @@ async function openSavedSearch(id) {
   if (r.error) return toast(r.error);
   const part = r.part;
   const hits = r.hits.map(h => ({
-    name: h.name, path: h.path, size: h.size, deleted: !!h.deleted,
+    evidence: h.evidence_id ?? r.evidence_id ?? undefined,
+    part: h.part ?? r.part, snap: h.snap, snap_name: h.snap_name,
+    kind: h.kind || undefined, raw: !!h.raw, offset: h.offset,
+    more_in_file: h.more_in_file, name: h.name, path: h.path, size: h.size, deleted: !!h.deleted,
     is_dir: !!h.is_dir, modified: h.modified, where: h.where_found,
     term: h.term, context: h.context, file_offset: h.file_offset,
     node: h.node, entry: null,
   }));
   S.fileHits = hits.map(stampExhibit);
-  renderFileHits(hits, part, `saved "${r.name}" · ${hits.length} hits · ${
-    fmt.time(r.created_at)}`);
+  renderFileHits(S.fileHits, part, `saved "${r.name}" · ${hits.length} hits · ${
+    fmt.time(r.created_at)}${r.summary ? ' · ' + r.summary : ''}`);
   $('#find-actions').hidden = true;
 }
 
@@ -7014,13 +7217,18 @@ async function saveCurrentSearch() {
     part: S.lastSearchPart,
     query: { terms: $('#find-terms').value, mode: $('#find-mode').value },
     hits: S.fileHits,
+    summary: fileHitsShown && fileHitsShown.headline,
   });
   if (r.error) return toast(r.error);
   await loadSavedSearches();
   toast(txt('messages.toast.saved_name', { name: name }), 'action');
 }
 
+// What the list of hits was drawn from, to draw it again or to keep it.
+let fileHitsShown = null;
+
 function renderFileHits(hits, part, headline, prefix = '') {
+  fileHitsShown = { part, headline, prefix };
   const box = $('#find-results');
   $('#find-actions').hidden = !hits.length;
   if (!hits.length) {
@@ -7054,7 +7262,10 @@ function renderFileHits(hits, part, headline, prefix = '') {
   bindResults(box, el => openHit(hits[+el.dataset.i], part),
     el => {
       const h = hits[+el.dataset.i];
-      return h && h.entry ? entryMenu(h.entry, partObj(part)) : null;
+      const p = h && h.entry && inSnapshot(
+        partIn(h.evidence, h.part != null && h.part !== ''
+          ? Number(h.part) : partOffset(part)), h);
+      return p ? entryMenu(h.entry, p) : null;
     });
   tabCount('find', hits.length);
 }
@@ -7087,7 +7298,7 @@ async function doHash() {
 async function hashScope(part, scope, entry, label) {
   const t = await api.post('hash', {
     part: partOffset(part), scope, entry, snap: snapParam(part),
-    filters: scope === 'all' ? currentFilters() : null,
+    filters: null,
   });
   const r = await awaitTask(t, label ? `Hashing ${label}` : 'Hashing', {
     modal: { title: label ? `Hashing ${label}` : txt('ui.hashing_files'),
@@ -7220,8 +7431,9 @@ function renderSimilar(r) {
     tabCount('hash', 0);
     return;
   }
-  const summary = txt('ui.render_similar.summary', { pairs: pairs.length });
+  const summary = txt('ui.render_similar.summary', { pairs: r.total ?? pairs.length });
   box.innerHTML = `<div class="results-head">${esc(summary)}</div>` +
+    listCut(pairs.length, r.total ?? pairs.length) +
     pairs.map(p => `
       <div class="result">
         <div class="top">
@@ -7261,6 +7473,11 @@ let artMode = 'recyclebin';
 
 const artCache = new Map();
 const artKey = (mode, part) => `${mode}:${part}`;
+
+// Draws the artefact list on screen again, as when the display zone changes.
+const artRedraw = () => {
+  if (artPick) return showArtPick(+$('#art-scope').value);
+};
 
 const ART_RENDER = {
   vss: renderVss, browser: renderBrowser, appcompat: renderAppcompat,
@@ -7404,6 +7621,7 @@ function renderBrowserSlice(r, part, product, kind) {
   const dl = (r.downloads || []).filter(wanted);
   const ck = (r.cookies || []).filter(wanted);
   const ca = (r.cache || []).filter(wanted);
+  let items, what;
   if (kind === 'Cookies') {
     return drawCookieList($('#art-results'), ck, product);
   }
@@ -7424,6 +7642,8 @@ function renderBrowserSlice(r, part, product, kind) {
   drawBrowserList($('#art-results'), items, product, what, kind === 'Downloads');
 }
 
+const BROWSER_ROWS = 5000;
+
 function drawCookieList(box, items, product) {
   if (!items.length) {
     box.innerHTML = `<p class="empty">${txt('ui.cookies_product', { product: esc(product) })}</p>`;
@@ -7435,11 +7655,11 @@ function drawCookieList(box, items, product) {
         count: items.length,
         hosts: new Set(items.map(c => c.host)).size.toLocaleString() })}${
       enc ? ' · ' + txt('ui.browser.values_encrypted', { count: enc })
-          : ''}</div>
+          : ''}</div>${listCut(BROWSER_ROWS, items.length)}
     <table class="dv-list">
       <thead><tr><th>${txt('ui.draw_cookie_list.host')}</th><th>${txt('ui.render_registry.name')}</th><th>${txt('ui.draw_cookie_list.path')}</th>
         <th>${txt('ui.draw_cookie_list.created')}</th><th>${txt('ui.last_reached')}</th><th>${txt('ui.draw_cookie_list.expires')}</th><th>${txt('ui.draw_cookie_list.flags')}</th></tr></thead>
-      <tbody>${items.slice(0, 5000).map(c => `
+      <tbody>${items.slice(0, BROWSER_ROWS).map(c => `
         <tr>
           <td class="nm">${esc(c.host || '')}</td>
           <td>${esc(c.name || '')}</td>
@@ -7461,7 +7681,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
   }
   box.innerHTML = `<div class="results-head">${esc(product)} · ${
       items.length.toLocaleString()} ${what}</div>` +
-    items.slice(0, 5000).map((h, i) => asDownloads ? `
+    listCut(BROWSER_ROWS, items.length) +
+    items.slice(0, BROWSER_ROWS).map((h, i) => asDownloads ? `
       <div class="result" data-i="${i}">
         <div class="top">
           <span class="kind">${txt('ui.draw_browser_list.download')}</span>
@@ -7494,7 +7715,8 @@ function drawCacheList(box, items, product) {
   }
   box.innerHTML = `<div class="results-head">${esc(product)} · ${
       txt('ui.browser.cache_entries', { count: items.length })}</div>` +
-    items.slice(0, 5000).map((h, i) => `
+    listCut(BROWSER_ROWS, items.length) +
+    items.slice(0, BROWSER_ROWS).map((h, i) => `
       <div class="result" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(h.source || '')}</span>
@@ -7502,8 +7724,10 @@ function drawCacheList(box, items, product) {
         </div>
         <div class="name">${esc(h.url || '')}</div>
         <div class="path">${esc(h.path || '')}</div>
-        <div class="meta">${h.last_modified || h.last_fetched
-          ? fmt.time(h.last_modified || h.last_fetched) : 'no timestamp'}${
+        <div class="meta">${[
+          h.last_fetched && txt('ui.browser.cache_fetched', { when: fmt.time(h.last_fetched) }),
+          h.last_modified && txt('ui.browser.cache_modified', { when: fmt.time(h.last_modified) }),
+        ].filter(Boolean).join(' · ') || 'no timestamp'}${
           h.status ? ' · HTTP ' + h.status : ''}${
           h.content_type ? ' · ' + esc(h.content_type) : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
@@ -7805,7 +8029,7 @@ async function doArtifacts(force = false) {
     return r ? renderWallets(cacheArtefact('wallets', part, r), part) : null;
   }
   if (artMode === 'usn') {
-    const have = await api.get('usn', { limit: 1 });
+    const have = await api.get('usn', { part, limit: 1 });
     if (have.loaded && have.part === part) {
       usnPage = 0; usnQuery = ''; usnReason = '';
       artCache.set(artKey('usn', part), true);
@@ -7824,7 +8048,7 @@ async function doArtifacts(force = false) {
     return loadUsn(part);
   }
   if (artMode === 'logfile') {
-    const have = await api.get('logfile', { limit: 1 });
+    const have = await api.get('logfile', { part, limit: 1 });
     if (!(have.loaded && have.part === part)) {
       const t = await api.post('logfile', { part });
       const r = await awaitTask(t, txt('ui.tree.logfile'), {
@@ -7880,7 +8104,9 @@ async function doArtifacts(force = false) {
 // ---- Diff (issue #74): two exhibits, or live volume vs one of its VSS
 // snapshots. Server walks both trees and compares per path.
 
-let diffPartsLoaded = false;
+// The volumes the two lists were filled with, to fill them again when an
+// exhibit or a volume has been added.
+let diffPartsLoaded = null;
 
 function renderDiffPanel() {
   const box = $('#diff-results');
@@ -7888,14 +8114,18 @@ function renderDiffPanel() {
     box.innerHTML = `<p class="empty">${txt('ui.open_image_see_volume_structure')}</p>`;
     return;
   }
-  if (diffPartsLoaded) return;
-  diffPartsLoaded = true;
+  const now = JSON.stringify((S.exhibits || []).map(ev => [ev.evidence_id,
+    partsOf(ev).map(p => [p.offset, p.detected || null])]));
+  if (diffPartsLoaded === now) return;
+  const first = diffPartsLoaded === null;
+  diffPartsLoaded = now;
 
   const items = (S.exhibits && S.exhibits.length)
     ? S.exhibits
     : [{ evidence_id: S.evidenceId ?? null, label: S.image.segments[0] }];
   const fill = (sel) => {
     const el = $(sel);
+    const was = el.value;
     el.innerHTML = '';
     for (const ev of items) {
       const parts = partsOf(ev);
@@ -7907,11 +8137,16 @@ function renderDiffPanel() {
         el.appendChild(o);
       }
     }
-    el.addEventListener('change', () => loadDiffSnaps(sel));
+    if ([...el.options].some(o => o.value === was)) el.value = was;
+    if (first) el.addEventListener('change', () => loadDiffSnaps(sel));
   };
   fill('#diff-a');
   fill('#diff-b');
-  if ($('#diff-b').options.length > 1) $('#diff-b').selectedIndex = 1;
+  if ($('#diff-b').value === $('#diff-a').value) {
+    const other = [...$('#diff-b').options]
+      .find(o => o.value !== $('#diff-a').value);
+    if (other) $('#diff-b').value = other.value;
+  }
   loadDiffSnaps('#diff-a');
   loadDiffSnaps('#diff-b');
 }
@@ -7929,7 +8164,7 @@ async function loadDiffSnaps(sel) {
     if (s.unsupported) return;
     const o = document.createElement('option');
     o.value = String(i);
-    o.textContent = `#${i} · ${s.created_at || s.id}`;
+    o.textContent = `#${i} · ${s.created_at ? fmt.time(s.created_at) : s.id}`;
     snapSel.appendChild(o);
   });
 }
@@ -7943,14 +8178,17 @@ async function runDiff() {
     const snap = $(sel === '#diff-a' ? '#diff-a-snap' : '#diff-b-snap').value;
     return { ev: v.ev, part: v.part, snap: snap === '' ? null : +snap };
   };
+  if (JSON.stringify(spec('#diff-a')) === JSON.stringify(spec('#diff-b'))) {
+    return toast(txt('ui.diff.pick_two'));      // the same thing twice
+  }
   box.innerHTML = `<p class="empty">${txt('ui.diff.running')}</p>`;
   const t = await api.post('diff', { a: spec('#diff-a'), b: spec('#diff-b') });
   if (r_encrypted(t)) return;
   if (t.building) {
-    await awaitTask(t.task, txt('ui.diff.running'));
+    await awaitTask(t.task, txt('ui.diff.running'), { anyExhibit: true });
     return runDiff();
   }
-  const r = await awaitTask(t, txt('ui.diff.running'), {
+  const r = await awaitTask(t, txt('ui.diff.running'), { anyExhibit: true,
     modal: { title: txt('ui.diff.running'),
              detail: txt('help.diff.walks_both_trees') },
   });
@@ -7992,12 +8230,12 @@ function renderDiffResult(r) {
     `<tr class="${cls}"><td>${esc(path)}</td><td>${a}</td><td>${b}</td></tr>`;
   const field = (f, name) => f == null ? '' : esc(String(f));
   const size = f => f && f.size != null ? fmt.bytes(f.size) : '';
-  const mod = f => f && f.modified ? esc(String(f.modified)) : '';
+  const mod = f => f && f.modified ? esc(fmt.time(String(f.modified))) : '';
   const del = f => f && f.deleted ? ` ${txt('ui.diff.deleted')}` : '';
   // The other two dates, when it is one of those that changed.
   const other = (x, k) => ['created', 'accessed']
     .filter(f => x.a[f] !== x.b[f])
-    .map(f => ` · ${txt(`ui.diff.${f}`)} ${esc(String(x[k][f] ?? '–'))}`)
+    .map(f => ` · ${txt(`ui.diff.${f}`)} ${esc(x[k][f] ? fmt.time(String(x[k][f])) : '–')}`)
     .join('');
   const table = (title, rows, columns) => `
     <div class="results-head">${esc(title)}</div>
@@ -8087,9 +8325,11 @@ function renderLnk(r, part) {
         </div>
         <div class="name">${esc(it.target_path || it.source_name || '—')}</div>
         <div class="path">${esc(it.source || '')}</div>
-        <div class="meta">${it.target_modified
-          ? 'target modified ' + fmt.time(it.target_modified)
-          : 'no target timestamps'}${it.machine_id ? ' · ' + esc(it.machine_id) : ''}${
+        ${it.arguments ? `<div class="sub">${esc(it.arguments)}</div>` : ''}
+        <div class="meta">${['created', 'modified', 'accessed']
+          .filter(k => it['target_' + k])
+          .map(k => `target ${k} ${fmt.time(it['target_' + k])}`).join(' · ')
+          || 'no target timestamps'}${it.machine_id ? ' · ' + esc(it.machine_id) : ''}${
           it.volume_serial ? ' · vol ' + esc(it.volume_serial) : ''}</div>
       </div>`).join('') : '';
 
@@ -8261,7 +8501,12 @@ function renderBrowser(r, part) {
   const cache = r.cache || [];
   const notes = (r.findings || []).map(f =>
     `<div class="notice">${esc(f)}</div>`).join('');
-  if (!hist.length && !cache.length) {
+  const others = [
+    r.downloads?.length && txt('ui.browser.downloads', { count: r.downloads.length }),
+    r.cookies?.length && txt('ui.browser.cookies_n', {
+      n: fmt.count(r.cookie_count ?? r.cookies.length) }),
+  ].filter(Boolean);
+  if (!hist.length && !cache.length && !others.length) {
     box.innerHTML = notes +
       `<p class="empty">${txt('ui.browser_history_found_dbs_databases_examined', { dbs: dbs.length })}</p>`;
     tabCount('triage', 0);
@@ -8272,12 +8517,15 @@ function renderBrowser(r, part) {
   box.innerHTML = `<div class="results-head">${txt('ui.browser.summary', {
       count: hist.length, n: hist.length.toLocaleString(),
       databases: dbs.length.toLocaleString() })}${
-      products.length ? ' · ' + products.join(', ') : ''}${
+      products.length ? ' · ' + products.map(esc).join(', ') : ''}${
       deleted ? ' · ' + deleted + ' recovered from deleted rows' : ''}${
-      r.downloads?.length ? ' · ' + r.downloads.length + ' downloads' : ''}${
+      others.map((x, i) => ' · ' + (i || !r.downloads?.length ? x
+        : r.downloads.length.toLocaleString() + ' ' + x)).join('')}${
       cache.length ? ' · ' + txt('ui.browser.cache_entries', { count: cache.length }) : ''}</div>` +
-    notes +
-    hist.slice(0, 3000).map((h, i) => `
+    notes + (others.length || cache.length
+      ? `<p class="hint">${esc(txt('ui.browser.pick_left'))}</p>` : '') +
+    listCut(BROWSER_ROWS, r.history_count ?? hist.length) +
+    hist.slice(0, BROWSER_ROWS).map((h, i) => `
       <div class="result ${h.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(h.product || h.source || '')}${
@@ -8305,7 +8553,7 @@ function renderAppcompat(r, part) {
                  ...(r.shimcache || []).flatMap(s => s.findings || [])]
     .map(f => `<div class="notice">${esc(f)}</div>`).join('');
 
-  if (!files.length && !shim.length) {
+  if (!files.length && !shim.length && !progs.length) {
     box.innerHTML = notes + `<p class="empty">${txt('ui.amcache_shimcache_data')}</p>`;
     tabCount('triage', 0);
     return;
@@ -8334,13 +8582,17 @@ function renderAppcompat(r, part) {
       <div class="sub mono">${esc(f.sha1 || '')}</div>
       <div class="meta">${esc(f.publisher || '')}${
         f.version ? ' · ' + esc(f.version) : ''}${
-        f.linked_at ? ' · linked ' + fmt.time(f.linked_at) : ''}</div>
-    </div>`)).join('');
+        f.linked_at ? ' · linked ' + fmt.time(f.linked_at) : ''}${
+        f.deleted ? ' · deleted' : ''}</div>
+    </div>`)).join('') + (progs.length ? `<div class="results-head">${
+      txt('ui.progs_installed_programs', { progs: progs.length })}</div>
+      ${rowsTable(progs.map(plainRow))}` : '');
 
   box.innerHTML = notes + `<div class="results-head">${esc(head)}</div>` + rows;
   bindResults(box, () => {}, el => el.dataset.k === 'shim'
     ? [{ label: txt('ui.attack_artefact.attribute_menu'),
-         action: () => attackArtefactDialog('appcompat', +el.dataset.i,
+         action: () => attackArtefactDialog('shimcache',
+                                            shim[+el.dataset.i].path || el.dataset.i,
                                             el.dataset.label, part) }]
     : null);
   tabCount('triage', shim.length + files.length);
@@ -8595,6 +8847,7 @@ function renderPrefetch(r, part) {
   } else if (r.decompressor === 'os') {
     notes.push(txt('help.compressed_prefetch_decoded_using_operating_system_s'));
   }
+  if (r.failed) notes.push(txt('ui.prefetch.failed', { count: r.failed }));
   if (r.undecoded) notes.push(txt('messages.undecoded_file_s_could_decompressed', { undecoded: r.undecoded }));
   const head = notes.map(n => `<div class="notice">${esc(n)}</div>`).join('');
 
@@ -8615,7 +8868,9 @@ function renderPrefetch(r, part) {
         <div class="path">${esc(p.source || '')}</div>
         <div class="meta">${p.last_run ? 'last run ' + fmt.time(p.last_run)
           : (p.undecoded ? 'compressed — not decoded' : 'no run time')}${
-          p.run_times?.length > 1 ? ` · ${p.run_times.length} recorded runs` : ''}</div>
+          p.run_times?.length > 1 ? ' · ' + esc(txt('ui.prefetch.earlier', {
+            when: p.run_times.filter(t => t !== p.last_run)
+              .map(fmt.time).join(', ') })) : ''}</div>
       </div>`).join('');
   bindResults(box, el => {
     const p = items[+el.dataset.i];
@@ -8765,12 +9020,9 @@ function mailBody(m) {
   // rule prefers: decoded plain text, then visible text lifted out of an
   // HTML-only part (never the markup itself, never rendered as HTML), then
   // an honest note that there is nothing readable to show.
-  const LIMIT = 20000;
-  const cut = s => s.length > LIMIT
-    ? s.slice(0, LIMIT) + '\n\n[truncated]' : s;
-  if (m.text) return { kind: 'text', text: cut(m.text) };
-  if (m.body) return { kind: 'text', text: cut(m.body) };       // PST
-  if (m.html_text) return { kind: 'html_text', text: cut(m.html_text) };
+  if (m.text) return { kind: 'text', text: m.text };
+  if (m.body) return { kind: 'text', text: m.body };       // PST
+  if (m.html_text) return { kind: 'html_text', text: m.html_text };
   if (m.html_bytes) return { kind: 'html_only', text: null };
   if (m.unparsed) return { kind: 'unparsed', text: null };
   return { kind: 'none', text: null };
@@ -8779,15 +9031,17 @@ function mailBody(m) {
 function mailDetailHtml(m) {
   const rows = [
     ['From', mailAddr(m.from)], ['To', mailAddr(m.to)],
-    ['Cc', mailAddr(m.cc)], ['Date', m.date_raw || m.date],
+    ['Cc', mailAddr(m.cc)],
+    ['Date', [m.date_raw, m.date && fmt.time(m.date)].filter(Boolean)
+      .join(' = ')],
   ].filter(([, v]) => v);
   const body = mailBody(m);
   const bodyHtml = {
-    text: `<pre class="mail-body">${escText(body.text)}</pre>`,
+    text: textHTML(body.text || '', 'mail-body'),
     html_text: `<div class="notice">This message has no plain-text part; ` +
       `tags have been stripped from its HTML part to show the text ` +
       `below, which is not rendered as HTML.</div>` +
-      `<pre class="mail-body">${escText(body.text)}</pre>`,
+      textHTML(body.text || '', 'mail-body'),
     html_only: `<p class="empty">HTML-only message; no readable text ` +
       `could be lifted out of it.</p>`,
     unparsed: `<p class="empty">This message could not be parsed.</p>`,
@@ -8836,7 +9090,7 @@ async function loadMailAttachment(btn, m, part) {
     body = `<div class="pv-image"><img alt="" src="data:${
       kind.mime};base64,${r.preview}"></div>`;
   } else if (looksTextual(bytes)) {
-    body = `<pre class="pv-text">${escText(decodeText(bytes).slice(0, 20000))}</pre>`;
+    body = textHTML(decodeText(bytes), 'pv-text', !!r.truncated);
   } else {
     body = `<p class="pv-note">${txt('help.mail_attachment_no_inline_viewer', {
       content_type: esc(r.content_type || 'application/octet-stream'),
@@ -8851,8 +9105,9 @@ function renderMail(r, part) {
   const box = $('#art-results');
   const msgs = r.messages || [];
   const stores = r.stores || [];
+  const notes = artNotes(r.findings);
   if (!msgs.length) {
-    box.innerHTML = `<p class="empty">${stores.length
+    box.innerHTML = notes + `<p class="empty">${stores.length
       ? txt('help.mail.stores_found_no_messages', {
           count: stores.length,
           kinds: esc([...new Set(stores.map(x => x.kind).filter(Boolean))]
@@ -8863,10 +9118,11 @@ function renderMail(r, part) {
     return;
   }
   const deleted = msgs.filter(m => m.deleted_flag).length;
-  const head = [`${msgs.length} messages`, `${stores.length} store(s)`,
+  const head = [`${fmt.count(r.count ?? msgs.length)} messages`, `${stores.length} store(s)`,
                 deleted ? txt('ui.deleted_flagged_deleted', { deleted: deleted }) : null]
     .filter(Boolean).join(' · ');
-  box.innerHTML = `<div class="results-head">${esc(head)}</div>` +
+  box.innerHTML = notes + `<div class="results-head">${esc(head)}</div>` +
+    listCut(msgs.length, r.count ?? msgs.length) +
     msgs.map((m, i) => `
       <div class="result ${m.deleted_flag ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
@@ -8877,7 +9133,8 @@ function renderMail(r, part) {
         <div class="name">${esc(m.subject || '(no subject)')}</div>
         <div class="path">${esc(mailAddr(m.from))} →
           ${esc(mailAddr(m.to).slice(0, 80))}</div>
-        <div class="meta">${esc(m.date || m.date_raw || 'no date')}${
+        <div class="meta">${esc(m.date ? fmt.time(m.date)
+          : m.date_raw || 'no date')}${
           m.store ? ' · ' + esc(m.store.split('/').pop()) : ''}</div>
       </div>`).join('');
   bindResults(box, (el, ev) => {
@@ -8899,7 +9156,9 @@ function renderLevelDbSweep(r, part) {
   const box = $('#art-results');
   const rows = r.local_storage || [];
   if (!rows.length) {
-    box.innerHTML = `<p class="empty">${txt('ui.leveldb_content_found')}</p>`;
+    box.innerHTML = (r.unreadable ? `<div class="notice">${esc(txt(
+      'ui.leveldb.unreadable', { count: r.unreadable }))}</div>` : '')
+      + `<p class="empty">${txt('ui.leveldb_content_found')}</p>`;
     tabCount('triage', 0);
     return;
   }
@@ -8909,7 +9168,8 @@ function renderLevelDbSweep(r, part) {
   box.innerHTML = `<div class="results-head">${r.total.toLocaleString()} keys ·
       ${esc(stores)}${del ? ' · ' + del + ' deleted' : ''}${
       r.unreadable ? ' · ' + r.unreadable + ' unreadable' : ''}</div>` +
-    rows.slice(0, 3000).map((x, i) => `
+    listCut(LEVELDB_ROWS, r.total) +
+    rows.slice(0, LEVELDB_ROWS).map((x, i) => `
       <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(x.store || '')}${x.deleted ? ' · deleted' : ''}</span>
@@ -8917,7 +9177,7 @@ function renderLevelDbSweep(r, part) {
         <div class="name">${esc(x.origin || '')}</div>
         <div class="path">${esc(x.key || '')}</div>
         <div class="sub">${x.deleted ? '<em>value removed</em>'
-          : esc(String(x.value ?? '').slice(0, 160))}</div>
+          : cutValue(x.value, 1000)}</div>
       </div>`).join('');
   tabCount('triage', r.total);
 }
@@ -8971,7 +9231,7 @@ function viewing(part) {
 
 async function jumpTo(part, offset, length, evId) {
   const p = partIn(evId, part);
-  if (p && !await useOwner(p)) return;
+  if (!await useOwner(p && p.ev_id != null ? p : { ev_id: evId })) return;
   if (!viewing(part)) {
     setScope(part, p ? p.size : S.image.size,
              p ? partLabel(p, S.volumes?.partitions) : txt('ui.whole_image'), null);
@@ -9631,7 +9891,7 @@ function renderTimelineSummary() {
       + (r.deleted_files
          ? ` · ${txt('ui.timeline.deleted', { n: fmt.count(r.deleted_files) })}`
          : ''),
-    r.span ? `${esc(r.span.first)} → ${esc(r.span.last)}` : '',
+    r.span ? `${esc(fmt.time(r.span.first))} → ${esc(fmt.time(r.span.last))}` : '',
     r.flagged
       ? `<span class="warn">${txt('ui.count.timeline_flagged',
                                   { count: r.flagged })}</span>` : '',
@@ -9695,7 +9955,7 @@ function timelineRowHTML(e, i) {
   return `
     <div class="result ${e.flagged ? 'flagged' : ''}" data-i="${i}">
       <div class="top">
-        <span class="when">${esc(e.time.replace('T', ' ').replace('Z', ''))}</span>
+        <span class="when">${esc(fmt.time(e.time))}</span>
         <span class="act ${e.source === '$FILE_NAME' ? 'fn' : ''}">${esc(e.action)}</span>
         ${e.deleted ? `<span class="flag warn">${txt('ui.timeline.deleted_flag')}</span>` : ''}
         ${e.partial ? `<span class="flag">${txt('ui.timeline.from_tag')}</span>` : ''}
@@ -9836,7 +10096,7 @@ function showTimelineEvent(e, flag, onMedia = false) {
     <div class="title">${esc(e.name || '')}</div>
     <div class="subtitle">${esc(e.path || '')}</div>
     ${kv([
-      [txt('ui.kv.when'), e.time],
+      [txt('ui.kv.when'), fmt.time(e.time)],
       [txt('ui.kv.what'), e.action],
       [txt('ui.kv.recorded_in'), e.source === '$FILE_NAME'
         ? '$FILE_NAME (kernel maintained)'
@@ -9850,7 +10110,7 @@ function showTimelineEvent(e, flag, onMedia = false) {
     ${e.partial ? `<p class="notice">${txt('help.timeline.from_tag')}</p>` : ''}
     ${flag ? `<h3>Timestamp observations</h3>
       ${flag.observations.map(o => `<div class="obs">
-        <span class="sev">${o.severity} confidence</span>${o.detail}</div>`)
+        <span class="sev">${esc(o.severity)} confidence</span>${esc(o.detail)}</div>`)
         .join('')}
       ${kv([
         [txt('ui.kv.created_standard'), fmt.time(flag.created)],
@@ -9870,7 +10130,8 @@ function showTimelineEvent(e, flag, onMedia = false) {
   $('#btn-time-mark')?.addEventListener('click', () =>
     saveMark(e.offset ?? e.part, 1,
              `${e.action} · ${e.name}`, 'timeline',
-             `${e.time} — ${e.path}`));
+             `${hasZone(e.time) ? e.time.replace('T', ' ').replace('Z', '') + ' UTC'
+               : e.time.replace('T', ' ')} — ${e.path}`));
 }
 
 async function loadMarkCategories() {
@@ -9937,11 +10198,16 @@ function renderMarks() {
         </div>
         ${m.snap_name ? `<div class="sub">${esc(txt('ui.snaps.in',
           { name: m.snap_name }))}</div>` : ''}
-        <div class="sub">${esc(m.note || '')} · ${esc(m.created_at)} · ${
+        <div class="sub">${esc(m.note || '')} · ${esc(fmt.time(m.created_at))} · ${
           esc(m.examiner)}</div></div>`;
   }).join('');
   bindResults(box, el => openMark(el.dataset),
-    el => rangeMenu({ offset: +el.dataset.off, length: +el.dataset.len,
+    // An offset inside a file is no place on the disk to export or mark.
+    el => el.dataset.frame === 'file' ? [
+      { label: txt('ui.show_bytes'), action: () => openMark(el.dataset) },
+      { label: txt('ui.copy_offset'),
+        action: () => copyText('0x' + fmt.hex(+el.dataset.off, 8)) },
+    ] : rangeMenu({ offset: +el.dataset.off, length: +el.dataset.len,
                       part: el.dataset.frame !== 'media'
                         ? (el.dataset.part === '' ? null : +el.dataset.part)
                         : null,
@@ -10805,7 +11071,7 @@ async function runSelection(ids) {
           r = await api.get(a.route, body);
         } else {
           r = await api.post(a.route, body);
-          if (r && r.id && r.state) r = await awaitTask(r, a.label);
+          if (r && r.id && r.state) r = await awaitTask(r, a.label, { anyExhibit: true });
         }
         if (r && r.error) { failed++; } else { ran++; }
       } catch (err) {
@@ -10881,7 +11147,7 @@ const USN_PER_PAGE = 200;
 
 async function loadUsn(part) {
   const r = await api.get('usn', {
-    offset: usnPage * USN_PER_PAGE, limit: USN_PER_PAGE,
+    part, offset: usnPage * USN_PER_PAGE, limit: USN_PER_PAGE,
     q: usnQuery || undefined, reason: usnReason || undefined,
   });
   if (!r.loaded) {
@@ -10965,7 +11231,7 @@ const LOG_PER_PAGE = 200;
 
 async function loadLogfile(part) {
   const r = await api.get('logfile', {
-    offset: logPage * LOG_PER_PAGE, limit: LOG_PER_PAGE,
+    part, offset: logPage * LOG_PER_PAGE, limit: LOG_PER_PAGE,
     q: logQuery || undefined, op: logOp || undefined,
   });
   if (!r.loaded) {
@@ -11090,7 +11356,7 @@ function adoptOpened(state) {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyOpened(state);
 }
@@ -11702,7 +11968,7 @@ async function openCase(path, examiner) {
     dirCache.clear();
     walkCache.clear();
     artCache.clear();
-    profileCache.clear();
+    profileCache.clear(); profiling.clear();
     volmapCache.clear();
     busy.waiting(txt('ui.reading_volume_layout'));
     applyOpened(r);
@@ -11760,8 +12026,13 @@ function raidMembersLine(e) {
 function evidenceRow(e, openIds) {
   const isActive = e.id === S.activeId;
   const isOpen = openIds.has(e.id);
-  const verified = e.verified_at
-    ? `<span class="flag">${txt('ui.cases.verified')}</span>` : '';
+  const verified = {
+    verified: `<span class="flag">${txt('ui.cases.verified')}</span>`,
+    verified_with_findings:
+      `<span class="flag warn">${txt('ui.hashes_verified_findings')}</span>`,
+    mismatch: `<span class="flag warn">${txt('ui.hash_mismatch')}</span>`,
+    no_stored_hash: `<span class="flag">${txt('ui.stored_hash')}</span>`,
+  }[verdictOf(e)] || '';
   const state = isActive
     ? `<span class="flag">${txt('ui.cases.active')}</span>`
     : (isOpen ? '' : `<span class="flag warn">${txt('ui.cases.not_open')}</span>`);
@@ -11788,9 +12059,9 @@ function caseCard(c) {
       </div>
       <code class="dim">${esc(c.path || '')}</code>
       ${kv([
-        [txt('ui.cases.examiner'), esc(c.examiner || txt('ui.unattributed'))],
+        [txt('ui.cases.examiner'), c.examiner || txt('ui.unattributed')],
         [txt('ui.cases.created'), fmt.time(c.created_at)],
-        [txt('ui.cases.created_by'), esc(c.created_by || txt('ui.unattributed'))],
+        [txt('ui.cases.created_by'), c.created_by || txt('ui.unattributed')],
         [txt('ui.cases.bookmarks'), (c.bookmark_count || 0).toLocaleString(), true],
         [txt('ui.cases.tagged'), (c.tagged_count || 0).toLocaleString(), true],
         [txt('ui.cases.audit'), (c.audit_entries || 0).toLocaleString(), true],
@@ -11924,7 +12195,7 @@ async function createCase() {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyOpened(r);
   renderCases();
@@ -11953,7 +12224,7 @@ async function closeCase() {
   dirCache.clear();
   walkCache.clear();
   artCache.clear();
-  profileCache.clear();
+  profileCache.clear(); profiling.clear();
   volmapCache.clear();
   applyNoCase();
   setModule('cases');
@@ -12217,7 +12488,7 @@ async function relocateIndex(pending) {
   if (!pending) return;
   const t = await api.post('index/relocate', {}).catch(() => null);
   if (!t || t.error || t.nothing_to_do) return;
-  const r = await awaitTask(t, txt('ui.index.moving'));
+  const r = await awaitTask(t, txt('ui.index.moving'), { anyExhibit: true });
   if (r && r.moved && r.converted) {
     toast(txt('messages.index_converted', {
       before: fmt.bytes(r.before), after: fmt.bytes(r.after) }), 'task');
@@ -12236,7 +12507,7 @@ async function compactCase() {
   const t = await api.post('case/compact', {}).catch(() => null);
   if (!t) return;
   if (t.error) return toast(t.tasks?.length ? `${t.error} ${t.advice}` : t.error);
-  const r = await awaitTask(t, txt('ui.cases.compacting'));
+  const r = await awaitTask(t, txt('ui.cases.compacting'), { anyExhibit: true });
   if (!r) return;
   if (!r.compacted) return toast(r.error || txt('messages.cases.compact_failed'));
   toast(txt('messages.cases.compacted', {
@@ -12624,6 +12895,9 @@ $('#dlg-tag').addEventListener('close', async () => {
       target_ref: String(nodeValue(entry) ?? entry.path ?? entry.name)
         + ($('#dlg-tag').dataset.snap
           ? ` (${$('#dlg-tag').dataset.snapName})` : ''),
+      target_label: (entry.path || entry.name || '')
+        + ($('#dlg-tag').dataset.snap
+          ? ` (${$('#dlg-tag').dataset.snapName})` : ''),
       technique: tech, technique_name: t?.name, tactic: t?.tactic,
       note: $('#tag-note').value.trim(), asserted: true,
       catalogue: attackState.catalogue?.version,
@@ -12843,9 +13117,9 @@ $('#btn-audit').addEventListener('click', async () => {
     : `<strong style="color:var(--alarm)">${esc(txt('ui.chain_broken_entry_broken', { broken_at: r.integrity.broken_at }))}</strong> ${
         r.integrity.detail ? esc(r.integrity.detail)
           : 'The log has been altered since it was written.'}`;
-  $('#audit-body').innerHTML = r.entries.map(e => `
+  $('#audit-body').innerHTML = listCut(r.entries.length, r.total) + r.entries.map(e => `
     <div class="entry">
-      <span class="when">${esc(e.at)}</span>
+      <span class="when">${esc(fmt.time(e.at))}</span>
       <span class="what">${esc(e.action)}</span>
       <span class="detail">${esc(e.detail || '')}</span>
     </div>`).join('');

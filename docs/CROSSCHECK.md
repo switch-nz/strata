@@ -686,6 +686,17 @@ content. For ZFS that is OpenZFS, the same code that wrote the volume on
 FreeBSD. XFS and Btrfs are compared with Dissect too. The Operating system
 disks workflow runs it.
 
+## Screens, exports and the report
+
+The comparisons above are of what the readers give. `tests/crosscheck_screens.py` is about
+the way from there to the examiner. Linux's own `mkfs.ext4` makes two disks from folders
+whose content is known, with the same names and different content in each, and a file is
+deleted from both. A browser opens them together in the real interface, works through the
+screens, exports files and bytes and writes the report. What is on the page and in the
+saved files is then compared with the source folders: names, dates and time zones, bytes,
+hashes, databases, mail, event logs, which exhibit each result is of, and whether a list
+that is cut says so. The What is on screen workflow runs it on each change.
+
 ## UFS
 
 `tests/crosscheck_ufs.py` boots FreeBSD in QEMU, which makes UFS1 and UFS2

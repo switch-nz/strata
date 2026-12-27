@@ -599,8 +599,8 @@ class Evidence:
         self.reader_cache = {}
         self.tz_candidates = []
         self.tz_scanned = False
-        self.usn = None
-        self.logfile = None
+        self.usn = {}                          # by volume, as is logfile
+        self.logfile = {}
         self.file_bytes = {}
         self.memory_ident = None
         self.memory_layout = None
@@ -642,6 +642,7 @@ class Session:
 
     def __init__(self):
         self.case = None
+        self._pins = threading.local()
         self.items = {}
         self.active_id = None
         self.tasks = {}
@@ -654,6 +655,32 @@ class Session:
         self.damaged = {}           # see note_damage()
 
     @property
+    def active_id(self):
+        """The exhibit being worked on. A request and a task keep the one
+        they were started with: the examiner can choose another exhibit
+        before they end, and what they find is not that one's."""
+        pins = self.__dict__.get("_pins")
+        if pins is not None and hasattr(pins, "exhibit"):
+            return pins.exhibit
+        return self.__dict__.get("_active_id")
+
+    @active_id.setter
+    def active_id(self, value):
+        self.__dict__["_active_id"] = value
+        if hasattr(self._pins, "exhibit"):
+            self._pins.exhibit = value
+
+    def pin(self, exhibit=None):
+        """Keep this thread on `exhibit`, or on the one now chosen where that
+        is not open."""
+        try:
+            exhibit = int(exhibit)
+        except (TypeError, ValueError):
+            exhibit = None
+        self._pins.exhibit = exhibit if exhibit in self.items \
+            else self.__dict__.get("_active_id")
+
+    @property
     def current(self):
         return self.items.get(self.active_id)
 
@@ -663,8 +690,7 @@ class Session:
 
     def __getattr__(self, name):
         if name in Session._PER_EVIDENCE:
-            cur = self.__dict__.get("items", {}).get(
-                self.__dict__.get("active_id"))
+            cur = self.__dict__.get("items", {}).get(self.active_id)
             if cur is None:
                 return {} if name in ("fs_cache", "snapshot_cache") else None
             return getattr(cur, name)
@@ -766,6 +792,7 @@ class Session:
         _refuse_evidence_write(self, case_path)
         self.memory_keys, self.damaged = [], {}
         self.case = Case(case_path, name=name, examiner=examiner)
+        self.case.exhibit = lambda: self.active_id
         try:
             self.sweep_cache()
         except Exception:
@@ -918,7 +945,7 @@ class Session:
         item = self.items.pop(int(ev_id), None)
         if item is None:
             return False
-        if self.active_id == int(ev_id):
+        if int(ev_id) in (self.active_id, self._active_id):
             self.active_id = next(iter(self.items), None)
         self.case.log("evidence.close", {"evidence_id": int(ev_id),
                                          "path": item.path})
@@ -1434,7 +1461,7 @@ class Session:
         except Exception:
             pass
         self.case.log("volume.unlock.inherited", {
-            "part": offset,
+            "evidence_id": ev.evidence_id, "part": offset,
             "encryption": info.get("encryption") or info.get("method"),
             "note": _t("server.unlock.inherited")})
 
@@ -1507,8 +1534,10 @@ class Session:
                 "result": None, "error": None, "cancel": False,
                 "started_at": time.time(), "finished_at": None}
         self.tasks[tid] = task
+        exhibit = self.active_id
 
         def run():
+            self._pins.exhibit = exhibit
             try:
                 def progress(p, partial=None, count=None):
                     if task["cancel"]:
@@ -1660,6 +1689,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._new_cookie = sid
             else:
                 sid, sess = REGISTRY.default()
+        # The page says which exhibit it shows, so a request sent just before
+        # another was chosen is still answered from the one it was about.
+        sess.pin(self.headers.get("X-Strata-Exhibit")
+                 or (getattr(self, "query", None) or {}).get(
+                     "exhibit", [None])[0])
         self._sid = sid
         self._sess = sess
         return sess
@@ -2323,7 +2357,7 @@ class Handler(BaseHTTPRequestHandler):
                 "info": info, "path": keypath,
                 "key": k,
                 "subkeys": subkeys,
-                "values": values,
+                "values": _exact(values),
             })
 
         if path == "/api/registry/value":
@@ -2340,7 +2374,7 @@ class Handler(BaseHTTPRequestHandler):
             raw = hive.value_bytes(vk_offset)
             v["value"] = hive.decode(v["type_id"], raw)
             v.pop("truncated", None)
-            return self._send(200, v)
+            return self._send(200, _exact(v))
 
         if path == "/api/mail/attachment":
             off = self._q("part", 0, int)
@@ -2379,7 +2413,7 @@ class Handler(BaseHTTPRequestHandler):
                           snap=self._q("snap", "") or None)
             if hive is None:
                 return self._send(400, {"error": _t("server.registry.registry_hive")})
-            return self._send(200, hive.carve_deleted())
+            return self._send(200, _exact(hive.carve_deleted()))
 
         if path == "/api/entry":
             try:
@@ -2472,7 +2506,8 @@ class Handler(BaseHTTPRequestHandler):
                     "findings": z.findings})
             if inner is None:
                 return self._send(200, z.info())
-            data, notes = z.read({"name": inner})
+            data, notes = z.read({"name": inner,
+                                  "offset": self._q("at", None, int)})
             return self._send(200, {
                 "name": inner, "bytes": len(data), "notes": notes,
                 "preview": base64.b64encode(data[:MAX_INLINE]).decode(),
@@ -2572,7 +2607,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = max(1, min(1000, self._q("limit", 200, int)))
             return self._send(200, {
                 "run": run, "from": start,
-                "rows": s.case.plugin_rows(run["id"], start, limit)})
+                "rows": _exact(s.case.plugin_rows(run["id"], start, limit))})
 
         if path == "/api/searches":
             return self._send(200, {"searches": s.case.searches()})
@@ -2658,13 +2693,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hashes/similar":
             if not s.case:
                 return self._send(200, {"pairs": []})
-            pairs = s.case.similar_files(
-                threshold=self._q("threshold", 60, int))
+            alike = s.case.similar_files(
+                threshold=self._q("threshold", 60, int), limit=None)
+            pairs = alike[:500]
+            named = {row["id"]: row["label"]
+                     for row in s.case.summary()["evidence"]}
             for p in pairs:
                 for side in ("a", "b"):
-                    held = s.items.get(p[side].get("evidence_id"))
-                    p[side]["exhibit"] = held.label if held else None
-            return self._send(200, {"pairs": pairs})
+                    p[side]["exhibit"] = named.get(
+                        p[side].get("evidence_id"))
+            return self._send(200, {"pairs": pairs, "total": len(alike)})
 
         if path == "/api/recyclebin":
             part = self._q("part", 0, int)
@@ -2851,6 +2889,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/audit":
             return self._send(200, {"entries": s.case.audit(),
+                                    "total": s.case.audit_count(),
                                     "integrity": s.case.verify_audit()})
 
         if path == "/api/filetypes":
@@ -2865,7 +2904,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"hives": getattr(s, "reg_report", []) or []})
 
         if path == "/api/logfile":
-            got = getattr(s, "logfile", None)
+            got = (s.logfile or {}).get(self._q("part", 0, int))
             if not got:
                 return self._send(200, {"loaded": False, "records": [],
                                         "total": 0})
@@ -2879,13 +2918,14 @@ class Handler(BaseHTTPRequestHandler):
             n = min(2000, max(1, self._q("limit", 200, int) or 200))
             return self._send(200, {
                 "loaded": True, "total": total, "offset": off,
-                "records": recs[off:off + n], "report": got["report"],
+                "records": _exact(recs[off:off + n]),
+                "report": _exact(got["report"]),
                 "part": got["part"],
                 "operations": got["operations"],
             })
 
         if path == "/api/usn":
-            got = getattr(s, "usn", None)
+            got = (s.usn or {}).get(self._q("part", 0, int))
             if not got:
                 return self._send(200, {"loaded": False, "records": [],
                                         "total": 0})
@@ -2901,7 +2941,7 @@ class Handler(BaseHTTPRequestHandler):
             n = min(2000, max(1, self._q("limit", 200, int) or 200))
             return self._send(200, {
                 "loaded": True, "total": total, "offset": off,
-                "records": recs[off:off + n],
+                "records": _exact(recs[off:off + n]),
                 "stats": got["stats"], "journal": got["journal"],
                 "part": got["part"],
                 "reasons": sorted({x for r in got["records"]
@@ -3208,7 +3248,13 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         fs = s.fs(p["offset"], ev=ev)
                         entries = filesearch_mod.collect(fs, _root_node(fs))
-                    except Exception:
+                    except Exception as exc:
+                        out.append({
+                            "kind": None, "hive": p["slot"], "sections": [],
+                            "unreadable": True, "exhibit": ev.label,
+                            "evidence": ev.evidence_id, "part": p["offset"],
+                            "partition": p["slot"], "size": p.get("size"),
+                            "note": _t("server.unread.volume", exc)})
                         continue
                     for e in entries:
                         nm = (e.get("name") or "").lower()
@@ -4152,10 +4198,14 @@ class Handler(BaseHTTPRequestHandler):
                 root = _root_node(fs)
 
                 def sweep(progress):
-                    found = [e for e in filesearch_mod.collect(fs, root)
+                    files = [e for e in filesearch_mod.collect(fs, root)
                              if not e.get("is_dir") and (e.get("size") or 0)
                              and (e.get("name") or "").lower()
-                             .endswith(".evtx")]
+                             .endswith((".evtx", ".evt"))]
+                    found = [e for e in files
+                             if e["name"].lower().endswith(".evtx")]
+                    old = [e.get("path") or e["name"] for e in files
+                           if e["name"].lower().endswith(".evt")]
                     # A live log sorts before a deleted one of the same path.
                     found.sort(key=lambda e: ((e.get("path") or "").lower(),
                                               bool(e.get("deleted"))))
@@ -4166,6 +4216,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = evtx_mod.sweep(logs, progress=progress)
                     for row, e in zip(r["logs"], found):
                         row["entry"] = e
+                    if old:
+                        r["note"] = " ".join(filter(None, (
+                            _t("server.unread.evt", len(old),
+                               "; ".join(old[:10])), r.get("note"))))
                     return r
 
                 return self._send(200, s.start_task(
@@ -4216,11 +4270,12 @@ class Handler(BaseHTTPRequestHandler):
                         want, got.get("columns"), got.get("rows"))
                     got["decoded_columns"] = cols
                     got["decoded"] = decoded
+                    got["rows"] = _exact(got["rows"])
                     out["table"] = got
                 if body.get("recover"):
                     progress(0.7)
-                    out["recovered"] = db.recover(
-                        limit=int(body.get("recover_limit") or 5000))
+                    out["recovered"] = _exact(db.recover(
+                        limit=int(body.get("recover_limit") or 5000)))
                 progress(1.0)
                 return out
 
@@ -4273,7 +4328,8 @@ class Handler(BaseHTTPRequestHandler):
                         out["table"] = {
                             "name": want, "columns": cols,
                             "types": {n: c.get("type_name") for n, c in named},
-                            "rows": [{k: _ese_cell(v) for k, v in row.items()}
+                            "rows": [_exact({k: _ese_cell(v)
+                                             for k, v in row.items()})
                                      for row in got["rows"]],
                             "read": got.get("read", 0),
                             "skipped": got.get("skipped", 0),
@@ -4296,7 +4352,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
-                notes, unread = [], []
+                notes, unread, lost = [], [], []
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4310,9 +4366,7 @@ class Handler(BaseHTTPRequestHandler):
                     if browser_mod.is_internet_explorer(e.get("path")):
                         unread.append(e.get("path"))
                         continue
-                    if not (nm in ("history", "places.sqlite", "cookies",
-                                   "web data", "login data", "downloads.sqlite")
-                            or nm.endswith(".sqlite")):
+                    if not (nm in _BROWSER_FILES or nm.endswith(".sqlite")):
                         continue
                     try:
                         head = fs.read_file(e, 16)
@@ -4323,14 +4377,18 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         db = _open_sqlite(fs, e)
                     except Exception:
-                        continue
+                        db = None
                     if not db:
+                        lost.append(e.get("path"))
                         continue
                     kind = browser_mod.identify(db)
                     if kind:
                         notes.extend(
                             "%s: %s" % (e.get("path"), x) for x in db.findings
                             if x not in sqlitedb_mod.NOTHING_NEWER)
+                    elif nm in _BROWSER_FILES and (
+                            db.unreadable or not db.tables()):
+                        lost.append(e.get("path"))
                     product = browser_mod.product_from_path(e.get("path"))
                     found.append({"path": e.get("path"), "name": e.get("name"),
                                   "kind": kind, "product": product,
@@ -4369,6 +4427,9 @@ class Handler(BaseHTTPRequestHandler):
                                      len(unread), "s"[:len(unread) > 1],
                                      unread[0],
                                      "them" if len(unread) > 1 else "it"))
+                if lost:
+                    notes.insert(0, _t("server.unread.databases", len(lost),
+                                       "; ".join(lost[:10])))
                 cache_findings = notes + got["findings"]
                 for what, n in (("history", len(history)),
                                 ("cookie", len(cookies))):
@@ -4450,6 +4511,7 @@ class Handler(BaseHTTPRequestHandler):
                         row["file"] = e.get("path")
                         rows.append(row)
                 progress(1.0)
+                rows.sort(key=lambda x: bool(x.get("deleted")))
                 return {"local_storage": rows[:20000], "stores": stores,
                         "unreadable": failed, "total": len(rows)}
 
@@ -4475,13 +4537,17 @@ class Handler(BaseHTTPRequestHandler):
                     nm = (e.get("name") or "").lower()
                     pth = (e.get("path") or "").lower()
                     if nm == "amcache.hve" and "appcompat" in pth:
-                        wanted["amcache.hve"] = e
+                        wanted["amcache.hve"] = _live_first(
+                            wanted["amcache.hve"], e)
                     elif nm == "system" and "config" in pth and "regback" not in pth:
-                        wanted["system"] = e
+                        wanted["system"] = _live_first(wanted["system"], e)
                 progress(0.65)
                 if wanted["amcache.hve"]:
                     h = s.hive(part, wanted["amcache.hve"])
-                    if h:
+                    if not h:
+                        out["findings"].append(_t(
+                            "server.unread.hive", wanted["amcache.hve"]["path"]))
+                    else:
                         out["amcache"] = appcompat_mod.parse_amcache(h)
                         out["findings"] += _replay_notes(h, "Amcache.hve") \
                             + _lost_notes(h, "Amcache.hve")
@@ -4490,7 +4556,10 @@ class Handler(BaseHTTPRequestHandler):
                 progress(0.85)
                 if wanted["system"]:
                     h = s.hive(part, wanted["system"])
-                    if h:
+                    if not h:
+                        out["findings"].append(_t(
+                            "server.unread.hive", wanted["system"]["path"]))
+                    else:
                         out["shimcache"] = appcompat_mod.shimcache_from_system(h)
                         out["findings"] += _replay_notes(h, "SYSTEM") \
                             + _lost_notes(h, "SYSTEM")
@@ -4539,8 +4608,9 @@ class Handler(BaseHTTPRequestHandler):
                         fs, attr, progress=progress)
                 except logfile_mod.LogFileError as exc:
                     return {"present": True, "error": str(exc)}
-                s.logfile = {"part": part, "records": recs, "report": report,
-                             "operations": recs.operations()}
+                s.logfile[part] = {
+                    "part": part, "records": recs, "report": report,
+                    "operations": recs.operations()}
                 st = report["stats"]
                 s.case.log("logfile.read", {
                     "part": part, "records": st["records"],
@@ -4569,8 +4639,8 @@ class Handler(BaseHTTPRequestHandler):
                 info = usnjrnl_mod.journal_info(
                     fs.read_attr(mx) if mx is not None else None)
                 recs, st = usnjrnl_mod.read(fs, j, progress=progress)
-                s.usn = {"part": part, "records": recs, "stats": st,
-                         "journal": info, "mft": ent.get("mft")}
+                s.usn[part] = {"part": part, "records": recs, "stats": st,
+                               "journal": info, "mft": ent.get("mft")}
                 s.case.log("usn.read", {"part": part, "records": st["records"],
                                         "resyncs": st["resyncs"],
                                         "journal_id": info.get("journal_id")})
@@ -4604,8 +4674,11 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         h = s.hive(part, e)
                     except Exception:
-                        continue
+                        h = None
                     if not h:
+                        if (e.get("size") or 0) and not e.get("deleted"):
+                            out["findings"].append(
+                                _t("server.unread.hive", e.get("path")))
                         continue
                     r = shellbags_mod.parse(h, e.get("path"))
                     lost = _lost_notes(h, e.get("name"))
@@ -4686,9 +4759,14 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         r = parse_store(fs.read_file(e, 512 << 20))
                     except Exception:
-                        continue
+                        r = None
                     if r is None:
+                        findings.append(_t("server.unread.mail",
+                                           e.get("path")))
                         continue
+                    if (e.get("size") or 0) > 512 << 20:
+                        findings.append(_t("server.unread.mail_start",
+                                           e.get("path"), fmt_bytes(e["size"])))
                     stores.append({"path": e.get("path"), "name": e.get("name"),
                                    "size": e.get("size"), "kind": r["kind"],
                                    "format": r.get("format"),
@@ -4737,10 +4815,11 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         r = prefetch_mod.parse(fs.read_file(e, 8 << 20))
                     except Exception:
-                        failed += 1
-                        continue
+                        r = None
                     if r is None:
-                        failed += 1
+                        # Colour profiles and others are called .pf too.
+                        failed += bool(re.search(
+                            r"-[0-9A-F]{6,8}\.pf$", e["name"], re.I))
                         continue
                     if r.get("undecoded"):
                         undecoded += 1
@@ -5028,7 +5107,11 @@ class Handler(BaseHTTPRequestHandler):
                 detail="Every filesystem, plus unpartitioned gaps, unparsed "
                        "partitions and free space — so unallocated content is "
                        "searchable, not just files.")
-            s.case.log("index.build", {"whole_disk": True, "full": full})
+            s.case.log("index.build", {
+                "whole_disk": True, "full": full,
+                "evidence" if across else "evidence_id":
+                    [ev.evidence_id for ev in targets] if across
+                    else s.evidence_id})
             return self._send(200, t)
 
         if path == "/api/search/indexed":
@@ -5741,7 +5824,8 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self._send(400, {"error": _t("server.search_save.saved_search_needs_name")})
             sid = s.case.save_search(s.evidence_id, name, body.get("query") or {},
-                                     body.get("hits") or [], body.get("part"))
+                                     body.get("hits") or [], body.get("part"),
+                                     body.get("summary"))
             return self._send(200, {"id": sid, "searches": s.case.searches()})
 
         if path == "/api/search/delete":
@@ -5820,7 +5904,8 @@ class Handler(BaseHTTPRequestHandler):
                 tid, body.get("technique_name"), body.get("tactic"),
                 note=body.get("note") or "",
                 asserted=bool(body.get("asserted", True)),
-                catalogue=body.get("catalogue"))
+                catalogue=body.get("catalogue"),
+                target_label=body.get("target_label"))
             return self._send(200, {"id": rid,
                                     "tags": s.case.attack_tags(s.evidence_id),
                                     "summary": s.case.attack_summary(s.evidence_id)})
@@ -6035,15 +6120,21 @@ class Handler(BaseHTTPRequestHandler):
             if chosen:
                 dest = os.path.abspath(os.path.expanduser(chosen))
                 out_dir = os.path.dirname(dest)
+                wanted = dest
             else:
                 out_dir = body.get("dir") or _default_export_dir(s)
                 name = body.get("name") or ("%016x%s.%s" % (
                     off, "-partial" if body.get("partial") else "",
                     body.get("ext", "bin")))
-                dest = os.path.join(out_dir, name)
+                wanted = os.path.join(out_dir, name)
+                # The same place in another exhibit, or another length from
+                # it, has the same name and is not the same export.
+                dest = _free_name(out_dir, wanted)
             _refuse_evidence_write(s, dest)
             os.makedirs(out_dir or ".", exist_ok=True)
             src = s.region(part) if part is not None else s.image
+            asked = length if not fragments else sum(
+                int(frag_len) for _off, frag_len in fragments)
 
             def read_range(rel_offset, rel_length, f):
                 pos = int(rel_offset)
@@ -6070,8 +6161,16 @@ class Handler(BaseHTTPRequestHandler):
             with open(dest, "rb") as f:
                 for blk in iter(lambda: f.read(1 << 20), b""):
                     h.update(blk)
+            if not chosen:
+                dest = _keep_once(out_dir, dest, wanted, h.hexdigest())
             logged = {"offset": off, "length": written, "dest": dest,
                       "sha256": h.hexdigest()}
+            if written < asked:
+                logged["asked_for"] = asked
+            if fragments:
+                logged["fragments"] = [
+                    [int(frag_off) + int(part or 0), int(frag_len)]
+                    for frag_off, frag_len in fragments]
             if body.get("partial"):
                 logged["partial"] = True
             if part and part in getattr(s.volumes, "regions", {}):
@@ -6080,6 +6179,7 @@ class Handler(BaseHTTPRequestHandler):
                 logged.update(part=part, offset_in_volume=int(body["offset"]))
             s.case.log("export.file", logged)
             return self._send(200, {"path": dest, "bytes": written,
+                                    "short": max(0, asked - written),
                                     "sha256": h.hexdigest()})
 
         return self._send(404, {"error": _t("server.report.unknown_route")})
@@ -6135,7 +6235,7 @@ _FTYP_MIME = {
 
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
                  "deleted", "modified", "exported_at", "examiner", "snapshot",
-                 "listed_size", "note"]
+                 "listed_size", "note", "exhibit"]
 
 _WIN_BAD = set('<>:"|?*')
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -6438,6 +6538,7 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
     return rec, safe, written
 
 def _append_manifest(out_dir, rec, session):
+    rec.setdefault("exhibit", session.path)
     path = os.path.join(out_dir, "manifest.csv")
     fresh = not os.path.exists(path)
     cols = MANIFEST_COLS
@@ -6914,6 +7015,31 @@ def _open_sqlite(fs, entry):
         db.findings.append("Only the first 1 GB of this database was read.")
     return db
 
+# The largest whole number a browser reads exactly.
+_WHOLE = (1 << 53) - 1
+
+def _exact(v):
+    """`v` with each number a browser would show as another one as text: past
+    2^53 it rounds, 1.0 it shows as 1, and it has none that is not finite."""
+    if isinstance(v, dict):
+        return {k: _exact(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_exact(x) for x in v]
+    if isinstance(v, int) and not isinstance(v, bool) and abs(v) > _WHOLE:
+        return str(v)
+    if isinstance(v, float) and (v != v or v == int(v)
+                                 if abs(v) != float("inf") else True):
+        return repr(v)
+    return v
+
+_BROWSER_FILES = ("history", "places.sqlite", "cookies", "web data",
+                  "login data", "downloads.sqlite")
+
+def _live_first(one, other):
+    """The one of two files that is there now, or the first."""
+    return other if one is None or (
+        one.get("deleted") and not other.get("deleted")) else one
+
 def _root_node(fs):
     root = getattr(fs, "root_node", None)
     if root is None:
@@ -6984,6 +7110,7 @@ def _find_wipekey(s, ev, offset, cs):
                 if cs.set_wipekey(data):
                     if s.case is not None:
                         s.case.log("volume.unlock.wipekey", {
+                            "evidence_id": (ev or s.current).evidence_id,
                             "part": offset, "found_on": p["offset"],
                             "file": entry["path"],
                             "sha256": hashlib.sha256(data).hexdigest()})
@@ -7218,7 +7345,7 @@ def _merge_search(into, got):
 
 def _render_report(s):
     data = s.case.report()
-    detail = [{"label": ev.label,
+    detail = [{"label": ev.label, "id": ev.evidence_id,
                "partitions": ev.volumes.get("partitions") or []}
               for ev in s.items.values()]
     damage = s.damage_known()
@@ -7341,7 +7468,8 @@ def _triage(s):
                       "overlooked. %s files checked."
                       % (len(high), "is" if len(high) == 1 else "are",
                          format(checked, ",")),
-            "items": mism[:200], "action": "filetypes",
+            "items": mism[:200], "items_total": len(mism),
+            "action": "filetypes",
         })
 
     for ev in s.items.values():

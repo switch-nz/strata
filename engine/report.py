@@ -20,6 +20,23 @@ def _bytes(n):
         n /= 1024
     return "—"
 
+def _size(n):
+    """A size as people read it, and exactly."""
+    try:
+        exact = format(int(n), ",")
+    except (TypeError, ValueError):
+        return _bytes(n)
+    return _bytes(n) if int(n) < 1024 else \
+        "%s<br><span class=note>%s B</span>" % (_bytes(n), exact)
+
+def _findings(kept):
+    """What the reader found wrong with an image it verified."""
+    texts = kept.get("findings") or []
+    more = (kept.get("findings_total") or 0) - len(texts)
+    return "".join("<br><span class=note>%s</span>" % _e(x) for x in
+                   list(texts) + ([_t("report.ev.more_findings", more)]
+                                  if more > 0 else []))
+
 def _has_zone(iso):
     s = str(iso)
     return s.endswith("Z") or (len(s) > 6 and s[-6] in "+-" and s[-3] == ":")
@@ -30,6 +47,13 @@ def _when(iso, tz=None):
     utc = str(iso).replace("T", " ").replace("Z", "")
     if not _has_zone(iso):
         return utc   # recorded with no zone: shown as-is, not converted
+    if not str(iso).endswith("Z"):   # an offset of its own: said in UTC
+        try:
+            iso = datetime.datetime.fromisoformat(str(iso)).astimezone(
+                datetime.timezone.utc).replace(tzinfo=None).isoformat() + "Z"
+        except (ValueError, OverflowError):
+            return _e(iso)
+        utc = iso.replace("T", " ").replace("Z", "")
     if not tz or tz.get("offset_minutes") is None:
         return "%s UTC" % utc
     try:
@@ -126,6 +150,11 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         label = exhibits.get(row.get("evidence_id"))
         return _e("%s · " % label if label else "")
 
+    def applies_to(a):
+        return of_exhibit(a) + "%s %s" % (
+            _e(a.get("target_kind") or ""),
+            _e(a.get("target_label") or a.get("target_ref") or ""))
+
     def in_snapshot(row):
         name = row.get("snap_name")
         return _e(" (%s)" % _t("report.in_snapshot", name)) if name else ""
@@ -183,13 +212,21 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
     out.append("<h2>%s</h2>" % _t("report.h.evidence"))
     rows = []
     for it in items:
-        stored = it.get("stored_md5") or ""
-        verified = it.get("verified_md5") or ""
-        if stored and verified:
-            mark = ('<span class=good>%s</span>' % _t(
-                "report.ev.verified",
-                _when(it.get("verified_at"), tz))) if stored == verified else \
-                '<span class=bad>%s</span>' % _t("report.ev.mismatch")
+        stored = it.get("stored_md5") or it.get("stored_sha1") or ""
+        kept = it.get("verification") or {}
+        verdict = kept.get("verdict")
+        when = _when(it.get("verified_at"), tz)
+        if verdict == "verified":
+            mark = '<span class=good>%s</span>' % _t("report.ev.verified",
+                                                     when)
+        elif verdict == "verified_with_findings":
+            mark = '<span class=bad>%s</span>' % _t(
+                "report.ev.verified_findings", when)
+        elif verdict == "mismatch":
+            mark = '<span class=bad>%s</span>' % _t("report.ev.mismatch")
+        elif verdict:
+            mark = '<span class="empty">%s</span>' % _t(
+                "report.ev.only_computed", when)
         elif stored:
             mark = '<span class="empty">%s</span>' % _t(
                 "report.ev.not_reverified")
@@ -199,9 +236,15 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         rows.append([
             "<b>%s</b><br><span class=note>%s</span>"
             % (_e(it.get("label")), _e(it.get("path"))),
-            _e(it.get("format")), _bytes(it.get("size")),
-            "%s<br><span class=note>%s</span>"
-            % (mark, _t("report.ev.md5", _e(stored or "—"))),
+            _e(it.get("format")), _size(it.get("size")),
+            mark + "".join(
+                "<br><span class=note>%s</span>" % _t(key, _e(value))
+                for key, value in (
+                    ("report.ev.md5", it.get("stored_md5")),
+                    ("report.ev.sha1", it.get("stored_sha1")),
+                    ("report.ev.computed_md5", it.get("verified_md5")),
+                    ("report.ev.computed_sha1", it.get("verified_sha1")))
+                if value) + _findings(kept),
             _when(it.get("added_at"), tz),
         ])
     out.append(_table([_t("report.col.item"), _t("report.col.format"),
@@ -220,7 +263,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                 note = p.get("note") or ""
                 vrows.append([
                     _e(p.get("slot")), _e(p.get("detected") or p.get("type")),
-                    "%d" % (p.get("offset") or 0), _bytes(p.get("size")),
+                    "%d" % (p.get("offset") or 0), _size(p.get("size")),
                     ('<span class=note>%s</span>' % _e(note)) if note else "",
                 ])
             out.append(_table(
@@ -228,6 +271,12 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                  "#" + _t("report.col.offset"), "#" + _t("report.col.size"),
                  _t("report.col.notes")],
                 vrows, _t("report.empty.volumes")))
+    seen = {ev.get("id") for ev in evidence_detail or []}
+    unseen = [it for it in items if it.get("id") not in seen]
+    if unseen:
+        out.append('<p class="note">%s</p>' % _t(
+            "report.note.volumes_not_open",
+            _e(", ".join(str(it.get("label")) for it in unseen))))
 
     if damage:
         out.append("<h3>%s</h3>" % _t("report.h.damage"))
@@ -262,7 +311,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                 (' <span class=del>%s</span>' % _t("report.deleted"))
                 if item.get("deleted") else "",
                 of_exhibit(item) + _e(item.get("path")) + in_snapshot(item)),
-            _bytes(item.get("size")),
+            _size(item.get("size")),
             _when(item.get("modified"), tz),
             "%s<br><span class=note>%s</span>" % (
                 _e(item.get("examiner")), _when(item.get("created_at"), tz)),
@@ -291,9 +340,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         for a in asserted:
             rows.append([
                 _e(a.get("technique")), _e(a.get("technique_name") or ""),
-                _e(a.get("tactic") or ""),
-                "%s %s" % (_e(a.get("target_kind") or ""),
-                           _e(a.get("target_ref") or "")),
+                _e(a.get("tactic") or ""), applies_to(a),
                 _e(a.get("examiner") or _t("report.unattributed")),
                 _e(a.get("note") or ""),
             ])
@@ -313,8 +360,7 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                 [_t("report.col.technique"), _t("report.col.name"),
                  _t("report.col.applies_to")],
                 [[_e(a.get("technique")), _e(a.get("technique_name") or ""),
-                  "%s %s" % (_e(a.get("target_kind") or ""),
-                             _e(a.get("target_ref") or ""))]
+                  applies_to(a)]
                  for a in proposed],
                 _t("report.empty.proposed")))
 

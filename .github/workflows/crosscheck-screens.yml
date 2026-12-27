@@ -1,0 +1,52 @@
+name: What is on screen
+
+# Opens Strata in a browser on disks of which everything is known, works
+# through its screens, exports and the case report, and compares what an
+# examiner sees and saves with what is on the disks.
+# tests/crosscheck_screens.py. Any difference fails the job.
+
+on:
+  push:
+    paths:
+      - "web/**"
+      - "engine/server.py"
+      - "engine/report.py"
+      - "engine/casedb.py"
+      - "tests/crosscheck_screens.*"
+      - ".github/workflows/crosscheck-screens.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    name: Screens, exports and the report
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install a browser
+        run: |
+          mkdir ~/browser && cd ~/browser
+          npm install --no-fund --no-audit playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Make the disks
+        run: PATH=$PATH:/usr/sbin:/sbin python3 tests/crosscheck_screens.py make ~/disks
+      - name: Check
+        run: |
+          NODE_PATH=~/browser/node_modules python3 tests/crosscheck_screens.py \
+            check ~/disks --results /tmp/results.md
+          rc=$?
+          cat /tmp/results.md >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+        shell: bash {0}

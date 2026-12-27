@@ -12,6 +12,7 @@ from urllib.request import pathname2url
 
 from . import casepref
 from . import fuzzyhash
+from . import verdict as verdict_mod
 from . import version as version_mod
 from .text import t as _t
 from .nodes import handle_of, kept_for, node_key
@@ -40,7 +41,10 @@ CREATE TABLE IF NOT EXISTS evidence (
     kind TEXT,
     added_at TEXT NOT NULL,
     parents TEXT,
-    definition TEXT);
+    definition TEXT,
+    -- What the last verification said (engine.verdict), as JSON: a matching
+    -- MD5 alone says nothing of the other hashes or of what was damaged.
+    verification TEXT);
 
 CREATE TABLE IF NOT EXISTS bookmarks (
     id INTEGER PRIMARY KEY,
@@ -170,7 +174,10 @@ CREATE TABLE IF NOT EXISTS saved_searches (
     part INTEGER,
     hit_count INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
-    examiner TEXT);
+    examiner TEXT,
+    -- What the list said of itself when it was kept: how much was searched
+    -- and whether it stopped early.
+    summary TEXT);
 
 CREATE TABLE IF NOT EXISTS search_hits (
     id INTEGER PRIMARY KEY,
@@ -178,7 +185,11 @@ CREATE TABLE IF NOT EXISTS search_hits (
     name TEXT, path TEXT, node TEXT, size INTEGER,
     is_dir INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0,
     where_found TEXT, term TEXT, context TEXT,
-    file_offset INTEGER, encoding TEXT, modified TEXT);
+    file_offset INTEGER, encoding TEXT, modified TEXT,
+    -- Where the hit is. A search can cover several volumes and exhibits, and
+    -- a raw hit is a place, not a file.
+    evidence_id INTEGER, part INTEGER, snap TEXT, snap_name TEXT,
+    kind TEXT, raw INTEGER, offset INTEGER, more_in_file INTEGER);
 
 -- Hashes are cached because computing them costs a full read of every file,
 -- and because a hash-set match is only meaningful against a recorded digest.
@@ -301,6 +312,7 @@ CREATE TABLE IF NOT EXISTS attack_tags (
     catalogue TEXT,
     created_at TEXT NOT NULL,
     examiner TEXT,
+    target_label TEXT,
     UNIQUE (evidence_id, part, target_kind, target_ref, technique));
 
 CREATE TABLE IF NOT EXISTS hash_sets (
@@ -633,6 +645,14 @@ class Case:
         self._migrate_evidence_parents()
         self._migrate_evidence_definition()
         self._migrate_tagged_items()
+        self._add_columns("evidence", ("verification", "TEXT"))
+        self._add_columns("saved_searches", ("summary", "TEXT"))
+        self._add_columns("attack_tags", ("target_label", "TEXT"))
+        self._add_columns(
+            "search_hits", ("evidence_id", "INTEGER"), ("part", "INTEGER"),
+            ("snap", "TEXT"), ("snap_name", "TEXT"), ("kind", "TEXT"),
+            ("raw", "INTEGER"), ("offset", "INTEGER"),
+            ("more_in_file", "INTEGER"))
         self.index_reset = False
         self.index_db = None
         self.index_pending = 0
@@ -665,6 +685,15 @@ class Case:
 
     def cache_dir(self, create=False):
         return cache_dir(self.path, create=create)
+
+    def _add_columns(self, table, *columns):
+        cols = {r[1] for r in self.db.execute(
+            "PRAGMA table_info(%s)" % table)}
+        for name, kind in columns:
+            if name not in cols:
+                self.db.execute("ALTER TABLE %s ADD COLUMN %s %s"
+                                % (table, name, kind))
+        self.db.commit()
 
     def _migrate_evidence_kind(self):
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(evidence)")}
@@ -1190,8 +1219,9 @@ class Case:
         return {"name": self.get("name"), "created_at": self.get("created_at"),
                 "created_by": self.get("created_by"), "path": self.path,
                 "examiner": self.examiner,
-                "evidence": [dict(r) for r in self.db.execute(
-                    "SELECT * FROM evidence ORDER BY id")],
+                "evidence": [dict(r, verification=verdict_mod.of_case_row(r))
+                             for r in self.db.execute(
+                                 "SELECT * FROM evidence ORDER BY id")],
                 "bookmark_count": self.db.execute(
                     "SELECT COUNT(*) c FROM bookmarks").fetchone()["c"],
                 "tagged_count": self.db.execute(
@@ -1260,7 +1290,29 @@ class Case:
     # the log still show as a break once more are written after them.
     AUDIT_HEAD = "audit_head"
 
+    # Which exhibit is being worked on, asked for by log(). Set by whoever
+    # holds the exhibits; a case on its own has none.
+    exhibit = None
+
+    # What is done to one exhibit. Its entry says which: the places in it
+    # mean nothing without that once a case has two.
+    _OF_AN_EXHIBIT = ("export.", "search.run", "search.files", "hash.run",
+                      "hash.failed", "carve.", "usn.", "logfile.", "volume.",
+                      "index.build", "index.clear", "wallets.", "plugin.", "preview.",
+                      "journal.", "deleted.")
+    _NAMES_ONE = ("evidence_id", "evidence", "from_evidence", "all_evidence")
+
+    def _with_exhibit(self, action, detail):
+        if self.exhibit is None or not action.startswith(self._OF_AN_EXHIBIT) \
+                or not isinstance(detail, dict) \
+                or any(k in detail for k in self._NAMES_ONE) \
+                or action in ("export.manifest", "plugin.export"):
+            return detail
+        found = self.exhibit()
+        return detail if found is None else dict(detail, evidence_id=found)
+
     def log(self, action, detail=None):
+        detail = self._with_exhibit(action, detail)
         with _case_lock(self.path):
             # The in-process lock does not reach another Strata on the same
             # case folder; SQLite's write lock does. Taking it before reading
@@ -1297,6 +1349,9 @@ class Case:
     def audit(self, limit=500):
         return [dict(r) for r in self.db.execute(
             "SELECT * FROM audit ORDER BY seq DESC LIMIT ?", (limit,))]
+
+    def audit_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
 
     def verify_audit(self):
         """Whether every entry hashes to what it records and chains from the
@@ -1463,9 +1518,11 @@ class Case:
     @_writes
     def record_verification(self, evidence_id, result):
         self.db.execute(
-            "UPDATE evidence SET verified_md5=?, verified_sha1=?, verified_at=? "
-            "WHERE id=?", (result.get("computed_md5"), result.get("computed_sha1"),
-                           utcnow(), evidence_id))
+            "UPDATE evidence SET verified_md5=?, verified_sha1=?, "
+            "verified_at=?, verification=? WHERE id=?",
+            (result.get("computed_md5"), result.get("computed_sha1"),
+             utcnow(), json.dumps(verdict_mod.to_keep(result), default=str),
+             evidence_id))
         self.db.commit()
         self.log("evidence.verify", {"evidence_id": evidence_id, **result})
 
@@ -1706,7 +1763,8 @@ class Case:
                         vals)
         self.db.commit()
         self.log("bookmark.update", {
-            "id": bid, "offset": row["offset"],
+            "id": bid, "evidence_id": row["evidence_id"],
+            "offset": row["offset"],
             "changed": {k: fields[k] for k in allowed if k in fields}})
         return True
 
@@ -1732,7 +1790,9 @@ class Case:
             return False
         self.db.execute("DELETE FROM bookmarks WHERE id=?", (bid,))
         self.db.commit()
-        self.log("bookmark.remove", {"id": bid, "offset": r["offset"],
+        self.log("bookmark.remove", {"id": bid,
+                                     "evidence_id": r["evidence_id"],
+                                     "offset": r["offset"],
                                      "label": r["label"]})
         return True
 
@@ -1756,7 +1816,8 @@ class Case:
              if item.get("contiguous") is not None else None,
              None if snap is None else str(snap), snap_name))
         self.db.commit()
-        self.log("item.tag", {"path": item.get("path"), "name": item.get("name"),
+        self.log("item.tag", {"evidence_id": evidence_id, "part": part,
+                              "path": item.get("path"), "name": item.get("name"),
                               "tag": tag, "node": node, "snap": snap_name})
         return cur.lastrowid
 
@@ -1768,7 +1829,8 @@ class Case:
             return False
         self.db.execute("DELETE FROM tagged_items WHERE id=?", (item_id,))
         self.db.commit()
-        self.log("item.untag", {"id": item_id, "path": r["path"], "tag": r["tag"]})
+        self.log("item.untag", {"id": item_id,
+                                "evidence_id": r["evidence_id"], "path": r["path"], "tag": r["tag"]})
         return True
 
     def tagged(self, evidence_id=None, tag=None):
@@ -1877,25 +1939,35 @@ class Case:
         return dict(counts, ambiguous_details=ambiguous_details)
 
     @_writes
-    def save_search(self, evidence_id, name, query, hits, part=None):
+    def save_search(self, evidence_id, name, query, hits, part=None,
+                    summary=None):
         cur = self.db.execute(
             "INSERT INTO saved_searches (evidence_id,name,query,part,hit_count,"
-            "created_at,examiner) VALUES (?,?,?,?,?,?,?)",
+            "created_at,examiner,summary) VALUES (?,?,?,?,?,?,?,?)",
             (evidence_id, name, json.dumps(query, default=str), part,
-             len(hits), utcnow(), self.examiner))
+             len(hits), utcnow(), self.examiner, summary))
         sid = cur.lastrowid
         self.db.executemany(
             "INSERT INTO search_hits (search_id,name,path,node,size,is_dir,"
-            "deleted,where_found,term,context,file_offset,encoding,modified) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "deleted,where_found,term,context,file_offset,encoding,modified,"
+            "evidence_id,part,snap,snap_name,kind,raw,offset,more_in_file) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(sid, h.get("name"), h.get("path"),
               str(node_key(h.get("entry") or h)),
               h.get("size"), int(bool(h.get("is_dir"))),
               int(bool(h.get("deleted"))), h.get("where"), h.get("term"),
               h.get("context"), h.get("file_offset"), h.get("encoding"),
-              h.get("modified")) for h in hits])
+              h.get("modified"),
+              h.get("evidence") if h.get("evidence") is not None
+              else evidence_id,
+              h.get("part") if h.get("part") is not None else part,
+              None if h.get("snap") is None else str(h["snap"]),
+              h.get("snap_name"), h.get("kind"),
+              int(bool(h.get("raw"))), h.get("offset"),
+              h.get("more_in_file")) for h in hits])
         self.db.commit()
-        self.log("search.save", {"name": name, "hits": len(hits),
+        self.log("search.save", {"evidence_id": evidence_id, "part": part,
+                                 "name": name, "hits": len(hits),
                                  "query": query})
         return sid
 
@@ -1956,6 +2028,7 @@ class Case:
         blob = json.dumps(payload, separators=(",", ":"), default=str)
         if len(blob) > ARTEFACT_MAX_BYTES:
             self.log("artefact.too_large", {
+                "evidence_id": evidence_id,
                 "kind": kind, "part": part, "bytes": len(blob),
                 "limit": ARTEFACT_MAX_BYTES,
                 "reason": _t("casedb.artefact_too_large_reason")})
@@ -1970,7 +2043,8 @@ class Case:
             "payload=excluded.payload",
             (evidence_id, part, kind, ARTEFACT_VERSION.get(kind, 1), utcnow(),
              self.examiner, len(blob), blob))
-        self.log("artefact.saved", {"kind": kind, "part": part,
+        self.log("artefact.saved", {"evidence_id": evidence_id,
+                                    "kind": kind, "part": part,
                                     "bytes": len(blob)})
         self.db.commit()
         return len(blob)
@@ -2112,19 +2186,21 @@ class Case:
     @_writes
     def attack_tag(self, evidence_id, part, target_kind, target_ref, technique,
                    technique_name=None, tactic=None, note="", asserted=True,
-                   catalogue=None):
+                   catalogue=None, target_label=None):
         cur = self.db.execute(
             "INSERT INTO attack_tags (evidence_id,part,target_kind,target_ref,"
             "technique,technique_name,tactic,note,asserted,catalogue,"
-            "created_at,examiner) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "created_at,examiner,target_label) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,target_kind,target_ref,technique) "
             "DO UPDATE SET note=excluded.note, asserted=excluded.asserted, "
             "technique_name=excluded.technique_name, tactic=excluded.tactic",
             (evidence_id, part, target_kind, str(target_ref), technique,
              technique_name, tactic, note, int(bool(asserted)), catalogue,
-             utcnow(), self.examiner))
-        self.log("attack.tag", {"technique": technique, "target": target_kind,
-                                "ref": str(target_ref),
+             utcnow(), self.examiner, target_label))
+        self.log("attack.tag", {"evidence_id": evidence_id, "part": part,
+                                "technique": technique, "target": target_kind,
+                                "ref": str(target_label or target_ref),
                                 "asserted": bool(asserted)})
         self.db.commit()
         return cur.lastrowid
@@ -2138,7 +2214,8 @@ class Case:
         self.db.execute("DELETE FROM attack_tags WHERE id=?", (tag_id,))
         self.log("attack.untag", {"technique": row["technique"],
                                   "target": row["target_kind"],
-                                  "ref": row["target_ref"]})
+                                  "ref": row["target_label"]
+                                  or row["target_ref"]})
         self.db.commit()
         return True
 

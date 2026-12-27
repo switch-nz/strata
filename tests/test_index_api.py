@@ -54,7 +54,16 @@ class Api(unittest.TestCase):
             "path": disk, "examiner": "Tester",
             "case": os.path.join(self.dir, "case")})
         self.assertEqual(code, 200, r)
-        self.addCleanup(self.call, "close", {})
+        self.addCleanup(self.close)
+
+    def close(self):
+        """Closed once nothing is still running in the background, which the
+        next test's disk could otherwise not be opened beside."""
+        for _ in range(600):
+            if not self.call("tasks")[1]["running"]:
+                break
+            time.sleep(0.05)
+        self.call("close", {})
 
     def call(self, path, body=None, raw=False):
         req = urllib.request.Request(

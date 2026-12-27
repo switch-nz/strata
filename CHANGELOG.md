@@ -11,12 +11,64 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+Every screen, export and report was compared with the evidence, in a real browser, on two
+disks whose content is known and on a public disk image of a used Windows PC. The faults
+below are in 0.25.0 and earlier.
+
+**Look again at these:**
+
+- **Verified images with a SHA-1.** The case list and the case report showed an image as
+  verified when its MD5 matched and its SHA-1 did not, or when damage was found in it. The
+  message right after the check was correct. Both now give the whole verdict, with the
+  stored and computed MD5 and SHA-1.
+- **Cases with more than one exhibit.** If you chose another exhibit while a search,
+  carving, mail, timeline or other list was still being made, the result was shown as
+  the new exhibit's. Exports of bytes from the same place in two exhibits, or of another
+  length, replaced one another. Files by type, saved searches and a search hit's own menu
+  could open or export from the wrong exhibit.
+- **Hashing everything, and the content index.** Both left files out by the size, date and
+  name filters set on the Search screen, without saying so.
+- **Files inside a ZIP** on a partition did not open, and the second of two with one name
+  opened as the first.
+- **Files opened in quick succession.** The details and bytes of the first could replace those
+  of the last, beside the last one's preview, when the first took longer to read.
+- **Compare**, if the second exhibit was added after the screen was first opened: both sides
+  could be the same volume, with the answer that nothing differs.
+
+### Fixed
+
+- **Exports.** `manifest.csv` has a new last column that names the exhibit. An export of bytes
+  cut short by the end of the image says so, and the audit log has what was asked for. A
+  mark inside a file no longer offers its place as one on the disk.
+- **Numbers.** Whole numbers past 9,007,199,254,740,992 in databases, the registry, the NTFS
+  journals and plugin results were rounded. A `1.0` was shown as `1`, and no value (NULL) like
+  an empty text.
+- **Times.** Event logs, mail, marks, comparisons and the audit log name their time zone, and
+  the event log and the timeline follow the one you chose. Prefetch shows every recorded
+  run. The inspector shows when a file's record changed and when it was deleted.
+- **Lists that are cut say so:** long texts, strings, mail, database rows, similar files, files
+  by type and the audit log.
+- **What could not be read is named:** browser databases, mail stores, registry hives, prefetch
+  files, volumes, and the event logs of Windows XP (`.evt`), which
+  Strata does not read. Before, they were left out of the list without a word.
+- **Opening many files** from a large disk one after another no longer leaves the page waiting
+  on "Reading…".
+- **Browsing.** Cookies and downloads are shown where there is no history.
+- **NTFS journals.** The records of one volume could be shown for another volume.
+- **Amcache and SYSTEM.** A deleted copy of the hive could be read in place of the live one.
+- **Techniques** in the report name the exhibit and the path of the file, not its number. The
+  audit log says which exhibit each entry is of, and the report gives exact sizes.
+
 ### Validation
 
 - **Examiner validation pack for 0.25.0**
   ([docs/validation/0.25.0.md](docs/validation/0.25.0.md)). New in it: the NTFS log
   applied, the timeline, NTFS volumes that must add up, and three more Windows 10 memory
   images.
+- **Screens, exports and the report are checked in a browser** whenever they change
+  (`tests/crosscheck_screens.py`): 67 checks of what is shown and saved against the disks.
+  0.25.0 fails 48 of them. Most were written for faults already found by reading the code,
+  so this is not how often 0.25.0 is wrong.
 
 ## [0.25.0] - 2026-12-27
 
