@@ -489,8 +489,8 @@ class HfsPlus:
             self.findings.append(_t("hfsplus.links_unresolved") % lost)
 
     def _resolve_compression(self, by_parent):
-        """Note the files that carry UF_COMPRESSED, and take the size of a
-        file Strata can decompress from its decmpfs header."""
+        """Note the files that carry UF_COMPRESSED, and take their size,
+        as macOS shows it, from the decmpfs header."""
         unsupported = damaged = 0
         for recs in by_parent.values():
             for rec in recs:
@@ -500,7 +500,7 @@ class HfsPlus:
                 value = None
                 for x in self._xattrs_index().get(cnid, ()):
                     if x["name"] == DECMPFS_XATTR:
-                        value = x.get("value")
+                        value = self._decmpfs_value(x)
                         break
                 header = decmpfs.parse_header(value)
                 if header is None:
@@ -511,14 +511,25 @@ class HfsPlus:
                 rec["uncompressed_size"] = header["size"]
                 if header["supported"]:
                     rec["_decmpfs"] = header
-                    rec["size"] = header["size"]
                 else:
                     unsupported += 1
                     rec["compression_unsupported"] = True
+                rec["size"] = header["size"]
         if unsupported:
             self.findings.append(_t("hfsplus.compression_unsupported") % unsupported)
         if damaged:
             self.findings.append(_t("hfsplus.compression_damaged") % damaged)
+
+    def _decmpfs_value(self, x):
+        """The value of a com.apple.decmpfs attribute, wherever it is."""
+        size = x["size"] or 0
+        if not x.get("_extents") or size > decmpfs.MAX_ATTRIBUTE:
+            return x.get("value")
+        bs = self.block_size
+        value = read_runs(self.source, [
+            {"offset": s * bs, "length": c * bs} for s, c in x["_extents"]],
+            0, size)
+        return value if len(value) == size else None
 
     @staticmethod
     def _attr_record(node, key_off, data_off):
@@ -689,13 +700,13 @@ class HfsPlus:
     def _content_known(entry, stream):
         """Refuse a file that is listed without what says where its content
         is. It is not an empty file."""
+        if not stream and entry.get("compression_unsupported"):
+            raise ValueError(_t("hfsplus.compressed_unread")
+                             % entry["compression"])
         if stream or entry.get("size") or entry.get("is_dir"):
             return
         if entry.get("_no_content"):
             raise ValueError(hfsgone.NO_CONTENT % entry["_no_content"])
-        if entry.get("compression_unsupported"):
-            raise ValueError(_t("hfsplus.compressed_unread")
-                             % entry["compression"])
         if entry.get("hard_link_unresolved"):
             raise ValueError(_t("hfsplus.link_lost") % entry["link_inode"])
         if entry.get("compression_damaged"):

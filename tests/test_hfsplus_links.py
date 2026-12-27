@@ -234,13 +234,23 @@ class Compression(unittest.TestCase):
     def test_a_method_that_is_not_read_is_reported_and_not_faked(self):
         e = find(self.fs, "unknown")
         self.assertTrue(e["compression_unsupported"])
-        self.assertEqual(e["size"], 0)
+        self.assertEqual(e["size"], 500)          # as macOS shows it
         with self.assertRaisesRegex(ValueError, "type 15"):
             self.fs.read_file(e)
         self.assertEqual(e["uncompressed_size"], 500)
         self.assertIn("type 15", self.fs.stat(e)["note"])
         self.assertTrue(any("method Strata does not know" in f
                             for f in self.fs.info()["findings"]))
+
+    def test_an_attribute_with_blocks_of_its_own(self):
+        value = bytes(range(251)) * 40                # too long for a record
+        fs = mount(hb.build([hb.File("a", xattrs={
+            XATTR: dc.header(9, len(value)) + dc.raw_block(value)},
+            owner_flags=0x20)]))
+        e = find(fs, "a")
+        self.assertEqual(e["size"], len(value))
+        self.assertEqual(fs.read_file(e), value)
+        self.assertEqual(fs.info()["findings"], [])
 
     def test_flag_without_attribute_is_shown_as_stored(self):
         e = find(self.fs, "noattr")

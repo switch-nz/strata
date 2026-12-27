@@ -191,12 +191,41 @@ class Compressed(unittest.TestCase):
     def test_a_method_that_is_not_read_is_reported_not_faked(self):
         e = self.v.entry("unknown")
         self.assertTrue(e["compression_unsupported"])
+        self.assertEqual(e["size"], 900)          # as macOS shows it
         for read in (self.fs.read_file, lambda e: self.fs.read_range(e, 0, 9)):
             with self.assertRaisesRegex(ValueError, "type 15"):
                 read(e)
         self.assertIn("type 15", self.fs.stat(e)["note"])
         self.assertTrue(any("method Strata does not know" in f
                             for f in self.fs.info()["findings"]))
+
+    def test_the_attribute_in_a_stream_of_its_own(self):
+        """macOS 10.15's installer writes short ones that way too."""
+        value = dc.inline_value(3, len(SMALL), dc.zlib_block(SMALL))
+        for size, damaged in ((len(value), False), (len(value) + 5000, True)):
+            v = Volume([("own-stream", UF_COMPRESSED,
+                         [lambda oid: stream(oid, "com.apple.decmpfs",
+                                             oid + 0x1000, size)], value)])
+            e = v.entry("own-stream")
+            self.assertEqual(bool(e.get("compression_damaged")), damaged)
+            if damaged:
+                with self.assertRaisesRegex(ValueError, "missing or damaged"):
+                    v.fs.read_file(e)
+            else:
+                self.assertEqual(e["size"], len(SMALL))
+                self.assertEqual(v.fs.read_file(e), SMALL)
+                self.assertEqual(v.fs.info()["findings"], [])
+
+    def test_a_document_version_kept_elsewhere(self):
+        v = Volume([("version", UF_COMPRESSED,
+                     [lambda oid: embedded(oid, "com.apple.decmpfs",
+                                           dc.header(5, 393) + bytes(12))],
+                     None)])
+        e = v.entry("version")
+        self.assertEqual(e["size"], 393)
+        with self.assertRaisesRegex(ValueError, "store of document versions"):
+            v.fs.read_file(e)
+        self.assertIn("document versions", v.fs.stat(e)["note"])
 
     def test_flag_without_attribute_is_shown_as_stored(self):
         e = self.v.entry("flagged")
