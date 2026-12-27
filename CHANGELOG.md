@@ -11,6 +11,65 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-27
+
+This release corrects faults found by comparing Strata with other readers on whole public
+disks and memory images. Several gave wrong results without a word. It also applies the
+changes that are only in the log of an NTFS volume that was not closed cleanly.
+
+**Look again at these, if read with 0.24.0 or earlier:**
+
+- **Files opened, hashed or tagged inside a shadow copy or an APFS snapshot.** The bytes,
+  event logs, databases, registry values, thumbnails, hashes and tags came from the same
+  file on the volume as it is now, and so did exports from APFS snapshots. Open, hash
+  and export them again.
+- **Hashes of files in shadow copies made by Windows 8 or later.** Restore points leave most
+  files outside Windows' own folders out; such a file reads as zeros or later data. Do
+  not rely on such a hash unless 0.25.0 shows the file without a warning about this.
+- **Hashes and tags of files on FAT and exFAT.** A file could be recorded with the hash or tag
+  of a deleted one. Hash the volume again.
+- **Paths below deleted folders on FAT and exFAT.** Files that are there could be listed under
+  a deleted folder, and not where they are.
+- **Deleted registry keys and values.** Many were missed, and some values were shown with
+  content that was not theirs. Open Deleted again in any hive that matters.
+- **NTFS volumes imaged from a running computer, after a crash or power cut, or after
+  hibernation or Fast Startup.** The last changes were missing.
+- **NTFS-compressed files whose clusters were overwritten, mostly deleted ones.** Content that
+  was not the file's was shown, exported and hashed. Hash and export them again.
+- **Exported folders that held two files with one path**, such as a deleted file and a later one
+  of the same name. Only the last was kept. Export them again.
+- **Local times in a case report**, in a zone with daylight saving. About half were an hour
+  off; the UTC times were right. Write the report again if local times are quoted.
+- **Timeline observations that a file seems backdated**, on NTFS files with several names (hard
+  links). They could be raised wrongly or left out. Build the timeline again.
+- **Raw memory images of Windows PCs** that opened as an empty disk, or that showed few
+  processes or many "possibly hidden" ones. Open them again.
+- **Compressed files on Mac disks** that were listed with size 0 or refused as damaged.
+- **Paths on HFS+ with a "/" in a name.** It looked like another folder. Correct paths that
+  are quoted.
+- **Comparisons of two volumes with deleted files.** A changed file could be skipped when a deleted
+  one had the same path.
+- **File slack** on APFS, and on NTFS, ext and exFAT for files with space set aside beyond their
+  end. It was shown at the wrong place.
+
+Each is described below, with what gave no wrong result but did not work.
+
+**Known limits:**
+
+- **The log of an NTFS volume** is not used when a part that is needed is missing from it, and
+  small files whose content is not in it are marked. The volume's note says so.
+- **Windows memory**: processes, handles and the rest are read only for the Windows builds in
+  Strata's table, or with that build's symbol file (PDB) given to it. For others it says
+  that it does not know the build. On the Windows 10 builds 16299, 17134 and 17763,
+  which are new in it, network connections and pages that Windows compressed in memory
+  are not read, and Strata says so.
+- **Files that a restore point left out** cannot be recovered from it.
+- **No independent check exists for some results.** Deleted files on APFS, HFS+, XFS and Btrfs
+  were checked only on volumes whose content was known, and ZFS could be compared with
+  OpenZFS only.
+- The other limits named in the notes of 0.24.0 still hold, apart from the log of NTFS
+  volumes and deleted registry entries, which are put right here.
+
 ### Added
 
 - **NTFS volumes that were not closed cleanly are read as Windows would recover them.** After a
