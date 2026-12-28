@@ -1562,6 +1562,7 @@ const HOLDING_KEYS = {
   file_hashes: 'ui.holdings.file_hashes',
   artefacts: 'ui.holdings.artefacts',
   attack_tags: 'ui.holdings.attack_tags',
+  report_rows: 'ui.holdings.report_rows',
   type_mismatches: 'ui.holdings.type_mismatches',
   content_index: 'ui.holdings.content_index',
 };
@@ -7533,6 +7534,7 @@ const artKey = (mode, part) => `${mode}:${part}`;
 
 // Draws the artefact list on screen again, as when the display zone changes.
 const artRedraw = () => {
+  if (listView) return showList();
   if (artPick) return showArtPick(+$('#art-scope').value);
 };
 
@@ -7543,11 +7545,19 @@ const ART_RENDER = {
   leveldb: renderLevelDbSweep, lnk: renderLnk, recyclebin: renderRecycleBin,
   wallets: renderWallets,
   tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
+  bam: renderBam, access: renderAccess, powershell: renderPowershell,
+  defender: renderDefender,
+  linuxlogs: renderLinuxLogs, logins: renderLogins,
+  commands: renderCommands,
+  messages: renderMessages, appusage: renderAppUsage,
+  autostart: renderAutostart,
   snapshots: renderSnapshots,
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'tasks', 'srum', 'winsearch', 'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'bam', 'access',
+                   'powershell', 'defender', 'appusage', 'autostart',
+                   'messages', 'evtx', 'linuxlogs', 'logins', 'commands', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -7556,10 +7566,181 @@ const ART_LABEL = {
   shellbags: 'Folders', mail: 'Mail', leveldb: 'LevelDB',
   vss: txt('ui.tree.shadow_copies'), snapshots: txt('ui.tree.apfs_snapshots'),
   wallets: 'Crypto', tasks: txt('ui.tree.tasks'), srum: txt('ui.tree.srum'),
-  winsearch: txt('ui.tree.winsearch'),
+  winsearch: txt('ui.tree.winsearch'), bam: txt('ui.tree.bam'),
+  access: txt('ui.tree.access'), powershell: txt('ui.tree.powershell'),
+  defender: txt('ui.tree.defender'),
+  linuxlogs: txt('ui.tree.linuxlogs'), logins: txt('ui.tree.logins'),
+  commands: txt('ui.tree.commands'),
+  messages: txt('ui.tree.messages'), appusage: txt('ui.tree.appusage'),
+  autostart: txt('ui.tree.autostart'),
 };
 
 let artPick = null;
+
+// The rows of a list as a table, to choose the ones for the report. Every
+// list has it, made by the engine from what triagelists.py says of the list.
+let listView = null;
+const LIST_PAGE = 200;
+const LIST_SECTION = { History: 'history', Recovered: 'history',
+                       Downloads: 'downloads', Cookies: 'cookies',
+                       Cache: 'cache' };
+
+function setArtPick(mode) {
+  listView = null;
+  artPick = { mode, product: null, kind: null };
+  renderArtTree();
+}
+
+function paintArtBar() {
+  const bar = $('#art-bar');
+  const part = $('#art-scope')?.value;
+  bar.hidden = !artPick || part === '' || part == null
+    || $('#art-results').hidden;
+  if (bar.hidden) return;
+  const { mode, product, kind } = artPick;
+  bar.innerHTML = `
+    <button class="ghost" id="list-open">${esc(txt(listView
+      ? 'ui.lists.back' : 'ui.lists.choose'))}</button>
+    ${S.readOnly ? '' : `<a class="ghost" id="list-export"
+      download="${esc(mode)}-${esc(part)}.zip"
+      title="${esc(txt('tooltips.lists.export'))}"
+      href="/api/lists/export?part=${encodeURIComponent(part)}&kind=${
+        encodeURIComponent(mode)}">${esc(txt('ui.lists.export'))}</a>`}`;
+  $('#list-open').addEventListener('click', () => {
+    if (listView) {
+      listView = null;
+      paintArtBar();
+      return showArtPick(+part);
+    }
+    listView = { kind: mode, part: +part, from: 0, q: product || '',
+                 section: LIST_SECTION[kind] || '', chosen: false };
+    paintArtBar();
+    showList();
+  });
+}
+
+async function showList() {
+  const v = listView;
+  const r = await api.get('lists/rows', {
+    part: v.part, kind: v.kind, section: v.section, from: v.from,
+    limit: LIST_PAGE, q: v.q || undefined, chosen: v.chosen ? 1 : undefined });
+  if (listView !== v) return;
+  if (r.error) return toast(r.error);
+  v.section = r.section;
+  const box = $('#art-results');
+  const typing = document.activeElement?.id === 'list-q';
+  const to = r.from + r.rows.length;
+  // A column with nothing in it on this page only takes up room.
+  const cols = v.chosen ? [] : r.columns.filter(c =>
+    r.rows.some(x => x.values[c.key] != null));
+  const cell = (kind, val) => val == null ? ''
+    : kind === 'time' ? val.map(t => esc(fmt.time(t))).join('<br>')
+    : kind === 'bytes' && !isNaN(val) ? esc(`${Number(val).toLocaleString()} B`)
+    : escText(val);
+  const from = x => `${x.source ? `<button class="ghost" data-open="${
+    esc(x.key)}"${x.entry ? '' : ' disabled'}>${esc(x.source)}</button>` : ''}${
+    x.record == null ? '' : ` ${esc(x.record)}`}`;
+  const tick = (x, on) => `<td><input type="checkbox" data-key="${esc(x.key)}"
+    aria-label="${esc(txt('ui.lists.in_report'))}" ${on ? 'checked' : ''}></td>`;
+  const head = v.chosen
+    ? [txt('ui.lists.part'), txt('ui.lists.says'), txt('ui.lists.source'),
+       txt('ui.lists.chosen_by')]
+    : cols.map(c => c.label).concat(txt('ui.lists.source'));
+  const body = r.rows.map(x => v.chosen ? `<tr>${tick(x, true)}
+      <td>${esc(x.label)}</td>
+      <td><div class="list-cell">${x.cells.map(([label, kind, val]) =>
+        `${esc(label)}: ${cell(kind, val)}`).join('<br>')}</div></td>
+      <td>${esc(x.source || '')} ${esc(x.record || '')}</td>
+      <td>${esc(x.examiner || '')}<br>${esc(fmt.time(x.chosen_at))}</td></tr>`
+    : `<tr>${tick(x, x.chosen)}${cols.map(c =>
+        `<td><div class="list-cell">${cell(c.kind, x.values[c.key])}</div></td>`)
+        .join('')}<td>${from(x)}</td></tr>`).join('');
+  box.innerHTML = `<div class="list-view">
+    <div class="results-head">${esc(r.name)} · ${esc(txt('ui.lists.read_at',
+      { when: fmt.time(r.read_at) }))}</div>
+    <p class="hint">${esc(txt('ui.lists.what'))}</p>
+    ${r.notes.length ? `<details class="notice"><summary>${
+      esc(txt('ui.lists.limits'))}</summary>${
+      r.notes.map(n => `<div>${esc(n)}</div>`).join('')}</details>` : ''}
+    <div class="runbar">
+      ${v.chosen || r.sections.length < 2 ? '' : `<select id="list-section">${
+        r.sections.map(s => `<option value="${esc(s.name)}"${
+          s.name === r.section ? ' selected' : ''}>${esc(s.label)} (${
+          s.count.toLocaleString()})</option>`).join('')}</select>`}
+      ${v.chosen ? '' : `<input type="text" id="list-q" class="dv-filter"
+        placeholder="${esc(txt('ui.lists.filter'))}" value="${esc(v.q)}">
+      <button class="ghost" id="list-all"${r.total ? '' : ' disabled'}>${
+        esc(txt('ui.lists.add_all', { n: r.total.toLocaleString() }))}</button>`}
+      <button class="ghost" id="list-chosen">${esc(v.chosen
+        ? txt('ui.lists.every_row')
+        : txt('ui.lists.chosen', { n: r.chosen.toLocaleString() }))}</button>
+      ${v.chosen && r.total ? `<button class="ghost" id="list-none">${
+        esc(txt('ui.lists.remove_all'))}</button>` : ''}
+    </div>
+    ${!r.rows.length ? `<p class="empty">${esc(txt(v.chosen
+        ? 'ui.lists.none_chosen' : 'ui.lists.none'))}</p>` : `
+    <table class="dv-list list-rows"><thead><tr>
+      <th>${esc(txt('ui.lists.in_report'))}</th>${
+        head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${body}</tbody></table>
+    <div class="actions">
+      <button class="ghost" id="list-prev"${r.from ? '' : ' disabled'}>${
+        esc(txt('ui.lists.previous'))}</button>
+      <span class="hint">${esc(txt('ui.lists.page', {
+        from: (r.from + 1).toLocaleString(), to: to.toLocaleString(),
+        n: r.total.toLocaleString() }))}</span>
+      <button class="ghost" id="list-next"${to < r.total ? '' : ' disabled'}>${
+        esc(txt('ui.lists.next'))}</button>
+    </div>`}</div>`;
+
+  const go = more => { Object.assign(v, more); showList(); };
+  const on = (id, event, fn) => $(id)?.addEventListener(event, fn);
+  const send = async what => {
+    const got = await api.post('lists/report',
+                               { part: v.part, kind: v.kind, ...what });
+    if (got.error) toast(got.error);
+    else if (listView === v && !v.chosen) {
+      $('#list-chosen').textContent = txt('ui.lists.chosen',
+                                          { n: got.chosen.toLocaleString() });
+    }
+    return !got.error;
+  };
+  on('#list-section', 'change', e => go({ section: e.target.value, from: 0 }));
+  on('#list-prev', 'click', () => go({ from: Math.max(0, r.from - LIST_PAGE) }));
+  on('#list-next', 'click', () => go({ from: to }));
+  on('#list-chosen', 'click', () => go({ chosen: !v.chosen, from: 0 }));
+  on('#list-all', 'click', async () => {
+    if (await send({ on: true, section: r.section, all: true, q: v.q })) go({});
+  });
+  on('#list-none', 'click', async () => {
+    if (await send({ on: false })) go({ from: 0 });
+  });
+  const q = $('#list-q');
+  if (q) {
+    let wait;
+    q.addEventListener('input', () => {
+      clearTimeout(wait);
+      wait = setTimeout(() => go({ q: q.value, from: 0 }), 250);
+    });
+    if (typing) {
+      q.focus();
+      q.setSelectionRange(q.value.length, q.value.length);
+    }
+  }
+  const at = new Map(r.rows.map(x => [x.key, x]));
+  $$('[data-key]', box).forEach(c => c.addEventListener('change', async () => {
+    const x = at.get(c.dataset.key);
+    const ok = await send(c.checked
+      ? { on: true, section: r.section, rows: [[x.at, x.key]] }
+      : { on: false, keys: [x.key] });
+    if (!ok) c.checked = !c.checked;
+    else if (v.chosen && listView === v) go({});
+  }));
+  $$('[data-open]', box).forEach(b => b.addEventListener('click', () => {
+    const p = partIn(null, v.part);
+    if (p) showEntry(at.get(b.dataset.open).entry, p);
+  }));
+}
 
 function artCount(mode, r) {
   if (!r || r === true) return null;
@@ -7614,6 +7795,8 @@ async function loadSavedArtefacts() {
 function renderArtTree() {
   const box = $('#art-tree');
   if (!box) return;
+  if (!artPick || (listView && listView.kind !== artPick.mode)) listView = null;
+  paintArtBar();
   const partVal = $('#art-scope')?.value;
   if (partVal === '' || partVal == null) { box.innerHTML = ''; return; }
   const part = +partVal;
@@ -7644,6 +7827,7 @@ function renderArtTree() {
   box.innerHTML = rows.length ? rows.join('')
     : `<p class="empty">${txt('ui.nothing_read_yet_pick_artefact_press_examine')}</p>`;
   $$('#art-tree .at-row').forEach(el => el.addEventListener('click', () => {
+    listView = null;
     artPick = { mode: el.dataset.mode, product: el.dataset.product || null,
                 kind: el.dataset.kind || null };
     renderArtTree();
@@ -7657,6 +7841,7 @@ function showArtPick(part) {
   if (r === undefined) return;
   $('#triage-results').hidden = true;
   $('#art-results').hidden = false;
+  paintArtBar();
   if (artPick.mode === 'browser' && artPick.product) {
     return renderBrowserSlice(r, part, artPick.product, artPick.kind);
   }
@@ -7751,6 +7936,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
         <div class="name">${esc(h.target || h.url || '')}</div>
         <div class="path">${esc(h.url || '')}</div>
         <div class="meta">${h.started_at ? fmt.time(h.started_at) : 'no timestamp'}${
+          h.finished_at ? ' · ' + txt('ui.browser.download_ended',
+                                       { when: fmt.time(h.finished_at) }) : ''}${
           h.state ? ' · ' + esc(String(h.state)) : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
       </div>` : `
@@ -7859,6 +8046,8 @@ function showPlugin() {
   const box = $('#art-results');
   $('#triage-results').hidden = true;
   box.hidden = false;
+  artPick = null;
+  renderArtTree();
   const why = !plugins.enabled || p.past ? txt('ui.plugins.off')
     : p.problem || (plugins.lock ? '' : plugins.lock_detail);
   const runs = plugins.runs.filter(r => r.plugin === p.id);
@@ -7989,6 +8178,7 @@ async function showPluginRun(id, from = 0) {
 function showCachedArtefact(mode, part) {
   const hit = artCache.get(artKey(mode, part));
   if (!hit) return false;
+  setArtPick(mode);
   if (mode === 'usn') { usnPage = 0; usnQuery = ''; usnReason = ''; loadUsn(part); return true; }
   if (mode === 'logfile') { logPage = 0; logQuery = ''; logOp = ''; loadLogfile(part); return true; }
   const draw = ART_RENDER[mode];
@@ -8000,10 +8190,9 @@ function showCachedArtefact(mode, part) {
 function cacheArtefact(mode, part, r) {
   if (r) {
     artCache.set(artKey(mode, part), r);
-    artPick = { mode, product: null, kind: null };
     $('#triage-results').hidden = true;
     $('#art-results').hidden = false;
-    renderArtTree();
+    setArtPick(mode);
   }
   return r;
 }
@@ -8034,6 +8223,8 @@ async function doArtifacts(force = false) {
   $('#triage-results').hidden = true;
   $('#art-results').hidden = false;
   if (!force && showCachedArtefact(artMode, part)) return;
+  artPick = null;
+  renderArtTree();
   box.innerHTML = `<p class="empty">${txt('ui.preview_entry.reading')}</p>`;
   if (artMode === 'vss') {
     return renderVss(cacheArtefact('vss', part, await api.get('vss', { part })), part);
@@ -8066,7 +8257,9 @@ async function doArtifacts(force = false) {
     });
     return r ? renderPrefetch(cacheArtefact('prefetch', part, r), part) : null;
   }
-  if (artMode === 'tasks' || artMode === 'srum' || artMode === 'winsearch') {
+  if (['tasks', 'srum', 'winsearch', 'bam', 'access', 'powershell',
+       'defender', 'linuxlogs', 'logins', 'commands',
+       'messages', 'appusage', 'autostart'].includes(artMode)) {
     const mode = artMode;
     const t = await api.post(mode, { part });
     const r = await awaitTask(t, ART_LABEL[mode], {
@@ -8095,6 +8288,7 @@ async function doArtifacts(force = false) {
     if (have.loaded && have.part === part) {
       usnPage = 0; usnQuery = ''; usnReason = '';
       artCache.set(artKey('usn', part), true);
+      setArtPick('usn');
       return loadUsn(part);
     }
     const t = await api.post('usn', { part });
@@ -8107,6 +8301,7 @@ async function doArtifacts(force = false) {
         `<p class="empty">${esc(r.note)}</p>`; return null; }
     usnPage = 0; usnQuery = ''; usnReason = '';
     artCache.set(artKey('usn', part), true);
+    setArtPick('usn');
     return loadUsn(part);
   }
   if (artMode === 'logfile') {
@@ -8125,6 +8320,7 @@ async function doArtifacts(force = false) {
     }
     logPage = 0; logQuery = ''; logOp = '';
     artCache.set(artKey('logfile', part), true);
+    setArtPick('logfile');
     return loadLogfile(part);
   }
   if (artMode === 'shellbags') {
@@ -8909,6 +9105,120 @@ function renderSrum(r, part) {
     part, p => (r.entries || {})[p.windows] || r.entry);
 }
 
+// Notes, a count and what the list does and does not say.
+const artHead = (r, mode, count, more = {}) => artNotes(r.findings)
+  + `<div class="results-head">${esc(txt(`ui.${mode}.head`, { count, ...more }))}</div>
+     <p class="hint">${esc(txt(`help.${mode}.what`))}</p>`;
+
+function artNone(r, mode) {
+  $('#art-results').innerHTML = artNotes(r.findings)
+    + `<p class="empty">${esc(txt(`ui.${mode}.none`))}</p>`;
+  tabCount('triage', 0);
+}
+
+const metaLine = parts => parts.filter(Boolean).map(esc).join(' · ');
+
+// The last part of a program's path; an app has a name and no path.
+const programName = p => (p || '').split('\\').pop();
+
+function renderBam(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'bam');
+  const row = (x, i) => `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(x.package ? 'ui.bam.package' : 'ui.bam.program'))}</span>
+        <span class="off">${esc(x.user || x.user_id || '')}</span></div>
+      <div class="name">${esc(programName(x.program))}</div>
+      ${x.package ? '' : `<div class="path">${esc(x.program)}</div>`}
+      <div class="meta">${metaLine([
+        x.last_run ? txt('ui.bam.last_run', { when: fmt.time(x.last_run) }) : null,
+        x.moderator === 'BAM' ? null : x.moderator, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'bam', items.length), items, row,
+          x => [x.program, x.user, x.user_id, x.windows].join(' '), part, x => x.entry);
+}
+
+function renderAccess(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'access');
+  const times = x => (!x.started ? txt('ui.access.no_time')
+    : x.in_use ? txt('ui.access.in_use', { from: fmt.time(x.started) })
+    : !x.stopped || x.stopped === x.started ? txt('ui.access.at', { when: fmt.time(x.started) })
+    : txt('ui.access.from_to', { from: fmt.time(x.started), to: fmt.time(x.stopped) }));
+  const row = (x, i) => `
+    <div class="result ${x.blocked ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(x.what)}</span>
+        <span class="off">${esc(x.user || x.user_id || '')}</span></div>
+      <div class="name">${esc(programName(x.program))}</div>
+      ${x.package ? '' : `<div class="path">${esc(x.program)}</div>`}
+      <div class="meta">${metaLine([times(x),
+        x.started ? txt(x.kept === 'history' ? 'ui.access.history' : 'ui.access.last') : null,
+        x.permission ? txt('ui.access.permission', { choice: x.permission }) : null,
+        x.blocked ? txt('ui.access.blocked') : null, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'access', items.length,
+                                     { used: items.filter(x => x.started).length }),
+          items, row, x => [x.what, x.program, x.user, x.user_id, x.permission,
+                            x.windows].join(' '), part, x => x.entry);
+}
+
+function renderPowershell(r, part) {
+  const items = r.items || [], files = r.files || [];
+  if (!files.length) return artNone(r, 'powershell');
+  const row = (x, i) => {
+    const f = files[x.file];
+    return `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(f.host)}</span>
+        <span class="off">${esc(f.user || '')}</span></div>
+      <div class="name" style="white-space:pre-wrap">${esc(x.command)}</div>
+      <div class="path">${esc(f.path)}</div>
+      <div class="meta">${metaLine([
+        txt('ui.powershell.number', { n: x.number, count: f.count }),
+        f.modified ? txt('ui.powershell.changed', { when: fmt.time(f.modified) }) : null,
+        f.deleted ? txt('ui.powershell.deleted') : null])}</div>
+    </div>`;
+  };
+  const empty = files.filter(f => !f.count).map(f =>
+    `<p class="hint">${esc(txt('ui.powershell.empty', { path: f.path }))}</p>`).join('');
+  artRows($('#art-results'), artHead(r, 'powershell', items.length, {
+    files: txt('ui.powershell.files', { count: files.length }) }) + empty,
+          items, row, x => [x.command, files[x.file].user, files[x.file].path].join(' '),
+          part, x => files[x.file].entry);
+}
+
+function renderDefender(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'defender');
+  // What Defender names for its own use only is a digest.
+  const shown = x => (x.resources || []).filter(q => !/^internal/.test(q.type));
+  const row = (x, i) => `
+    <div class="result match-notable" data-i="${i}">
+      <div class="top"><span class="kind">${metaLine([x.severity, x.category, x.status])}</span>
+        <span class="off">${esc(x.user || '')}</span></div>
+      <div class="name">${esc(x.threat)}</div>
+      ${shown(x).map(q => `<div class="path">${esc(q.type)}: ${esc(q.path)}</div>${
+        q.md5 || q.sha1 || q.sha256 ? `<div class="meta">${metaLine([
+          q.size ? txt('ui.defender.size', { size: fmt.bytes(q.size) }) : null,
+          q.md5 ? `MD5 ${q.md5}` : null, q.sha1 ? `SHA-1 ${q.sha1}` : null,
+          q.sha256 ? `SHA-256 ${q.sha256}` : null])}</div>` : ''}`).join('')}
+      <div class="meta">${metaLine([
+        x.detected ? txt('ui.defender.detected', { when: fmt.time(x.detected) }) : null,
+        x.dealt_with ? txt('ui.defender.dealt_with', { when: fmt.time(x.dealt_with) }) : null,
+        x.process ? txt('ui.defender.process', { path: x.process }) : null,
+        x.source ? txt('ui.defender.source', { what: x.source }) : null,
+        x.origin ? txt('ui.defender.origin', { what: x.origin }) : null,
+        x.execution ? txt('ui.defender.execution', { what: x.execution }) : null,
+        x.error ? txt('ui.defender.error', { code: x.error }) : null,
+        x.quarantine ? txt('ui.defender.held', { id: x.quarantine }) : null,
+        x.deleted ? txt('ui.defender.deleted') : null, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'defender', items.length), items, row,
+          x => [x.threat, x.user, x.process, x.category, x.status, x.windows,
+                ...(x.resources || []).flatMap(q => [q.path, q.md5, q.sha1, q.sha256])].join(' '),
+          part, x => x.entry);
+}
+
 function renderWinsearch(r, part) {
   const box = $('#art-results');
   const items = r.items || [];
@@ -8935,6 +9245,162 @@ function renderWinsearch(r, part) {
     count: r.total ?? items.length, gone: r.gone || 0 }))}</div>`,
     items, row, x => [x.path, x.url, x.name, x.title, x.summary, x.owner, x.from, x.from_address].join(' '),
     part, x => x.entry);
+}
+
+function renderAppUsage(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  const other = (r.other || []).map(o => o.rows ? `${o.name} (${o.rows.toLocaleString()})` : o.name);
+  const unshown = other.length
+    ? `<details class="hint"><summary>${esc(txt('ui.appusage.other', { count: other.length }))}</summary>${esc(other.join(', '))}</details>` : '';
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.appusage.none')}</p>` + unshown;
+    tabCount('triage', 0);
+    return;
+  }
+  const lasted = s => s < 60 ? txt('ui.appusage.seconds', { n: Math.round(s) })
+    : txt('ui.appusage.minutes', { n: (s / 60).toFixed(1) });
+  const row = (x, i) => `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(`ui.appusage.${x.kind}`))}</span>
+        <span class="off">${x.seconds != null ? esc(lasted(x.seconds)) : ''}</span></div>
+      <div class="name">${esc(x.url || x.site || x.title || x.app || txt('ui.appusage.unnamed'))}</div>
+      <div class="path">${esc([x.url || x.site || x.title ? x.app : null, x.version].filter(Boolean).join(' '))}</div>
+      <div class="meta">${[
+        ['install', 'remove'].includes(x.kind) ? fmt.time(x.start)
+          : txt('ui.appusage.span', {
+            from: x.start ? fmt.time(x.start) : txt('ui.appusage.not_recorded'),
+            to: x.end ? fmt.time(x.end) : txt('ui.appusage.not_recorded') }),
+        x.device ? esc(txt('ui.appusage.device', { device: x.device })) : null,
+        esc(x.records.join(', '))].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.appusage.head', {
+    count: r.total ?? items.length }))}</div>
+    <p class="hint">${txt('help.appusage.what')}</p>` + unshown,
+    items, row, x => [x.app, x.url, x.site, x.title, x.device, x.start, x.source,
+      ...x.records].join(' '),
+    part, x => (r.sources || {})[x.source]);
+}
+
+function renderAutostart(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.autostart.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const two = n => String(n).padStart(2, '0');
+  // A key that is left out of a time stands for every one.
+  const time = t => [
+    t.month != null ? txt('ui.autostart.month', { n: t.month }) : null,
+    t.day != null ? txt('ui.autostart.day', { n: t.day }) : null,
+    t.weekday != null ? txt(`ui.autostart.weekday.${t.weekday % 7}`) : null,
+    t.hour != null && t.minute != null ? `${two(t.hour)}:${two(t.minute)}`
+      : t.hour != null ? txt('ui.autostart.hour', { n: two(t.hour) })
+        : t.minute != null ? txt('ui.autostart.minute', { n: two(t.minute) }) : null,
+  ].filter(Boolean).join(' ');
+  const when = (w, x) => w.at === 'load'
+    ? txt(x.kind === 'daemon' ? 'ui.autostart.when.start' : 'ui.autostart.when.login')
+    : txt(`ui.autostart.when.${w.at}`, {
+      n: w.seconds, what: w.at === 'calendar' ? w.times.map(time).join(', ') : w.what });
+  const state = s => {
+    const what = s.by === 'launchd'
+      ? txt(s.off ? 'ui.autostart.launchd_off' : 'ui.autostart.launchd_on')
+      : txt('ui.autostart.listed', { state: [
+        txt(s.enabled ? 'ui.autostart.enabled' : 'ui.autostart.disabled'),
+        txt(s.allowed ? 'ui.autostart.allowed' : 'ui.autostart.refused'),
+        txt(s.notified ? 'ui.autostart.notified' : 'ui.autostart.not_notified')].join(', ') });
+    return s.user ? txt('ui.autostart.for', { what, user: s.user }) : what;
+  };
+  const about = x => [
+    x.deleted ? txt('ui.autostart.deleted') : null,
+    x.off && !x.states.some(s => s.by === 'launchd') ? txt('ui.autostart.off_itself') : null,
+    x.kind === 'setting' ? txt('ui.autostart.no_file') : null,
+    x.missing ? txt('ui.autostart.missing', { path: x.file || '' }) : null,
+    x.earlier ? txt('ui.autostart.earlier') : null,
+    ...x.states.map(state)].filter(Boolean);
+  const row = (x, i) => `
+    <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(`ui.autostart.${x.kind}`))}</span>
+        <span class="off">${x.system ? esc(txt('ui.autostart.apple')) : ''}</span></div>
+      <div class="name">${esc(x.name || x.label || x.program || txt('ui.autostart.unnamed'))}</div>
+      <div class="path">${esc(x.arguments.length > 1 ? x.arguments.join(' ') : x.program || x.file || '')}</div>
+      ${about(x).map(n => `<div class="sub">${esc(n)}</div>`).join('')}
+      <div class="meta">${[
+        ...x.when.map(w => when(w, x)),
+        x.hidden ? txt('ui.autostart.hidden') : null,
+        x.user ? txt('ui.autostart.user', { user: x.user }) : null,
+        x.runs_as ? txt('ui.autostart.runs_as', { user: x.runs_as }) : null,
+        x.container ? txt('ui.autostart.inside', { app: x.container }) : null,
+        x.developer, x.volume ? txt('ui.autostart.volume', { name: x.volume }) : null,
+        x.source].filter(Boolean).map(esc).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.autostart.head', {
+    count: r.total ?? items.length, apple: items.filter(x => x.system).length }))}</div>
+    <p class="hint">${txt('help.autostart.what')}</p>`,
+    items, row, x => [x.name, x.label, x.program, x.file, x.user, x.developer, x.source,
+      ...x.arguments].join(' '),
+    part, x => (r.sources || {})[x.source]);
+}
+
+function renderMessages(r, part) {
+  const box = $('#art-results');
+  const items = r.messages || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.messages.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  // A file's place in the text is marked by a character that shows as a box.
+  const said = m => (m.text || '').replace(/\ufffc/g, ' ').trim();
+  const who = m => m.from_me ? txt('ui.messages.owner') : m.sender || txt('ui.messages.nobody');
+  const chat = m => m.chat_name || (m.people || []).join(', ') || m.chat || '';
+  const kind = m => [
+    m.deleted ? txt('ui.messages.recovered') : m.removed ? txt('ui.messages.deleted') : null,
+    m.kind === 'message' ? txt(m.from_me ? 'ui.messages.sent' : 'ui.messages.received')
+      : txt(`ui.messages.${m.kind}`), m.service].filter(Boolean).join(' · ');
+  const where = m => {
+    if ((m.people || []).length > 1 || m.chat_name) {
+      return txt('ui.messages.from_in', { who: who(m), chat: chat(m) });
+    }
+    return m.kind === 'message' && !m.from_me && m.sender
+      ? txt('ui.messages.from', { who: m.sender })
+      : chat(m) ? txt(m.from_me ? 'ui.messages.to' : 'ui.messages.with', { chat: chat(m) }) : '';
+  };
+  const file = a => [a.name || a.path || txt('ui.messages.unnamed'),
+    a.bytes ? fmt.bytes(a.bytes) : null,
+    a.preview ? txt('ui.messages.preview') : null,
+    a.entry ? null : txt('ui.messages.not_here')].filter(Boolean).join(', ');
+  const row = (m, i) => `
+    <div class="result ${m.deleted || m.removed ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(kind(m))}</span>
+        <span class="off">${m.at ? fmt.time(m.at) : ''}</span></div>
+      <div class="name">${esc(m.kind === 'message' ? said(m) || (m.attachments.length
+        ? txt('ui.messages.only_files') : txt('ui.messages.no_text'))
+        : `${who(m)} ${said(m)}`)}</div>
+      <div class="path">${esc(where(m))}</div>
+      ${m.attachments.map(a => `<div class="sub">${esc(txt('ui.messages.file', { file: file(a) }))}</div>`).join('')}
+      ${m.edits.map(x => `<div class="sub">${esc(txt('ui.messages.earlier', {
+        when: x.at ? fmt.time(x.at) : '', text: x.text || txt('ui.messages.no_text') }))}</div>`).join('')}
+      ${m.notes.map(n => `<div class="sub">${esc(n)}</div>`).join('')}
+      <div class="meta">${[
+        m.removed_at ? txt('ui.messages.deleted_at', { when: fmt.time(m.removed_at) }) : null,
+        m.delivered_at ? txt('ui.messages.delivered', { when: fmt.time(m.delivered_at) }) : null,
+        m.read_at ? txt(m.from_me ? 'ui.messages.read_there' : 'ui.messages.read_here', { when: fmt.time(m.read_at) }) : null,
+        m.own ? esc(txt('ui.messages.own', { own: m.own })) : null,
+        m.deleted ? esc(txt('ui.messages.place', { from: m.from, page: m.page || '' })) : null,
+        Object.keys(r.sources || {}).length > 1 ? esc(m.source) : null,
+      ].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.messages.head', {
+    count: r.total ?? items.length, deleted: items.filter(m => m.deleted || m.removed).length }))}</div>
+    ${items.some(m => m.deleted) ? `<div class="notice">${txt('help.messages.recovered')}</div>` : ''}
+    <p class="hint">${txt('help.messages.what')}</p>`,
+    items, row, m => [m.text, m.sender, m.chat, m.chat_name, m.own, m.service, kind(m),
+      ...(m.people || []), ...m.notes, ...m.edits.map(x => x.text),
+      ...m.attachments.map(a => `${a.name} ${a.path}`)].join(' '),
+    part, m => (m.attachments.find(a => a.entry) || (r.sources || {})[m.source] || {}).entry);
 }
 
 function renderPrefetch(r, part) {
@@ -9071,6 +9537,150 @@ function renderEvents(r, part) {
   $('#ev-hide-deleted').addEventListener('change', draw);
   draw();
   tabCount('triage', events.length);
+}
+
+function renderLinuxLogs(r, part) {
+  const box = $('#art-results');
+  const logs = r.logs || [];
+  const events = r.events || [];
+  const notes = artNotes([
+    ...(r.findings || []),
+    ...(r.truncated ? [txt('ui.linuxlogs.truncated', {
+      total: fmt.count(r.total_events), kept: fmt.count(events.length) })] : []),
+    ...logs.filter(l => l.error).map(l => txt(
+      l.deleted ? 'ui.events.log_error_deleted' : 'ui.events.log_error',
+      { name: l.source || l.name, error: l.error })),
+    ...logs.flatMap(l => (l.findings || []).map(f => `${l.source || l.name}: ${f}`)),
+  ]);
+  if (!events.length) {
+    box.innerHTML = notes + `<p class="empty">${txt('ui.linuxlogs.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const withRecords = logs.map((l, i) => ({ ...l, i })).filter(l => l.records);
+  const kinds = ['signin', 'failed', 'command', 'account'];
+  box.innerHTML = notes + `
+    <div class="results-head">${esc(txt('ui.events.summary', {
+      events: fmt.count(events.length), logs: withRecords.length }))}</div>
+    <div class="events-controls">
+      <input type="text" id="ll-q" class="dv-filter"
+             placeholder="${esc(txt('ui.linuxlogs.filter'))}">
+      <select id="ll-about" aria-label="${esc(txt('ui.linuxlogs.about'))}">
+        <option value="">${txt('ui.linuxlogs.every')}</option>${kinds.map(k =>
+          `<option value="${k}">${txt('ui.linuxlogs.about.' + k)} (${
+            fmt.count(events.filter(e => e.about === k).length)})</option>`).join('')}</select>
+      <select id="ll-log" aria-label="${esc(txt('ui.linuxlogs.log'))}">
+        <option value="">${txt('ui.events.all_logs')}</option>${
+        withRecords.map(l => `<option value="${l.i}">${esc(l.source || l.name)}${
+          l.deleted ? ' ' + esc(txt('ui.events.deleted_tag')) : ''} (${
+          fmt.count(l.records)})</option>`).join('')}</select>
+    </div>
+    <div id="ll-list"></div>`;
+  const draw = () => {
+    const q = $('#ll-q').value.trim().toLowerCase();
+    const about = $('#ll-about').value;
+    const log = $('#ll-log').value;
+    const hits = [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (log !== '' && e.log !== +log) continue;
+      if (about && e.about !== about) continue;
+      if (q && ![e.text, e.program, e.host, e.pid, e.unit, e.exe]
+          .some(v => v && String(v).toLowerCase().includes(q))) continue;
+      hits.push(i);
+    }
+    const shown = hits.slice(0, EVENTS_SHOWN);
+    $('#ll-list').innerHTML = (hits.length > shown.length
+      ? `<p class="hint">${esc(txt('ui.events.showing', {
+          shown: fmt.count(shown.length), matched: fmt.count(hits.length) }))}</p>`
+      : '') + (shown.map(i => {
+        const e = events[i];
+        const l = logs[e.log] || {};
+        return `<div class="result ${e.about === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+          <div class="top"><span class="kind">${esc(e.program || '—')}${
+            e.pid ? ' · ' + esc(e.pid) : ''}</span>${
+            e.deleted ? ` <span class="flag warn" title="${esc(
+              txt('ui.events.deleted_title'))}">${
+              txt('ui.events.deleted_flag')}</span>` : ''}${
+            e.guessed ? ` <span class="flag" title="${esc(
+              txt('ui.linuxlogs.year_title'))}">${
+              txt('ui.linuxlogs.year')}</span>` : ''}
+            <span class="off">${esc(e.time ? fmt.time(e.time) : txt('ui.logins.no_time'))}</span></div>
+          <div class="name">${esc(e.text || '')}</div>
+          <div class="path">${[e.exe || e.unit, l.source || l.name, e.host]
+            .filter(Boolean).map(esc).join(' · ')}</div>
+        </div>`;
+      }).join('') || `<p class="empty">${txt('ui.art.no_match')}</p>`);
+    bindResults($('#ll-list'), el => {
+      const l = logs[events[+el.dataset.i].log];
+      if (l && l.entry) openHit({ ...l.entry, entry: l.entry }, part);
+    });
+  };
+  $('#ll-q').addEventListener('input', draw);
+  $('#ll-about').addEventListener('change', draw);
+  $('#ll-log').addEventListener('change', draw);
+  draw();
+  tabCount('triage', events.length);
+}
+
+function renderLogins(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.logins.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const what = x => txt('ui.logins.' + (x.kind === 'clock' ? 'clock_' + x.clock : x.kind));
+  const from = x => [...new Set([x.host, x.address])].filter(Boolean).join(' · ');
+  const row = (x, i) => `
+    <div class="result ${x.kind === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(what(x))}</span>${
+        x.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${esc(x.time ? fmt.time(x.time) : txt('ui.logins.no_time'))}</span></div>
+      <div class="name">${esc(x.user || x.kernel
+        || (x.uid != null ? txt('ui.logins.uid', { uid: x.uid }) : ''))}</div>
+      <div class="path">${[x.line, from(x)].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="meta">${[
+        x.end ? esc(txt(x.ended_by === 'crash' ? 'ui.logins.before' : 'ui.logins.until', { when: fmt.time(x.end) })) : null,
+        x.kind === 'session' ? esc(txt('ui.logins.how.' + (x.ended_by || 'none'))) : null,
+        esc(x.source || '')].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  const count = k => items.filter(x => x.kind === k).length;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.logins.head', {
+    sessions: fmt.count(count('session')), failed: fmt.count(count('failed')),
+    starts: fmt.count(count('boot')) }))}</div>`,
+    items, row, x => [what(x), x.user, x.line, x.host, x.address, x.kernel, x.source].join(' '),
+    part, x => x.entry);
+}
+
+function renderCommands(r, part) {
+  const box = $('#art-results');
+  const files = r.files || [];
+  if (!r.items?.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.commands.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const row = (x, i) => {
+    const f = files[x.file];
+    return `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(f.shell)} · ${
+        esc(txt('ui.commands.line', { line: x.line }))}</span>${
+        f.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${x.time ? esc(fmt.time(x.time)) : ''}</span></div>
+      <div class="name">${esc(x.command)}</div>
+      <div class="path">${esc(f.path)}</div>
+    </div>`;
+  };
+  const untimed = files.filter(f => f.commands && !f.timed).map(f =>
+    `${f.path}: ${txt('ui.commands.untimed', { when: f.modified ? fmt.time(f.modified) : '—' })}`);
+  artRows(box, artNotes([...(r.findings || []), ...untimed]) + `<div class="results-head">${
+    esc(txt('ui.commands.head', { commands: fmt.count(r.items.length), files: files.length }))}</div>`,
+    r.items, row, x => [x.command, files[x.file].path].join(' '), part, x => files[x.file].entry);
 }
 
 function renderShellbags(r, part) {
@@ -9503,6 +10113,7 @@ class TimelineGraph {
       start: this.view ? this.view[0] : undefined,
       end: this.view ? this.view[1] : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
+      only: tl.only || undefined,
     }).catch(() => null);
     if (seq !== this.seq || S.timeline?.key !== tl.key) return;
     if (!r || r.error || !Array.isArray(r.bins)) {
@@ -9935,14 +10546,15 @@ async function doTimeline() {
   try {
     const t = await api.post('timeline', {
       scope: k.scope, part: k.part, ev: k.ev,
-      include_accessed: $('#time-accessed').checked });
+      include_accessed: $('#time-accessed').checked,
+      lists: $('#time-lists').checked });
     const r = await awaitTask(t, x => x.found
       ? txt('ui.timeline.building_n', { n: fmt.count(x.found) })
       : txt('ui.building_timeline'));
     if (!r) return;
     if (r.error) return toast(r.error);
     if (timelineChoice()?.key !== k.key) return;
-    await showTimeline(k, r);
+    await showTimeline(k, r, []);
   } finally {
     $('#btn-timeline').disabled = false;
   }
@@ -9960,12 +10572,19 @@ async function loadStoredTimeline() {
       `<p class="empty">${txt('ui.timeline.none')}</p>`;
     return;
   }
-  await showTimeline(k, r.summary);
+  await showTimeline(k, r.summary, r.lists_since);
 }
 
-async function showTimeline(k, summary) {
+async function showTimeline(k, summary, since) {
   timelineGraph.reset();
-  S.timeline = { ...k, summary, rows: [], cursor: null, done: false,
+  const lists = summary.lists || [];
+  $('#time-only').hidden = !lists.length;
+  $('#time-only').innerHTML = [['', txt('ui.timeline.everything')],
+    ['files', txt('ui.timeline.files_only')],
+    ...lists.filter(l => l.events).map(l => [l.kind, `${l.name} (${
+      fmt.count(l.events)})`])].map(([value, label]) =>
+      `<option value="${esc(value)}">${esc(label)}</option>`).join('');
+  S.timeline = { ...k, summary, since: since || [], only: '', rows: [], cursor: null, done: false,
                  matched: null, loading: false, range: null,
                  q: $('#time-filter').value.trim(),
                  flagged: $('#time-flagged').checked };
@@ -10008,6 +10627,20 @@ function renderTimelineSummary() {
       ? txt('ui.timeline.by_name', { n: fmt.count(r.resolved_by_name) }) : '',
     txt('ui.timeline.built', { when: fmt.time(r.built_at),
                                who: esc(r.examiner || '—') }),
+    ...(r.lists || []).filter(l => l.rows).map(l => esc([
+      txt('ui.timeline.list', {
+        name: l.name, events: fmt.count(l.events), rows: fmt.count(l.rows),
+        when: fmt.time(l.read_at) }),
+      l.untimed ? txt('ui.timeline.list_untimed',
+                      { n: fmt.count(l.untimed) }) : '',
+      l.unzoned ? txt('ui.timeline.list_unzoned',
+                      { n: fmt.count(l.unzoned) }) : '',
+    ].filter(Boolean).join('. '))),
+    S.timeline.scope === 'volume' && !(r.lists || []).length
+      ? esc(txt('ui.timeline.no_lists')) : '',
+    S.timeline.since.length ? `<span class="warn">${esc(txt(
+      'ui.timeline.lists_since', { names: S.timeline.since.join(', ') }))}</span>`
+      : '',
     esc(r.note || ''),
   ].filter(Boolean);
   const miss = r.unresolved || [];
@@ -10033,6 +10666,7 @@ async function loadTimelinePage() {
       key: tl.key, limit: PAGE_ROWS,
       cursor: tl.cursor ? JSON.stringify(tl.cursor) : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
+      only: tl.only || undefined,
       start: tl.range ? tl.range[0] : undefined,
       end: tl.range ? tl.range[1] : undefined });
     if (S.timeline !== tl) return;
@@ -10062,9 +10696,12 @@ function timelineRowHTML(e, i) {
         <span class="act ${e.source === '$FILE_NAME' ? 'fn' : ''}">${esc(e.action)}</span>
         ${e.deleted ? `<span class="flag warn">${txt('ui.timeline.deleted_flag')}</span>` : ''}
         ${e.partial ? `<span class="flag">${txt('ui.timeline.from_tag')}</span>` : ''}
+        ${e.list ? `<span class="flag">${esc(e.source)}</span>` : ''}
         ${acrossExhibits && e.exhibit ? `<span class="flag">${esc(e.exhibit)}</span>` : ''}
       </div>
-      <div class="sub">${esc(e.path || e.name || '')}</div>
+      ${e.list ? `<div class="name">${esc(e.name || '')}</div>` : ''}
+      <div class="sub">${esc(e.path || e.name || '')}${
+        e.list && e.detail ? ` · ${esc(e.detail)}` : ''}</div>
     </div>`;
 }
 
@@ -10101,6 +10738,7 @@ function refilterTimeline() {
   S.timeline = { ...tl, rows: [], cursor: null, done: false, matched: null,
                  loading: false, range: timelineGraph.range(),
                  q: $('#time-filter').value.trim(),
+                 only: $('#time-only').value,
                  flagged: $('#time-flagged').checked };
   const box = $('#time-results');
   box.innerHTML = '';
@@ -10117,6 +10755,7 @@ $('#time-filter')?.addEventListener('input', () => {
   clearTimeout(timelineFilterTimer);
   timelineFilterTimer = setTimeout(refilterTimelineAndGraph, 250);
 });
+$('#time-only')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-flagged')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-zoom')?.addEventListener('click', () => timelineGraph.zoomToSelection());
 $('#time-clear')?.addEventListener('click', () => timelineGraph.select(null));
@@ -10201,16 +10840,19 @@ function showTimelineEvent(e, flag, onMedia = false) {
     ${kv([
       [txt('ui.kv.when'), fmt.time(e.time)],
       [txt('ui.kv.what'), e.action],
-      [txt('ui.kv.recorded_in'), e.source === '$FILE_NAME'
+      [txt('ui.kv.recorded_in'), e.list
+        ? e.source : e.source === '$FILE_NAME'
         ? '$FILE_NAME (kernel maintained)'
         : 'standard metadata (user writable)'],
-      [txt('ui.kv.size'), fmt.bytes(e.size), true],
+      e.list && e.detail && [txt('ui.timeline.kv_record'), e.detail],
+      !e.list && [txt('ui.kv.size'), fmt.bytes(e.size), true],
       e.offset != null && [txt('ui.kv.on_media'), `0x${fmt.hex(e.offset, 10)}`, true],
       [txt('ui.kv.state'), e.deleted ? 'deleted' : 'live'],
       e.exhibit && [txt('ui.timeline.kv_exhibit'), e.exhibit],
       e.tags && [txt('ui.timeline.kv_tags'), e.tags],
     ])}
     ${e.partial ? `<p class="notice">${txt('help.timeline.from_tag')}</p>` : ''}
+    ${e.list ? `<p class="hint">${esc(txt('help.timeline.from_list'))}</p>` : ''}
     ${flag ? `<h3>Timestamp observations</h3>
       ${flag.observations.map(o => `<div class="obs">
         <span class="sev">${esc(o.severity)} confidence</span>${esc(o.detail)}</div>`)

@@ -11,6 +11,98 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Triage lists in the case report, the timeline and a file.** Until now, what a list under
+  Triage showed had to be copied across by hand. Every list there, from the Recycle Bin to
+  the shell histories, now has two buttons:
+  - **Choose rows for the report** shows the list as a table with a box on each row. Nothing
+    goes into the report by itself. The report prints each chosen row with the file and the
+    record it came from, who chose it and when the list was read, how many rows the list had,
+    and what the list does not say. A row stays as it was read when the list is read again.
+  - **Export this list** saves every row as CSV in a ZIP, with a text that explains the
+    columns, says what the list does not hold and gives the SHA-256 of each file.
+
+  **Build timeline** adds the times of the lists that have been read on that volume. It says
+  how many each one gave, which rows have no time, and which lists were read since. It can
+  show file times only, or one list only. A time goes in only when the record says that
+  something happened then: an expiry date, a build date in a program, or an end that Strata
+  worked out stays out. A program's last run is one event, not proof of every run. Times
+  without a time zone are shown as written and placed as if they were UTC, and counted.
+  Timelines built before stay as they are until built again. Tagged items across exhibits
+  have file times only. The registry report is not one of these lists.
+
+- **What a Linux computer recorded.** Triage has three new views, which work on every Linux
+  volume Strata reads:
+  - **Linux logs**: systemd's journal, and the text logs `syslog`, `messages`, `auth.log`,
+    `secure` and others of `/var/log`, older compressed ones too, as one list by time. It can
+    be narrowed to sign-ins, failed sign-ins, commands run as another user, and changes to
+    accounts. Older text logs write no year and no time zone: such a line shows its time as
+    written, marked "year worked out", and the view says which clock it is on.
+  - **Sign-ins**: who was signed in, where from, and when and how it ended, failed attempts,
+    and starts and stops of the computer, from `wtmp`, `btmp` and `lastlog`.
+  - **Commands**: the histories of bash, zsh, fish and other shells, for every user. Most
+    keep no times; the view says so and gives the time by which the last one was saved.
+
+  Deleted files of these kinds are read too, and marked. On a used Ubuntu laptop, all 78,472
+  entries of the journals agree with `journalctl` in the 11 fields compared. On that disk and
+  that of a Raspberry Pi, all sign-ins and sessions agree with `last`, `utmpdump` and Dissect.
+  Not read: journal files over 512 MB beyond that size, the text of messages in programs' own
+  log files elsewhere, and the newer databases `wtmp.db` and `lastlog2.db`, which are named
+  when present. Triage still names the Linux records that Strata does not read.
+
+Four records of Windows, each with a screen under Triage. A row opens the file it was
+read from, and the screen says what is not in it.
+
+- **Last runs**: when each user last ran a program, from the Background Activity
+  Moderator (BAM) in the registry, Windows 10 1709 and later.
+- **Camera & mic**: which program used the camera, microphone, location, contacts and
+  more, when, and what the user allowed. From each user's registry and, on Windows 11,
+  the database that keeps more than the last use.
+- **PowerShell**: the commands each user typed at a prompt. Single commands have no time.
+- **Defender**: what Microsoft Defender detected, the files with their hashes, the user and
+  program, and what was done about it, from its detection history. Quarantined files and
+  Defender's text logs are not read.
+
+These lists are not in the timeline or the case report, like the other lists under Triage.
+
+- **Safari's history and downloads (macOS and iOS).** The Browser screen lists each visit
+  in `History.db`, with redirects, pages that did not load and those sent a form; what
+  `History.plist` has from before 2014, which is one time for each address; and the
+  downloads in `Downloads.plist`. Safari's profiles are named. "Recover deleted" finds
+  deleted visits in the database and its `-wal` file, and the notes say which periods or
+  addresses Safari itself records as deleted. Not read, and named when they are there:
+  bookmarks, tabs, cookies and cache.
+- **Messages of Apple's Messages app (macOS and iOS): iMessage, SMS and RCS.** A new entry
+  under Triage lists each message of `chat.db` or `sms.db` with who sent it, the
+  conversation, when it was sent, delivered and read, the files sent with it, reactions,
+  and changes to a group. An edited message shows what it said before. What was unsent, is
+  in "Recently Deleted" or was deleted and is still in the database is marked. Gaps in the
+  numbering, which show that messages are gone, are named. Not read, and named when they
+  are there: conversations archived as `.ichat` files. Names in Contacts are not looked up.
+  Checked on iPhones with iOS 13, 16 and 17, and on one Mac with macOS 15.4, which had only
+  five text messages and no files, reactions or edits.
+- **App usage on Macs and iPhones, from KnowledgeC and Biome.** A new entry under Triage
+  lists which apps and web pages were in front, from when to when, and apps installed or
+  removed, for about the last month. A stay in front that both record is listed once and
+  names each record that has it. What came from another device of the same Apple Account is
+  marked with that device. Records that the system deleted are counted, and the other kinds
+  of record in both, which are not shown, are named with how many there are.
+- **Programs that start by themselves on a Mac.** A new entry under Triage lists launch
+  agents, launch daemons and login items: the command, when it
+  starts, for which user, and whether it is turned off, in its own file, by launchd or in the
+  list of background items of macOS 13 and later. That list was compared with macOS's own
+  for macOS 15 and 26; Strata says so when it is of another version. A deleted agent's or
+  daemon's file that can still be read is marked. Not read, and named when they are there:
+  cron tables, the rules of `emond`, `StartupItems`, `rc.local` and `launchd.conf`.
+
+### Changed
+
+- **Build timeline is much faster on an NTFS volume with many compressed files.** Strata
+  decompressed every compressed file only to learn where on the disk it starts. This was so
+  since 0.26.0. The timeline itself is the same: on two disks with 457,397 files, each file's
+  place agrees with the one found before.
+
 ### Fixed
 
 - A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
@@ -23,6 +115,12 @@ records, not how the code changed.
   file or a folder's length led past the end of the disk.
 - Damaged Btrfs and ext4 volumes could also take minutes, or give an error in place of the
   list of deleted files, when a block length or the number of inodes was damaged.
+
+### Validation
+
+- **Examiner validation pack for 0.26.1**
+  ([docs/validation/0.26.1.md](docs/validation/0.26.1.md)). New in it: comparisons on used
+  Windows 11, Linux and Mac disks, and deleted SQLite rows.
 
 ## [0.26.1] - 2026-12-28
 

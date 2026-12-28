@@ -305,7 +305,7 @@ class KeepArtefact(unittest.TestCase):
             (evidence_id,)).fetchone()
 
     def test_files_the_artefact_under_the_queried_exhibit_not_the_active_one(self):
-        other = mock.Mock(evidence_id=2)
+        other = mock.Mock(evidence_id=2, readings={})
         self.session.keep_artefact("vss", 0, {"present": True}, ev=other)
         self.assertIsNone(self.saved_for(1))
         row = self.saved_for(2)
@@ -350,7 +350,7 @@ class StaleBrowserResults(unittest.TestCase):
         self.assertEqual(got["dropped"],
                          [{"kind": "browser", "part": 0, "was": 4,
                            "now": casedb.ARTEFACT_VERSION["browser"]}])
-        self.assertEqual(casedb.ARTEFACT_VERSION["browser"], 9)
+        self.assertEqual(casedb.ARTEFACT_VERSION["browser"], 10)
         self.assertIn("artefact.reset", actions(self.case))
 
     def test_a_version_1_mail_result_is_dropped_and_logged(self):

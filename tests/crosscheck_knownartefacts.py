@@ -63,6 +63,8 @@ class Strata:
     def __init__(self, folder):
         self.tmp = tempfile.mkdtemp(prefix="strata-known-")
         os.environ["STRATA_CONFIG_DIR"] = os.path.join(self.tmp, "cfg")
+        # Another server of this process is to answer again after this one.
+        self.before = (server._BOUND["host"], server._BOUND["port"])
         self.httpd = server._Server(("127.0.0.1", 0), server.Handler)
         server.set_bound_address("127.0.0.1", self.httpd.server_port)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -75,6 +77,7 @@ class Strata:
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        server.set_bound_address(*self.before)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, route, body=None, **query):

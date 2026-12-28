@@ -21,8 +21,10 @@ import argparse
 import csv
 import datetime
 import hashlib
+import io
 import json
 import os
+import plistlib
 import shutil
 import signal
 import socket
@@ -41,6 +43,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 import imagebuild_evtx                                           # noqa: E402
 import imagebuild_ewf                                            # noqa: E402
 import test_prefetch                                             # noqa: E402
+import test_applemessages                                        # noqa: E402
+import test_appusage                                             # noqa: E402
+import test_autostart                                            # noqa: E402
+import test_safari                                               # noqa: E402
 
 START = 1 << 20                        # where the partition begins on each
 SIZE = 48 << 20
@@ -155,6 +161,30 @@ def fill(folder, side):
     con.commit()
     con.close()
     put(profile + "Web Data", b"SQLite format 3\0" + b"\xff" * 4000)
+    put("Users/u/Library/Safari/History.db", test_safari.fuzz_seed())
+    put("Users/u/Library/Safari/Downloads.plist", plistlib.dumps({
+        "DownloadHistory": [{
+            "DownloadEntryURL": "https://example.com/%s.dmg" % side,
+            "DownloadEntryPath": "~/Downloads/%s.dmg" % side,
+            "DownloadEntryDateAddedKey": datetime.datetime(2024, 5, 6, 7, 8),
+            "DownloadEntryProgressBytesSoFar": 5,
+            "DownloadEntryProgressTotalToLoad": 9}]}))
+    put("Users/u/Library/Safari/Bookmarks.plist", b"bplist00")
+    put("Users/u/Library/Messages/chat.db", test_applemessages.fuzz_seed())
+    put("Users/u/Library/Biome/streams/restricted/App.InFocus/local/7",
+        test_appusage.second(test_appusage.STAY, (2,)))
+    put("Users/u/Library/Biome/streams/restricted/Device.Lock/local/7", b"x")
+    put("Library/LaunchDaemons/a.plist", plistlib.dumps({
+        "Label": "nz.test.daemon", "ProgramArguments": ["/opt/tool", "-x"],
+        "RunAtLoad": True, "StartInterval": 60}))
+    put("private/var/db/com.apple.xpc.launchd/disabled.plist",
+        plistlib.dumps({"nz.test.daemon": True}))
+    put("private/var/db/com.apple.backgroundtaskmanagement/"
+        "BackgroundItems-v16.btm", test_autostart.fuzz_seed())
+    put("private/var/at/tabs/root", b"@daily /opt/tool\n")
+    know = "Users/u/Library/Application Support/Knowledge/knowledgeC.db"
+    put(know, b"")
+    test_appusage.knowledge(os.path.join(folder, know))
 
     truth = {}
     for base, _dirs, names in os.walk(folder):
@@ -265,6 +295,11 @@ def lacks(text, *unwanted):
     return not there, "has %r" % there if there else ""
 
 
+def every(*said):
+    """All of several answers of the two above."""
+    return all(ok for ok, _why in said), "; ".join(w for _ok, w in said if w)
+
+
 def digest(path):
     with open(path, "rb") as f:
         data = f.read()
@@ -362,11 +397,98 @@ def compare(seen, truth):
       lambda: has(seen["browser"], "1 cookies"))
     c("Browsers", "a database that could not be read is named",
       lambda: has(seen["browser"], "Web Data"))
+    c("Browsers", "Safari's visits, with one that was deleted",
+      lambda: has(seen["browser"], "2021-02-12 00:39:21.5",
+                  "https://example.com/1", "Page 8", "Safari · deleted"))
+    c("Browsers", "what Safari says of deleted history",
+      lambda: has(seen["browser"], "the history of all addresses was deleted"))
+    c("Browsers", "files of Safari's that are not read are named",
+      lambda: has(seen["browser"], "Safari/Bookmarks.plist"))
+    c("Browsers", "Safari's downloads",
+      lambda: has(seen["safariDownloads"], "~/Downloads/A.dmg",
+                  "2024-05-06 07:08:00 UTC", "not finished: 5 of 9 bytes"))
+    c("Messages", "a message, its time and who sent it",
+      lambda: has(seen["messages"], "message 8 of many",
+                  "2024-01-15 08:34:40", test_applemessages.A))
+    c("Messages", "what an edited message said before",
+      lambda: has(seen["messages"], "one", "two", "Trip"))
+    c("Messages", "a deleted message, and that its number is not there",
+      lambda: has(seen["messages"], "message 3 of many", "can be incomplete or wrong", "1 to 11, 1 are not there (3)"))
+    c("App usage", "one stay in front, from when to when",
+      lambda: has(seen["appusage"], "2024-01-15 08:26:40",
+                  "2024-01-15 08:26:45", "Biome App.InFocus"))
+    c("App usage", "a web page, and an app that was removed",
+      lambda: has(seen["appusage"], "https://x.nz/", "app removed"))
+    c("App usage", "records the system wiped are counted",
+      lambda: has(seen["appusage"], "1 record(s) were deleted by the system"))
+    c("App usage", "the kinds that are not shown are counted",
+      lambda: has(seen["appusage"], "2 other kinds of record"))
+    c("Startup programs", "a launch daemon, its command and when it starts",
+      lambda: has(seen["autostart"], "nz.test.daemon", "/opt/tool -x",
+                  "when the Mac starts", "every 60 s"))
+    c("Startup programs", "whether it is on, as each of the lists has it",
+      lambda: has(seen["autostart"], "Turned off in launchd",
+                  "enabled, allowed, user was not notified", "Example Inc"))
+    c("Startup programs", "what is not read is named",
+      lambda: has(seen["autostart"], "/private/var/at/tabs/root"))
     c("Prefetch", "each recorded run is shown",
       lambda: has(seen["prefetch"], "2024-03-02 05:00:00 UTC",
                   "2024-02-01 04:00:00 UTC"))
     c("Prefetch", "a file that could not be read is counted",
       lambda: has(seen["prefetch"], "1 prefetch file(s) could not be read"))
+
+    # Those lists in the report, the timeline and a file
+    lists, line = seen["lists"], seen["listTimeline"]
+    c("Lists", "the exported mail has the times and the text of the mail",
+      lambda: rows_of(lists["mail"]["saved"], ["date", "date_raw", "subject"],
+                      [["2024-01-14T21:00:00Z",
+                        "Mon, 15 Jan 2024 10:00:00 +1300", "hello A %d" % n]
+                       for n in range(2)]))
+    c("Lists", "the exported prefetch file has every run and its file",
+      lambda: rows_of(
+          lists["prefetch"]["saved"],
+          ["run_times", "run_count", "source_file"],
+          [["2024-03-02T05:00:00Z; 2024-02-01T04:00:00Z", "2",
+            "/Windows/Prefetch/TOOL.EXE-11111111.pf"]]))
+    c("Lists", "the exported event has its time, number and log",
+      lambda: rows_of(lists["evtx"]["saved"],
+                      ["time", "event_id", "provider", "source_file"],
+                      [["2024-01-15T10:20:30Z", "4624", "Test-Provider",
+                        "/log.evtx"]]))
+    c("Lists", "the exported message has its time and sender, and one that "
+      "was recovered says so",
+      lambda: every(has_row(lists["messages"]["saved"], {
+          "at": "2024-01-15T08:34:40.123456Z", "body": "message 8 of many",
+          "from": "'+6421000001"}),
+                    has_row(lists["messages"]["saved"], {
+                        "body": "message 3 of many"}, "can be wrong")))
+    c("Lists", "the exported app usage has the time in front and the record",
+      lambda: has_row(lists["appusage"]["saved"], {
+          "started": "2024-01-15T08:26:40Z", "end": "2024-01-15T08:26:45Z"},
+                      "Biome App.InFocus"))
+    c("Lists", "the exported startup program has its command and settings",
+      lambda: has_row(lists["autostart"]["saved"], {
+          "command": "/opt/tool -x"}, "when the Mac starts", "every 60 s",
+                      "Turned off in launchd"))
+    c("Lists", "the row chosen for the report is the one that was ticked",
+      lambda: has(lists["prefetch"]["chosen"], "TOOL.EXE",
+                  "2024-02-01 04:00:00 UTC", "Tester"))
+    c("Report", "the rows chosen are in it, with file and exhibit",
+      lambda: has(open(seen["report"], encoding="utf-8").read().split(
+          "Audit log</h2>")[0], "hello A", "TOOL.EXE-11111111.pf",
+          "2024-02-01 04:00:00 UTC", "/log.evtx", "diskA.img"))
+    c("Timeline", "it has each run, mail and event, and says how many",
+      lambda: every(has(line["prefetch"], "2024-03-02 05:00:00 UTC",
+                        "2024-02-01 04:00:00 UTC", "TOOL.EXE"),
+                    has(line["mail"], "2024-01-14 21:00:00 UTC", "hello A 0"),
+                    has(line["evtx"], "2024-01-15 10:20:30 UTC", "4624"),
+                    has(line["summary"], "2 events from 1 rows")))
+    c("Timeline", "file times alone leave those out",
+      lambda: lacks(line["files"], "hello A"))
+    c("Timeline", "an event from a list is not called a file's own time",
+      lambda: every(has(line["inspect"], "Prefetch",
+                        "/Windows/Prefetch/TOOL.EXE-11111111.pf"),
+                    lacks(line["inspect"], "standard metadata")))
 
     # Two exhibits at once
     for what, key in (("Timeline", "lateTimeline"), ("Carving", "lateCarve"),
@@ -455,6 +577,29 @@ def compare(seen, truth):
                    for d in seen["auditExports"]) and seen["auditExports"],
                seen["auditExports"][:3]))
     return c.rows
+
+
+def has_row(saved, values, *said):
+    """Whether a row of an exported list has these values, and these words
+    anywhere in it."""
+    got = exported(saved)
+    ok = any(all(r[k] == v for k, v in values.items())
+             and all(w in " ".join(map(str, r.values())) for w in said)
+             for r in got)
+    return ok, "" if ok else "no such row in: %s" % str(got)[:1500]
+
+
+def exported(saved):
+    """The rows of the only CSV file in an exported list."""
+    with zipfile.ZipFile(saved) as z:
+        name, = [n for n in z.namelist() if n.endswith(".csv")]
+        text = z.read(name).decode("utf-8-sig")
+    return list(csv.DictReader(io.StringIO(text, newline="")))
+
+
+def rows_of(saved, columns, want):
+    got = [[r[c] for c in columns] for r in exported(saved)]
+    return sorted(got) == sorted(want), got
 
 
 def manifest(seen, truth):

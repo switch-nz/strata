@@ -62,6 +62,7 @@ BROWSER_PROFILE_PATHS = (
     ("AppData", "Local", "Microsoft", "Edge", "User Data"),
     ("AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"),
     ("AppData", "Roaming", "Mozilla", "Firefox", "Profiles"),
+    ("Library", "Safari"),
 )
 
 _NON_USER_DIRS = ("public", "default", "default user", "all users")
@@ -80,7 +81,9 @@ def presence_browser(fs, root):
         for segs in BROWSER_PROFILE_PATHS:
             node, path = _find_dir(fs, _node_of(u), *segs)
             if node is not None:
-                profiles.append({"user": u["name"], "browser": segs[-2],
+                profiles.append({"user": u["name"],
+                                 "browser": segs[-1] if segs[-1] == "Safari"
+                                 else segs[-2],
                                  "path": path})
     return {"found": bool(profiles), "profiles": profiles}
 
@@ -201,6 +204,33 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "bam", "label": "Last runs (BAM)", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "bam", "per_volume": True,
+        "answers": "When each user last ran a program. Windows 10 1709 and "
+                   "later; older entries are dropped.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "access", "label": "Camera, microphone and location", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "access", "per_volume": True,
+        "answers": "Which programs used the camera, microphone, location "
+                   "and more, from when to when.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "powershell", "label": "PowerShell history", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "powershell", "per_volume": True,
+        "answers": "The commands each user typed at a PowerShell prompt.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "defender", "label": "Defender detections", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "defender", "per_volume": True,
+        "answers": "What Microsoft Defender found, where, through which "
+                   "program, and what it did about it.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "winsearch", "label": "Windows Search index", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "winsearch", "per_volume": True,
         "answers": "Files Windows 11 indexed, with their dates and the start "
@@ -208,10 +238,56 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "linuxlogs", "label": "Linux logs", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "linuxlogs", "per_volume": True,
+        "answers": "What a Linux computer logged: its journal, and its text "
+                   "logs of sign-ins, the system and the kernel.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "logins", "label": "Linux sign-ins", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "logins", "per_volume": True,
+        "answers": "Who signed in to a Linux computer, from where and for how "
+                   "long, sign-ins that failed, and when it was started.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "commands", "label": "Shell histories", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "commands", "per_volume": True,
+        "answers": "Commands that each user typed in a terminal, on Linux "
+                   "and macOS.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "browser", "label": "Browser history", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "browser", "per_volume": True,
         "answers": "Sites visited, downloads, searches and form entries, "
                    "including rows deleted from the databases.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "appusage", "label": "App usage (Mac and iPhone)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "appusage", "per_volume": True,
+        "answers": "Which apps and web pages were in front of the user, from "
+                   "when to when, for about the last month.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "autostart", "label": "Startup programs (Mac)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "autostart", "per_volume": True,
+        "answers": "What starts by itself on a Mac: launch agents and "
+                   "daemons, and what a user has opened at login.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "messages", "label": "Messages (iMessage and SMS)",
+        "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "messages", "per_volume": True,
+        "answers": "What was written in the Messages app of a Mac or an "
+                   "iPhone, to and from whom, when, and with which files, "
+                   "including messages that were edited or deleted.",
         "needs": ["filesystem walk"],
     },
     {
@@ -231,8 +307,9 @@ CATALOGUE = [
     {
         "id": "timeline", "label": "Timeline", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "timeline", "per_volume": True,
-        "answers": "Every parser's timestamps in one ordered sequence, with "
-                   "timestomping checks against the $FILE_NAME set.",
+        "answers": "File times, and those of the Triage lists already read, "
+                   "in one ordered sequence, with timestomping checks "
+                   "against the $FILE_NAME set.",
         "needs": ["filesystem walk"],
     },
     {

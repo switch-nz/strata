@@ -281,6 +281,37 @@ CREATE TABLE IF NOT EXISTS plugin_rows (
     body TEXT NOT NULL,
     PRIMARY KEY (run_id, seq));
 
+-- Rows of the lists under Triage that an examiner put in the report. Each is
+-- kept as it was read, because reading a list again replaces it. `list_reads`
+-- has what applied to that reading as a whole: when it was, how many rows it
+-- had and what it did not hold.
+CREATE TABLE IF NOT EXISTS list_reads (
+    id INTEGER PRIMARY KEY,
+    evidence_id INTEGER NOT NULL,
+    part INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL,
+    read_at TEXT NOT NULL,
+    read_by TEXT,
+    rows INTEGER NOT NULL,
+    notes TEXT NOT NULL,
+    UNIQUE (evidence_id, part, kind, read_at));
+
+CREATE TABLE IF NOT EXISTS report_rows (
+    id INTEGER PRIMARY KEY,
+    evidence_id INTEGER NOT NULL,
+    part INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL,
+    section TEXT NOT NULL,
+    key TEXT NOT NULL,
+    read_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT,
+    record TEXT,
+    cells TEXT NOT NULL,
+    examiner TEXT,
+    chosen_at TEXT NOT NULL,
+    UNIQUE (evidence_id, part, kind, section, key));
+
 -- An ATT&CK attribution: this finding evidences that behaviour.
 --
 -- Deliberately its own table rather than a column on tagged_items. A technique
@@ -432,10 +463,12 @@ def index_layout(conn, schema="main"):
     return None
 
 ARTEFACT_VERSION = {
-    "browser": 9, "recyclebin": 1, "lnk": 3, "appcompat": 2, "prefetch": 1,
+    "browser": 10, "recyclebin": 1, "lnk": 3, "appcompat": 2, "prefetch": 1,
     "shellbags": 4, "mail": 2, "leveldb": 1, "vss": 2, "usn": 1,
     "carve": 1, "timeline": 1, "evtx": 1, "wallets": 1,
     "tasks": 1, "srum": 1, "winsearch": 1,
+    "bam": 1, "access": 1, "powershell": 1, "defender": 1,
+    "messages": 1, "appusage": 1, "autostart": 1,
 }
 
 ARTEFACT_MAX_BYTES = 64 << 20
@@ -1257,7 +1290,7 @@ class Case:
 
     EVIDENCE_TABLES = ("bookmarks", "tagged_items", "saved_searches",
                        "file_hashes", "artefacts", "attack_tags",
-                       "type_mismatches")
+                       "type_mismatches", "report_rows")
 
     def evidence_holdings(self, evidence_id):
         out = {}
@@ -1298,6 +1331,8 @@ class Case:
                                 (evidence_id,))
             except sqlite3.Error:
                 continue
+        self.db.execute("DELETE FROM list_reads WHERE evidence_id=?",
+                        (evidence_id,))
         try:
             self.index_remove("evidence=?", (str(evidence_id),))
         except sqlite3.Error:
@@ -2050,7 +2085,7 @@ class Case:
         return len(rows)
 
     @_writes
-    def save_artefact(self, evidence_id, part, kind, payload):
+    def save_artefact(self, evidence_id, part, kind, payload, ran_at=None):
         blob = json.dumps(payload, separators=(",", ":"), default=str)
         if len(blob) > ARTEFACT_MAX_BYTES:
             self.log("artefact.too_large", {
@@ -2067,8 +2102,8 @@ class Case:
             "parser_version=excluded.parser_version, ran_at=excluded.ran_at, "
             "examiner=excluded.examiner, bytes=excluded.bytes, "
             "payload=excluded.payload",
-            (evidence_id, part, kind, ARTEFACT_VERSION.get(kind, 1), utcnow(),
-             self.examiner, len(blob), blob))
+            (evidence_id, part, kind, ARTEFACT_VERSION.get(kind, 1),
+             ran_at or utcnow(), self.examiner, len(blob), blob))
         self.log("artefact.saved", {"evidence_id": evidence_id,
                                     "kind": kind, "part": part,
                                     "bytes": len(blob)})
@@ -2104,6 +2139,94 @@ class Case:
                 "reason": _t("casedb.artefact_reset_reason")})
             self.db.commit()
         return {"items": out, "dropped": stale}
+
+    def artefact(self, evidence_id, part, kind):
+        """One result kept by this version of its reader, or None."""
+        r = self.db.execute(
+            "SELECT * FROM artefacts WHERE evidence_id=? AND part=? AND "
+            "kind=? AND parser_version=?",
+            (evidence_id, part, kind,
+             ARTEFACT_VERSION.get(kind, 1))).fetchone()
+        try:
+            return dict(r, payload=json.loads(r["payload"])) if r else None
+        except ValueError:
+            return None
+
+    def artefacts_kept(self, evidence_id, part):
+        """[(kind, when it was read)] of one volume, without the results."""
+        return [(r["kind"], r["ran_at"]) for r in self.db.execute(
+                "SELECT kind, ran_at, parser_version FROM artefacts "
+                "WHERE evidence_id=? AND part=?", (evidence_id, part))
+                if r["parser_version"] == ARTEFACT_VERSION.get(r["kind"], 1)]
+
+    @_writes
+    def choose_rows(self, evidence_id, part, kind, read, rows):
+        """Put rows of a list in the report. `read` has read_at, read_by,
+        rows and notes; `rows` are {section, key, title, source, record,
+        cells}. Returns how many were not in it yet."""
+        with self.db:
+            where = (evidence_id, part, kind, read["read_at"])
+            self.db.execute(
+                "INSERT OR IGNORE INTO list_reads (evidence_id, part, kind, "
+                "read_at, read_by, rows, notes) VALUES (?,?,?,?,?,?,?)",
+                where + (read["read_by"], read["rows"],
+                         json.dumps(read["notes"])))
+            rid = self.db.execute(
+                "SELECT id FROM list_reads WHERE evidence_id=? AND part=? "
+                "AND kind=? AND read_at=?", where).fetchone()["id"]
+            n = 0
+            for r in rows:
+                n += self.db.execute(
+                    "INSERT OR IGNORE INTO report_rows (evidence_id, part, "
+                    "kind, section, key, read_id, title, source, record, "
+                    "cells, examiner, chosen_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (evidence_id, part, kind, r["section"], r["key"], rid,
+                     r["title"], r["source"], r["record"],
+                     json.dumps(r["cells"]), self.examiner,
+                     utcnow())).rowcount
+        if n:
+            self.log("report.rows", {
+                "evidence_id": evidence_id, "part": part, "kind": kind,
+                "added": n, "records": [
+                    [r["source"], r["record"]] for r in rows[:20]]})
+        return n
+
+    @_writes
+    def drop_rows(self, evidence_id, part, kind, keys=None):
+        """Take rows of a list out of the report, or all of them."""
+        q = ("DELETE FROM report_rows WHERE evidence_id=? AND part=? "
+             "AND kind=?")
+        args = (evidence_id, part, kind)
+        with self.db:
+            if keys is None:
+                n = self.db.execute(q, args).rowcount
+            else:
+                n = sum(self.db.execute(q + " AND key=?",
+                                        args + (str(k),)).rowcount
+                        for k in keys)
+        if n:
+            self.log("report.rows", {
+                "evidence_id": evidence_id, "part": part, "kind": kind,
+                "removed": n})
+        return n
+
+    def chosen_rows(self, evidence_id=None, part=None, kind=None):
+        """What is in the report from the lists, in the order it is shown."""
+        q, args = [], []
+        for name, v in (("evidence_id", evidence_id), ("part", part),
+                        ("kind", kind)):
+            if v is not None:
+                q.append("r.%s=?" % name)
+                args.append(v)
+        return [dict(r, cells=json.loads(r["cells"]),
+                     notes=json.loads(r["notes"]))
+                for r in self.db.execute(
+                    "SELECT r.*, l.read_at, l.read_by, l.rows, l.notes "
+                    "FROM report_rows r JOIN list_reads l ON l.id=r.read_id "
+                    + ("WHERE " + " AND ".join(q) if q else "")
+                    + " ORDER BY r.evidence_id, r.part, r.kind, r.section, "
+                    "r.read_id, r.id", args)]
 
     @_writes
     def save_plugin_run(self, evidence_id, part, plugin, result, started_at):
@@ -2441,6 +2564,7 @@ class Case:
         s["plugins"] = [dict(self.plugin_run(r["id"]),
                              rows=self.plugin_rows(r["id"], ticked=True))
                         for r in self.plugin_runs()[::-1] if r["ticked"]]
+        s["lists"] = self.chosen_rows()
         s["attack"] = self.attack_tags()
         s["attack_summary"] = self.attack_summary()
         cat = self.attack_catalogue()

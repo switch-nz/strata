@@ -53,8 +53,10 @@ EOF
 
 # The plugins of RECmd that tests/crosscheck_activity.py needs.
 commit=76393bbefee571b2368f0a96f3134d9aebfca240
+plugins="KnownNetworks RecentDocs RunMRU SAM TaskCache TimeZoneInformation
+  TypedURLs Uninstall USBSTOR UserAssist MountedDevices Bam"
 stamp="$OUT/RECmd/Plugins/.commit"
-if [ "$(cat "$stamp" 2>/dev/null)" != "$commit" ]; then
+if [ "$(cat "$stamp" 2>/dev/null)" != "$commit $plugins" ]; then
   dir="$SRC/RegistryPlugins"
   if [ ! -d "$dir/.git" ]; then
     git init -q "$dir"
@@ -63,14 +65,13 @@ if [ "$(cat "$stamp" 2>/dev/null)" != "$commit" ]; then
   git -C "$dir" fetch -q --depth 1 origin "$commit"
   git -C "$dir" checkout -q --force FETCH_HEAD
   mkdir -p "$OUT/RECmd/Plugins"
-  for plugin in KnownNetworks RecentDocs RunMRU SAM TaskCache \
-      TimeZoneInformation TypedURLs Uninstall USBSTOR UserAssist MountedDevices; do
+  for plugin in $plugins; do
     project=RegistryPlugin.$plugin
     [ -d "$dir/$project" ] || project=RegistryExplorer.$plugin
     echo "RECmd plugin $plugin: building at $commit"
     dotnet build "$dir/$project" -c Release -o "$SRC/plugins/$plugin" \
       --nologo -v quiet
-    cp "$SRC/plugins/$plugin"/Registry*."$plugin".dll "$OUT/RECmd/Plugins/"
+    cp "$SRC/plugins/$plugin"/Registry*."$plugin"*.dll "$OUT/RECmd/Plugins/"
   done
-  echo "$commit" > "$stamp"
+  echo "$commit $plugins" > "$stamp"
 fi

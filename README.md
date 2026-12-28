@@ -144,13 +144,18 @@ alongside the classification, and the measurement window is always stated.
 
 ## Analysis
 
-**Artefacts** — twenty parsers: volume layout, encrypted volumes, the change
+**Artefacts** — thirty parsers: volume layout, encrypted volumes, the change
 journal (`$UsnJrnl`), the NTFS log (`$LogFile`, shown as recorded), prefetch, shortcuts and Jump Lists, Recycle Bin,
 well-known registry keys, shellbags, Amcache and ShimCache, browser history
-(Chrome, Edge, Firefox and their relatives; not Internet Explorer's), scheduled tasks, SRUM usage records, the Windows 11 search index,
-Windows event logs, file-type verification, timeline, hashing every file,
+(Chrome, Edge, Firefox and their relatives, and Safari; not Internet Explorer's), Apple's Messages, app
+usage on Macs and iPhones (KnowledgeC and Biome), startup programs on Macs, scheduled tasks, SRUM usage records, the Windows 11 search index,
+each user's last run of a program (BAM), camera, microphone and location use by
+program, PowerShell command history, Microsoft Defender's detections, Windows event logs, Linux logs,
+sign-ins and shell histories, file-type verification, timeline, hashing every file,
 signature carving, and the content index. Each says what it will cost before
-it runs, and a triage set covers the quick ones in a single pass.
+it runs, and a triage set covers the quick ones in a single pass. Rows of any
+list under Triage can be chosen for the case report, and the whole list saved as
+CSV.
 
 Also read: SQLite databases including recovery of deleted records, ESE/EDB
 databases, LevelDB stores, PST and mbox mail, Office documents (OOXML and
@@ -163,7 +168,9 @@ pending changes are applied and reported, and recovery of deleted keys and
 values from free cells.
 
 **Timeline** — every timestamp on a volume, or across tagged items from every
-exhibit, on one activity graph with range selection and filtering. NTFS
+exhibit, on one activity graph with range selection and filtering. The times in
+the lists under Triage that have been read on a volume go in too, each with the
+file and record it came from. NTFS
 timestamp-consistency observations are raised where `$STANDARD_INFORMATION`
 and `$FILE_NAME` disagree.
 

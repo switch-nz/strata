@@ -246,14 +246,25 @@ they write values their own way, the comparison follows them:
 ### What people did
 
 `tests/crosscheck_activity.py` compares the registry report, scheduled tasks,
-shellbags, SRUM and browser history with RECmd, RegRipper, Dissect and SQLite,
-on the public hives above and on three disks of Digital Corpora: Lone Wolf
-(Windows 10), nps-2008-jean and nps-2009-domexusers (Windows XP). Only the files
+last runs (BAM), camera and microphone use, shellbags, SRUM and browser history
+with RECmd, RegRipper, Dissect and SQLite, on the public hives above and on five
+disks of Digital Corpora: Lone Wolf, Narcos and Magnet's desktop of 2019 (Windows
+10), nps-2008-jean and nps-2009-domexusers (Windows XP). Only the files
 needed are copied out of the disks, over HTTP. Results, with the reason for each
 difference, are in
 [`CROSSCHECK-ACTIVITY-RESULTS.md`](CROSSCHECK-ACTIVITY-RESULTS.md).
 
-Two things to know about it:
+Three things to know about it:
+
+- None of these disks has PowerShell history, a Defender detection or Windows 11's
+  history of camera and microphone use. Those were compared by hand on the Windows 11
+  laptop of Magnet's 2022 contest, whose image cannot be read in part over HTTP: 105
+  uses the same as SQLite gives them, and 10 of 10 detections the same as the entries
+  Defender itself made in the Windows event log. No tool was found that reads
+  Defender's detection files, so the event log is the only check of those. The files
+  follow the order of a structure Microsoft documents (`MPTHREAT_INFO`). One of its
+  marks, for a critical failure, is not shown: two detections have it and the log
+  records no failure for them. PowerShell's history is a text file.
 
 - The hives are read without their transaction logs. Lone Wolf's disk was
   copied while in use, and its logs begin after a gap, across which Strata does
@@ -316,6 +327,37 @@ form that was sent, so Strata cannot tell these apart.
 
 Addresses typed into Firefox are read as typed. Not checked: profiles with a
 password or sync, and Firefox's encrypted cache, which Strata does not read.
+
+## What people did on a Mac
+
+`tests/crosscheck_macrecords.py` compares Safari's history and downloads with
+DLEAPP and mac_apt, on published copies of two used Macs (Mac OS X 10.7 in
+2012, macOS 11.2 in 2021) and Plaso's test files. Only the files needed are
+copied out of them, over HTTP. Results are in
+[`CROSSCHECK-MACRECORDS-RESULTS.md`](CROSSCHECK-MACRECORDS-RESULTS.md).
+
+Not checked against another tool: visits recovered after they were deleted, and
+the dates in `Downloads.plist`, which the others do not show.
+
+By hand, on test iPhones whose files are too large to fetch each time, it
+compares messages and the files sent with them with iLEAPP. The phones, with iOS 13,
+16 and 17, are published with a list of what was done on them: every message
+sent, received, edited, unsent, deleted or reacted to is as that list has it. App usage is
+compared with DLEAPP on the Macs, and with iLEAPP on those iPhones. The start
+and end that KnowledgeC and Biome each record of one stay in front are matched
+within two seconds, since the first is rounded down to a second.
+
+Messages on a Mac are compared with DLEAPP and mac_apt on a published copy of a
+MacBook Pro in use with macOS 15.4. It holds five text messages, with no files,
+reactions or edits. On the same copy, 139 Safari visits, 642 records of apps in
+front and 18 startup records agree with these tools. What differs is explained:
+DLEAPP does not look in `/Library/Apple/System`, and lists files that are empty.
+
+Startup programs are compared with DLEAPP on the Macs, except those that are
+part of macOS, which it leaves out. On two Macs, with macOS
+15.8 and 26.7, the background items were also compared by hand with what
+macOS's own `sfltool dumpbtm` printed there: all 28 were the same. The login
+items of macOS 10.13 to 12 were read from one file only, one of Plaso's.
 
 ## BitLocker
 

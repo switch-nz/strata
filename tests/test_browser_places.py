@@ -35,13 +35,6 @@ class Places(unittest.TestCase):
                 ("/Users/a/Documents/History", None)):
             self.assertEqual(browser.product_from_path(path), want, path)
 
-    def test_safari_is_told_apart(self):
-        for path, want in (("/Users/a/Library/Safari/History.db", True),
-                           ("/Users/a/Library/Safari/History.plist", True),
-                           ("/Users/a/Library/Safari/TopSites.plist", False),
-                           ("/Users/a/Chrome/History", False)):
-            self.assertEqual(browser.is_safari(path), want, path)
-
     def test_an_address_without_a_visit_has_no_time(self):
         self.assertIn("last_visit_date", browser._no_visit(
             1340037472201711, "last_visit_date from moz_places"))
