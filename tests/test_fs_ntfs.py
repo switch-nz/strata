@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -312,6 +313,22 @@ class NtfsOnGpt(unittest.TestCase):
         self.assertTrue(info["runs_compressed"])
         self.assertNotIn("undecodable_bytes", info)
         self.assertEqual(self.fs.findings, [])
+
+    def test_where_a_file_starts_is_found_without_reading_it(self):
+        """The timeline asks this of every file on a volume."""
+        entries = list(timeline.walk(self.fs))
+        want = [self.fs.stat(e).get("runs") or [] for e in entries]
+        self.assertIn(True, [self.fs.stat(e).get("runs_compressed")
+                             for e in entries])
+        with mock.patch.object(self.fs, "stat", side_effect=AssertionError), \
+                mock.patch.object(self.fs, "_undecodable",
+                                  side_effect=AssertionError):
+            self.assertEqual([self.fs.content_runs(e) for e in entries], want)
+            built = timeline.build(self.fs, 512)
+        starts = {next(r["offset"] for r in runs if not r.get("sparse")) + 512
+                  for runs in want if any(not r.get("sparse") for r in runs)}
+        self.assertEqual({e["offset"] for e in built["events"]} - {None},
+                         starts)
 
     def test_compressed_content_overwritten_since(self):
         """Clusters that now hold something else: zeros and a word about

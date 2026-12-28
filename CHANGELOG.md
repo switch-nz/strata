@@ -96,6 +96,13 @@ These lists are not in the timeline or the case report, like the other lists und
   daemon's file that can still be read is marked. Not read, and named when they are there:
   cron tables, the rules of `emond`, `StartupItems`, `rc.local` and `launchd.conf`.
 
+### Changed
+
+- **Build timeline is much faster on an NTFS volume with many compressed files.** Strata
+  decompressed every compressed file only to learn where on the disk it starts. This was so
+  since 0.26.0. The timeline itself is the same: on two disks with 457,397 files, each file's
+  place agrees with the one found before.
+
 ### Validation
 
 - **Examiner validation pack for 0.26.1**

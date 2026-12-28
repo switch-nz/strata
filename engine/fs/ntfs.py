@@ -1465,6 +1465,19 @@ class NtfsFS:
             return LEFT_REUSED % (number, rec.best_name())
         return LEFT_RENAMED % (number, rec.best_name())
 
+    def content_runs(self, entry):
+        """The `runs` that stat has of a file, without the rest, which
+        decompresses a compressed file to look for damage."""
+        if entry["mft"] == ORPHANS or entry["mft"] >= LEFT:
+            return []
+        rec, runs = self.record(entry["mft"]), []
+        for a in rec.data_attrs() if rec else ():
+            if a.name == "":
+                self._whole_runs(rec, a)
+                if not a.resident:
+                    runs = self.attribute_extents(a)
+        return runs
+
     def stat(self, entry, stream=""):
         if entry["mft"] == ORPHANS:
             return {"filesystem": "NTFS", "note": ORPHANS_NOTE}
