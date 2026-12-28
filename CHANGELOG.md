@@ -11,8 +11,31 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-28
+
+This release only corrects faults. They were found by comparing Strata with other tools on
+used Windows 11, Linux and Mac disks, and by reading its lists back in a browser. No new
+kind of evidence is read.
+
 **Look again at these, if done with 0.26.0 or earlier:**
 
+- **Deleted rows in SQLite databases**, in the database view and in browser history. In all
+  versions so far, most deleted rows were missed, and most of what was listed as recovered was
+  not a row: pieces of other data, or rows that are still in the database. On the databases
+  of four used computers and a phone, nearly all of about 10,000 entries read from free
+  space were such pieces. Now:
+  - every page that SQLite has given back is searched, not only a few. In twelve test
+    databases, 9,835 of 12,000 deleted rows are found, where it was 300;
+  - a row is listed only when its length and layout hold together, and not when it is still
+    in the database;
+  - a row of which only the start is left, or whose text is also in a row that is
+    still there, says so;
+  - the screens now warn that a recovered row can be incomplete or wrong, because parts of it
+    may have been written over. In tests against 600 databases whose whole past was known,
+    fewer than 1 in 10,000 of the rows listed held a wrong value.
+
+  Do not rely on recovered rows from earlier versions; list them again. Saved Browser results
+  are read anew. The rows of the database itself were right.
 - **Lists and lookups in a case, with Python 3.12 or later** (every release). When two
   requests asked the case for the same thing at the same moment, each could take rows from
   the other. A list could come back short or with a row twice, a lookup could give another
@@ -35,17 +58,12 @@ records, not how the code changed.
   read, without saying so.
   On a used Windows 11 disk, 554 ShimCache entries of the earlier Windows were left out. All are
   now read, and each row says which one it is from. The same goes for **SRUM**.
-- **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
-  own files and keeps the small ones inside the file's record. On HFS+ and APFS, these
-  could not be shown, exported or hashed from the file list: the export
-  and hash gave an error, and the byte view stayed empty without saying why. On a used
-  Mac's disk this was 148,064 of 207,374 compressed files. Searches, "hash everything" and
-  the content index read them correctly. The byte view now also says why bytes are missing.
-- **The date in a downloaded file's quarantine flag (Mac).** Details of a file showed it
-  31 years late: a download of 2012 was dated 2043. The date in the flag itself, its bytes
-  and the file's own dates were right. It is now called "Quarantine flag set", since
-  programs also set the flag on files they write themselves, such as a browser's cache.
-  The program's bundle identifier is shown apart from the event's.
+- **Times in summer, on Linux and Mac disks.** The time zone found on such a disk was
+  applied with its winter offset all year, so local times in summer were an hour out on the
+  screen and in the case report. A zone that Strata had no offset for was offered as UTC.
+  Strata now reads the zone's own file on the disk, with every change since 1970, and
+  offers no offset if that file is missing. The times in UTC were right. In a case where
+  such a zone was applied, apply it again.
 - **Wallets and seed phrases.** The Crypto screen could miss a seed phrase, show a wrong
   one, or call another file a wallet. It now:
   - finds phrases written one word to a line when a word has three letters, phrases in a
@@ -62,42 +80,59 @@ records, not how the code changed.
   - no longer counts Ethereum-style addresses among those with a checksum that holds, and
     no longer writes private keys to the case. Cases where this screen found private keys
     with an earlier version still hold them: run it again to replace them.
-- **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
-  Windows often does, binary, and said that they held no printable text.
-
-- **Times in summer, on Linux and Mac disks.** The time zone found on such a disk was
-  applied with its winter offset all year, so local times in summer were an hour out on the
-  screen and in the case report. A zone that Strata had no offset for was offered as UTC.
-  Strata now reads the zone's own file on the disk, with every change since 1970, and
-  offers no offset if that file is missing. The times in UTC were right. In a case where
-  such a zone was applied, apply it again.
+- **LevelDB, on every system: local storage of Chrome, Edge, Discord and others.** Many
+  keys were shown with eight stray bytes at the end, keys that had been deleted were shown
+  as present with nothing in them, and values in UTF-16 were left out without a word: of 49
+  keys in one Discord store, 7 were right. Older values of a key are now marked as such.
+- **The date in a downloaded file's quarantine flag (Mac).** Details of a file showed it
+  31 years late: a download of 2012 was dated 2043. The date in the flag itself, its bytes
+  and the file's own dates were right. It is now called "Quarantine flag set", since
+  programs also set the flag on files they write themselves, such as a browser's cache.
+  The program's bundle identifier is shown apart from the event's.
+- **Compressed files on Mac disks, opened one at a time.** macOS compresses many of its
+  own files and keeps the small ones inside the file's record. On HFS+ and APFS, these
+  could not be shown, exported or hashed from the file list: the export
+  and hash gave an error, and the byte view stayed empty without saying why. On a used
+  Mac's disk this was 148,064 of 207,374 compressed files. Searches, "hash everything" and
+  the content index read them correctly. The byte view now also says why bytes are missing.
 - **Deleted files on ext3 and ext4 volumes.** When a file's number had been used again,
   the content of an older file could be shown, hashed and exported under a newer deleted
   one, listed in $OrphanFiles. On a used Linux laptop this was 16 of 56,661 deleted files.
   A second fault left out deleted files whose numbers lie past the point the volume says is
   in use: 49 on the same disk.
-- **LevelDB, on every system: local storage of Chrome, Edge, Discord and others.** Many
-  keys were shown with eight stray bytes at the end, keys that had been deleted were shown
-  as present with nothing in them, and values in UTF-16 were left out without a word: of 49
-  keys in one Discord store, 7 were right. Older values of a key are now marked as such.
+- **Browser records from deleted files.** History, cookies, downloads and cache entries
+  read from a deleted database or cache file were not marked as such.
 - **Names that differ only in upper and lower case.** On Linux volumes "Cache" and
   "cache" are two files. A file looked for by its path, or the log beside a database, could
   be taken from the other one.
-- **Browser records from deleted files.** History, cookies, downloads and cache entries
-  read from a deleted database or cache file were not marked as such.
 - **Browser cache.** Of more than 20,000 entries, those past the limit were reported as
   files that could not be read, and which were left out was a matter of chance. The latest
   20,000 are now listed, and the screen says how many there are.
+- **Text in UTF-16.** The preview called text files and strings stored as UTF-16, as
+  Windows often does, binary, and said that they held no printable text.
 
+**Known limits:**
+
+- **Deleted rows in SQLite databases.** Not every deleted row is found: in the twelve test
+  databases 2,165 of 12,000 were not. A row that was written over in part with bytes that look
+  right cannot be told from a whole one, so check a recovered row that matters against
+  other evidence.
 - **Mail and browser history on Mac disks.** The Mail screen left out Apple Mail's own
   messages (.emlx) without a word, and the Browser screen Safari's history. Strata does
   not list these yet; both screens now say how many there are and where. On a used Mac's
   disk that was 431 messages, next to the 146 that were listed.
-
 - **What Linux itself keeps.** Strata does not read Linux's system journal, its logs,
   sign-in history, shell histories, desktop bin, recent files, SSH records, cron jobs,
   package history or saved networks. Nothing said so, and the Events and Recycle Bin screens
   only said that there was nothing. Triage now names those that are on the disk.
+- **Damaged XFS and UFS volumes.** An XFS volume whose damaged superblock gives no length for the
+  log gives an error and cannot be opened. A damaged UFS volume can take minutes to open.
+- **Mac quarantine flags without a time** are shown with one of 1 January 1970. That date means
+  that the program recorded none.
+- **UFS and ZFS disks made by FreeBSD** were not compared again for this release, because
+  FreeBSD's archive, where the disks come from, could not be reached. They agreed in the
+  checks of 0.25.0.
+- The other limits named in the notes of 0.25.0 still hold.
 
 ### Added
 
