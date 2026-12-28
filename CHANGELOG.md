@@ -11,6 +11,19 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
+  says that the flag holds no time.
+- The Mail screen passed over a file it could not read without a word, so a damaged mail
+  store could be missing from the list. It now says how many files that was.
+- An XFS volume whose damaged superblock gives no length for the log gave an error and
+  could not be opened.
+- Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
+  file or a folder's length led past the end of the disk.
+- Damaged Btrfs and ext4 volumes could also take minutes, or give an error in place of the
+  list of deleted files, when a block length or the number of inodes was damaged.
+
 ## [0.26.1] - 2026-12-28
 
 This release only corrects faults. They were found by comparing Strata with other tools on
@@ -150,16 +163,6 @@ kind of evidence is read.
   encrypted datasets.
 - A Linux memory image whose kernel Strata cannot read was said to hold no Linux kernel.
   The message now says what was looked for.
-- A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
-  says that the flag holds no time.
-- The Mail screen passed over a file it could not read without a word, so a damaged mail
-  store could be missing from the list. It now says how many files that was.
-- An XFS volume whose damaged superblock gives no length for the log gave an error and
-  could not be opened.
-- Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
-  file or a folder's length led past the end of the disk.
-- Damaged Btrfs and ext4 volumes could also take minutes, or give an error in place of the
-  list of deleted files, when a block length or the number of inodes was damaged.
 - Events and shellbags from a `Windows.old` folder were read, but nothing on their rows
   told them from those of the Windows in use, which has logs and users of the same names. Rows
   now name the folder.
