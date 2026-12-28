@@ -96,6 +96,12 @@ These lists are not in the timeline or the case report, like the other lists und
   daemon's file that can still be read is marked. Not read, and named when they are there:
   cron tables, the rules of `emond`, `StartupItems`, `rc.local` and `launchd.conf`.
 
+### Validation
+
+- **Examiner validation pack for 0.26.1**
+  ([docs/validation/0.26.1.md](docs/validation/0.26.1.md)). New in it: comparisons on used
+  Windows 11, Linux and Mac disks, and deleted SQLite rows.
+
 ## [0.26.1] - 2026-12-28
 
 This release only corrects faults. They were found by comparing Strata with other tools on
