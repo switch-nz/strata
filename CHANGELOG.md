@@ -11,27 +11,46 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-28
+
+This release reads twelve more kinds of record: four of Windows, four of Linux, and four of Macs,
+some of them on iPhones too. Every list under Triage can now go into the case report, the
+timeline and a file.
+
+**Look again at these, if done with 0.26.1 or earlier** (details under Fixed): the Mail screen, which
+did not say when it could not read a file, and dates of 1 January 1970 on Mac quarantine flags.
+
+**Known limits:**
+
+- **Defender's detections and PowerShell history** were each checked on one Windows 11 disk only.
+  No other tool was found that reads Defender's detection files, so the ten detections there
+  were compared with what Defender itself wrote to the Windows event log.
+- **Messages on a Mac** were checked on one Mac, with five text messages. Photos and other files,
+  reactions and edits were checked on iPhones only.
+- **Background items of macOS 13 and 14.** No real sample of their list was found. It was compared
+  with macOS's own only for macOS 15 and 26, and Strata says so on the screen.
+- **A list shows what its record holds, not all that happened.** Each screen, and the
+  report, says what its list leaves out.
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could not be reached. They agreed in the
+  checks of 0.25.0.
+- **Deleted rows in SQLite databases.** Not every one is found, and one that was written over in part
+  can look whole. Check a recovered row that matters against other evidence.
+- The other limits named in the notes of 0.25.0 still hold.
+
 ### Added
 
-- **Triage lists in the case report, the timeline and a file.** Until now, what a list under
-  Triage showed had to be copied across by hand. Every list there, from the Recycle Bin to
-  the shell histories, now has two buttons:
-  - **Choose rows for the report** shows the list as a table with a box on each row. Nothing
-    goes into the report by itself. The report prints each chosen row with the file and the
-    record it came from, who chose it and when the list was read, how many rows the list had,
-    and what the list does not say. A row stays as it was read when the list is read again.
-  - **Export this list** saves every row as CSV in a ZIP, with a text that explains the
-    columns, says what the list does not hold and gives the SHA-256 of each file.
-
-  **Build timeline** adds the times of the lists that have been read on that volume. It says
-  how many each one gave, which rows have no time, and which lists were read since. It can
-  show file times only, or one list only. A time goes in only when the record says that
-  something happened then: an expiry date, a build date in a program, or an end that Strata
-  worked out stays out. A program's last run is one event, not proof of every run. Times
-  without a time zone are shown as written and placed as if they were UTC, and counted.
-  Timelines built before stay as they are until built again. Tagged items across exhibits
-  have file times only. The registry report is not one of these lists.
-
+- **Four records of Windows**, each with a screen under Triage. A row opens the file it was
+  read from, and the screen says what is not in it.
+  - **Last runs**: when each user last ran a program, from the Background Activity
+    Moderator (BAM) in the registry, Windows 10 1709 and later.
+  - **Camera & mic**: which program used the camera, microphone, location, contacts and
+    more, when, and what the user allowed. From each user's registry and, on Windows 11,
+    the database that keeps more than the last use.
+  - **PowerShell**: the commands each user typed at a prompt. Single commands have no time.
+  - **Defender**: what Microsoft Defender detected, the files with their hashes, the user and
+    program, and what was done about it, from its detection history. Quarantined files and
+    Defender's text logs are not read.
 - **What a Linux computer recorded.** Triage has three new views, which work on every Linux
   volume Strata reads:
   - **Linux logs**: systemd's journal, and the text logs `syslog`, `messages`, `auth.log`,
@@ -50,22 +69,6 @@ records, not how the code changed.
   Not read: journal files over 512 MB beyond that size, the text of messages in programs' own
   log files elsewhere, and the newer databases `wtmp.db` and `lastlog2.db`, which are named
   when present. Triage still names the Linux records that Strata does not read.
-
-Four records of Windows, each with a screen under Triage. A row opens the file it was
-read from, and the screen says what is not in it.
-
-- **Last runs**: when each user last ran a program, from the Background Activity
-  Moderator (BAM) in the registry, Windows 10 1709 and later.
-- **Camera & mic**: which program used the camera, microphone, location, contacts and
-  more, when, and what the user allowed. From each user's registry and, on Windows 11,
-  the database that keeps more than the last use.
-- **PowerShell**: the commands each user typed at a prompt. Single commands have no time.
-- **Defender**: what Microsoft Defender detected, the files with their hashes, the user and
-  program, and what was done about it, from its detection history. Quarantined files and
-  Defender's text logs are not read.
-
-These lists are not in the timeline or the case report, like the other lists under Triage.
-
 - **Safari's history and downloads (macOS and iOS).** The Browser screen lists each visit
   in `History.db`, with redirects, pages that did not load and those sent a form; what
   `History.plist` has from before 2014, which is one time for each address; and the
@@ -95,6 +98,24 @@ These lists are not in the timeline or the case report, like the other lists und
   for macOS 15 and 26; Strata says so when it is of another version. A deleted agent's or
   daemon's file that can still be read is marked. Not read, and named when they are there:
   cron tables, the rules of `emond`, `StartupItems`, `rc.local` and `launchd.conf`.
+- **Triage lists in the case report, the timeline and a file.** Until now, what a list under
+  Triage showed had to be copied across by hand. Every list there, from the Recycle Bin to
+  the shell histories, now has two buttons:
+  - **Choose rows for the report** shows the list as a table with a box on each row. Nothing
+    goes into the report by itself. The report prints each chosen row with the file and the
+    record it came from, who chose it and when the list was read, how many rows the list had,
+    and what the list does not say. A row stays as it was read when the list is read again.
+  - **Export this list** saves every row as CSV in a ZIP, with a text that explains the
+    columns, says what the list does not hold and gives the SHA-256 of each file.
+
+  **Build timeline** adds the times of the lists that have been read on that volume. It says
+  how many each one gave, which rows have no time, and which lists were read since. It can
+  show file times only, or one list only. A time goes in only when the record says that
+  something happened then: an expiry date, a build date in a program, or an end that Strata
+  worked out stays out. A program's last run is one event, not proof of every run. Times
+  without a time zone are shown as written and placed as if they were UTC, and counted.
+  Timelines built before stay as they are until built again. Tagged items across exhibits
+  have file times only. The registry report is not one of these lists.
 
 ### Changed
 
