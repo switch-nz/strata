@@ -267,6 +267,14 @@ class LogReplay(unittest.TestCase):
         note = volume.scan(fs.disk)["partitions"][0]["note"]
         self.assertIn("could not read", note)
 
+    def test_a_volume_whose_record_gives_no_length_for_the_log(self):
+        for clean in (True, False):
+            image = bytearray(build.build(clean=clean))
+            struct.pack_into(">I", image, 96, 0)
+            fs = mount(bytes(image))
+            self.assertIn("tree.bin", named(fs))
+            self.assertIsNot(fs.info()["clean"], True)
+
 
 class Damaged(unittest.TestCase):
     def test_sizes_that_do_not_agree(self):

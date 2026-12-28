@@ -7,6 +7,7 @@ it was before. So the inode tables are gone through for inodes that nothing
 lists, and so are the journal's copies of them. A file whose folder is damaged
 is found the same way; its inode says that it is in use."""
 
+import bisect
 import struct
 import threading
 
@@ -208,12 +209,13 @@ def _candidates(fs, named, progress):
         blocks = set(gone.journal.block_index)
         if fs.overlay is not None:
             blocks.update(fs.overlay.blocks)
+        blocks = sorted(blocks)
         per = fs.inodes_per_group
         for g, gd in enumerate(fs._group_descriptors()):
             start = gd["inode_table"]
-            for b in range(start, start + -(-per * size // fs.block_size)):
-                if b not in blocks:
-                    continue
+            end = start - (-per * size // fs.block_size)
+            for b in blocks[bisect.bisect_left(blocks, start):
+                            bisect.bisect_left(blocks, end)]:
                 for slot, (_, files) in gone._table(b).items():
                     num = g * per + (b - start) * (fs.block_size // size) \
                         + slot + 1

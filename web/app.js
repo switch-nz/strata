@@ -2889,7 +2889,8 @@ async function showEntry(e, part, from = null, stream = null) {
       d.flags != null && [txt('ui.xattr.flags'), d.flags],
       d.agent != null && [txt('ui.xattr.agent'), d.agent],
       d.bundle_id != null && [txt('ui.xattr.bundle_id'), d.bundle_id],
-      d.quarantined_at != null && [txt('ui.xattr.quarantined_at'), fmt.time(d.quarantined_at)],
+      [txt('ui.xattr.quarantined_at'), d.quarantined_at != null
+        ? fmt.time(d.quarantined_at) : txt('ui.xattr.no_quarantine_time')],
       d.event_id != null && [txt('ui.xattr.event_id'), d.event_id],
     ]);
   };

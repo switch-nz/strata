@@ -255,6 +255,19 @@ class Damaged(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 fs.read_file(named(fs)[name])
 
+    def test_an_implausible_length_of_content_kept_inside_an_item(self):
+        fs = mount(build.build())
+        raw = struct.pack("<QQBBHB", 1, 1 << 63, 1, 0, 0, 0) + b"x" * 32
+        with self.assertRaisesRegex(ValueError, "implausible"):
+            fs._unpack(btrfs.Extent(0, raw))
+
+    def test_a_chunk_of_a_missing_device_without_end(self):
+        fs = mount(build.build())
+        kind = fs._chunks[build.META[0]][1]
+        fs._chunks[1 << 50] = (1 << 60, kind, [(99, 0)])
+        fs._starts.append(1 << 50)
+        self.assertFalse(fs.gone.whole)
+
     def test_unreadable_blocks_are_never_empty_files(self):
         """Each block of the trees in turn, and the items of a file in two
         blocks, which these small trees do not have."""

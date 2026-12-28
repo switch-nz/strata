@@ -228,8 +228,8 @@ class XfsFS(object):
     def log(self):
         """The volume's log as it is on disk, or None."""
         start = self._byte(self.logstart) if self.logstart else None
-        if start is None:
-            return None                 # it is on another device
+        if start is None or not self.logblocks:
+            return None                 # it is on another device, or lost
         log = xlog.Log(self, start, self.logblocks * self.block_size // 512)
         log.source = self.disk
         return log

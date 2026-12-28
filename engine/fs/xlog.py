@@ -118,6 +118,9 @@ class Log(object):
         """The sector of the newest record, or None. Each pass over the ring
         has a number, which is in every sector, so the newest pass ends where
         the number drops."""
+        if self.sectors < 1:
+            return None                 # the volume's own record is damaged
+
         def cycle(n):
             b = self._read(n, 1)
             if len(b) < 8:

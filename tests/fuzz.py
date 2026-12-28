@@ -1034,7 +1034,7 @@ def run_vhdx_log(data, _dir=[]):
     at = 0
     while at + 64 <= len(ring):
         n = struct.unpack_from("<I", ring, at + 8)[0]
-        if ring[at:at + 4] == b"loge" and 0 < n <= len(ring) - at:
+        if ring[at:at + 4] == b"loge" and 8 <= n <= len(ring) - at:
             ring[at:at + n] = b._with_crc(ring[at:at + n])
         at += 4096
     whole = b.build(3 << 20, {0: b"a" * 4096, 1: b"b" * 4096})

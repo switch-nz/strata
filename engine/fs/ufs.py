@@ -363,11 +363,8 @@ class UfsFS(object):
             if at >= blocks:
                 return
             if pointer == 0 or snapshot and pointer < step:
-                if snapshot and pointer == 0:
-                    for _ in range(min(span, blocks - at)):
-                        one(0)
-                else:
-                    add(None, span)
+                # See one(): for a snapshot the blocks are still in place.
+                add(at * step if snapshot and pointer == 0 else None, span)
                 return
             raw = b""
             if 0 < pointer < sb.total and pointer not in seen:
@@ -495,6 +492,11 @@ class UfsFS(object):
                 some = True
                 b = self.source.read_at(r["offset"] + base, min(
                     self.sb.block, r["used"] - base))
+                if not b:               # past the end of what there is
+                    if told:
+                        self._note(BAD_FOLDER, ino, ", block at byte %d"
+                                   % (r["offset"] + base))
+                    break
                 for at in range(0, len(b), DIR_SECTOR):
                     if not self._sector(b, at, min(at + DIR_SECTOR, len(b)),
                                         live, left) and told:

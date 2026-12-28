@@ -247,6 +247,11 @@ def compare(fs, folder, name, two, t):
             whole, part = value.split(".")
             sign = -1 if whole.startswith("-") else 1
             micro = sign * (abs(int(whole)) * 10 ** 6 + int(part[:6]))
+            # FreeBSD reads the four bytes of UFS1 without a sign since January
+            # 2025 (commit 1111a44301da), so that its dates reach to 2106.
+            # Earlier releases and other systems give a date before 1970.
+            if not two and micro >= 10 ** 6 << 31 and moment(e[field]) < 0:
+                micro -= 10 ** 6 << 32
             t.same(what + ": " + field, moment(e[field]), micro)
         t.same(what + ": flags", int(fs.stat(e)["flags"].split()[0].strip(
             ",:"), 16) if fs.stat(e).get("flags") else 0, int(flags))

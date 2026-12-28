@@ -689,9 +689,11 @@ class BtrfsFS(object):
                     g.whole = False
                     return
                 piece = self._fetch(start + at, min(1 << 20, size - at))
+                # What is on a missing device costs little, but a damaged
+                # length can make it endless.
+                left -= 1 << 20 if piece is not None else 1 << 12
                 if piece is None:
                     continue
-                left -= 1 << 20
                 if self.fsid not in piece:
                     continue
                 for i in range(0, len(piece) - self.node_size + 1,
@@ -835,13 +837,11 @@ class BtrfsFS(object):
 
     def _unpack(self, x):
         """The whole of a compressed extent."""
-        if x.inline is not None:
-            data = x.inline
-        else:
-            if x.disk_length > MAX_PACKED or x.whole > MAX_PACKED:
-                raise ValueError("A compressed extent is of an implausible "
-                                 "size.")
-            data = self._stored(x, 0, x.disk_length)
+        if x.whole > MAX_PACKED or \
+                x.inline is None and x.disk_length > MAX_PACKED:
+            raise ValueError("A compressed extent is of an implausible size.")
+        data = x.inline if x.inline is not None else \
+            self._stored(x, 0, x.disk_length)
         try:
             if x.packed == 1:
                 out = zlib.decompressobj().decompress(data, x.whole)

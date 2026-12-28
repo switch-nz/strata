@@ -795,6 +795,8 @@ class Ext4FS(extlost.Lost):
         end, as they always do. `own` is the folder's number, which its first
         block begins with."""
         i = 0
+        if len(block) < 8:              # the image ends in it
+            return False
         if own is not None and struct.unpack("<I", block[:4])[0] != own:
             return False
         while i + 8 <= len(block):

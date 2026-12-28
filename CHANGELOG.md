@@ -103,6 +103,19 @@ These lists are not in the timeline or the case report, like the other lists und
   since 0.26.0. The timeline itself is the same: on two disks with 457,397 files, each file's
   place agrees with the one found before.
 
+### Fixed
+
+- A Mac quarantine flag set without a time was shown with one of 1 January 1970. It now
+  says that the flag holds no time.
+- The Mail screen passed over a file it could not read without a word, so a damaged mail
+  store could be missing from the list. It now says how many files that was.
+- An XFS volume whose damaged superblock gives no length for the log gave an error and
+  could not be opened.
+- Opening a damaged UFS volume could take minutes, when an inode was marked as a snapshot
+  file or a folder's length led past the end of the disk.
+- Damaged Btrfs and ext4 volumes could also take minutes, or give an error in place of the
+  list of deleted files, when a block length or the number of inodes was damaged.
+
 ### Validation
 
 - **Examiner validation pack for 0.26.1**

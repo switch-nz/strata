@@ -720,6 +720,7 @@
   "server.unread.emlx": "%d message(s) of Apple Mail (.emlx) are on this volume. Strata does not list these here, so this is not all of its mail. Each can be read as text from the file list; the first is %s",
   "server.unread.evt": "%d event log(s) of the kind Windows XP and Server 2003 write (.evt) are on this volume. Strata does not read these, so their events are not here: %s",
   "server.unread.mail": "%s: this mail store could not be read.",
+  "server.unread.mail_check": "%d file(s) could not be read, so whether they hold mail is not known. The first is %s",
   "server.unread.mail_start": "%s: only the first 512 MB of its %s was read.",
   "server.windows.several": "This volume has %d Windows folders: %s. Each is read with its own registry. One in Windows.old is the Windows before an upgrade, and is not the one in use.",
   "server.windows.no_software": "No SOFTWARE registry hive could be read on this volume.",

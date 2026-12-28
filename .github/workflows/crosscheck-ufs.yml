@@ -16,6 +16,7 @@ on:
       - "tests/crosscheck_wapbl.py"
       - "tests/wapblboot/**"
       - ".github/workflows/crosscheck-ufs.yml"
+      - ".github/scripts/fetch-freebsd.sh"
   workflow_dispatch:
 
 permissions:
@@ -24,9 +25,6 @@ permissions:
 concurrency:
   group: ufs-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  IMAGES: https://archive.freebsd.org/old-releases/VM-IMAGES
 
 jobs:
   ufs:
@@ -39,10 +37,12 @@ jobs:
         include:
           - version: "14.1"
             file: 14.1-RELEASE/amd64/Latest/FreeBSD-14.1-RELEASE-amd64-ufs.raw.xz
+            sha256: f2eb6f0033e573f580d43f0cf5a0e9c17c6994de9e502c711fd2325dac3b8f69
           # The last without the change of July 2019 that clears the names of
           # deleted files from their folder.
           - version: "11.2"
             file: 11.2-RELEASE/amd64/Latest/FreeBSD-11.2-RELEASE-amd64.raw.xz
+            sha256: d8638aecbb13bdc891e17187f3932fe477f5655846bdaad8fecd60614de9312c
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,8 +68,8 @@ jobs:
           python3 tests/crosscheck_ufs.py tree ~/made/tree ~/made/*.img
       - name: Download FreeBSD
         run: |
-          curl -sSfL --retry 5 --retry-all-errors "$IMAGES/${{ matrix.file }}" -o ~/freebsd.raw.xz
-          sha256sum ~/freebsd.raw.xz
+          .github/scripts/fetch-freebsd.sh "VM-IMAGES/${{ matrix.file }}" \
+            ${{ matrix.sha256 }} ~/freebsd.raw.xz
           unxz -T0 ~/freebsd.raw.xz
       - name: Make the disks
         run: |
