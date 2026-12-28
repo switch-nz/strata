@@ -776,7 +776,6 @@
   "commands.not_text": "%s has the name of a shell history, but does not hold text. If it is a deleted file, another file has most likely taken its place.",
   "commands.cut": "%s: only the first %d MB were read.",
   "commands.many": "Only the first %d of %d commands are listed.",
-
   "lists.name.recyclebin": "Recycle Bin",
   "lists.name.lnk": "Shortcuts and jump lists",
   "lists.name.browser": "Browsers",

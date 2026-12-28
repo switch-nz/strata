@@ -7554,9 +7554,9 @@ const ART_RENDER = {
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'tasks', 'srum', 'winsearch', 'appusage', 'autostart',
-                   'messages', 'bam', 'access',
-                   'powershell', 'defender', 'evtx', 'linuxlogs', 'logins', 'commands', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'bam', 'access',
+                   'powershell', 'defender', 'appusage', 'autostart',
+                   'messages', 'evtx', 'linuxlogs', 'logins', 'commands', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -7568,10 +7568,9 @@ const ART_LABEL = {
   winsearch: txt('ui.tree.winsearch'), bam: txt('ui.tree.bam'),
   access: txt('ui.tree.access'), powershell: txt('ui.tree.powershell'),
   defender: txt('ui.tree.defender'),
-  linuxlogs: txt('ui.tree.linuxlogs'),
-  logins: txt('ui.tree.logins'), commands: txt('ui.tree.commands'),
-  messages: txt('ui.tree.messages'),
-  appusage: txt('ui.tree.appusage'),
+  linuxlogs: txt('ui.tree.linuxlogs'), logins: txt('ui.tree.logins'),
+  commands: txt('ui.tree.commands'),
+  messages: txt('ui.tree.messages'), appusage: txt('ui.tree.appusage'),
   autostart: txt('ui.tree.autostart'),
 };
 
