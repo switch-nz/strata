@@ -80,8 +80,8 @@ These lists are not in the timeline or the case report, like the other lists und
   in "Recently Deleted" or was deleted and is still in the database is marked. Gaps in the
   numbering, which show that messages are gone, are named. Not read, and named when they
   are there: conversations archived as `.ichat` files. Names in Contacts are not looked up.
-  Checked on iPhones with iOS 13, 16 and 17. The format is the same on a Mac, but no Mac
-  with messages on it was available to check.
+  Checked on iPhones with iOS 13, 16 and 17, and on one Mac with macOS 15.4, which had only
+  five text messages and no files, reactions or edits.
 - **App usage on Macs and iPhones, from KnowledgeC and Biome.** A new entry under Triage
   lists which apps and web pages were in front, from when to when, and apps installed or
   removed, for about the last month. A stay in front that both record is listed once and
