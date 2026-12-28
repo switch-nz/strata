@@ -1,9 +1,9 @@
-"""Linux's own records of what happened on a computer, which Strata does not
-read.
+"""Linux's own records of what happened on a computer: which are there.
 
 Nothing here reads them. It says that they are there, so that an examiner who
 sees no shortcuts, event logs or recycle bin on a Linux volume knows that the
-volume has records of its own to be read with another tool.
+volume has records of its own. Those of the kind "read" have a view of their
+own in Strata; the others are to be read with another tool.
 
 Only fixed places are looked in, so it costs a few folder listings and not a
 walk of the volume.
@@ -15,10 +15,11 @@ from .nodes import node_of
 # A name ending in * is any name that starts so: logs are kept as syslog,
 # syslog.1, syslog.2.gz.
 _SYSTEM = (
-    ("journal", "var/log/journal", "*"),
-    ("logs", "var/log", ("syslog*", "messages*", "auth.log*", "secure*",
+    # Read under "Linux logs": the Events view, which an examiner used to
+    # Windows opens first, points there.
+    ("read", "var/log/journal", "*"),
+    ("read", "var/log", ("syslog*", "messages*", "auth.log*", "secure*",
                          "kern.log*")),
-    ("logins", "var/log", ("wtmp*", "btmp*", "lastlog*")),
     ("packages", "var/log", ("dpkg.log*", "dnf.log*", "dnf.rpm.log*",
                              "yum.log*", "pacman.log*")),
     ("packages", "var/log/apt", ("history.log*",)),
@@ -29,14 +30,12 @@ _SYSTEM = (
 )
 # The same, from each user's home folder.
 _HOME = (
-    ("shell", "", (".bash_history", ".zsh_history", ".histfile")),
-    ("shell", ".local/share/fish", ("fish_history",)),
     ("recent", ".local/share", ("recently-used.xbel",)),
     ("trash", ".local/share/Trash/info", "*"),
     ("ssh", ".ssh", ("known_hosts*", "authorized_keys*")),
 )
 # In the order to list them.
-KINDS = ("journal", "logs", "logins", "shell", "trash", "recent", "ssh",
+KINDS = ("read", "trash", "recent", "ssh",
          "scheduled", "packages", "networks")
 
 

@@ -1,4 +1,4 @@
-"""Linux's own records, which are named because Strata does not read them."""
+"""Linux's own records, which are named so that none is missed."""
 
 import os
 import sys
@@ -45,22 +45,20 @@ class Linux(unittest.TestCase):
                 "home/ann/.ssh/known_hosts", "home/ann/notes",
                 empty=("btmp",))
         self.assertEqual(found(fs), {
-            "journal": ["/var/log/journal/0a"],
-            "logs": ["/var/log/syslog", "/var/log/syslog.2.gz"],
-            "logins": ["/var/log/wtmp"],
-            "shell": ["/root/.bash_history"],
+            "read": ["/var/log/journal/0a", "/var/log/syslog",
+                     "/var/log/syslog.2.gz"],
             "trash": ["/home/ann/.local/share/Trash/info/a.trashinfo"],
             "ssh": ["/home/ann/.ssh/known_hosts"],
             "scheduled": ["/etc/crontab"]})
 
     def test_a_volume_of_home_folders(self):
-        self.assertEqual(found(Fs("ann/.zsh_history", "lost+found/")),
-                         {"shell": ["/ann/.zsh_history"]})
+        self.assertEqual(found(Fs("ann/.ssh/known_hosts", "lost+found/")),
+                         {"ssh": ["/ann/.ssh/known_hosts"]})
 
     def test_nothing_to_say(self):
         for fs in (Fs("photos/a.jpg"), Fs("var/log/syslog",
                                           deleted=("syslog",)),
-                   Fs("System/x", "Library/x", "root/.zsh_history")):
+                   Fs("System/x", "Library/x", "root/.ssh/known_hosts")):
             self.assertEqual(found(fs), {})
 
     def test_many_are_counted_and_a_few_named(self):
