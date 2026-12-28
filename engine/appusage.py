@@ -66,7 +66,7 @@ def _text(v):
 def _row(kind, app, start, end, record, **more):
     row = {"kind": kind, "app": app, "start": start, "end": end,
            "record": record, "url": None, "site": None, "version": None,
-           "device": None, "title": None, "deleted": False}
+           "device": None, "title": None, "deleted": False, "row": None}
     row.update(more)
     return row
 
@@ -96,7 +96,7 @@ def knowledge(db):
         rows.append(_row(
             kind, _text(o.get("ZVALUESTRING")), o.get("ZSTARTDATE"),
             None if stream == "/app/install" else o.get("ZENDDATE"),
-            "KnowledgeC " + stream, device=sources.get(o.get("ZSOURCE")),
+            "KnowledgeC " + stream, row=o.get("Z_PK"), device=sources.get(o.get("ZSOURCE")),
             url=_text(m.get(_META + "WEBPAGEURL")),
             site=_text(m.get(_META + "WEBDOMAIN")),
             title=_text(m.get("Z_DKAPPINSTALLMETADATAKEY__TITLE"))))

@@ -28,6 +28,7 @@ from . import nativedialog
 from . import attack as attack_mod
 from . import wallets as wallets_mod
 from . import timeline as timeline_mod
+from . import triagelists as lists_mod
 from . import profile as profile_mod
 from . import filesearch as filesearch_mod
 from . import hashing as hashing_mod
@@ -614,6 +615,7 @@ class Evidence:
         self.tz_candidates = []
         self.tz_scanned = False
         self.usn = {}                          # by volume, as is logfile
+        self.readings = {}                     # (part, kind) -> Reading
         self.logfile = {}
         self.file_bytes = {}
         self.memory_ident = None
@@ -1480,13 +1482,52 @@ class Session:
             "note": _t("server.unlock.inherited")})
 
     def keep_artefact(self, kind, part, payload, ev=None):
+        ev = ev or self.current
         evidence_id = ev.evidence_id if ev is not None else self.evidence_id
+        now = casedb_mod.utcnow()
+        if ev is not None and payload and kind in lists_mod.LISTS:
+            ev.readings[part, kind] = lists_mod.Reading(
+                kind, payload, now,
+                self.case.examiner if self.case else None)
         if not self.case or evidence_id is None or not payload:
             return None
         try:
-            return self.case.save_artefact(evidence_id, part, kind, payload)
+            return self.case.save_artefact(evidence_id, part, kind, payload,
+                                           now)
         except Exception:
             return None
+
+    def reading(self, ev, part, kind):
+        """A list under Triage as it was last read on this volume, in this
+        session or before it, or None."""
+        if kind in ("usn", "logfile"):      # not kept with the case
+            got = getattr(ev, kind).get(part)
+            held = ev.readings.get((part, kind))
+            if got and (held is None or held.got is not got):
+                held = ev.readings[part, kind] = lists_mod.Reading(
+                    kind, got, got.get("read_at"),
+                    self.case.examiner if self.case else None)
+            return held if got else None
+        if kind not in lists_mod.LISTS:
+            return None
+        held = ev.readings.get((part, kind))
+        if held is None and self.case and ev.evidence_id is not None:
+            row = self.case.artefact(ev.evidence_id, part, kind)
+            if row:
+                held = ev.readings[part, kind] = lists_mod.Reading(
+                    kind, row["payload"], row["ran_at"], row["examiner"])
+        return held
+
+    def lists_read(self, ev, part):
+        """{kind: when} of the lists that have been read on a volume."""
+        out = dict(self.case.artefacts_kept(ev.evidence_id, part)) \
+            if self.case and ev.evidence_id is not None else {}
+        out.update({k: r.read_at for (p, k), r in ev.readings.items()
+                    if p == part})
+        for kind in ("usn", "logfile"):
+            if part in getattr(ev, kind):
+                out[kind] = getattr(ev, kind)[part].get("read_at")
+        return {k: out[k] for k in lists_mod.LISTS if k in out}
 
     DAMAGE_KEY = "damage:"
 
@@ -2595,6 +2636,28 @@ class Handler(BaseHTTPRequestHandler):
                                         "note": _t("server.artefacts.case_file_so_nothing")})
             return self._send(200, s.case.artefacts(s.evidence_id))
 
+        if path in ("/api/lists/rows", "/api/lists/export"):
+            part, kind = self._q("part", 0, int), self._q("kind", "") or ""
+            ev = s.current
+            got = s.reading(ev, part, kind) if ev is not None else None
+            if got is None:
+                return self._send(404, {"error": _t("lists.not_read")})
+            if path == "/api/lists/rows":
+                return self._send(200, _list_rows(
+                    s, ev, part, got, self._q("section", "") or "",
+                    self._q("q", "") or "", self._q("from", 0, int),
+                    self._q("limit", 200, int),
+                    self._q("chosen", "") == "1"))
+            if s.read_only:
+                return self._send(403, self._readonly_refusal(s, path))
+            data, n = lists_mod.export(
+                got, ev.label, _volume_name(ev, part),
+                _list_about(s, ev, part, got), _csv_safe)
+            s.case.log("export.list", {"kind": kind, "part": part, "rows": n,
+                                       "sha256": hashlib.sha256(
+                                           data).hexdigest()})
+            return self._send(200, data, "application/zip")
+
         if path == "/api/plugins":
             runs = s.case.plugin_runs(s.evidence_id) \
                 if s.case and s.evidence_id is not None else []
@@ -2859,14 +2922,16 @@ class Handler(BaseHTTPRequestHandler):
                 got = timeline_mod.histogram(
                     store, bins=self._q("bins", 300, int), start=lo, end=hi,
                     q=(self._q("q", "") or "").strip() or None,
-                    flagged=self._q("flagged", "") in ("1", "true"))
+                    flagged=self._q("flagged", "") in ("1", "true"),
+                    only=self._q("only", "") or None)
                 if got is None:
                     return self._send(404, {"error": _t("server.timeline.not_built")})
                 return self._send(200, got)
             if path == "/api/timeline/summary":
                 got = timeline_mod.summary(store)
-                return self._send(200, {"exists": got is not None,
-                                        "key": key, "summary": got})
+                return self._send(200, {
+                    "exists": got is not None, "key": key, "summary": got,
+                    "lists_since": _lists_since(s, key, got)})
             if path == "/api/timeline/page":
                 raw = self._q("cursor", "") or ""
                 try:
@@ -2884,7 +2949,7 @@ class Handler(BaseHTTPRequestHandler):
                     store, cursor=cursor, limit=self._q("limit", 400, int),
                     q=(self._q("q", "") or "").strip() or None,
                     flagged=self._q("flagged", "") in ("1", "true"),
-                    start=lo, end=hi)
+                    start=lo, end=hi, only=self._q("only", "") or None)
                 if got is None:
                     return self._send(404, {"error": _t("server.timeline.not_built")})
                 return self._send(200, got)
@@ -4032,6 +4097,9 @@ class Handler(BaseHTTPRequestHandler):
                 key = "ev%d-p%d" % (ev.evidence_id, part)
                 dest = s.timeline_path(key, create=True)
                 label = ev.label
+                lists = [s.reading(ev, part, k) for k in s.lists_read(
+                    ev, part)] if body.get("lists", True) else []
+                extra["lists_left_out"] = not body.get("lists", True)
 
                 def run(progress):
                     if getattr(fs, "index_pending", None) and fs.index_pending():
@@ -4043,7 +4111,7 @@ class Handler(BaseHTTPRequestHandler):
                             part_offset=part, include_accessed=include_accessed,
                             start=body.get("start"), end=body.get("end"),
                             progress=lambda n: progress(0.3, count=n),
-                            extra=extra)
+                            extra=extra, lists=[r for r in lists if r])
                     except BaseException:
                         writer.abandon()
                         raise
@@ -4052,6 +4120,8 @@ class Handler(BaseHTTPRequestHandler):
                             "scope": "volume", "evidence_id": ev.evidence_id,
                             "part": part, "events": out["count"],
                             "files": out["files"], "flagged": out["flagged"],
+                            "lists": {x["kind"]: x["events"]
+                                      for x in out["lists"]},
                             "truncated": out["truncated"]})
                     out["key"] = key
                     return out
@@ -4600,6 +4670,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "server.unread.hive", w["amcache"]["path"]))
                         else:
                             got = appcompat_mod.parse_amcache(h)
+                            for r in got["files"] + got["programs"]:
+                                r["hive"] = w["amcache"]["path"]
                             if several:
                                 for r in got["files"] + got["programs"]:
                                     r["windows"] = w["path"] or "/"
@@ -4618,6 +4690,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "server.unread.hive", w["system"]["path"]))
                         else:
                             for c in appcompat_mod.shimcache_from_system(h):
+                                c["hive"] = w["system"]["path"]
                                 if several:
                                     c["windows"] = w["path"] or "/"
                                 out["shimcache"].append(c)
@@ -4709,6 +4782,7 @@ class Handler(BaseHTTPRequestHandler):
                     return {"present": True, "error": str(exc)}
                 s.logfile[part] = {
                     "part": part, "records": recs, "report": report,
+                    "read_at": casedb_mod.utcnow(),
                     "operations": recs.operations()}
                 st = report["stats"]
                 s.case.log("logfile.read", {
@@ -4739,7 +4813,8 @@ class Handler(BaseHTTPRequestHandler):
                     fs.read_attr(mx) if mx is not None else None)
                 recs, st = usnjrnl_mod.read(fs, j, progress=progress)
                 s.usn[part] = {"part": part, "records": recs, "stats": st,
-                               "journal": info, "mft": ent.get("mft")}
+                               "journal": info, "mft": ent.get("mft"),
+                               "read_at": casedb_mod.utcnow()}
                 s.case.log("usn.read", {"part": part, "records": st["records"],
                                         "resyncs": st["resyncs"],
                                         "journal_id": info.get("journal_id")})
@@ -4974,6 +5049,43 @@ class Handler(BaseHTTPRequestHandler):
             n = s.case.tick_plugin_rows(int(body["run"]), seqs,
                                         bool(body.get("on")))
             return self._send(200, {"changed": n})
+
+        if path == "/api/lists/report":
+            part, kind = int(body.get("part") or 0), body.get("kind") or ""
+            ev = s.current
+            if not s.case or ev is None:
+                return self._send(400, {"error": _t("server.export.case_open")})
+            if not body.get("on"):
+                keys = body.get("keys")
+                n = s.case.drop_rows(ev.evidence_id, part, kind, keys)
+            else:
+                got = s.reading(ev, part, kind)
+                if got is None:
+                    return self._send(404, {"error": _t("lists.not_read")})
+                name = body.get("section") or got.sections()[0]
+                try:
+                    if body.get("all"):
+                        at = got.find(name, body.get("q"))
+                        if len(at) > lists_mod.AT_ONCE:
+                            return self._send(400, {"error": _t(
+                                "lists.too_many", len(at),
+                                lists_mod.AT_ONCE)})
+                        rows = [got.row(name, i).kept() for i in at]
+                    else:
+                        rows = [got.row(name, int(i)).kept()
+                                for i, _k in body.get("rows") or []]
+                        if [r["key"] for r in rows] != [
+                                k for _i, k in body.get("rows") or []]:
+                            # Read again in the meantime.
+                            return self._send(409, {"error": _t(
+                                "lists.changed")})
+                except (KeyError, IndexError, TypeError, ValueError):
+                    return self._send(409, {"error": _t("lists.changed")})
+                n = s.case.choose_rows(ev.evidence_id, part, kind, {
+                    "read_at": got.read_at, "read_by": got.examiner,
+                    "rows": got.count(), "notes": got.notes()}, rows)
+            return self._send(200, {"changed": n, "chosen": len(
+                s.case.chosen_rows(ev.evidence_id, part, kind))})
 
         if path == "/api/task/cancel":
             return self._send(200, {"cancelled": s.cancel_task(body.get("id"))})
@@ -6787,6 +6899,74 @@ def _plugin_csv(case, run):
         w.writerow(_csv_safe(cells).values())
     return "\ufeff" + buf.getvalue()
 
+def _volume_name(ev, part):
+    """A volume as an examiner finds it again: its place in the partition
+    table, what it holds, and where it starts."""
+    p = next((p for p in ev.volumes.get("partitions") or []
+              if p.get("offset") == part), None) or {}
+    return " ".join(str(x) for x in (
+        p.get("slot"), p.get("detected"),
+        _t("lists.volume_at", part)) if x)
+
+def _list_about(s, ev, part, got):
+    """The head of the text that goes with an exported list."""
+    case = s.case.summary()
+    return [
+        _t("lists.export.list", lists_mod.name_of(got.kind)),
+        _t("lists.export.case", case.get("name") or ""),
+        _t("lists.export.exhibit", ev.label, ev.path),
+        _t("lists.export.volume", _volume_name(ev, part)),
+        _t("lists.export.read", got.read_at, got.examiner or ""),
+        _t("lists.export.made", casedb_mod.utcnow(), s.case.examiner,
+           version_mod.label())]
+
+def _list_rows(s, ev, part, got, section, q, start, limit, chosen):
+    """A page of a list as a table, or of what is in the report from it."""
+    names = got.sections()
+    section = section if section in names else names[0]
+    start, limit = max(0, start), max(1, min(limit, 1000))
+    kept = s.case.chosen_rows(ev.evidence_id, part, got.kind) \
+        if s.case else []
+    out = {
+        "kind": got.kind, "name": lists_mod.name_of(got.kind),
+        "section": section, "read_at": got.read_at, "chosen": len(kept),
+        "sections": [{"name": n, "count": len(got.raw(n)),
+                      "label": lists_mod.name_of(got.kind, n)}
+                     for n in names],
+        "columns": [{"key": c.key, "label": c.label, "kind": c.kind}
+                    for c in got.list.section(section).columns],
+        "notes": got.notes(), "from": start}
+    if chosen:
+        out["total"] = len(kept)
+        out["rows"] = _exact(kept[start:start + limit])
+        for r in out["rows"]:
+            r.pop("notes")
+            r["label"] = lists_mod.name_of(got.kind, r["section"])
+        return out
+    keys = {r["key"] for r in kept}
+    at = got.find(section, q)
+    out["total"], rows = len(at), []
+    for i in at[start:start + limit]:
+        r = got.row(section, i)
+        key = r.key()
+        rows.append({"at": i, "key": key, "values": _exact(r.values),
+                     "source": r.source, "record": r.record,
+                     "deleted": r.deleted(), "entry": r.entry(),
+                     "chosen": key in keys})
+    out["rows"] = rows
+    return out
+
+def _lists_since(s, key, summary):
+    """The lists read on a volume that its timeline does not have as they
+    are now."""
+    m = re.match(r"ev(\d+)-p(\d+)$", key)
+    ev = s.items.get(int(m.group(1))) if m else None
+    if ev is None or not summary or summary.get("lists_left_out"):
+        return []
+    had = {x["kind"]: x["read_at"] for x in summary.get("lists") or []}
+    return [lists_mod.name_of(k) for k, at in s.lists_read(
+        ev, int(m.group(2))).items() if had.get(k) != at]
+
 def _csv_safe(row):
     out = {}
     for k, v in row.items():
@@ -7112,8 +7292,14 @@ def _read_tasks(s, part, fs, root, progress):
         users = srum_mod.user_names(hive)
         out["findings"] += _lost_notes(
             hive, _named("SOFTWARE", where, several))
+        software = next((w["software"]["path"] for w in folders
+                         if hive is not None and w.get("software")
+                         and (w["path"] or "").lower() == where.lower()),
+                        None)
         for r in items:
             r["user_name"] = users.get(r.get("user"))
+            if r.get("id"):
+                r["hive"] = software
             if several:
                 r["windows"] = where or "/"
         names = [r for r in items if r.pop("name_only", False)]
@@ -8001,6 +8187,12 @@ def _render_report(s):
 
     applied = s.case.get("timezone_offset")
     tz = json.loads(applied) if applied else None
+
+    # Rows of lists say which volume they are from, where it is still open.
+    for r in data.get("lists") or []:
+        ev = s.items.get(r["evidence_id"])
+        r["volume"] = _volume_name(ev, r["part"]) if ev is not None \
+            else _t("lists.volume_at", r["part"])
 
     status = None
     try:

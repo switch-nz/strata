@@ -139,7 +139,7 @@ def _chromium_history(db, limit):
             "transition": how,
             "duration_us": v.get("visit_duration"),
             "from_visit": v.get("from_visit"),
-            "source": "chromium",
+            "source": "chromium", "visit": v.get("id"),
         })
     seen = {o["url"] for o in out}
     for u in urls.values():
@@ -150,6 +150,7 @@ def _chromium_history(db, limit):
                 "visit_count": u.get("visit_count"),
                 "typed_count": u.get("typed_count"),
                 "transition": None, "source": "chromium",
+                "row": u.get("id"),
                 "note": _no_visit(u.get("last_visit_time"),
                                   "last_visit_time from urls"),
             })
@@ -177,7 +178,7 @@ def _firefox_history(db, limit):
             "typed_count": p.get("typed"),
             "transition": _name(FIREFOX_VISITS, v.get("visit_type")),
             "from_visit": v.get("from_visit"),
-            "source": "firefox",
+            "source": "firefox", "visit": v.get("id"),
         })
     seen = {o["url"] for o in out}
     for p in places.values():
@@ -187,6 +188,7 @@ def _firefox_history(db, limit):
                 "visited_at": unix_micros(p.get("last_visit_date")),
                 "visit_count": p.get("visit_count"),
                 "transition": None, "source": "firefox",
+                "row": p.get("id"),
                 "note": _no_visit(p.get("last_visit_date"),
                                   "last_visit_date from moz_places"),
             })
@@ -211,7 +213,7 @@ def downloads(db, limit=None):
                 "total_bytes": d.get("total_bytes"),
                 "opened": bool(d.get("opened")),
                 "state": _name(CHROMIUM_DOWNLOADS, d.get("state")),
-                "source": "chromium",
+                "source": "chromium", "row": d.get("id"),
             })
     elif kind == "firefox_places":
         attrs = {a.get("id"): a.get("name")
@@ -240,7 +242,7 @@ def downloads(db, limit=None):
                 "finished_at": unix_millis(meta.get("endTime")),
                 "bytes": size, "total_bytes": size,
                 "state": _name(FIREFOX_DOWNLOADS, meta.get("state")),
-                "source": "firefox",
+                "source": "firefox", "row": a.get("id"),
             })
     out.sort(key=lambda r: r.get("started_at") or "", reverse=True)
     return out

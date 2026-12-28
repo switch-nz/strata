@@ -108,6 +108,7 @@ def history(db):
                          "it may have come from another device through iCloud"
                          % v.get("origin"))
         out.append({
+            "visit": v.get("id"),
             "url": _text(item.get("url")), "title": _text(v.get("title")),
             "visited_at": cocoa_time(v.get("visit_time")),
             "visit_count": _whole(item.get("visit_count")),
@@ -118,7 +119,7 @@ def history(db):
     for at, item in items.items():
         if at not in seen:
             out.append({
-                "url": _text(item.get("url")), "title": None,
+                "row": at, "url": _text(item.get("url")), "title": None,
                 "visited_at": None,
                 "visit_count": _whole(item.get("visit_count")),
                 "transition": None, "source": "safari",
@@ -213,7 +214,7 @@ def history_plist(data):
     if top is None or not isinstance(top.get("WebHistoryDates"), list):
         return None
     out = []
-    for e in top["WebHistoryDates"]:
+    for place, e in enumerate(top["WebHistoryDates"], 1):
         if not isinstance(e, dict):
             continue
         when = e.get("lastVisitedDate")
@@ -234,6 +235,7 @@ def history_plist(data):
             if isinstance(u, str):
                 notes.append("redirected to %s" % u)
         out.append({
+            "place": place,
             # Without a title, displayTitle is only the address, shortened.
             "url": _text(e.get("")), "title": _text(e.get("title")),
             "visited_at": cocoa_time(when), "visit_count": count,
@@ -247,7 +249,7 @@ def downloads(data):
     if top is None or not isinstance(top.get("DownloadHistory"), list):
         return None
     out = []
-    for d in top["DownloadHistory"]:
+    for place, d in enumerate(top["DownloadHistory"], 1):
         if not isinstance(d, dict):
             continue
         got = _whole(d.get("DownloadEntryProgressBytesSoFar"))
@@ -263,7 +265,7 @@ def downloads(data):
         elif done:
             state = "finished"
         out.append({
-            "target": _text(d.get("DownloadEntryPath")),
+            "place": place, "target": _text(d.get("DownloadEntryPath")),
             "url": _text(d.get("DownloadEntryURL")),
             "started_at": _date(d.get("DownloadEntryDateAddedKey")),
             "finished_at": done, "bytes": got, "total_bytes": total,

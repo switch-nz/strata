@@ -422,7 +422,7 @@ def _registered(hive, guid):
     return guid
 
 def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None,
-                parent=None):
+                parent=None, place="BagMRU"):
     if out is None:
         out = []
     if seen is None:
@@ -468,11 +468,13 @@ def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None,
             "last_opened": key.get("modified") if name == first else None,
             "key_written": sub.get("modified") if sub else None,
             "depth": depth,
+            "key": place + "\\" + name,
             "slot": next((x.get("value") for x in hive.values(sub)
                           if x["name"] == "NodeSlot"), None) if sub else None,
         })
         if sub:
-            walk_bagmru(hive, sub, here, out, depth + 1, seen, parsed)
+            walk_bagmru(hive, sub, here, out, depth + 1, seen, parsed,
+                        place + "\\" + name)
     return out
 
 # Windows XP keeps folders on local drives in ShellNoRoam and the others, such
@@ -491,7 +493,7 @@ def parse(hive, source=""):
         k = hive.open_path(path)
         if not k:
             continue
-        entries = walk_bagmru(hive, k)
+        entries = walk_bagmru(hive, k, place=path)
         if entries:
             out["root"] = out["root"] or path
             out["entries"] += entries

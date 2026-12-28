@@ -931,6 +931,20 @@ dialog.busy .hint { margin: 0 0 16px; }
                   vertical-align: top; }
 .plugin-actions { margin: 8px 0; align-items: center; }
 
+.art-bar { display: flex; gap: 8px; flex: 0 0 auto; padding: 6px 12px;
+           border-bottom: 1px solid var(--line-soft); }
+.art-bar[hidden] { display: none; }
+.list-view { padding: 0 12px; }
+.list-view .results-head { padding-left: 0; }
+.list-view .runbar { flex-wrap: wrap; cursor: default; }
+.list-view .runbar select, .list-view .runbar input { flex: 0 1 260px;
+                                                      width: auto; }
+.list-rows td { white-space: normal; overflow-wrap: anywhere;
+                vertical-align: top; min-width: 90px; }
+.list-rows td:first-child { min-width: 0; }
+.list-rows .list-cell { max-height: 9em; overflow: auto;
+                        white-space: pre-wrap; }
+
 .dv-list { width: 100%; border-collapse: collapse; font-size: 11px; }
 .dv-list th {
   position: sticky; top: 0; background: var(--panel); z-index: 1;
@@ -2056,6 +2070,7 @@ tr.is-match-known_good td.nm { color: var(--good); }
 }
 .tl-bar[hidden] { display: none; }
 .tl-bar #time-filter { width: auto; flex: 1 1 200px; min-width: 0; }
+.tl-bar #time-only { flex: 0 1 240px; width: auto; min-width: 0; }
 .tl-bar .check, #time-count { flex: 0 0 auto; white-space: nowrap; }
 .tl-bar .check { margin: 0; }
 .mod-main .tl-summary { flex: 0 1 auto; min-height: 0; max-height: 9em; overflow: auto; }

@@ -9,6 +9,7 @@ FILE = "engine.json"
 
 _lock = threading.Lock()
 _cache = None
+_pages = {}
 
 def _flatten(obj, prefix=""):
     out = {}
@@ -20,8 +21,8 @@ def _flatten(obj, prefix=""):
             out[key] = v
     return out
 
-def _load():
-    path = os.path.join(STRINGS, BASE, FILE)
+def _load(name=FILE):
+    path = os.path.join(STRINGS, BASE, name)
     try:
         with open(path, "r", encoding="utf-8") as fh:
             got = json.load(fh)
@@ -41,6 +42,13 @@ def reload():
     with _lock:
         _cache = None
     return strings()
+
+def page(name, key):
+    """A text of one of the interface's own files, or "" if it has none."""
+    with _lock:
+        if name not in _pages:
+            _pages[name] = _load(name)
+        return _pages[name].get(key, "")
 
 def t(key, *args):
     s = strings().get(key, key)

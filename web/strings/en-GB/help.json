@@ -152,6 +152,7 @@
   "linuxlogs.sweep": "Reading the system journal and the text logs, compressed ones too.",
   "logins.sweep": "Reading who signed in, when, and from where.",
   "commands.sweep": "Reading the commands that shells kept for each user.",
+  "timeline.from_list": "This is a time from a record, not from the file system. The path is that of the file the record is in. The whole record is in its list under Triage.",
   "bam.sweep": "Reading the last run of each program from the registry of each Windows on the volume.",
   "bam.what": "The time is the last one Windows recorded for that program and user. Windows drops older entries, and programs started from a command line are often left out, so a program that is not here may still have run. Paths are as Windows keeps them: “HarddiskVolume3” is a volume, not a drive letter.",
   "access.sweep": "Reading each user’s registry and, on Windows 11, the history of uses.",

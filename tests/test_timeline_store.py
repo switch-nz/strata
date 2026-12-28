@@ -134,6 +134,9 @@ def every_page(path, limit=97, **kw):
     while True:
         got = timeline.page(path, cursor=cursor, limit=limit, **kw)
         rows += got["rows"]
+        if path.endswith("new.sqlite"):
+            for r in got["rows"]:       # an old timeline has no such columns
+                assert r.pop("list") is None and r.pop("detail") is None
         if got["done"]:
             return rows
         cursor = json.loads(json.dumps(got["cursor"]))
@@ -172,12 +175,19 @@ class Store(unittest.TestCase):
             self.assertEqual(every_page(self.new, **kw),
                              every_page(self.old, **kw), kw)
 
-    def test_rows_carry_the_same_fields_as_before(self):
+    def test_rows_carry_the_fields_the_screen_uses(self):
         row = timeline.page(self.new, limit=1)["rows"][0]
         self.assertEqual(set(row), {
             "id", "sort", "time", "action", "source", "name", "path",
             "is_dir", "deleted", "size", "node", "offset", "flagged", "ev",
-            "exhibit", "part", "tags", "partial"})
+            "exhibit", "part", "tags", "partial", "list", "detail"})
+
+    def test_an_old_timeline_has_files_and_no_lists(self):
+        for name in (self.new, self.old):
+            for only, n in (("files", 3600), ("prefetch", 0)):
+                self.assertEqual(timeline.page(name, only=only)["matched"], n)
+                got = timeline.histogram(name, only=only)
+                self.assertEqual(sum(got["bins"]), n)
 
     def test_histograms_match_the_old_layout(self):
         for kw in ({}, {"flagged": True}, {"q": "dir1"},
