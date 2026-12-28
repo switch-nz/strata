@@ -4,7 +4,8 @@ reader and the NTFS driver of Dissect read it over HTTP, a block at a time.
 
     PYTHON -I tests/crosscheck_activity_fetch.py OUT URL [URL...]
 
-URL is each segment of one image, in order. PYTHON has dissect.target. Writes
+URL is each segment of one image, in order. For one that is stored without
+compression inside a ZIP, add #START+SIZE, its place in the ZIP. PYTHON has dissect.target. Writes
 the files under OUT with the times they have in the image, and prints how
 much was read."""
 
@@ -25,21 +26,31 @@ WANT = re.compile(
     r"^(windows|winnt)/system32/config/"
     r"(system|software|sam|security|default)(\.log\d?)?$"
     r"|^windows/system32/sru/"
+    r"|^windows/system32/winevt/logs/"
+    r"microsoft-windows-windows defender%4operational\.evtx$"
+    r"|^programdata/microsoft/windows defender/scans/history/service/"
+    r"detectionhistory/"
+    r"|^programdata/microsoft/windows/capabilityaccessmanager/"
     r"|^(users|documents and settings)/[^/]+/("
     r"ntuser\.dat(\.log\d?)?$"
     r"|(appdata/local|local settings/application data)/microsoft/windows/"
     r"usrclass\.dat(\.log\d?)?$"
+    r"|appdata/roaming/microsoft/windows/powershell/psreadline/.*"
     r"|(appdata/(local|roaming)|application data|"
     r"local settings/application data)/(google/chrome|mozilla/firefox)/.*/"
     r"(history|cookies|places\.sqlite|cookies\.sqlite)(-wal|-journal)?$)",
     re.I)
 # Folders that can hold one of those.
 WALK = re.compile(
-    r"^(windows|winnt)(/system32(/(config|sru))?)?$"
+    r"^(windows|winnt)(/system32(/(config|sru|winevt(/logs)?))?)?$"
+    r"|^programdata(/microsoft(/windows defender(/scans(/history(/service"
+    r"(/detectionhistory(/.*)?)?)?)?)?"
+    r"|/windows(/capabilityaccessmanager)?)?)?$"
     r"|^(users|documents and settings)(/[^/]+(/(appdata(/(local|roaming))?"
     r"|application data|local settings(/application data)?"
     r"|(appdata/local|local settings/application data)/microsoft"
     r"(/windows)?"
+    r"|appdata/roaming/microsoft(/windows(/powershell(/psreadline)?)?)?"
     r"|(appdata/(local|roaming)|application data|"
     r"local settings/application data)/(google|mozilla)(/.*)?))?)?$", re.I)
 SKIP = re.compile(r"/(cache|code cache|gpucache|cache2|service worker|"
@@ -55,11 +66,14 @@ class Remote(io.RawIOBase):
     fetched = 0
 
     def __init__(self, url):
-        self.url = url
-        self.at = 0
+        self.url, _, place = url.partition("#")
+        self.at = self.start = 0
         self.held = collections.OrderedDict()
+        if place:
+            self.start, self.size = map(int, place.split("+"))
+            return
         with urllib.request.urlopen(urllib.request.Request(
-                url, method="HEAD"), timeout=60) as r:
+                self.url, method="HEAD"), timeout=60) as r:
             self.size = int(r.headers["Content-Length"])
 
     def readable(self):
@@ -76,7 +90,8 @@ class Remote(io.RawIOBase):
         return self.at
 
     def fetch(self, n):
-        first, last = n * BLOCK, min((n + 1) * BLOCK, self.size) - 1
+        first, last = (self.start + n * BLOCK,
+                       self.start + min((n + 1) * BLOCK, self.size) - 1)
         for attempt in range(5):
             try:
                 with urllib.request.urlopen(urllib.request.Request(

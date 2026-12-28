@@ -148,6 +148,9 @@ SUGGESTS = {
     "leveldb":    ["T1071.001"],
     "tasks":      ["T1053.005"],
     "srum":       ["T1204.002", "T1048"],
+    "bam":        ["T1204.002"],
+    "access":     ["T1125", "T1123"],
+    "powershell": ["T1059.001"],
 }
 
 def suggestions_for(kind, catalogue=None):

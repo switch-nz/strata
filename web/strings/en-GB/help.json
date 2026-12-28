@@ -148,5 +148,13 @@
   "srum.sweep": "Reading what Windows recorded each hour about each program.",
   "srum.what": "“Last running” is right to within about a minute. “Recorded” is when Windows wrote the total, about once an hour and at shutdown, not when the program ran. Bytes read and written are missing for programs that ran for less than about a minute.",
   "srum.other": "Also in the database, not shown here: {tables}. Open SRUDB.dat from the file list to see them.",
-  "winsearch.sweep": "Reading the index and checking which of its files are still on this volume."
+  "winsearch.sweep": "Reading the index and checking which of its files are still on this volume.",
+  "bam.sweep": "Reading the last run of each program from the registry of each Windows on the volume.",
+  "bam.what": "The time is the last one Windows recorded for that program and user. Windows drops older entries, and programs started from a command line are often left out, so a program that is not here may still have run. Paths are as Windows keeps them: “HarddiskVolume3” is a volume, not a drive letter.",
+  "access.sweep": "Reading each user’s registry and, on Windows 11, the history of uses.",
+  "access.what": "“Last use” is from a user’s registry, which keeps one use for each program. “History” is from the database Windows 11 keeps, which has more of them, and the same use can be in both. A use says that the program asked Windows for the device or data, not what was recorded or seen. “#” in the registry is shown as “\\”. The switches for all apps or all desktop programs at once are not listed, nor are the prompts Windows showed.",
+  "powershell.sweep": "Looking for the history files PowerShell keeps for each user.",
+  "powershell.what": "Commands typed at a prompt, in the order they are in the file. No command has a time of its own: the latest was typed at or before the file’s last change. Scripts and commands run without a prompt are not here, and PowerShell leaves out commands with words such as “password”, “token” or “secret”. A user can turn the history off, edit it or delete it. The event logs may hold more.",
+  "defender.sweep": "Reading the record Defender keeps of each detection.",
+  "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events."
 }

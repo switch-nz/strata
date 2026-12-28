@@ -1418,6 +1418,10 @@
   "tree.tasks": "Tasks",
   "tree.srum": "SRUM",
   "tree.winsearch": "Search index",
+  "tree.bam": "Last runs",
+  "tree.access": "Camera & mic",
+  "tree.powershell": "PowerShell",
+  "tree.defender": "Defender",
   "art.filter": "Show only rows containing…",
   "art.no_match": "Nothing matches.",
   "art.first_shown": "The first {shown} of {total} are shown. Type above to narrow them.",
@@ -1444,6 +1448,55 @@
   "srum.recorded": "recorded {when}",
   "srum.focus": "in focus {minutes} min",
   "srum.disk": "read {read}, wrote {written}",
+  "bam.none": "No record of when programs last ran (BAM) on this volume.",
+  "bam.head": {
+    "one": "{count} program and user",
+    "other": "{count} programs and users"
+  },
+  "bam.last_run": "last ran {when}",
+  "bam.package": "app",
+  "bam.program": "program",
+  "access.none": "No record of camera, microphone or location use on this volume.",
+  "access.head": {
+    "one": "{count} entry · {used} with a time of use",
+    "other": "{count} entries · {used} with a time of use"
+  },
+  "access.last": "last use",
+  "access.history": "history",
+  "access.at": "{when}",
+  "access.from_to": "{from} to {to}",
+  "access.in_use": "from {from}, still in use when this was written",
+  "access.no_time": "no use recorded",
+  "access.permission": "permission: {choice}",
+  "access.blocked": "Windows blocked it",
+  "powershell.none": "No PowerShell history on this volume.",
+  "powershell.head": {
+    "one": "{count} command in {files}",
+    "other": "{count} commands in {files}"
+  },
+  "powershell.files": {
+    "one": "{count} file",
+    "other": "{count} files"
+  },
+  "powershell.number": "#{n} of {count}",
+  "powershell.changed": "file last changed {when}",
+  "powershell.empty": "{path} is empty.",
+  "powershell.deleted": "deleted file",
+  "defender.none": "No detections by Microsoft Defender on this volume.",
+  "defender.head": {
+    "one": "{count} detection",
+    "other": "{count} detections"
+  },
+  "defender.detected": "detected {when}",
+  "defender.dealt_with": "dealt with {when}",
+  "defender.process": "through {path}",
+  "defender.source": "found by {what}",
+  "defender.origin": "from: {what}",
+  "defender.execution": "{what} when found",
+  "defender.error": "error {code}",
+  "defender.held": "in quarantine as {id}",
+  "defender.size": "size {size}",
+  "defender.deleted": "deleted record",
   "winsearch.none": "No Windows 11 search index on this volume.",
   "winsearch.gone": "no longer here",
   "winsearch.head": {
