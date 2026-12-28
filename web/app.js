@@ -5305,7 +5305,8 @@ function renderSqlite(r) {
       ${recs.length ? `<table class="reg-vals"><thead><tr><th>Page</th>
         <th>Recovered from</th><th>Values</th></tr></thead><tbody>
         ${recs.map(x => `<tr class="is-del">
-          <td class="ty">${x.page}</td><td class="ty">${esc(x.source)}</td>
+          <td class="ty">${x.page}</td><td class="ty">${esc(x.source)}${
+            x.note ? '; ' + esc(x.note) : ''}</td>
           <td class="dv">${esc(x.values.map(v => v === null ? '∅'
             : String(v)).join(' | '))}</td></tr>`).join('')}
       </tbody></table>` : '<p class="empty">Nothing recoverable.</p>'}`;
@@ -7739,6 +7740,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
   }
   box.innerHTML = `<div class="results-head">${esc(product)} · ${
       items.length.toLocaleString()} ${what}</div>` +
+    (items.some(h => h.deleted && h.page) ? `<div class="notice">${
+      txt('help.recovered_browser_rows')}</div>` : '') +
     listCut(BROWSER_ROWS, items.length) +
     items.slice(0, BROWSER_ROWS).map((h, i) => asDownloads ? `
       <div class="result" data-i="${i}">
