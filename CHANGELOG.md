@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.27.0**
+  ([docs/validation/0.27.0.md](docs/validation/0.27.0.md)). New in it: records of Macs, iPhones and
+  Linux computers, more of Windows, and the Triage lists.
+
 ## [0.27.0] - 2026-12-28
 
 This release reads twelve more kinds of record: four of Windows, four of Linux, and four of Macs,
