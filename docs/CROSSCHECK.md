@@ -347,6 +347,12 @@ compared with DLEAPP on the Macs, and with iLEAPP on those iPhones. The start
 and end that KnowledgeC and Biome each record of one stay in front are matched
 within two seconds, since the first is rounded down to a second.
 
+Messages on a Mac are compared with DLEAPP and mac_apt on a published copy of a
+MacBook Pro in use with macOS 15.4. It holds five text messages, with no files,
+reactions or edits. On the same copy, 139 Safari visits, 642 records of apps in
+front and 18 startup records agree with these tools. What differs is explained:
+DLEAPP does not look in `/Library/Apple/System`, and lists files that are empty.
+
 Startup programs are compared with DLEAPP on the Macs, except those that are
 part of macOS, which it leaves out. On two Macs, with macOS
 15.8 and 26.7, the background items were also compared by hand with what

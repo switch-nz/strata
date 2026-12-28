@@ -4,7 +4,7 @@ against tools other people wrote.
   * Safari's History.db: DLEAPP and mac_apt.
   * Safari's History.plist and Downloads.plist: mac_apt.
   * App usage, from KnowledgeC and Biome: DLEAPP, and iLEAPP for iPhones.
-  * Messages: iLEAPP.
+  * Messages: iLEAPP, and DLEAPP and mac_apt for Macs.
   * Startup programs: DLEAPP.
 
 The evidence is public. Only the files needed are copied out of it, by
@@ -46,6 +46,7 @@ SAMPLES = {
 # or made by hand on a machine of GitHub's.
 MORE = {
     "mac2012": "a Mac of 2012 (Mac OS X 10.7)",
+    "mac154": "a test MacBook Pro in use (macOS 15.4)",
     "mac15": "a test Mac (macOS 15.8)",
     "mac26": "a test Mac (macOS 26.7)",
     "ios13": "a test iPhone (iOS 13.4)",
@@ -60,6 +61,12 @@ EXPLAINED = [
     ("launchd's own settings, against DLEAPP", "lion2012", lambda r: True,
      "Strata",
      "DLEAPP does not read launchd's lists of macOS up to 10.9."),
+    ("launch agents and daemons, against DLEAPP", "mac154",
+     lambda r: r[0].startswith("Library/Apple/System/"), "Strata",
+     "DLEAPP does not look in /Library/Apple/System."),
+    ("launch agents and daemons, against DLEAPP", "mac154",
+     lambda r: not any(r[1:2] + r[2]), "the other",
+     "The file is empty, so it starts nothing; Strata lists no program."),
 ]
 
 
@@ -213,6 +220,43 @@ def check_messages(c, name, strata, tables):
                for n, rs in rows.items() for r in rs if r["Attachment Name"]])
 
 
+def check_mac_messages(c, name, strata, sample, tables, args, tmp):
+    """The same for a Mac's chat.db: DLEAPP, which leaves out texts that are
+    only in the styled copy, and mac_apt, which reads those."""
+    got = strata.task("messages")
+    assert not got.get("error"), got
+    ours = [m for m in got["messages"] if not m.get("deleted")]
+    second = lambda text: (text or "")[:19].replace(" ", "T")
+    dated = lambda m: (second(m["at"]), second(m["read_at"]),
+                       second(m["delivered_at"]))
+    c.compare("Messages, against DLEAPP", name,
+              [dated(m) + (m["from_me"], m["sender"] or "", m["chat"] or "",
+                           m["chat_name"] or "", m["service"] or "")
+               for m in ours],
+              [(second(r["Date"]), second(r["Date Read"]),
+                second(r["Date Delivered"]), r["Direction"] == "Outgoing",
+                "" if r["Sender"] == "Local User" else r["Sender"],
+                r["Chat Identifier"], r["Chat Display Name"], r["Service"])
+               for r in tables.get("iMessage Messages", [])])
+    rows = collections.defaultdict(list)
+    for r in mac_apt(args.mac_apt, "IMESSAGE",
+                     files_of(sample, "chat.db"), tmp):
+        rows[int(r["MsgID"])].append(r)
+    kinds = {m["id"]: m["kind"] for m in ours}
+    said = lambda n, text: flat(text) if kinds.get(n) == "message" else ""
+    c.compare("Messages, texts, against mac_apt", name,
+              [(m["id"], second(m["at"]), m["from_me"],
+                said(m["id"], m["text"])) for m in ours],
+              [(n, second(r["Date"]), r["Direction"] == "\u27f5",
+                said(n, r["Text"])) for n, (r, *_) in rows.items()])
+    c.compare("Messages, files sent with them, against mac_apt", name,
+              [(m["id"], a["name"] or "", str(a["bytes"] or 0))
+               for m in ours for a in m["attachments"]],
+              [(n, flat(r["AttachmentName"]), r["AttachmentSize"] or "0")
+               for n, rs in rows.items() for r in rs
+               if flat(r["AttachmentName"])])
+
+
 # -- app usage ----------------------------------------------------------------
 
 def seconds(text):
@@ -360,6 +404,7 @@ def check(args):
             if not phone:
                 check_safari(c, name, strata, sample, tables, args, tmp)
                 check_autostart(c, name, strata, tables)
+                check_mac_messages(c, name, strata, sample, tables, args, tmp)
             else:
                 check_messages(c, name, strata, tables)
             check_usage(c, name, strata, tables,
