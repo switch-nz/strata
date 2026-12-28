@@ -750,7 +750,9 @@ class Database:
         if not index:
             p = varint(blob, p)[1]
         got = p < len(blob) and self._sizes(blob, p, size)
-        return bool(got) and got[0] + got[1] == size and (
+        # One of next to nothing but its header is what a row of empty columns
+        # and small numbers looks like from within, too.
+        return bool(got) and got[1] > 3 and got[0] + got[1] == size and (
             got[2] > 1 if index
             else any(got[2] == len(k) for k in layouts))
 

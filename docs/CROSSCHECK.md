@@ -328,6 +328,31 @@ form that was sent, so Strata cannot tell these apart.
 Addresses typed into Firefox are read as typed. Not checked: profiles with a
 password or sync, and Firefox's encrypted cache, which Strata does not read.
 
+## What people did on a Mac
+
+`tests/crosscheck_macrecords.py` compares Safari's history and downloads with
+DLEAPP and mac_apt, on published copies of two used Macs (Mac OS X 10.7 in
+2012, macOS 11.2 in 2021) and Plaso's test files. Only the files needed are
+copied out of them, over HTTP. Results are in
+[`CROSSCHECK-MACRECORDS-RESULTS.md`](CROSSCHECK-MACRECORDS-RESULTS.md).
+
+Not checked against another tool: visits recovered after they were deleted, and
+the dates in `Downloads.plist`, which the others do not show.
+
+By hand, on test iPhones whose files are too large to fetch each time, it
+compares messages and the files sent with them with iLEAPP. The phones, with iOS 13,
+16 and 17, are published with a list of what was done on them: every message
+sent, received, edited, unsent, deleted or reacted to is as that list has it. App usage is
+compared with DLEAPP on the Macs, and with iLEAPP on those iPhones. The start
+and end that KnowledgeC and Biome each record of one stay in front are matched
+within two seconds, since the first is rounded down to a second.
+
+Startup programs are compared with DLEAPP on the Macs, except those that are
+part of macOS, which it leaves out. On two Macs, with macOS
+15.8 and 26.7, the background items were also compared by hand with what
+macOS's own `sfltool dumpbtm` printed there: all 28 were the same. The login
+items of macOS 10.13 to 12 were read from one file only, one of Plaso's.
+
 ## BitLocker
 
 `tests/crosscheck_knownbitlocker.py` compares 11 BitLocker volumes made on
