@@ -435,9 +435,9 @@ ARTEFACT_VERSION = {
     "browser": 10, "recyclebin": 1, "lnk": 3, "appcompat": 2, "prefetch": 1,
     "shellbags": 4, "mail": 2, "leveldb": 1, "vss": 2, "usn": 1,
     "carve": 1, "timeline": 1, "evtx": 1, "wallets": 1,
-    "tasks": 1, "srum": 1, "winsearch": 1, "messages": 1,
-    "appusage": 1,
-    "autostart": 1,
+    "tasks": 1, "srum": 1, "winsearch": 1,
+    "bam": 1, "access": 1, "powershell": 1, "defender": 1,
+    "messages": 1, "appusage": 1, "autostart": 1,
 }
 
 ARTEFACT_MAX_BYTES = 64 << 20

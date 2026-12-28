@@ -7542,15 +7542,19 @@ const ART_RENDER = {
   leveldb: renderLevelDbSweep, lnk: renderLnk, recyclebin: renderRecycleBin,
   wallets: renderWallets,
   tasks: renderTasks, srum: renderSrum, winsearch: renderWinsearch,
+  bam: renderBam, access: renderAccess, powershell: renderPowershell,
+  defender: renderDefender,
+  linuxlogs: renderLinuxLogs, logins: renderLogins,
+  commands: renderCommands,
   messages: renderMessages, appusage: renderAppUsage,
   autostart: renderAutostart,
   snapshots: renderSnapshots,
 };
 
 const ART_ORDER = ['recyclebin', 'lnk', 'browser', 'appcompat', 'prefetch',
-                   'tasks', 'srum', 'winsearch', 'appusage', 'autostart',
-                   'messages',
-                   'evtx', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
+                   'tasks', 'srum', 'winsearch', 'bam', 'access',
+                   'powershell', 'defender', 'appusage', 'autostart',
+                   'messages', 'evtx', 'linuxlogs', 'logins', 'commands', 'usn', 'logfile', 'shellbags', 'mail', 'leveldb', 'vss', 'snapshots',
                    'wallets'];
 const ART_LABEL = {
   recyclebin: 'Recycle Bin', lnk: 'Shortcuts', browser: 'Browsing',
@@ -7559,8 +7563,12 @@ const ART_LABEL = {
   shellbags: 'Folders', mail: 'Mail', leveldb: 'LevelDB',
   vss: txt('ui.tree.shadow_copies'), snapshots: txt('ui.tree.apfs_snapshots'),
   wallets: 'Crypto', tasks: txt('ui.tree.tasks'), srum: txt('ui.tree.srum'),
-  winsearch: txt('ui.tree.winsearch'), messages: txt('ui.tree.messages'),
-  appusage: txt('ui.tree.appusage'),
+  winsearch: txt('ui.tree.winsearch'), bam: txt('ui.tree.bam'),
+  access: txt('ui.tree.access'), powershell: txt('ui.tree.powershell'),
+  defender: txt('ui.tree.defender'),
+  linuxlogs: txt('ui.tree.linuxlogs'), logins: txt('ui.tree.logins'),
+  commands: txt('ui.tree.commands'),
+  messages: txt('ui.tree.messages'), appusage: txt('ui.tree.appusage'),
   autostart: txt('ui.tree.autostart'),
 };
 
@@ -8073,7 +8081,9 @@ async function doArtifacts(force = false) {
     });
     return r ? renderPrefetch(cacheArtefact('prefetch', part, r), part) : null;
   }
-  if (['tasks', 'srum', 'winsearch', 'messages', 'appusage', 'autostart'].includes(artMode)) {
+  if (['tasks', 'srum', 'winsearch', 'bam', 'access', 'powershell',
+       'defender', 'linuxlogs', 'logins', 'commands',
+       'messages', 'appusage', 'autostart'].includes(artMode)) {
     const mode = artMode;
     const t = await api.post(mode, { part });
     const r = await awaitTask(t, ART_LABEL[mode], {
@@ -8916,6 +8926,120 @@ function renderSrum(r, part) {
     part, p => (r.entries || {})[p.windows] || r.entry);
 }
 
+// Notes, a count and what the list does and does not say.
+const artHead = (r, mode, count, more = {}) => artNotes(r.findings)
+  + `<div class="results-head">${esc(txt(`ui.${mode}.head`, { count, ...more }))}</div>
+     <p class="hint">${esc(txt(`help.${mode}.what`))}</p>`;
+
+function artNone(r, mode) {
+  $('#art-results').innerHTML = artNotes(r.findings)
+    + `<p class="empty">${esc(txt(`ui.${mode}.none`))}</p>`;
+  tabCount('triage', 0);
+}
+
+const metaLine = parts => parts.filter(Boolean).map(esc).join(' · ');
+
+// The last part of a program's path; an app has a name and no path.
+const programName = p => (p || '').split('\\').pop();
+
+function renderBam(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'bam');
+  const row = (x, i) => `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(txt(x.package ? 'ui.bam.package' : 'ui.bam.program'))}</span>
+        <span class="off">${esc(x.user || x.user_id || '')}</span></div>
+      <div class="name">${esc(programName(x.program))}</div>
+      ${x.package ? '' : `<div class="path">${esc(x.program)}</div>`}
+      <div class="meta">${metaLine([
+        x.last_run ? txt('ui.bam.last_run', { when: fmt.time(x.last_run) }) : null,
+        x.moderator === 'BAM' ? null : x.moderator, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'bam', items.length), items, row,
+          x => [x.program, x.user, x.user_id, x.windows].join(' '), part, x => x.entry);
+}
+
+function renderAccess(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'access');
+  const times = x => (!x.started ? txt('ui.access.no_time')
+    : x.in_use ? txt('ui.access.in_use', { from: fmt.time(x.started) })
+    : !x.stopped || x.stopped === x.started ? txt('ui.access.at', { when: fmt.time(x.started) })
+    : txt('ui.access.from_to', { from: fmt.time(x.started), to: fmt.time(x.stopped) }));
+  const row = (x, i) => `
+    <div class="result ${x.blocked ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(x.what)}</span>
+        <span class="off">${esc(x.user || x.user_id || '')}</span></div>
+      <div class="name">${esc(programName(x.program))}</div>
+      ${x.package ? '' : `<div class="path">${esc(x.program)}</div>`}
+      <div class="meta">${metaLine([times(x),
+        x.started ? txt(x.kept === 'history' ? 'ui.access.history' : 'ui.access.last') : null,
+        x.permission ? txt('ui.access.permission', { choice: x.permission }) : null,
+        x.blocked ? txt('ui.access.blocked') : null, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'access', items.length,
+                                     { used: items.filter(x => x.started).length }),
+          items, row, x => [x.what, x.program, x.user, x.user_id, x.permission,
+                            x.windows].join(' '), part, x => x.entry);
+}
+
+function renderPowershell(r, part) {
+  const items = r.items || [], files = r.files || [];
+  if (!files.length) return artNone(r, 'powershell');
+  const row = (x, i) => {
+    const f = files[x.file];
+    return `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(f.host)}</span>
+        <span class="off">${esc(f.user || '')}</span></div>
+      <div class="name" style="white-space:pre-wrap">${esc(x.command)}</div>
+      <div class="path">${esc(f.path)}</div>
+      <div class="meta">${metaLine([
+        txt('ui.powershell.number', { n: x.number, count: f.count }),
+        f.modified ? txt('ui.powershell.changed', { when: fmt.time(f.modified) }) : null,
+        f.deleted ? txt('ui.powershell.deleted') : null])}</div>
+    </div>`;
+  };
+  const empty = files.filter(f => !f.count).map(f =>
+    `<p class="hint">${esc(txt('ui.powershell.empty', { path: f.path }))}</p>`).join('');
+  artRows($('#art-results'), artHead(r, 'powershell', items.length, {
+    files: txt('ui.powershell.files', { count: files.length }) }) + empty,
+          items, row, x => [x.command, files[x.file].user, files[x.file].path].join(' '),
+          part, x => files[x.file].entry);
+}
+
+function renderDefender(r, part) {
+  const items = r.items || [];
+  if (!items.length) return artNone(r, 'defender');
+  // What Defender names for its own use only is a digest.
+  const shown = x => (x.resources || []).filter(q => !/^internal/.test(q.type));
+  const row = (x, i) => `
+    <div class="result match-notable" data-i="${i}">
+      <div class="top"><span class="kind">${metaLine([x.severity, x.category, x.status])}</span>
+        <span class="off">${esc(x.user || '')}</span></div>
+      <div class="name">${esc(x.threat)}</div>
+      ${shown(x).map(q => `<div class="path">${esc(q.type)}: ${esc(q.path)}</div>${
+        q.md5 || q.sha1 || q.sha256 ? `<div class="meta">${metaLine([
+          q.size ? txt('ui.defender.size', { size: fmt.bytes(q.size) }) : null,
+          q.md5 ? `MD5 ${q.md5}` : null, q.sha1 ? `SHA-1 ${q.sha1}` : null,
+          q.sha256 ? `SHA-256 ${q.sha256}` : null])}</div>` : ''}`).join('')}
+      <div class="meta">${metaLine([
+        x.detected ? txt('ui.defender.detected', { when: fmt.time(x.detected) }) : null,
+        x.dealt_with ? txt('ui.defender.dealt_with', { when: fmt.time(x.dealt_with) }) : null,
+        x.process ? txt('ui.defender.process', { path: x.process }) : null,
+        x.source ? txt('ui.defender.source', { what: x.source }) : null,
+        x.origin ? txt('ui.defender.origin', { what: x.origin }) : null,
+        x.execution ? txt('ui.defender.execution', { what: x.execution }) : null,
+        x.error ? txt('ui.defender.error', { code: x.error }) : null,
+        x.quarantine ? txt('ui.defender.held', { id: x.quarantine }) : null,
+        x.deleted ? txt('ui.defender.deleted') : null, windowsOf(x)])}</div>
+    </div>`;
+  artRows($('#art-results'), artHead(r, 'defender', items.length), items, row,
+          x => [x.threat, x.user, x.process, x.category, x.status, x.windows,
+                ...(x.resources || []).flatMap(q => [q.path, q.md5, q.sha1, q.sha256])].join(' '),
+          part, x => x.entry);
+}
+
 function renderWinsearch(r, part) {
   const box = $('#art-results');
   const items = r.items || [];
@@ -9234,6 +9358,150 @@ function renderEvents(r, part) {
   $('#ev-hide-deleted').addEventListener('change', draw);
   draw();
   tabCount('triage', events.length);
+}
+
+function renderLinuxLogs(r, part) {
+  const box = $('#art-results');
+  const logs = r.logs || [];
+  const events = r.events || [];
+  const notes = artNotes([
+    ...(r.findings || []),
+    ...(r.truncated ? [txt('ui.linuxlogs.truncated', {
+      total: fmt.count(r.total_events), kept: fmt.count(events.length) })] : []),
+    ...logs.filter(l => l.error).map(l => txt(
+      l.deleted ? 'ui.events.log_error_deleted' : 'ui.events.log_error',
+      { name: l.source || l.name, error: l.error })),
+    ...logs.flatMap(l => (l.findings || []).map(f => `${l.source || l.name}: ${f}`)),
+  ]);
+  if (!events.length) {
+    box.innerHTML = notes + `<p class="empty">${txt('ui.linuxlogs.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const withRecords = logs.map((l, i) => ({ ...l, i })).filter(l => l.records);
+  const kinds = ['signin', 'failed', 'command', 'account'];
+  box.innerHTML = notes + `
+    <div class="results-head">${esc(txt('ui.events.summary', {
+      events: fmt.count(events.length), logs: withRecords.length }))}</div>
+    <div class="events-controls">
+      <input type="text" id="ll-q" class="dv-filter"
+             placeholder="${esc(txt('ui.linuxlogs.filter'))}">
+      <select id="ll-about" aria-label="${esc(txt('ui.linuxlogs.about'))}">
+        <option value="">${txt('ui.linuxlogs.every')}</option>${kinds.map(k =>
+          `<option value="${k}">${txt('ui.linuxlogs.about.' + k)} (${
+            fmt.count(events.filter(e => e.about === k).length)})</option>`).join('')}</select>
+      <select id="ll-log" aria-label="${esc(txt('ui.linuxlogs.log'))}">
+        <option value="">${txt('ui.events.all_logs')}</option>${
+        withRecords.map(l => `<option value="${l.i}">${esc(l.source || l.name)}${
+          l.deleted ? ' ' + esc(txt('ui.events.deleted_tag')) : ''} (${
+          fmt.count(l.records)})</option>`).join('')}</select>
+    </div>
+    <div id="ll-list"></div>`;
+  const draw = () => {
+    const q = $('#ll-q').value.trim().toLowerCase();
+    const about = $('#ll-about').value;
+    const log = $('#ll-log').value;
+    const hits = [];
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (log !== '' && e.log !== +log) continue;
+      if (about && e.about !== about) continue;
+      if (q && ![e.text, e.program, e.host, e.pid, e.unit, e.exe]
+          .some(v => v && String(v).toLowerCase().includes(q))) continue;
+      hits.push(i);
+    }
+    const shown = hits.slice(0, EVENTS_SHOWN);
+    $('#ll-list').innerHTML = (hits.length > shown.length
+      ? `<p class="hint">${esc(txt('ui.events.showing', {
+          shown: fmt.count(shown.length), matched: fmt.count(hits.length) }))}</p>`
+      : '') + (shown.map(i => {
+        const e = events[i];
+        const l = logs[e.log] || {};
+        return `<div class="result ${e.about === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+          <div class="top"><span class="kind">${esc(e.program || '—')}${
+            e.pid ? ' · ' + esc(e.pid) : ''}</span>${
+            e.deleted ? ` <span class="flag warn" title="${esc(
+              txt('ui.events.deleted_title'))}">${
+              txt('ui.events.deleted_flag')}</span>` : ''}${
+            e.guessed ? ` <span class="flag" title="${esc(
+              txt('ui.linuxlogs.year_title'))}">${
+              txt('ui.linuxlogs.year')}</span>` : ''}
+            <span class="off">${esc(e.time ? fmt.time(e.time) : txt('ui.logins.no_time'))}</span></div>
+          <div class="name">${esc(e.text || '')}</div>
+          <div class="path">${[e.exe || e.unit, l.source || l.name, e.host]
+            .filter(Boolean).map(esc).join(' · ')}</div>
+        </div>`;
+      }).join('') || `<p class="empty">${txt('ui.art.no_match')}</p>`);
+    bindResults($('#ll-list'), el => {
+      const l = logs[events[+el.dataset.i].log];
+      if (l && l.entry) openHit({ ...l.entry, entry: l.entry }, part);
+    });
+  };
+  $('#ll-q').addEventListener('input', draw);
+  $('#ll-about').addEventListener('change', draw);
+  $('#ll-log').addEventListener('change', draw);
+  draw();
+  tabCount('triage', events.length);
+}
+
+function renderLogins(r, part) {
+  const box = $('#art-results');
+  const items = r.items || [];
+  if (!items.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.logins.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const what = x => txt('ui.logins.' + (x.kind === 'clock' ? 'clock_' + x.clock : x.kind));
+  const from = x => [...new Set([x.host, x.address])].filter(Boolean).join(' · ');
+  const row = (x, i) => `
+    <div class="result ${x.kind === 'failed' ? 'match-notable' : ''}" data-i="${i}">
+      <div class="top"><span class="kind">${esc(what(x))}</span>${
+        x.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${esc(x.time ? fmt.time(x.time) : txt('ui.logins.no_time'))}</span></div>
+      <div class="name">${esc(x.user || x.kernel
+        || (x.uid != null ? txt('ui.logins.uid', { uid: x.uid }) : ''))}</div>
+      <div class="path">${[x.line, from(x)].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="meta">${[
+        x.end ? esc(txt(x.ended_by === 'crash' ? 'ui.logins.before' : 'ui.logins.until', { when: fmt.time(x.end) })) : null,
+        x.kind === 'session' ? esc(txt('ui.logins.how.' + (x.ended_by || 'none'))) : null,
+        esc(x.source || '')].filter(Boolean).join(' · ')}</div>
+    </div>`;
+  const count = k => items.filter(x => x.kind === k).length;
+  artRows(box, artNotes(r.findings) + `<div class="results-head">${esc(txt('ui.logins.head', {
+    sessions: fmt.count(count('session')), failed: fmt.count(count('failed')),
+    starts: fmt.count(count('boot')) }))}</div>`,
+    items, row, x => [what(x), x.user, x.line, x.host, x.address, x.kernel, x.source].join(' '),
+    part, x => x.entry);
+}
+
+function renderCommands(r, part) {
+  const box = $('#art-results');
+  const files = r.files || [];
+  if (!r.items?.length) {
+    box.innerHTML = artNotes(r.findings) + `<p class="empty">${txt('ui.commands.none')}</p>`;
+    tabCount('triage', 0);
+    return;
+  }
+  const row = (x, i) => {
+    const f = files[x.file];
+    return `
+    <div class="result" data-i="${i}">
+      <div class="top"><span class="kind">${esc(f.shell)} · ${
+        esc(txt('ui.commands.line', { line: x.line }))}</span>${
+        f.deleted ? ` <span class="flag warn" title="${esc(
+          txt('ui.events.deleted_title'))}">${txt('ui.events.deleted_flag')}</span>` : ''}
+        <span class="off">${x.time ? esc(fmt.time(x.time)) : ''}</span></div>
+      <div class="name">${esc(x.command)}</div>
+      <div class="path">${esc(f.path)}</div>
+    </div>`;
+  };
+  const untimed = files.filter(f => f.commands && !f.timed).map(f =>
+    `${f.path}: ${txt('ui.commands.untimed', { when: f.modified ? fmt.time(f.modified) : '—' })}`);
+  artRows(box, artNotes([...(r.findings || []), ...untimed]) + `<div class="results-head">${
+    esc(txt('ui.commands.head', { commands: fmt.count(r.items.length), files: files.length }))}</div>`,
+    r.items, row, x => [x.command, files[x.file].path].join(' '), part, x => files[x.file].entry);
 }
 
 function renderShellbags(r, part) {

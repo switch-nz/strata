@@ -34,11 +34,16 @@ from . import hashing as hashing_mod
 from . import kernelsyms as kernelsyms_mod
 from . import textindex as textindex_mod
 from . import appcompat as appcompat_mod
+from . import bam as bam_mod
+from . import capability as capability_mod
+from . import defender as defender_mod
 from . import browser as browser_mod
 from . import browsercache as browsercache_mod
 from . import shellbags as shellbags_mod
 from . import evtx as evtx_mod
 from . import leveldb as leveldb_mod
+from . import linuxlogs as linuxlogs_mod
+from . import logins as logins_mod
 from . import mbox as mbox_mod
 from . import pst as pst_mod
 from . import bitlocker as bitlocker_mod
@@ -61,6 +66,7 @@ from . import regreport as regreport_mod
 from . import luks as luks_mod
 from . import filevault as filevault_mod
 from . import prefetch as prefetch_mod
+from . import pshistory as pshistory_mod
 from . import sqlitedb as sqlitedb_mod
 from . import lnk as lnk_mod
 from . import jumplist as jumplist_mod
@@ -70,6 +76,8 @@ from . import schedtasks as schedtasks_mod
 from . import srum as srum_mod
 from . import winsearch as winsearch_mod
 from . import recyclebin as recyclebin_mod
+from . import shellhist as shellhist_mod
+from . import syslogs as syslogs_mod
 from . import unread as unread_mod
 from . import registry as registry_mod
 from . import reglog as reglog_mod
@@ -4232,11 +4240,10 @@ class Handler(BaseHTTPRequestHandler):
                             _t("server.unread.evt", len(old),
                                "; ".join(old[:10])), r.get("note"))))
                     logs = [x for x in _linux_unread(s, part)
-                            if x["kind"] in ("journal", "logs", "logins")]
+                            if x["kind"] == "read"]
                     if logs:
                         r["note"] = " ".join(filter(None, (
-                            _t("server.unread.linux_logs", "; ".join(
-                                p for x in logs for p in x["paths"][:3])),
+                            _t("server.unread.linux_logs"),
                             r.get("note"))))
                     return r
 
@@ -4625,9 +4632,9 @@ class Handler(BaseHTTPRequestHandler):
                        "compatibility caches.",
                 keep=("appcompat", part)))
 
-        if path in ("/api/tasks", "/api/srum", "/api/winsearch",
-                    "/api/messages", "/api/appusage",
-                    "/api/autostart"):
+        if path in ("/api/tasks", "/api/srum", "/api/winsearch", "/api/bam",
+                    "/api/access", "/api/powershell", "/api/defender",
+                    "/api/messages", "/api/appusage", "/api/autostart"):
             part = int(body.get("part") or 0)
             fs = s.fs(part)
             root = _root_node(fs)
@@ -4642,6 +4649,18 @@ class Handler(BaseHTTPRequestHandler):
                 "winsearch": (_read_winsearch, "Reading the search index",
                               "What Windows Search indexed, and which of it "
                               "is gone."),
+                "bam": (_read_bam, "Reading when programs last ran",
+                        "The last run of each program by each user, from "
+                        "the registry."),
+                "access": (_read_access, "Reading camera and microphone use",
+                           "Which programs used the camera, microphone, "
+                           "location and more, and when."),
+                "powershell": (_read_powershell, "Reading PowerShell history",
+                               "The commands each user typed at a "
+                               "PowerShell prompt."),
+                "defender": (_read_defender, "Reading Defender's detections",
+                             "What Microsoft Defender found, where, and what "
+                             "it did about it."),
                 "messages": (_read_messages, "Reading Messages",
                              "The conversations the Messages app keeps on a "
                              "Mac or an iPhone."),
@@ -4651,6 +4670,24 @@ class Handler(BaseHTTPRequestHandler):
                 "autostart": (_read_autostart, "Reading startup programs",
                               "What a Mac starts by itself: launch agents "
                               "and daemons, and login items."),
+            }[kind]
+            return self._send(200, s.start_task(
+                kind, lambda progress: run(s, part, fs, root, progress),
+                label=label, detail=detail, keep=(kind, part)))
+
+        if path in ("/api/linuxlogs", "/api/logins", "/api/commands"):
+            part = int(body.get("part") or 0)
+            fs = s.fs(part)
+            root = _root_node(fs)
+            kind = path.rsplit("/", 1)[-1]
+            run, label, detail = {
+                "linuxlogs": (_read_linux_logs, "Reading Linux logs",
+                              "The system journal, and the text logs of "
+                              "sign-ins, the system and the kernel."),
+                "logins": (_read_logins, "Reading sign-ins",
+                           "wtmp, btmp and lastlog."),
+                "commands": (_read_commands, "Reading shell histories",
+                             "The commands that shells kept for each user."),
             }[kind]
             return self._send(200, s.start_task(
                 kind, lambda progress: run(s, part, fs, root, progress),
@@ -7144,6 +7181,185 @@ def _read_srum(s, part, fs, root, progress):
     progress(1.0)
     return out
 
+def _windows_beside(path, marker, folders):
+    """The Windows folder that a file outside it belongs to: the one beside
+    the folder `marker` its path goes through."""
+    low = (path or "").lower()
+    at = low.find(marker)
+    if at < 0:
+        return None
+    want = low[:at] + "/windows"
+    return next((w["path"] for w in folders
+                 if (w["path"] or "").lower() == want), path[:at] + "/Windows")
+
+def _user_of(path):
+    """The name of the user's folder a file is in."""
+    parts = (path or "").strip("/").split("/")
+    low = [p.lower() for p in parts]
+    for top in ("users", "documents and settings", "home"):
+        if top in low[:-2]:
+            return parts[low.index(top) + 1]
+    return "root" if low[:1] == ["root"] else None
+
+def _read_bam(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.5)
+    folders = _windows_folders(entries)
+    kept = [w for w in folders if w.get("system")
+            and not w["system"].get("deleted")]
+    several = len(kept) > 1
+    out["findings"] += _several_windows([w["path"] for w in kept])
+    for w in kept:
+        name = _named("SYSTEM", w["path"], several)
+        try:
+            hive = s.hive(part, w["system"])
+        except Exception:
+            hive = None
+        if hive is None:
+            out["findings"].append(
+                _t("server.unread.hive", w["system"].get("path")))
+            continue
+        out["findings"] += _replay_notes(hive, name)
+        rows = bam_mod.from_system(hive)
+        users = srum_mod.user_names(
+            _software_hive(s, part, folders, w["path"], out)) if rows else {}
+        for r in rows:
+            r["user"] = users.get(r["user_id"])
+            r["entry"] = w["system"]
+            if several:
+                r["windows"] = w["path"] or "/"
+        out["findings"] += _lost_notes(hive, name)
+        out["items"] += rows
+    out["items"].sort(key=lambda r: r["last_run"] or "", reverse=True)
+    progress(1.0)
+    return out
+
+def _read_access(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = [e for e in filesearch_mod.collect(fs, root)
+               if not e.get("is_dir") and not e.get("deleted")]
+    progress(0.4)
+    folders = _windows_folders(entries)
+    several = len(folders) > 1
+
+    def add(rows, e, where, **more):
+        for r in rows:
+            r.update(more, entry=e)
+            if several:
+                r["windows"] = where or "/"
+        out["items"] += rows
+
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        software = low.endswith("/system32/config/software")
+        if not software and not low.endswith("/ntuser.dat"):
+            continue
+        try:
+            hive = s.hive(part, e)
+        except Exception:
+            hive = None
+        if hive is None:
+            if e.get("size"):
+                out["findings"].append(_t("server.unread.hive", e["path"]))
+            continue
+        rows = capability_mod.from_hive(hive)
+        where = _windows_folder(e["path"]) if software \
+            else _windows_beside(e["path"], "/users/", folders)
+        if rows:
+            out["findings"] += _replay_notes(hive, e["path"])
+        out["findings"] += _lost_notes(hive, e["path"])
+        add(rows, e, where, user=None if software else _user_of(e["path"]))
+    progress(0.8)
+    for e in entries:
+        if not (e.get("path") or "").lower().endswith(capability_mod.DATABASE):
+            continue
+        db = None
+        try:
+            db = _open_sqlite(fs, e)
+        except Exception:
+            pass
+        if db is None:
+            out["findings"].append(_t("server.access.database", e["path"]))
+            continue
+        where = _windows_beside(e["path"], "/programdata/", folders)
+        rows = capability_mod.from_database(db)
+        out["findings"] += ["%s: %s" % (e["path"], f) for f in db.findings]
+        notes = {"findings": []}
+        users = srum_mod.user_names(
+            _software_hive(s, part, folders, where, notes)) if rows else {}
+        for r in rows:
+            r["user"] = users.get(r["user_id"])
+        add(rows, e, where)
+    out["findings"] = list(dict.fromkeys(out["findings"]))
+    # The latest use first; what was only allowed or refused last.
+    out["items"].sort(key=lambda r: r["started"] or "", reverse=True)
+    progress(1.0)
+    return out
+
+
+def _read_powershell(s, part, fs, root, progress):
+    out = {"items": [], "files": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.6)
+    for e in entries:
+        if e.get("is_dir") or not pshistory_mod.wanted(e.get("path")):
+            continue
+        f = {"path": e["path"], "user": _user_of(e["path"]),
+             "host": pshistory_mod.host(e["name"]), "entry": e,
+             "modified": e.get("modified"), "created": e.get("created"),
+             "deleted": bool(e.get("deleted")), "size": e.get("size") or 0}
+        try:
+            data = fs.read_file(e, pshistory_mod.MAX_FILE)
+        except Exception as exc:
+            out["findings"].append(
+                _t("server.powershell.unread", e["path"], exc))
+            continue
+        if f["deleted"] and b"\0" in data[:4096] \
+                and data[:2] != b"\xff\xfe":
+            # Its place holds something else now.
+            out["findings"].append(_t("server.powershell.gone", e["path"]))
+            continue
+        if f["size"] > pshistory_mod.MAX_FILE:
+            out["findings"].append(_t("server.powershell.cut", e["path"]))
+        got = pshistory_mod.commands(data)
+        f["count"] = len(got)
+        out["items"] += [{"command": c, "number": n, "file": len(out["files"])}
+                         for n, c in enumerate(got, 1)]
+        out["files"].append(f)
+    progress(1.0)
+    return out
+
+def _read_defender(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.6)
+    folders = _windows_folders(entries)
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        if e.get("is_dir") or defender_mod.FOLDER not in low \
+                or not e.get("size"):
+            continue
+        try:
+            r = defender_mod.parse(fs.read_file(e, defender_mod.MAX_FILE))
+        except Exception as exc:
+            # A deleted file whose place was used again says nothing.
+            if not e.get("deleted"):
+                out["findings"].append(
+                    _t("server.defender.unread", e["path"], exc))
+            continue
+        if r.get("partial"):
+            out["findings"].append(
+                _t("server.defender.partial", e["path"], r["partial"]))
+        r["deleted"] = bool(e.get("deleted"))
+        r["entry"] = e
+        if len(folders) > 1:
+            r["windows"] = _windows_beside(e["path"], "/programdata/", folders)
+        out["items"].append(r)
+    out["items"].sort(key=lambda r: r.get("detected") or "", reverse=True)
+    progress(1.0)
+    return out
+
 def _read_winsearch(s, part, fs, root, progress):
     out = {"items": [], "findings": [], "total": 0}
     entries = filesearch_mod.collect(fs, root)
@@ -7819,8 +8035,175 @@ def _ese_cell(v):
         return [_ese_cell(x) for x in v]
     return v
 
+def _by_name(fs, root, wanted):
+    """The files whose name `wanted` accepts: those that are there, by path,
+    then the deleted ones."""
+    found = [e for e in filesearch_mod.collect(fs, root)
+             if not e.get("is_dir") and (e.get("size") or 0)
+             and not e.get("name_only")
+             and wanted(e.get("name") or "", e.get("path") or "")]
+    found.sort(key=lambda e: (bool(e.get("deleted")), e.get("path") or ""))
+    return found
+
+
+def _read_linux_logs(s, part, fs, root, progress):
+    progress(0.0)
+    others = set()
+
+    def wanted(name, path):
+        if linuxlogs_mod.kind_of(name, path):
+            return True
+        if path.startswith("/var/log/") and name != "lastlog" \
+                and not _LOGIN_FILE.match(name):
+            others.add(path)
+        return False
+
+    found = _by_name(fs, root, wanted)
+    zone = next((z.info() for z in _detect_timezone(s, fs, {"offset": part})
+                 if z.changes is not None), None)
+    files = [(e["name"], e.get("path"),
+              linuxlogs_mod.kind_of(e["name"], e.get("path") or ""),
+              lambda limit, e=e: fs.read_file(e, limit), e.get("size"),
+              e.get("modified"), bool(e.get("deleted"))) for e in found]
+    out = linuxlogs_mod.sweep(files, zone, progress=progress)
+    for row, e in zip(out["logs"], found):
+        row["entry"] = e
+        row["findings"] = [_t("linuxlogs." + f[0], *f[1:])
+                           for f in row["findings"]]
+    out["findings"] = []
+    if out["guessed"]:
+        out["findings"].append(
+            _t("linuxlogs.guessed_zone", out["zone"]) if out["zone"]
+            else _t("linuxlogs.guessed"))
+    if sum(1 for x in out["logs"] if x["records"]) > 1:
+        out["findings"].append(_t("linuxlogs.twice"))
+    if others:
+        out["findings"].append(_t("linuxlogs.others", len(others), "; ".join(
+            sorted(others)[:8])))
+    return out
+
+
+_LOGIN_FILE = re.compile(r"(wtmp|btmp)(?:[.\-](\d{1,10}))?(?:\.(?:gz|xz|bz2|zst))?$")
+_LOGIN_DB = ("wtmp.db", "lastlog2.db")
+
+
+def _read_logins(s, part, fs, root, progress):
+    progress(0.0)
+    out = {"items": [], "files": [], "findings": []}
+    newer = []
+
+    def wanted(name, path):
+        if name in _LOGIN_DB:
+            newer.append(path)
+        return "/log/" in path and (
+            name == "lastlog" or bool(_LOGIN_FILE.match(name)))
+
+    def turn(e):
+        """Older files first: wtmp.2, wtmp.1, wtmp, or by a date."""
+        n = int(_LOGIN_FILE.match(e["name"]).group(2) or 0)
+        return (0, n) if n > 9999 else (1, -n)
+
+    groups = {}
+    for e in _by_name(fs, root, wanted):
+        m = _LOGIN_FILE.match(e["name"])
+        kind = m.group(1) if m else "lastlog"
+        folder = (e.get("path") or "").rpartition("/")[0]
+        # A deleted file is a list of its own: it can be a copy.
+        own = str(node_key(e)) if e.get("deleted") else ""
+        groups.setdefault((folder, kind, own), []).append(e)
+    for (folder, kind, _own), files in groups.items():
+        named = {"deleted": bool(files[0].get("deleted")), "entry": files[-1]}
+        try:
+            if kind == "lastlog":
+                e = files[0]
+                top = folder[:-len("/var/log")] \
+                    if folder.endswith("/var/log") else None
+                names = {}
+                passwd = _resolve_path(fs, top + "/etc/passwd") \
+                    if top is not None else None
+                if passwd and not passwd.get("is_dir"):
+                    names = logins_mod.accounts(fs.read_file(passwd, 4 << 20))
+                rows = logins_mod.last_seen(
+                    LogReader(fs, e).read_at, e.get("size") or 0, names)
+                out["files"].append({"path": e.get("path"),
+                                     "records": len(rows)})
+                out["items"] += [dict(r, source=e.get("path"), **named)
+                                 for r in rows]
+                continue
+            rows = []
+            for e in sorted(files, key=turn):
+                data, note = syslogs_mod.content(
+                    fs.read_file(e, logins_mod.MAX_FILE))
+                got, left, odd = logins_mod.records(data)
+                if note or left or odd:
+                    out["findings"].append(
+                        _t("logins.damaged", e.get("path"), odd))
+                for r in got:
+                    r["entry"] = e
+                rows += got
+                out["files"].append({"path": e.get("path"),
+                                     "records": len(got)})
+            made = (logins_mod.sessions if kind == "wtmp"
+                    else logins_mod.failures)(rows)
+            for x in made:
+                e = x.pop("entry")
+                out["items"].append(dict(x, source=e.get("path"), **dict(
+                    named, entry=e)))
+        except Exception as exc:
+            out["findings"].append(_t(
+                "logins.unread", files[0].get("path"),
+                str(exc) or type(exc).__name__))
+        progress(0.9)
+    if any((x.get("time") or "9") < "2000" for x in out["items"]):
+        out["findings"].append(_t("logins.no_clock"))
+    if out["items"] and not any(x["kind"] == "failed" for x in out["items"]):
+        out["findings"].append(_t("logins.none_failed"))
+    if newer:
+        out["findings"].append(_t("logins.newer", "; ".join(sorted(newer))))
+    out["items"].sort(key=lambda x: x.get("time") or "", reverse=True)
+    return out
+
+
+def _read_commands(s, part, fs, root, progress):
+    progress(0.0)
+    out = {"items": [], "files": [], "findings": []}
+    found = _by_name(fs, root,
+                     lambda name, path: shellhist_mod.shell_of(name))
+    for i, e in enumerate(found):
+        progress(i / len(found))
+        shell = shellhist_mod.shell_of(e["name"])
+        try:
+            data = fs.read_file(e, shellhist_mod.MAX_FILE)
+        except Exception as exc:
+            out["findings"].append(_t("logins.unread", e.get("path"),
+                                      str(exc) or type(exc).__name__))
+            continue
+        if b"\0" in data[:4096]:
+            # A deleted file whose place another has taken, most often.
+            out["findings"].append(_t("commands.not_text", e.get("path")))
+            continue
+        rows = shellhist_mod.commands(data, shell)
+        if len(data) < (e.get("size") or 0):
+            out["findings"].append(_t("commands.cut", e.get("path"),
+                                      len(data) >> 20))
+        out["files"].append({
+            "path": e.get("path"), "shell": shell, "commands": len(rows),
+            "timed": sum(1 for r in rows if r.get("time")),
+            "modified": e.get("modified"), "deleted": bool(e.get("deleted")),
+            "entry": e})
+        out["items"] += [dict(r, file=len(out["files"]) - 1) for r in rows]
+    if len(out["items"]) > MAX_COMMANDS:
+        out["findings"].append(_t("commands.many", MAX_COMMANDS,
+                                  len(out["items"])))
+        out["items"] = out["items"][:MAX_COMMANDS]
+    return out
+
+
+MAX_COMMANDS = 100000
+
+
 def _linux_unread(s, part, ev=None):
-    """Linux's own records on a volume, none of which Strata reads."""
+    """Linux's own records on a volume: see engine/unread.py."""
     ev = ev or s.current
     held = ev.__dict__.setdefault("linux_unread", {})
     if part not in held:
@@ -7970,7 +8353,8 @@ def _triage(s):
              "paths": x["paths"]}
             for ev in s.items.values() for p in ev.volumes["partitions"]
             if p.get("allocated") and not p.get("container")
-            for x in _linux_unread(s, p["offset"], ev)]
+            for x in _linux_unread(s, p["offset"], ev)
+            if x["kind"] != "read"]
     if left:
         out.append({
             "kind": "unread", "severity": "medium",

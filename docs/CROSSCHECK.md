@@ -246,14 +246,25 @@ they write values their own way, the comparison follows them:
 ### What people did
 
 `tests/crosscheck_activity.py` compares the registry report, scheduled tasks,
-shellbags, SRUM and browser history with RECmd, RegRipper, Dissect and SQLite,
-on the public hives above and on three disks of Digital Corpora: Lone Wolf
-(Windows 10), nps-2008-jean and nps-2009-domexusers (Windows XP). Only the files
+last runs (BAM), camera and microphone use, shellbags, SRUM and browser history
+with RECmd, RegRipper, Dissect and SQLite, on the public hives above and on five
+disks of Digital Corpora: Lone Wolf, Narcos and Magnet's desktop of 2019 (Windows
+10), nps-2008-jean and nps-2009-domexusers (Windows XP). Only the files
 needed are copied out of the disks, over HTTP. Results, with the reason for each
 difference, are in
 [`CROSSCHECK-ACTIVITY-RESULTS.md`](CROSSCHECK-ACTIVITY-RESULTS.md).
 
-Two things to know about it:
+Three things to know about it:
+
+- None of these disks has PowerShell history, a Defender detection or Windows 11's
+  history of camera and microphone use. Those were compared by hand on the Windows 11
+  laptop of Magnet's 2022 contest, whose image cannot be read in part over HTTP: 105
+  uses the same as SQLite gives them, and 10 of 10 detections the same as the entries
+  Defender itself made in the Windows event log. No tool was found that reads
+  Defender's detection files, so the event log is the only check of those. The files
+  follow the order of a structure Microsoft documents (`MPTHREAT_INFO`). One of its
+  marks, for a critical failure, is not shown: two detections have it and the log
+  records no failure for them. PowerShell's history is a text file.
 
 - The hives are read without their transaction logs. Lone Wolf's disk was
   copied while in use, and its logs begin after a gap, across which Strata does

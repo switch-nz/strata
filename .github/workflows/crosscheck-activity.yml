@@ -1,15 +1,18 @@
 name: What people did on Windows
 
-# Reads public registry hives and the records on three published Windows disks
+# Reads public registry hives and the records on five published Windows disks
 # with Strata and with RECmd, RegRipper, Dissect and SQLite, and compares the
-# registry report, scheduled tasks, shellbags, SRUM and browser history. See
+# registry report, scheduled tasks, last runs, camera and microphone use,
+# shellbags, SRUM and browser history. See
 # tests/crosscheck_activity.py. The evidence never changes, so the results
 # must be exactly docs/CROSSCHECK-ACTIVITY-RESULTS.md.
 
 on:
   push:
     paths:
+      - "engine/bam.py"
       - "engine/browser.py"
+      - "engine/capability.py"
       - "engine/regreport.py"
       - "engine/registry.py"
       - "engine/schedtasks.py"
@@ -89,6 +92,9 @@ jobs:
           get jean "$CORPORA"/drives/nps-2008-m57-jean/nps-2008-jean.E0{1,2}
           get domexusers "$CORPORA/drives/nps-2009-domexusers/nps-2009-domexusers.E01"
           get lonewolf "$CORPORA"/scenarios/2018-lonewolf/LoneWolf_Image_Files/LoneWolf.E0{1..9}
+          get narcos "$CORPORA/scenarios/2019-narcos/Narcos-CCleaner.E01"
+          # The one image in this ZIP, which is stored as it is.
+          get magnet2019 "$CORPORA/scenarios/magnet/2019%20CTF%20-%20Windows-Desktop.zip#112+10616142693"
       - name: Compare
         run: |
           python3 tests/crosscheck_activity.py \
