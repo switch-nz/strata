@@ -159,5 +159,12 @@
   "powershell.sweep": "Looking for the history files PowerShell keeps for each user.",
   "powershell.what": "Commands typed at a prompt, in the order they are in the file. No command has a time of its own: the latest was typed at or before the file’s last change. Scripts and commands run without a prompt are not here, and PowerShell leaves out commands with words such as “password”, “token” or “secret”. A user can turn the history off, edit it or delete it. The event logs may hold more.",
   "defender.sweep": "Reading the record Defender keeps of each detection.",
-  "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events."
+  "defender.what": "Each entry is a file of Defender’s detection history. Windows deletes old ones, by default after about a month. What is in quarantine and Defender’s own text logs are not read here. Its event log is under Events.",
+  "appusage.sweep": "Reading what macOS or iOS recorded of the apps and web pages in front.",
+  "appusage.what": "An app in front was not always being used: nobody may have been at the screen. A time without a fraction was rounded down to the second by the system. What is older than about a month is usually gone.",
+  "autostart.sweep": "Reading launch agents, launch daemons and login items.",
+  "autostart.what": "That a program is listed does not show that it ran. A startup program of macOS itself is on the System volume of a newer Mac, not on its Data volume. Those inside an app show only where macOS 13 or later lists them. Click a line to open the file it is from.",
+  "messages.sweep": "Reading the conversations, the files sent with them and what is left of deleted messages.",
+  "messages.recovered": "Messages marked “recovered” come from the free space of the database. Such a message can be incomplete or wrong, its time and sender included, because parts of it may have been written over since. Check any that matters against another source.",
+  "messages.what": "Numbers and addresses are as the app recorded them; Strata does not look up names in Contacts. Click a message to open its file, or the database if it has none."
 }
