@@ -201,6 +201,33 @@ CATALOGUE = [
         "needs": ["filesystem walk"],
     },
     {
+        "id": "bam", "label": "Last runs (BAM)", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "bam", "per_volume": True,
+        "answers": "When each user last ran a program. Windows 10 1709 and "
+                   "later; older entries are dropped.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "access", "label": "Camera, microphone and location", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "access", "per_volume": True,
+        "answers": "Which programs used the camera, microphone, location "
+                   "and more, from when to when.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "powershell", "label": "PowerShell history", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "powershell", "per_volume": True,
+        "answers": "The commands each user typed at a PowerShell prompt.",
+        "needs": ["filesystem walk"],
+    },
+    {
+        "id": "defender", "label": "Defender detections", "cost": MINUTES,
+        "scope": "volume", "method": "POST", "route": "defender", "per_volume": True,
+        "answers": "What Microsoft Defender found, where, through which "
+                   "program, and what it did about it.",
+        "needs": ["filesystem walk"],
+    },
+    {
         "id": "winsearch", "label": "Windows Search index", "cost": MINUTES,
         "scope": "volume", "method": "POST", "route": "winsearch", "per_volume": True,
         "answers": "Files Windows 11 indexed, with their dates and the start "

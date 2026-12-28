@@ -34,6 +34,9 @@ from . import hashing as hashing_mod
 from . import kernelsyms as kernelsyms_mod
 from . import textindex as textindex_mod
 from . import appcompat as appcompat_mod
+from . import bam as bam_mod
+from . import capability as capability_mod
+from . import defender as defender_mod
 from . import browser as browser_mod
 from . import browsercache as browsercache_mod
 from . import shellbags as shellbags_mod
@@ -63,6 +66,7 @@ from . import regreport as regreport_mod
 from . import luks as luks_mod
 from . import filevault as filevault_mod
 from . import prefetch as prefetch_mod
+from . import pshistory as pshistory_mod
 from . import sqlitedb as sqlitedb_mod
 from . import lnk as lnk_mod
 from . import jumplist as jumplist_mod
@@ -4612,7 +4616,8 @@ class Handler(BaseHTTPRequestHandler):
                        "compatibility caches.",
                 keep=("appcompat", part)))
 
-        if path in ("/api/tasks", "/api/srum", "/api/winsearch"):
+        if path in ("/api/tasks", "/api/srum", "/api/winsearch", "/api/bam",
+                    "/api/access", "/api/powershell", "/api/defender"):
             part = int(body.get("part") or 0)
             fs = s.fs(part)
             root = _root_node(fs)
@@ -4627,6 +4632,18 @@ class Handler(BaseHTTPRequestHandler):
                 "winsearch": (_read_winsearch, "Reading the search index",
                               "What Windows Search indexed, and which of it "
                               "is gone."),
+                "bam": (_read_bam, "Reading when programs last ran",
+                        "The last run of each program by each user, from "
+                        "the registry."),
+                "access": (_read_access, "Reading camera and microphone use",
+                           "Which programs used the camera, microphone, "
+                           "location and more, and when."),
+                "powershell": (_read_powershell, "Reading PowerShell history",
+                               "The commands each user typed at a "
+                               "PowerShell prompt."),
+                "defender": (_read_defender, "Reading Defender's detections",
+                             "What Microsoft Defender found, where, and what "
+                             "it did about it."),
             }[kind]
             return self._send(200, s.start_task(
                 kind, lambda progress: run(s, part, fs, root, progress),
@@ -7135,6 +7152,185 @@ def _read_srum(s, part, fs, root, progress):
         got["source"], got["entry"] = e.get("path"), e
         got["entries"] = {w["path"] or "/": e}
         out = got
+    progress(1.0)
+    return out
+
+def _windows_beside(path, marker, folders):
+    """The Windows folder that a file outside it belongs to: the one beside
+    the folder `marker` its path goes through."""
+    low = (path or "").lower()
+    at = low.find(marker)
+    if at < 0:
+        return None
+    want = low[:at] + "/windows"
+    return next((w["path"] for w in folders
+                 if (w["path"] or "").lower() == want), path[:at] + "/Windows")
+
+def _user_of(path):
+    """The name of the user's folder a file is in."""
+    parts = (path or "").strip("/").split("/")
+    low = [p.lower() for p in parts]
+    for top in ("users", "documents and settings", "home"):
+        if top in low[:-2]:
+            return parts[low.index(top) + 1]
+    return "root" if low[:1] == ["root"] else None
+
+def _read_bam(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.5)
+    folders = _windows_folders(entries)
+    kept = [w for w in folders if w.get("system")
+            and not w["system"].get("deleted")]
+    several = len(kept) > 1
+    out["findings"] += _several_windows([w["path"] for w in kept])
+    for w in kept:
+        name = _named("SYSTEM", w["path"], several)
+        try:
+            hive = s.hive(part, w["system"])
+        except Exception:
+            hive = None
+        if hive is None:
+            out["findings"].append(
+                _t("server.unread.hive", w["system"].get("path")))
+            continue
+        out["findings"] += _replay_notes(hive, name)
+        rows = bam_mod.from_system(hive)
+        users = srum_mod.user_names(
+            _software_hive(s, part, folders, w["path"], out)) if rows else {}
+        for r in rows:
+            r["user"] = users.get(r["user_id"])
+            r["entry"] = w["system"]
+            if several:
+                r["windows"] = w["path"] or "/"
+        out["findings"] += _lost_notes(hive, name)
+        out["items"] += rows
+    out["items"].sort(key=lambda r: r["last_run"] or "", reverse=True)
+    progress(1.0)
+    return out
+
+def _read_access(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = [e for e in filesearch_mod.collect(fs, root)
+               if not e.get("is_dir") and not e.get("deleted")]
+    progress(0.4)
+    folders = _windows_folders(entries)
+    several = len(folders) > 1
+
+    def add(rows, e, where, **more):
+        for r in rows:
+            r.update(more, entry=e)
+            if several:
+                r["windows"] = where or "/"
+        out["items"] += rows
+
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        software = low.endswith("/system32/config/software")
+        if not software and not low.endswith("/ntuser.dat"):
+            continue
+        try:
+            hive = s.hive(part, e)
+        except Exception:
+            hive = None
+        if hive is None:
+            if e.get("size"):
+                out["findings"].append(_t("server.unread.hive", e["path"]))
+            continue
+        rows = capability_mod.from_hive(hive)
+        where = _windows_folder(e["path"]) if software \
+            else _windows_beside(e["path"], "/users/", folders)
+        if rows:
+            out["findings"] += _replay_notes(hive, e["path"])
+        out["findings"] += _lost_notes(hive, e["path"])
+        add(rows, e, where, user=None if software else _user_of(e["path"]))
+    progress(0.8)
+    for e in entries:
+        if not (e.get("path") or "").lower().endswith(capability_mod.DATABASE):
+            continue
+        db = None
+        try:
+            db = _open_sqlite(fs, e)
+        except Exception:
+            pass
+        if db is None:
+            out["findings"].append(_t("server.access.database", e["path"]))
+            continue
+        where = _windows_beside(e["path"], "/programdata/", folders)
+        rows = capability_mod.from_database(db)
+        out["findings"] += ["%s: %s" % (e["path"], f) for f in db.findings]
+        notes = {"findings": []}
+        users = srum_mod.user_names(
+            _software_hive(s, part, folders, where, notes)) if rows else {}
+        for r in rows:
+            r["user"] = users.get(r["user_id"])
+        add(rows, e, where)
+    out["findings"] = list(dict.fromkeys(out["findings"]))
+    # The latest use first; what was only allowed or refused last.
+    out["items"].sort(key=lambda r: r["started"] or "", reverse=True)
+    progress(1.0)
+    return out
+
+
+def _read_powershell(s, part, fs, root, progress):
+    out = {"items": [], "files": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.6)
+    for e in entries:
+        if e.get("is_dir") or not pshistory_mod.wanted(e.get("path")):
+            continue
+        f = {"path": e["path"], "user": _user_of(e["path"]),
+             "host": pshistory_mod.host(e["name"]), "entry": e,
+             "modified": e.get("modified"), "created": e.get("created"),
+             "deleted": bool(e.get("deleted")), "size": e.get("size") or 0}
+        try:
+            data = fs.read_file(e, pshistory_mod.MAX_FILE)
+        except Exception as exc:
+            out["findings"].append(
+                _t("server.powershell.unread", e["path"], exc))
+            continue
+        if f["deleted"] and b"\0" in data[:4096] \
+                and data[:2] != b"\xff\xfe":
+            # Its place holds something else now.
+            out["findings"].append(_t("server.powershell.gone", e["path"]))
+            continue
+        if f["size"] > pshistory_mod.MAX_FILE:
+            out["findings"].append(_t("server.powershell.cut", e["path"]))
+        got = pshistory_mod.commands(data)
+        f["count"] = len(got)
+        out["items"] += [{"command": c, "number": n, "file": len(out["files"])}
+                         for n, c in enumerate(got, 1)]
+        out["files"].append(f)
+    progress(1.0)
+    return out
+
+def _read_defender(s, part, fs, root, progress):
+    out = {"items": [], "findings": []}
+    entries = filesearch_mod.collect(fs, root)
+    progress(0.6)
+    folders = _windows_folders(entries)
+    for e in entries:
+        low = (e.get("path") or "").lower()
+        if e.get("is_dir") or defender_mod.FOLDER not in low \
+                or not e.get("size"):
+            continue
+        try:
+            r = defender_mod.parse(fs.read_file(e, defender_mod.MAX_FILE))
+        except Exception as exc:
+            # A deleted file whose place was used again says nothing.
+            if not e.get("deleted"):
+                out["findings"].append(
+                    _t("server.defender.unread", e["path"], exc))
+            continue
+        if r.get("partial"):
+            out["findings"].append(
+                _t("server.defender.partial", e["path"], r["partial"]))
+        r["deleted"] = bool(e.get("deleted"))
+        r["entry"] = e
+        if len(folders) > 1:
+            r["windows"] = _windows_beside(e["path"], "/programdata/", folders)
+        out["items"].append(r)
+    out["items"].sort(key=lambda r: r.get("detected") or "", reverse=True)
     progress(1.0)
     return out
 
