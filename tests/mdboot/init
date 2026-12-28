@@ -196,6 +196,13 @@ for x in nas/volume_1:vg1 shr/volume_1:shr; do
   echo "VOLUME ${x%:*} $(blockdev --getsize64 $d) $(sha256sum < $d | cut -d' ' -f1)"
 done
 q vgchange -an vg1 shr
+# Linux counts one more event when it marks a set as clean, a moment after the
+# last write. The records are read once that is done, as they stay on the disks.
+t=0
+while [ $t -lt 60 ] && grep -qE "^(active|active-idle|write-pending)$" /sys/block/md*/md/array_state; do
+  sleep 1
+  t=$((t + 1))
+done
 for p in /dev/vd[a-d][0-9]* /dev/vd[e-h] /dev/md3[0-5]; do
   mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
   echo
