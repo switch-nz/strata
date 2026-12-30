@@ -82,9 +82,12 @@ jobs:
         if: matrix.tool == 'MemProcFS'
         # The Python package has no reader of Microsoft's symbols, and knows no
         # compressed store as new as this one's. The release on GitHub does.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir ~/tool && cd ~/tool
-          curl -sSfL "https://api.github.com/repos/ufrisk/MemProcFS/releases?per_page=10" |
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/ufrisk/MemProcFS/releases?per_page=10" |
             grep -oE 'https://[^"]*linux_x64-[0-9]+\.tar\.gz' | tee /dev/stderr | head -1 > url
           curl -sSfL -o tool.tar.gz "$(cat url)"
           sha256sum tool.tar.gz; tar -xzf tool.tar.gz
