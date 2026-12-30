@@ -612,8 +612,15 @@ class ApfsVolume(apfsgone.Lost):
             return []
         return users
 
+    def chip_bound(self):
+        """True when every key of the volume is tied to the security chip of
+        the Mac it is from: no password opens it anywhere else."""
+        users = self.keybag_users()
+        return bool(users) and all(u.get("chip") for u in users)
+
     def locked_note(self):
-        return _t("apfs.locked_note")
+        return _t("apfs.locked_chip" if self.chip_bound()
+                  else "apfs.locked_note")
 
     def unlock(self, password, progress=None):
         """Unlock with a user password or the recovery key. Returns a result
@@ -634,6 +641,8 @@ class ApfsVolume(apfsgone.Lost):
         if progress:
             progress(1.0)
         if k1 is None:
+            if how == "incorrect password" and self.chip_bound():
+                return {"unlocked": False, "reason": _t("apfs.chip_key")}
             if how == "incorrect password":
                 n = len(users)
                 return {"unlocked": False,
@@ -1388,6 +1397,8 @@ class ApfsVault:
         findings = []
         if self.encrypted and not users:
             findings.append(_t("apfs.no_unlock_records"))
+        elif self.volume.chip_bound():
+            findings.append(_t("apfs.chip_key"))
         return {
             "type": "apfs",
             "valid": True,

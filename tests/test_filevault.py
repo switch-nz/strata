@@ -216,6 +216,19 @@ class EncryptedApfs(unittest.TestCase):
         self.assertEqual(vol.read_range(got["big.bin"], 4000, 5000),
                          big[4000:9000])
 
+    def test_a_key_tied_to_the_macs_chip(self):
+        # Its password was called incorrect, the right one too.
+        vol, img, _files = self.volume(chip=bytes(range(1, 17)))
+        self.assertTrue(vol.chip_bound())
+        self.assertIn("security chip", vol.locked_note())
+        got = vol.unlock(build.PASSWORD)
+        self.assertFalse(got["unlocked"])
+        self.assertIn("security chip", got["reason"])
+        self.assertNotIn("Incorrect", got["reason"])
+        found = apfs.open_vault(Mem(img)).info()["findings"]
+        self.assertIn("security chip", " ".join(found))
+        self.assertFalse(self.volume()[0].chip_bound())
+
     def test_core_storage_compatible_128_bit_key(self):
         vol, _img, files = self.volume(cs_compatible=True)
         self.assertTrue(vol.unlock(build.PASSWORD)["unlocked"])

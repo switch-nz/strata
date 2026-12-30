@@ -655,6 +655,8 @@
   "dmg.dmg_stores_acquisition_hash": "A DMG stores no acquisition hash Strata can compare; the hashes are of the disk as read.",
   "apfs.keybag_unreadable": "The volume's key bags could not be read (%s), so it cannot be unlocked.",
   "apfs.locked_note": "Volume is encrypted and locked. Unlock it with a user password or the recovery key to read its files.",
+  "apfs.locked_chip": "Volume is encrypted and locked. Its keys are tied to the security chip of the Mac it came from (a T2 chip or Apple silicon), so no password or recovery key opens it from an image. Its files can only be read on that Mac, or from an image or copy made while it was unlocked.",
+  "apfs.chip_key": "The keys of this volume are tied to the security chip of the Mac it came from (a T2 chip or Apple silicon). No password or recovery key opens it from an image, not even the right one, so a failure here says nothing about whether a password is right. Its files can only be read on that Mac, or from an image or copy made while it was unlocked.",
   "zfs.wrong_key": "That is not the passphrase or key of any of the %d encrypted parts of this pool that are still locked. A passphrase is used exactly as typed, with its spaces.",
   "zfs.key_of": "passphrase or key of %s",
   "zfs.root_locked": "Locked. %s, opened with %s. Datasets with this key: %d.",

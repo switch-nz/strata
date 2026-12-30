@@ -5544,7 +5544,10 @@ async function maybeUnlock(part, asked = true) {
   const isZfs = enc.type === 'zfs';
 
   $('#unlock-title').textContent = isBde ? txt('ui.bitlocker_volume')
-    : isZfs ? txt('ui.unlock.zfs_title') : 'LUKS volume';
+    : isZfs ? txt('ui.unlock.zfs_title')
+    : enc.type === 'apfs' ? txt('ui.unlock.apfs_title')
+    : enc.type === 'filevault' ? txt('ui.unlock.filevault_title')
+    : 'LUKS volume';
   $('#unlock-summary').textContent = [
     part.slot, enc.encryption,
     enc.description || enc.uuid || '', fmt.bytes(part.size),
