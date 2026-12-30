@@ -496,8 +496,8 @@ class ApfsVolume(apfsgone.Lost):
 
         self.omap = {}
         if self.omap_oid:
-            omap_block = container.resolve(self.omap_oid) or self.omap_oid
-            buf2 = container.read_block(omap_block, label="volume omap",
+            # Named by its block too, not by an object number.
+            buf2 = container.read_block(self.omap_oid, label="volume omap",
                                         damage=self.damage, text=BAD_MAP)
             if len(buf2) >= 56:
                 tree = struct.unpack("<Q", buf2[48:56])[0]
@@ -612,6 +612,16 @@ class ApfsVolume(apfsgone.Lost):
             return []
         return users
 
+    def chip_bound(self):
+        """True when every key of the volume is tied to the security chip of
+        the Mac it is from: no password opens it anywhere else."""
+        users = self.keybag_users()
+        return bool(users) and all(u.get("chip") for u in users)
+
+    def locked_note(self):
+        return _t("apfs.locked_chip" if self.chip_bound()
+                  else "apfs.locked_note")
+
     def unlock(self, password, progress=None):
         """Unlock with a user password or the recovery key. Returns a result
         shaped like BitLocker's and LUKS's."""
@@ -631,6 +641,8 @@ class ApfsVolume(apfsgone.Lost):
         if progress:
             progress(1.0)
         if k1 is None:
+            if how == "incorrect password" and self.chip_bound():
+                return {"unlocked": False, "reason": _t("apfs.chip_key")}
             if how == "incorrect password":
                 n = len(users)
                 return {"unlocked": False,
@@ -1005,6 +1017,12 @@ class ApfsVolume(apfsgone.Lost):
                 out[-1]["name_only"] = True
             if (ino.get("mode") or 0) & 0xF000 == 0xA000:
                 out[-1]["type"] = "symlink"
+                # Where it leads is in an attribute, not in its content.
+                for x in recs["xattr"].get(d["file_id"], ()):
+                    if x["name"] == "com.apple.fs.symlink" \
+                            and x.get("value"):
+                        out[-1]["link_target"] = x["value"].split(
+                            b"\0")[0].decode("utf-8", "replace")
         for e in out:
             if not e["is_dir"] and not self.locked \
                     and recs["inode"].get(e["oid"], {}).get("bsd_flags", 0) \
@@ -1135,7 +1153,7 @@ class ApfsVolume(apfsgone.Lost):
                                 "an extended attribute, as that of compressed "
                                 "files often is.")
         if self.locked:
-            info["note"] = _t("apfs.locked_note")
+            info["note"] = self.locked_note()
         if recs["xattr"].get(oid):
             info["xattrs"] = xattr_mod.for_client(recs["xattr"][oid])
         if ino and ino.get("size") is None \
@@ -1207,9 +1225,9 @@ class ApfsVolume(apfsgone.Lost):
             return []
         recs = []
         names = {}
-        root = self.resolve(self.snap_meta_oid)
-        if root is None:
-            root = self.snap_meta_oid
+        # This tree, its nodes and the snapshots' superblocks are named by
+        # their block. The same number may be an object's in the map.
+        root = self.snap_meta_oid
         buf = self._node(root, label="snapshot metadata tree")
         if (len(buf) < 56
                 or ObjHeader(buf).kind not in (OBJ_BTREE, OBJ_BTREE_NODE)):
@@ -1241,10 +1259,7 @@ class ApfsVolume(apfsgone.Lost):
             rtype = (packed >> 60) & 0x0F
             if not node.leaf:
                 if len(val) >= 8:
-                    child_oid = struct.unpack("<Q", val[0:8])[0]
-                    child = self.resolve(child_oid)
-                    if child is None:
-                        child = child_oid
+                    child = struct.unpack("<Q", val[0:8])[0]
                     self._walk_snap_meta(child, recs, names, depth + 1, seen)
                 continue
             if rtype == TYPE_SNAP_METADATA:
@@ -1296,9 +1311,7 @@ class ApfsVolume(apfsgone.Lost):
         if r["dataless"]:
             raise ValueError("Snapshot %r is dataless: its file contents "
                              "were removed, only metadata remains." % name)
-        blk = self.resolve(r["sblock_oid"])
-        if blk is None:
-            blk = r["sblock_oid"]
+        blk = r["sblock_oid"]
         buf = self.c.read_block(blk, label="snapshot superblock")
         if len(buf) < APSB_MIN or buf[32:36] != APFS_MAGIC:
             raise ValueError("Snapshot %r: object %d is not a readable "
@@ -1384,6 +1397,8 @@ class ApfsVault:
         findings = []
         if self.encrypted and not users:
             findings.append(_t("apfs.no_unlock_records"))
+        elif self.volume.chip_bound():
+            findings.append(_t("apfs.chip_key"))
         return {
             "type": "apfs",
             "valid": True,

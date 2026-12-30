@@ -482,6 +482,9 @@ def opened(img, layout, part):
         got = fs.unlock(PASSWORD)
         if not got["unlocked"]:
             raise RuntimeError("not unlocked: %s" % got["reason"])
+        if fs.chip_bound():
+            raise RuntimeError("a key made from the password alone is said "
+                               "to be tied to a Mac's chip")
     return fs
 
 

@@ -11,7 +11,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_apfs as build                               # noqa: E402
-from engine import volume                                     # noqa: E402
+from engine import server, volume                             # noqa: E402
 from engine.ewf import OffsetReader                           # noqa: E402
 from engine.fs import apfs                                    # noqa: E402
 from engine.fs.ntfs import open_fs                            # noqa: E402
@@ -170,6 +170,25 @@ class LostExtent(unittest.TestCase):
                          build.OLD_TXT.ljust(9, b"\0")[:9])
 
 
+class Links(unittest.TestCase):
+    """macOS keeps where a symbolic link leads in an attribute."""
+
+    def setUp(self):
+        self.fs = mount(build.build_links())
+
+    def test_the_time_zone(self):
+        got = server._detect_timezone(None, self.fs, None)
+        self.assertEqual([z.name for z in got], ["Pacific/Auckland"])
+
+    def test_a_startup_item_that_is_a_link(self):
+        got = server._read_autostart(None, None, self.fs, None,
+                                     lambda _: None)
+        self.assertEqual([(x["name"], x["source"]) for x in got["items"]], [
+            ("org.example.linked",
+             "/Library/LaunchDaemons/org.example.linked.plist")])
+        self.assertEqual(got["findings"], [])
+
+
 class Snapshots(ApfsFixture):
     def test_snapshots_lists_one(self):
         snaps = self.fs.snapshots()
@@ -180,6 +199,20 @@ class Snapshots(ApfsFixture):
         self.assertEqual(snap["created_at"], "2023-11-14T22:13:20Z")
         self.assertEqual(snap["inum"], 3)
         self.assertFalse(snap["dataless"])
+
+    def test_a_block_number_that_is_an_objects_number_too(self):
+        # As on a public macOS 13 disk: the snapshot list was looked for in
+        # another object's block, and the volume was said to be damaged.
+        fs = mount(build.build_image(build.snap_meta_kv(), sorted(
+            build.LIVE_OMAP_PAIRS + [
+                (build.BLK_SNAP_META, build.BLK_LIVE_FILE, build.LIVE_XID),
+                (build.BLK_SNAP_SBLOCK, build.BLK_OLD_FILE, build.LIVE_XID)],
+            key=lambda x: (x[0], x[2]))))
+        self.assertEqual([s["name"] for s in fs.snapshots()],
+                         [build.SNAP_NAME])
+        self.assertFalse(fs.damage)
+        self.assertEqual([e["name"] for e in fs.snapshot_volume(
+            build.SNAP_NAME).listdir(2, "/")], ["old.txt"])
 
     def test_snapshot_volume_reads_old_contents(self):
         sv = self.fs.snapshot_volume(build.SNAP_NAME)

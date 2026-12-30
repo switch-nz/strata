@@ -5544,7 +5544,10 @@ async function maybeUnlock(part, asked = true) {
   const isZfs = enc.type === 'zfs';
 
   $('#unlock-title').textContent = isBde ? txt('ui.bitlocker_volume')
-    : isZfs ? txt('ui.unlock.zfs_title') : 'LUKS volume';
+    : isZfs ? txt('ui.unlock.zfs_title')
+    : enc.type === 'apfs' ? txt('ui.unlock.apfs_title')
+    : enc.type === 'filevault' ? txt('ui.unlock.filevault_title')
+    : 'LUKS volume';
   $('#unlock-summary').textContent = [
     part.slot, enc.encryption,
     enc.description || enc.uuid || '', fmt.bytes(part.size),
@@ -6362,9 +6365,13 @@ $('#busy-cancel').addEventListener('click', async () => {
 // `anyExhibit` is for work that is not about the exhibit on screen alone. The
 // result of any other is dropped once another exhibit is on screen, so that it
 // is never shown there as that one's.
+// Why the last task waited for came to nothing.
+let taskFailure = '';
+
 async function awaitTask(task, label, { modal = null, onPartial = null,
                                         indeterminate = false,
                                         anyExhibit = false } = {}) {
+  taskFailure = task.error || '';
   if (task.error) { toast(task.error); return null; }
   const asked = S.activeId;
   const moved = () => !anyExhibit && asked != null && S.activeId !== asked;
@@ -6399,8 +6406,8 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
         return null;
       }
       if (t.state === 'done') return t.result;
-      if (t.state === 'cancelled') { toast(txt('messages.toast.cancelled'), 'task'); return null; }
-      if (t.state === 'error') { toast(t.error); return null; }
+      if (t.state === 'cancelled') { taskFailure = txt('messages.toast.cancelled'); toast(taskFailure, 'task'); return null; }
+      if (t.state === 'error') { taskFailure = t.error; toast(t.error); return null; }
       await new Promise(r => setTimeout(r, wait));
       wait = Math.min(wait * 1.6, 250);
     }
@@ -8189,7 +8196,7 @@ function showCachedArtefact(mode, part) {
 
 function cacheArtefact(mode, part, r) {
   if (r) {
-    artCache.set(artKey(mode, part), r);
+    if (!r.error) artCache.set(artKey(mode, part), r);
     $('#triage-results').hidden = true;
     $('#art-results').hidden = false;
     setArtPick(mode);
@@ -8210,6 +8217,18 @@ function confirmRerunArtefact(label) {
 }
 
 async function doArtifacts(force = false) {
+  taskFailure = '';
+  await examineArtefact(force);
+  // A list that could not be read says why, for as long as it is on screen:
+  // on a locked volume, that it is locked.
+  const waiting = $('#art-results > .empty.reading');
+  if (waiting && taskFailure) {
+    waiting.classList.remove('reading');
+    waiting.textContent = taskFailure;
+  }
+}
+
+async function examineArtefact(force) {
   const picked = knownPlugins().get(pluginPick);
   if (picked) return runPlugin(picked);     // Examine runs the pick
   const partVal = $('#art-scope').value;
@@ -8225,7 +8244,7 @@ async function doArtifacts(force = false) {
   if (!force && showCachedArtefact(artMode, part)) return;
   artPick = null;
   renderArtTree();
-  box.innerHTML = `<p class="empty">${txt('ui.preview_entry.reading')}</p>`;
+  box.innerHTML = `<p class="empty reading">${txt('ui.preview_entry.reading')}</p>`;
   if (artMode === 'vss') {
     return renderVss(cacheArtefact('vss', part, await api.get('vss', { part })), part);
   }

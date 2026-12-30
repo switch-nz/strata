@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
+import imagebuild_ext4                                           # noqa: E402
 import imagebuild_fat as build                                   # noqa: E402
 from engine import volume                                        # noqa: E402
 from engine.ewf import OffsetReader                              # noqa: E402
@@ -63,6 +64,22 @@ class Swap(unittest.TestCase):
                 d.data[64 * SS + page - 10:64 * SS + page] = mark
                 self.assertIn(says, note())
                 self.assertNotIn("damaged", note())
+
+
+class OrdinaryTypes(unittest.TestCase):
+
+    def test_a_linux_partition_is_no_disagreement(self):
+        # The MBR has one type for whatever Linux puts in a partition.
+        blob = imagebuild_ext4.build_ext4()
+        count = -(-len(blob) // SS)
+        for ptype, doubted in ((0x83, False), (0xFD, False), (0x07, True)):
+            d = Disk(64 + count + 64)
+            d.entry(0, 0, ptype, 64, count)
+            d.put(64, blob)
+            p, = [p for p in volume.scan(d)["partitions"]
+                  if p.get("allocated")]
+            self.assertTrue(p["detected"].startswith("ext"), p)
+            self.assertEqual("falsify" in (p.get("note") or ""), doubted, p)
 
 
 class LogicalPartitions(unittest.TestCase):

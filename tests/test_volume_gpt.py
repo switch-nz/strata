@@ -9,9 +9,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import imagebuild_ext4                                        # noqa: E402
 import imagebuild_fat                                         # noqa: E402
 import imagebuild_gpt as g                                    # noqa: E402
 import imagebuild_hfsplus as hb                               # noqa: E402
+import imagebuild_ntfs                                        # noqa: E402
 from engine import volume                                     # noqa: E402
 
 
@@ -38,6 +40,35 @@ def layout():
         (second, 64, g.LINUX, "second slot", None),
     ], total)
     return data, first, sectors, second, total, last_usable
+
+
+class WhatWindowsMakes(unittest.TestCase):
+    """The partitions of every Windows disk. The recovery partition was said
+    to disagree with its table, and the reserved one to be damaged."""
+
+    def notes(self, kind, content):
+        size = max(64, -(-len(content or b"") // 512))
+        data, _last = g.build([(40, size, kind, "part", content)],
+                              40 + size + 34)
+        p, = [p for p in volume.scan(Mem(data))["partitions"]
+              if p.get("allocated")]
+        return p.get("detected"), p.get("note") or ""
+
+    def test_recovery(self):
+        kind = "de94bba4-06d1-4d40-a16a-bfd50179d6ac"
+        found, note = self.notes(kind, imagebuild_ntfs.build_ntfs())
+        self.assertEqual((found, note), ("NTFS", ""))
+        found, note = self.notes(kind, imagebuild_ext4.build_ext4())
+        self.assertIn("falsify", note)
+
+    def test_reserved(self):
+        for content in (None, b"left over from before " * 100):
+            _found, note = self.notes("e3c9e316-0b5c-4db8-817d-f92df00215ae",
+                                      content)
+            self.assertIn("never puts a filesystem", note)
+        _found, note = self.notes("e3c9e316-0b5c-4db8-817d-f92df00215ae",
+                                  imagebuild_ntfs.build_ntfs())
+        self.assertIn("falsify", note)
 
 
 class Layout(unittest.TestCase):

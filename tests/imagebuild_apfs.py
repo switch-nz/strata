@@ -513,3 +513,44 @@ def build_sealed():
     out[40:48] = struct.pack("<Q", len(out) // BLOCK_SIZE)
     put(0, seal(bytes(8) + bytes(out[8:BLOCK_SIZE])))
     return bytes(out), leaf_at
+
+
+def build_links():
+    """A volume of a Mac with two symbolic links, whose targets macOS keeps
+    in an attribute: /private/etc/localtime, and a launch daemon's property
+    list that is really in another folder."""
+    plist = (b'<?xml version="1.0"?><plist version="1.0"><dict>'
+             b"<key>Label</key><string>org.example.linked</string>"
+             b"<key>Program</key><string>/usr/local/bin/linked</string>"
+             b"<key>RunAtLoad</key><true/></dict></plist>")
+    tree = [                    # number, parent, name, where a link leads
+        (20, 2, "private", None), (21, 20, "etc", None),
+        (22, 21, "localtime", b"/var/db/timezone/zoneinfo/Pacific/Auckland"),
+        (23, 2, "Library", None), (24, 23, "LaunchDaemons", None),
+        (25, 24, "org.example.linked.plist",
+         b"../Apple/org.example.linked.plist"),
+        (26, 23, "Apple", None), (27, 26, "org.example.linked.plist", None)]
+    recs = [(TYPE_INODE, 2, b"", inode_value(2, 0, 0, is_dir=True))]
+    for num, parent, name, link in tree:
+        folder = link is None and num != 27
+        recs.append((TYPE_INODE, num, b"", inode_value(
+            num, parent, len(plist) if num == 27 else 0, is_dir=folder,
+            mode=0o120755 if link else None)))
+        key = drec_key(name)
+        recs.append((TYPE_DIR_REC, parent, key[8:],
+                     drec_value(num, 10 if link else 4 if folder else 8)))
+        if link:
+            attr = b"com.apple.fs.symlink\0"
+            recs.append((TYPE_XATTR, num, struct.pack("<H", len(attr)) + attr,
+                         struct.pack("<HH", 2, len(link) + 1) + link + b"\0"))
+    recs.append((TYPE_FILE_EXTENT, 27, struct.pack("<Q", 0),
+                 extent_value(BLOCK_SIZE, BLK_LIVE_FILE)))
+    recs.sort(key=lambda r: (r[1], r[0]))
+    out = bytearray(build_apfs_no_snapshots())
+    out[BLK_CATALOG * BLOCK_SIZE:(BLK_CATALOG + 1) * BLOCK_SIZE] = btree_leaf(
+        CATALOG_OID, LIVE_XID, OBJ_FSTREE,
+        [(struct.pack("<Q", (kind << 60) | num) + rest, val)
+         for kind, num, rest, val in recs], root=True)
+    out[BLK_LIVE_FILE * BLOCK_SIZE:(BLK_LIVE_FILE + 1) * BLOCK_SIZE] = \
+        plist.ljust(BLOCK_SIZE, b"\0")
+    return bytes(out)

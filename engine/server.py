@@ -1212,8 +1212,12 @@ class Session:
             own = getattr(self.vault(offset, ev=ev), "filesystem", None) \
                 if part else None
             if own is not None:
-                # Encrypted APFS decrypts inside the filesystem. Its listing
-                # is not cached while locked: it would be empty.
+                # Encrypted APFS decrypts inside the filesystem. While it is
+                # locked it lists nothing, and every reader of it has to say
+                # so and not that there is nothing on it. A ZFS pool can have
+                # parts that are open.
+                if own.locked and isinstance(own, apfs_mod.ApfsVolume):
+                    raise ntfs_mod.EncryptedVolume("APFS", own.locked_note())
                 if not own.locked:
                     self._attach_tree_cache(own, ev, offset)
                 ev.fs_cache[offset] = own
@@ -1955,6 +1959,8 @@ class Handler(BaseHTTPRequestHandler):
     def _fail(self, exc):
         if isinstance(exc, EvidenceWriteRefused):
             return self._send(400, {"error": str(exc), "evidence": True})
+        if isinstance(exc, ntfs_mod.EncryptedVolume):
+            return self._send(400, {"error": str(exc)})     # no fault
         ref = uuid.uuid4().hex[:12]
         print("Strata error %s: %s\n%s"
               % (ref, exc, traceback.format_exc()))
@@ -4211,8 +4217,7 @@ class Handler(BaseHTTPRequestHandler):
             raw_part = body.get("part")
             one = None if raw_part in (None, "") else int(raw_part)
 
-            targets = []
-            skipped = []
+            targets, skipped, sealed = [], [], []
             for p in (s.volumes.get("partitions") or []):
                 if one is not None and p.get("offset") != one:
                     continue
@@ -4222,12 +4227,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     targets.append((p, s.fs(p["offset"])))
                 except Exception as exc:
+                    if isinstance(exc, ntfs_mod.EncryptedVolume):
+                        sealed.append(str(exc))
                     skipped.append({"part": p.get("offset"),
                                     "label": p.get("slot"),
                                     "reason": str(exc)})
             if one is not None and not targets:
                 return self._send(400, {
-                    "error": _t("server.search_files.supported_filesystem_partition")})
+                    "error": next(iter(sealed), None) or _t(
+                        "server.search_files.supported_filesystem_partition")})
             if not targets:
                 return self._send(400, {
                     "error": _t("server.search_files.filesystem_image_search_use"),
@@ -7739,7 +7747,8 @@ def _read_autostart(s, part, fs, root, progress):
         if not got:
             continue
         try:
-            data = b"" if got[0] == "other" else fs.read_file(e, 32 << 20)
+            data = b"" if got[0] == "other" else fs.read_file(
+                _behind_link(fs, e), 32 << 20)
         except Exception:
             if not e.get("deleted"):
                 unread.append(e["path"])
@@ -8036,6 +8045,22 @@ def _resolve_path(fs, path):
         node = node_of(hit)
         here = hit.get("path") or (here + "/" + want)
     return None
+
+def _behind_link(fs, entry):
+    """The file a symbolic link leads to, where it is on the same volume;
+    any other entry as it is."""
+    e, seen = entry, 0
+    while e.get("type") == "symlink" and seen < 8:
+        seen += 1
+        target = e.get("link_target") or fs.read_file(e, 4096).decode(
+            "utf-8", "replace")
+        path = posixpath.normpath(posixpath.join(
+            posixpath.dirname(e.get("path") or "/"), target))
+        # /etc, /tmp and /var of a Mac are links into /private.
+        e = _resolve_path(fs, path) or _resolve_path(fs, "/private" + path)
+        if e is None:
+            raise ValueError("the link leads to nothing on this volume")
+    return e
 
 def _markup_kind(data, name=""):
     head = data[:4096].lstrip()[:512].lower()

@@ -100,6 +100,10 @@ class WrappedKey:
         # AES-256 (libfsapfs's notes).
         self.flags = struct.unpack_from("<I", meta, 0)[0] \
             if len(meta) == 8 else 0
+        # The 16 bytes that a user's record then has at its end name the
+        # security chip (T2, Apple silicon) whose own key also went into this
+        # one. macOS 26 writes 8 bytes for a volume that a password opens.
+        self.chip = meta[6:22] if len(meta) == 22 and any(meta[6:]) else b""
         # Always a 40-byte field; a 128-bit key uses its first 24 bytes.
         self.wrapped = f.get(0x83, b"")
         it = f.get(0x84, b"")
@@ -211,6 +215,8 @@ def unlock_volume(source, block_size, container_uuid, keylocker,
             except KeybagError:
                 continue
             users.append({"user": str(e.uuid), "kind": _kind(e.uuid)})
+            if keks[-1][1].chip:
+                users[-1]["chip"] = True
         elif e.tag == KB_TAG_VOLUME_PASSPHRASE_HINT:
             hint = e.data.decode("utf-8", "replace")
     if hint:

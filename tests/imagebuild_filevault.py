@@ -356,9 +356,10 @@ def _der(tag, value):
     return bytes([tag, 0x80 | len(raw)]) + raw + value
 
 
-def _key_blob(ident, flags, wrapped, iterations=None, salt=None):
+def _key_blob(ident, flags, wrapped, iterations=None, salt=None, chip=b""):
     inner = _der(0x80, b"\x00") + _der(0x81, ident) + \
-        _der(0x82, struct.pack("<IHH", flags, 1, 0)) + \
+        _der(0x82, struct.pack("<IH", 0x49, 2) + chip if chip else
+             struct.pack("<IHH", flags, 1, 0)) + \
         _der(0x83, wrapped.ljust(40, b"\x00"))     # 40 bytes, always
     if iterations is not None:
         inner += _der(0x84, iterations.to_bytes(4, "big")) + \
@@ -444,8 +445,11 @@ def _inode(oid, parent, size, name, is_dir=False, crypto_id=0):
         + entries + data
 
 
-def build_apfs_encrypted(cs_compatible=False, password=PASSWORD):
-    """(image bytes, {name: plaintext}) for an encrypted APFS container."""
+def build_apfs_encrypted(cs_compatible=False, password=PASSWORD, chip=b""):
+    """(image bytes, {name: plaintext}) for an encrypted APFS container.
+    With `chip`, the 16 bytes that name a Mac's security chip, the password
+    alone does not give the key, and the record of it says so, as a public
+    macOS 13 disk has it."""
     B = apfs_build
     bs = B.BLOCK_SIZE
     blk_cbag, blk_vbag, blk_xp = B.NEXT_FREE, B.NEXT_FREE + 1, \
@@ -536,10 +540,11 @@ def build_apfs_encrypted(cs_compatible=False, password=PASSWORD):
 
     # key bags
     salt = _det("apfs salt")
-    pk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, APFS_ITER,
+    pk = hashlib.pbkdf2_hmac("sha256", password.encode() + chip, salt,
+                             APFS_ITER,
                              16 if kflags & 2 else 32)
     kek_blob = _key_blob(APFS_USER, kflags, aes_wrap(pk, kek),
-                         APFS_ITER, salt)
+                         APFS_ITER, salt, chip)
     vek_blob = _key_blob(B.UUID, vflags, aes_wrap(kek, vek))
     vbag = _keybag(b"scer", [(APFS_USER, 3, kek_blob),
                              (APFS_USER, 4, b"the usual")], 0x500, 1)

@@ -50,6 +50,40 @@ GENERIC_TYPES = {
     "Apple_Recovery",
 }
 
+# What a type is ordinarily used for beyond what its name says, by the start
+# of the name of what is found. Only something else is worth a remark.
+LINUX_VOLUMES = ("ext", "XFS", "Btrfs", "LUKS", "LVM2", "ZFS", "EROFS")
+ORDINARY = {
+    "Windows Recovery": ("NTFS",),
+    "NTFS / exFAT / HPFS": ("BitLocker",),
+    "FAT32 LBA": ("BitLocker",), "FAT32 CHS": ("BitLocker",),
+    "EFI System": ("FAT",),
+    "Linux": LINUX_VOLUMES,
+    # A mirror whose own record is at its end looks like what is on it.
+    "Linux RAID": LINUX_VOLUMES,
+    "Linux LVM": ("LVM2",),
+    "Apple HFS+": ("HFSX",),
+    "FreeBSD": ("UFS", "ZFS"), "OpenBSD": ("UFS",), "NetBSD": ("UFS",),
+}
+
+# Types that by their nature hold no filesystem.
+NO_FILES = {
+    "Microsoft Reserved": "Windows makes this partition for its own use, and "
+                          "never puts a filesystem on it.",
+    "BIOS boot": "This partition holds a part of the boot loader and no "
+                 "filesystem.",
+    "FreeBSD boot": "This partition holds a part of the boot loader and no "
+                    "filesystem.",
+    "Solaris reserved": "Made beside a ZFS partition for the system's own "
+                        "use. It holds no filesystem.",
+}
+
+def _is_ordinary(declared, detected):
+    return detected in declared or declared in GENERIC_TYPES or \
+        declared.startswith("Unknown (0x") or \
+        detected.startswith(ORDINARY.get(declared, "\0")) or \
+        (detected.startswith("UFS") and "UFS" in declared)
+
 VBR_SIGS = [
     (3, b"NTFS    ", "NTFS"),
     (3, b"EXFAT   ", "exFAT"),
@@ -2603,21 +2637,13 @@ def _scan(source):
         p["detected"] = detected
         p["allocated"] = True
         p["label"] = volume_label(source, p["offset"], detected)
-        if detected and detected not in p["type"] \
-                and p["type"] not in GENERIC_TYPES \
-                and not (detected in ("ISO 9660", "UDF") and not p["offset"]) \
-                and not (detected.startswith("UFS") and
-                         ("UFS" in p["type"] or p["type"] in
-                          bsdlabel.SLICES.values())) \
-                and not (detected.startswith("FAT") and
-                         p["type"] == "EFI System") \
-                and (detected, p["type"]) not in (
-                    ("LVM2", "Linux LVM"), ("HFSX", "Apple HFS+")):
+        if detected and not _is_ordinary(p["type"], detected) \
+                and not (detected in ("ISO 9660", "UDF") and not p["offset"]):
             p["note"] = ("Boot record says %s; the partition table says %s. "
                          "The table is the easier of the two to falsify."
                          % (detected, p["type"]))
         elif not detected and p["type"] not in GENERIC_TYPES:
-            p["note"] = _absent_fs_note(source, p)
+            p["note"] = NO_FILES.get(p["type"]) or _absent_fs_note(source, p)
         for extra in (_short_fat_note(source, p["offset"], p["size"],
                                       detected),
                       _volume_note(source, p["offset"], p["size"], detected)):
