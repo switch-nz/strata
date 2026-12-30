@@ -612,6 +612,9 @@ class ApfsVolume(apfsgone.Lost):
             return []
         return users
 
+    def locked_note(self):
+        return _t("apfs.locked_note")
+
     def unlock(self, password, progress=None):
         """Unlock with a user password or the recovery key. Returns a result
         shaped like BitLocker's and LUKS's."""
@@ -1141,7 +1144,7 @@ class ApfsVolume(apfsgone.Lost):
                                 "an extended attribute, as that of compressed "
                                 "files often is.")
         if self.locked:
-            info["note"] = _t("apfs.locked_note")
+            info["note"] = self.locked_note()
         if recs["xattr"].get(oid):
             info["xattrs"] = xattr_mod.for_client(recs["xattr"][oid])
         if ino and ino.get("size") is None \

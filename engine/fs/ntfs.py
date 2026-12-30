@@ -1674,11 +1674,11 @@ class NtfsFS:
 
 class EncryptedVolume(ValueError):
 
-    def __init__(self, kind):
+    def __init__(self, kind, text=None):
         self.kind = kind
         super().__init__(
-            "This volume is encrypted with %s. Unlock it to read its "
-            "contents." % kind)
+            text or "This volume is encrypted with %s. Unlock it to read "
+            "its contents." % kind)
 
 ENCRYPTED_SIGS = (
     (3, b"-FVE-FS-", "BitLocker"),
