@@ -191,5 +191,23 @@ def parse(data, limit=20000, progress=None):
         progress(1.0)
     return out
 
-def looks_like_mbox(head):
+# The date of a message in the line that begins it, as C's asctime() writes it.
+_DATED = re.compile(rb"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun),? +(\d+ +)?(Jan|Feb|Mar"
+                    rb"|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b")
+_HEADER = re.compile(rb">?[A-Za-z][A-Za-z0-9-]*:([ \t]|\r?$)")
+HEAD = 4096                     # looks_like_mbox() needs no more than this
+
+
+def may_be_mbox(head):
     return head.startswith(b"From ")
+
+
+def looks_like_mbox(head):
+    """Whether a file that starts like this is an mbox. Ordinary text can
+    start with "From " too: in an mbox the date follows on that line, or a
+    header of the message on the next."""
+    if not may_be_mbox(head):
+        return False
+    first, _, rest = head[:HEAD].partition(b"\n")
+    return bool(_DATED.search(first) or
+                _HEADER.match(rest.partition(b"\n")[0]))

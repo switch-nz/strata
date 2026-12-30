@@ -128,6 +128,20 @@ class Names(unittest.TestCase):
         self.assertIsNone(e["number"])
         self.assertIn("written over", fs.stat(e)["recovery"])
 
+    def test_two_of_the_times_are_written_over(self):
+        """By the 16 bytes that end what is in use; the rest is whole."""
+        raw = bytearray(entry("old.txt", 42, 8, size=1234))
+        end = struct.pack("<QHHI", 0, 16, 0, 2)
+        raw[16 + 8:16 + 24] = end
+        fs = self.fs([block([entry("a.txt", 41, 3)], [bytes(raw)])],
+                     item(41, "a.txt", FOLDER, 3, SEQ, in_use=True),
+                     item(42, "new.txt", 5, 9, 5, in_use=True))
+        e = self.left(fs)["old.txt"]
+        self.assertEqual((e["number"], e["size_was"]), (42, 1234))
+        self.assertIsNone(e["modified"])
+        self.assertEqual(e["accessed"],
+                         build.iso(build.FN_TIMES["accessed"]))
+
     def test_the_newest_of_several_copies(self):
         times = dict(build.FN_TIMES)
         times["mft_modified"] = build.SI_TIMES["mft_modified"]

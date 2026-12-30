@@ -43,6 +43,28 @@ def slots(layout):
             for p in layout["partitions"]]
 
 
+class Swap(unittest.TestCase):
+
+    def test_it_is_not_called_damaged(self):
+        d = Disk(1024)
+        d.entry(0, 0, 0x82, 64, 400)
+        d.put(64 + 2, struct.pack("<3I", 1, 49, 0))
+
+        def note():
+            p, = [p for p in volume.scan(d)["partitions"]
+                  if p["type"] == "Linux swap"]
+            return p["note"]
+        self.assertIn("damaged", note())
+        for page in (4096, 65536):
+            for mark, says in ((b"SWAPSPACE2", "Linux swap space: "),
+                               (b"S1SUSPEND\0", "hibernation")):
+                d.put(64, bytes(65536))
+                d.put(64 + 2, struct.pack("<3I", 1, 49, 0))
+                d.data[64 * SS + page - 10:64 * SS + page] = mark
+                self.assertIn(says, note())
+                self.assertNotIn("damaged", note())
+
+
 class LogicalPartitions(unittest.TestCase):
 
     def disk_with_chain(self):

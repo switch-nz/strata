@@ -558,7 +558,9 @@ class Ext4FS(extlost.Lost):
             return False
         entries, most, at = struct.unpack("<HHH", node[2:8])
         tail = 12 + most * 12
-        if entries > most or at != depth or tail > len(node):
+        # Only the inode itself can hold a tree with nothing in it: Linux
+        # refuses to read a file with an empty block in its map.
+        if not entries or entries > most or at != depth or tail > len(node):
             return False
         seed = self._inode_seed(ino)
         return seed is None or tail + 4 > len(node) or \
@@ -683,6 +685,9 @@ class Ext4FS(extlost.Lost):
                 if not told or not ino.size:
                     return []
                 self._bad_map(ino)
+            elif told and ino.block_area[2:4] == b"\0\0" != \
+                    ino.block_area[6:8]:
+                self._bad_map(ino)      # levels below, and none named
             ext = self._extent_runs(ino.block_area, read_block=read_block,
                                     ino=told)
             if told and any(phys + n > self.blocks_count
@@ -843,7 +848,8 @@ class Ext4FS(extlost.Lost):
         if ino.deleted and not ino.origin:
             out = self._gone_entries(ino, path)
             live = {(e["number"], e["name"]) for e in out}
-        for inum, name, ftype in () if ino.deleted or ino.origin \
+        for inum, name, ftype in () \
+                if ino.deleted or ino.origin or self.anothers(ino) \
                 else self._dir_entries(ino):
             live.add((inum, name))
             child, good = self._named_inode(inum, ftype)
@@ -879,6 +885,25 @@ class Ext4FS(extlost.Lost):
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower(),
                                 e["deleted"]))
         return out
+
+    def anothers(self, ino):
+        """The number of the folder that has a folder's first block now, if
+        it is another one. Every folder begins with an entry for itself."""
+        if ino.inline or ino.origin or not ino.is_dir:
+            return None
+        first = self.runs(ino)[:1]
+        if not first or first[0]["sparse"]:
+            return None
+        num = struct.unpack("<I", self.source.read_at(
+            first[0]["offset"], 4).ljust(4, b"\0"))[0]
+        if num == ino.num or not self.first_ino <= num <= self.inodes_count:
+            return None
+        other = self.inode(num)
+        if other is None or other.deleted or not other.is_dir or other.inline:
+            return None
+        runs = self.runs(other)[:1]
+        return num if runs and not runs[0]["sparse"] \
+            and runs[0]["block"] == first[0]["block"] else None
 
     def _gone_entries(self, ino, path):
         """What a deleted folder's blocks still list, on a volume where the
@@ -974,6 +999,12 @@ class Ext4FS(extlost.Lost):
             else:
                 info["note"] = " ".join(
                     t for t in (extlost.IN_USE, info.get("note")) if t)
+        if entry.get("is_dir") and not entry.get("deleted"):
+            ino = self.inode(entry["inode"])
+            other = self.anothers(ino) if ino else None
+            if other:
+                info["note"] = " ".join(t for t in (
+                    info.get("note"), extlost.ANOTHERS % other) if t)
         return info
 
     def _stat(self, entry):

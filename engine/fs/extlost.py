@@ -30,6 +30,8 @@ LOST = ("No folder names this file any more, so its name is not known, and "
         "where it was is not either. ")
 IN_USE = ("No folder names this file, though its inode says that it is in use. "
           "The folder that did is damaged, or its name was lost in another way.")
+ANOTHERS = ("What this folder held is not known: the block where its names were "
+            "is that of folder inode %d now.")
 MOST = 200000
 INODE_UNINIT, INODE_ZEROED, EA_INODE = 1, 4, 0x200000
 READ = 1 << 20

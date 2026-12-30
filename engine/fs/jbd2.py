@@ -259,6 +259,12 @@ class Journal:
                     "not replay. The very last changes can be missing.")
         return out
 
+    def unsound(self, blocks):
+        """How many of the blocks that replay() found have a newest copy
+        that fails its checksum, so that Overlay does not use it."""
+        return sum(not self.tag_sound(seq, n, csum) for seq, n, _, csum in
+                   (copies[0] for copies in blocks.values()))
+
     def _walk(self):
         pos = self.first
         guard = 0

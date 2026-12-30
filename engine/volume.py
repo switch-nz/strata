@@ -261,6 +261,7 @@ def _volume_note(source, offset, size, detected):
     try:
         fs = Ext4FS(OffsetReader(source, offset, size))
         replayed = fs.replayed
+        unsound = fs.journal.unsound(fs.overlay.blocks) if fs.overlay else 0
     except (ValueError, OSError, struct.error):
         replayed = None
     if replayed is None:
@@ -273,10 +274,19 @@ def _volume_note(source, offset, size, detected):
         return text + ", but its journal has no change waiting."
     text += (": its last changes are in the journal and were never written "
              "to their places. Strata shows the volume with them in place, "
-             "as Linux would once it mounts it: %d blocks from %d "
+             "%s: %d blocks from %d "
              "transactions. This is done in memory. The raw bytes of the "
              "volume, and tools that do not replay the journal, show it "
-             "without them." % (replayed["blocks"], replayed["transactions"]))
+             "without them." % (
+                 "as far as they are sound" if unsound else
+                 "as Linux would once it mounts it",
+                 replayed["blocks"] - unsound, replayed["transactions"]))
+    if unsound:
+        text += (" The newest copy of %d more blocks fails its checksum and "
+                 "was not used. They are shown as they were before it, so "
+                 "files can be older here than their folders say, or damaged. "
+                 "Linux refuses to mount such a volume until it is repaired."
+                 % unsound)
     if replayed.get("fast_commits"):
         text += (" It also has fast commits, which Strata does not replay, "
                  "so the very last changes can be missing.")
@@ -665,6 +675,9 @@ def _absent_fs_note(source, part):
     if not any(head):
         return ("The table declares %s but the region is entirely zeroed — "
                 "wiped, or allocated and never written." % part["type"])
+    swap = _swap_note(source, part, head)
+    if swap:
+        return swap
     ent = entropy_mod.of(head)
     if ent > 7.5:
         return ("The table declares %s but no filesystem is present and the "
@@ -674,6 +687,23 @@ def _absent_fs_note(source, part):
     return ("The table declares %s but no recognised filesystem starts here. "
             "The declared type may be stale, or the volume header damaged."
             % part["type"])
+
+def _swap_note(source, part, head):
+    """What to say of Linux swap space, which has no files. Its mark is at
+    the end of its first page, whose size is the computer's."""
+    for page in (4096, 8192, 16384, 32768, 65536):
+        mark = head[page - 10:page]
+        if mark in (b"SWAPSPACE2", b"SWAP-SPACE", b"S1SUSPEND\0",
+                    b"S2SUSPEND\0", b"ULSUSPEND\0", b"LINHIB0001"):
+            if mark[:4] == b"SWAP":
+                return ("Linux swap space: memory that Linux moved to the "
+                        "disk. It holds no files, but its raw bytes can hold "
+                        "pieces of what was in memory.")
+            return ("Linux swap space with a memory image: the computer was "
+                    "put into hibernation. It holds no files, but its raw "
+                    "bytes can hold what was in memory.")
+    return None
+
 
 EXTENDED_TYPES = (0x05, 0x0F, 0x85)
 
@@ -1447,6 +1477,29 @@ def partitions(source):
     return _scan(source)["partitions"]
 
 
+def _size_said(source, offset, detected):
+    """How large the volume that starts here says it is, or 0."""
+    from . import lvm
+    head = source.read_at(offset, 4096).ljust(4096, b"\0")
+    if detected == "LVM2":
+        at = lvm.label_at(source, offset)
+        label = b"" if at is None else source.read_at(at, 512)
+        start = struct.unpack_from("<I", label, 20)[0] \
+            if len(label) == 512 else 512
+        return struct.unpack_from("<Q", label, start + 32)[0] \
+            if start <= 472 else 0
+    if detected.startswith("ext"):
+        blocks, = struct.unpack_from("<I", head, 1024 + 4)
+        shift, = struct.unpack_from("<I", head, 1024 + 24)
+        if struct.unpack_from("<I", head, 1024 + 96)[0] & 0x80:
+            blocks |= struct.unpack_from("<I", head, 1024 + 0x150)[0] << 32
+        return blocks << 10 + shift if shift <= 6 else 0
+    if detected == "XFS":
+        size, blocks = struct.unpack_from(">IQ", head, 4)
+        return size * blocks
+    return 0
+
+
 def open_md(source, layout, lost=False):
     """Say which partitions are members of a Linux RAID set, and list what a
     member of a mirror holds, which is all of the set, after it. `lost`: only
@@ -1465,6 +1518,10 @@ def open_md(source, layout, lost=False):
             continue
         found = p.get("detected")
         whole = m.level == 1 or m.devices == 1
+        if found and not whole and not m.offset and \
+                _size_said(source, p["offset"], found) > p["size"]:
+            # The start of the set's data, which begins on this disk.
+            found, p["label"] = None, None
         if isinstance(m.role, int):
             note = "Member %d of a Linux %s." % (m.role + 1, m.describe())
         else:

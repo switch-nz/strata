@@ -2877,7 +2877,11 @@ class Handler(BaseHTTPRequestHandler):
                 snaps = fs.snapshots()
                 r = {"present": bool(snaps), "snapshots": snaps,
                      "findings": list(fs.findings)}
-                if not snaps:
+                broken = [t for t in fs.damage_texts()
+                          if t.startswith(apfs_mod.BAD_SNAPSHOTS)]
+                if broken:
+                    r["note"] = broken[0]
+                elif not snaps:
                     r["note"] = "No snapshots on this volume."
             else:
                 r = {"present": False, "snapshots": [],
@@ -4899,7 +4903,7 @@ class Handler(BaseHTTPRequestHandler):
                     r["format"] = p.info()["format"]
                     r["kind"] = "pst"
                     return r
-                if mbox_mod.looks_like_mbox(data[:8]):
+                if mbox_mod.looks_like_mbox(data[:mbox_mod.HEAD]):
                     r = mbox_mod.parse(data, progress=progress)
                     r["kind"] = "mbox"
                     r.setdefault("folders", [])
@@ -4929,6 +4933,8 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     try:
                         head = fs.read_file(e, 8)
+                        if mbox_mod.may_be_mbox(head):
+                            head = fs.read_file(e, mbox_mod.HEAD)
                     except Exception:
                         unread.append(e.get("path"))
                         continue
@@ -7241,8 +7247,8 @@ def _software_hive(s, part, folders, path, out):
                 hive, _named("SOFTWARE", mine[0]["path"], len(folders) > 1))
             return hive
     out["findings"].append(
-        _t("server.windows.no_software_in", path)
-        if path is not None and len(folders) > 1
+        _t("server.windows.no_software_in", path or "/")
+        if path is not None and any(w.get("software") for w in folders)
         else _t("server.windows.no_software"))
     return None
 
@@ -8332,9 +8338,14 @@ def _read_logins(s, part, fs, root, progress):
                 data, note = syslogs_mod.content(
                     fs.read_file(e, logins_mod.MAX_FILE))
                 got, left, odd = logins_mod.records(data)
-                if note or left or odd:
-                    out["findings"].append(
-                        _t("logins.damaged", e.get("path"), odd))
+                name = _t("logins.deleted", e.get("path")) \
+                    if e.get("deleted") else e.get("path")
+                if note:
+                    out["findings"].append(_t("logins.packed", name))
+                elif left:
+                    out["findings"].append(_t("logins.cut", name, left))
+                if odd:
+                    out["findings"].append(_t("logins.damaged", name, odd))
                 for r in got:
                     r["entry"] = e
                 rows += got

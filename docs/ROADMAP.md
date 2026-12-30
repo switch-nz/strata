@@ -178,16 +178,19 @@ recognised and refused by name today; these entries are about *reading* it.
       volumes macOS made and deleted from (`tests/crosscheck_macos.py`). On an
       encrypted volume they are looked for once it is unlocked. Not done:
       what was deleted before a volume was encrypted.
-- [~] **APFS snapshots** — snapshots are listed and can be opened as a
-      read-only view of the volume. Tested on synthetic images only so far.
+- [x] **APFS snapshots** — snapshots are listed and can be opened as a
+      read-only view of the volume. Checked on the snapshot of a macOS 26
+      system volume, against the hashes Apple keeps in it.
+- [x] **The sealed system volume of macOS 11 and later** — its files are
+      listed and read. Checked on macOS 26: every hash that Apple keeps of
+      the files' data matches what Strata reads.
 - [~] **ext4, what is left** — live files, deleted files by name and a
       volume whose journal needs replaying are checked against Linux itself
       (docs/CROSSCHECK-KNOWNLINUX-RESULTS.md). Deleted inodes with no
       name left are compared with The Sleuth Kit (docs/CROSSCHECK.md). Not
       done: fast commits (off unless
       asked for when the volume was made), and a journal kept on another
-      device. Names left in a folder by Linux before 5.13 are tested on
-      synthetic images only.
+      device.
 - [~] **XFS, what is left** — versions 4 and 5 are read and checked against
       Linux itself. A log left by lost power is
       replayed in memory, and deleted files are listed from the log's older

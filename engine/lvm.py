@@ -554,6 +554,10 @@ class Group:
                 if name not in self.volumes:
                     raise Refused("its thin pool is not described")
                 pool = self.segments(name)[0][2]
+                if pool.get("type", "thin-pool") != "thin-pool":
+                    # A NAS maker's own, for instance.
+                    raise Refused("its thin pool is of type %s, which is not "
+                                  "read" % pool["type"])
                 before = len(self.notes.get(self.reading[-1], ()))
                 got = lvmcow.ThinPool(
                     PieceReader(self.source,

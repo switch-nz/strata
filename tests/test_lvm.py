@@ -4,6 +4,7 @@ said of those that are not read."""
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -242,6 +243,17 @@ class KeptInRecords(unittest.TestCase):
         r = volume.region(source, layout, shown["vg/two"])
         self.assertEqual(self.says(r), ["0:0021", "0:0019", ""])
         self.assertIn("snapshot of vg/one", shown["vg/two"]["note"])
+
+    def test_a_pool_of_a_kind_that_is_not_read(self):
+        """As the makers of some NAS devices have."""
+        plain = b.segment
+        with mock.patch.object(b, "segment", lambda n, kind, body: plain(
+                n, "tier-" + kind if kind == "thin-pool" else kind, body)):
+            _source, layout, shown = self.volumes()
+        self.assertNotIn("vg/one", shown)
+        note = layout["partitions"][0]["note"]
+        self.assertIn("its thin pool is of type tier-thin-pool", note)
+        self.assertNotIn("does not have", note)
 
     def test_each_has_a_place_of_its_own_in_the_list(self):
         source, layout, shown = self.volumes()

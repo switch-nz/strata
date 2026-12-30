@@ -5,17 +5,19 @@ Layout (block size 4096):
 
 * NXSB at block 0 (xp_desc_blocks = 0, so no checkpoints are scanned).
 * Container object map (single leaf b-tree) mapping VOL_OID -> live APSB.
-* Live volume (APSB, xid 2): omap -> catalog root + snap-meta root +
-  the backup APSB; catalog with live.txt; snap-meta b-tree with one
-  snapshot "before-update" whose sblock points at the backup APSB.
-* Backup APSB (xid 1) with its own omap (snapshot-time) mapping its own
-  catalog root, which holds old.txt.
+* Live volume (APSB, xid 2): omap -> catalog root, as it is now and as
+  it was at xid 1; catalog with live.txt; snap-meta b-tree with one
+  snapshot "before-update" whose sblock is the block of the backup APSB.
+* Backup APSB (xid 1). As macOS writes it, it has no omap of its own: its
+  catalog root is what the volume's omap says the same number was at xid 1,
+  and holds old.txt.
 
 Every object carries a real Fletcher-64 checksum (the reader verifies it).
 Variants: build_apfs_no_snapshots() (snap-meta oid 0) and
 build_apfs_dataless() (snapshot flag 0x1).
 """
 
+import hashlib
 import struct
 
 BLOCK_SIZE = 4096
@@ -24,6 +26,7 @@ NX_MAGIC = b"NXSB"
 APFS_MAGIC = b"APSB"
 
 OBJ_NX_SUPERBLOCK = 0x00000001
+OBJ_BTREE = 0x0002
 OBJ_BTREE_NODE = 0x0003
 OBJ_OMAP = 0x0000000B
 OBJ_FS = 0x0000000C
@@ -37,16 +40,14 @@ TYPE_INODE = 3
 TYPE_XATTR = 4
 TYPE_FILE_EXTENT = 8
 TYPE_DIR_REC = 9
-TYPE_SNAP_METADATA = 0x0B
-TYPE_SNAP_NAME = 0x0C
+TYPE_SNAP_METADATA = 1
+TYPE_SNAP_NAME = 11
 
 SNAP_META_DATALESS = 0x1
 
 VOL_OID = 0x402
 CATALOG_OID = 0x404
-SNAP_META_OID = 0x405
 SNAP_SBLOCK_OID = 0x406
-SNAP_CATALOG_OID = 0x407
 
 LIVE_XID = 2
 SNAP_XID = 1
@@ -71,8 +72,6 @@ BLK_VOL_OMAP_TREE = 5
 BLK_CATALOG = 6
 BLK_SNAP_META = 7
 BLK_SNAP_SBLOCK = 8
-BLK_SNAP_OMAP = 9
-BLK_SNAP_OMAP_TREE = 10
 BLK_SNAP_CATALOG = 11
 BLK_LIVE_FILE = 12
 BLK_OLD_FILE = 13
@@ -118,7 +117,8 @@ def btree_leaf(oid, xid, subtype, kv, root=False):
     n = len(kv)
     flags = BTNODE_LEAF | BTNODE_ROOT if root else BTNODE_LEAF
     hdr = b"\x00" * 8                                  # cksum field
-    hdr += struct.pack("<QQII", oid, xid, OBJ_BTREE_NODE, subtype)
+    hdr += struct.pack("<QQII", oid, xid,
+                       OBJ_BTREE if root else OBJ_BTREE_NODE, subtype)
     hdr += struct.pack("<HHI", flags, 0, n)
     hdr += struct.pack("<HH", 0, n * 8)                # toc_off, toc size
     hdr += b"\x00" * 12
@@ -154,7 +154,7 @@ def omap_tree_node(oid, xid, pairs):
     n = len(pairs)
     flags = BTNODE_LEAF | BTNODE_ROOT | BTNODE_FIXED_KV_SIZE
     hdr = b"\x00" * 8                                  # cksum field
-    hdr += struct.pack("<QQII", oid, xid, OBJ_BTREE_NODE, OBJ_OMAP)
+    hdr += struct.pack("<QQII", oid, xid, OBJ_BTREE, OBJ_OMAP)
     hdr += struct.pack("<HHI", flags, 0, n)
     hdr += struct.pack("<HH", 0, n * 4)
     hdr += b"\x00" * 12
@@ -315,11 +315,12 @@ def snap_meta_value(sblock_oid, flags):
     return v
 
 
-def snap_meta_kv(flags=0, sblock_oid=SNAP_SBLOCK_OID):
+def snap_meta_kv(flags=0, sblock_oid=BLK_SNAP_SBLOCK):
     return [
         (struct.pack("<Q", (TYPE_SNAP_METADATA << 60) | SNAP_XID),
          snap_meta_value(sblock_oid, flags)),
-        (struct.pack("<QH", (TYPE_SNAP_NAME << 60), len(SNAP_NAME) + 1)
+        (struct.pack("<QH", (TYPE_SNAP_NAME << 60) | (1 << 60) - 1,
+                     len(SNAP_NAME) + 1)
          + SNAP_NAME.encode() + b"\x00",
          struct.pack("<Q", SNAP_XID)),
     ]
@@ -335,7 +336,7 @@ def omap_superblock(oid, xid, tree_oid):
     return seal(buf[:BLOCK_SIZE].ljust(BLOCK_SIZE, b"\x00"))
 
 
-def build_image(snap_meta_pairs, live_pairs, snap_omap_present=True):
+def build_image(snap_meta_pairs, live_pairs):
     """Assemble the container from prepared record sets."""
     out = bytearray(NEXT_FREE * BLOCK_SIZE)
     put = lambda blk, data: out.__setitem__(
@@ -347,7 +348,7 @@ def build_image(snap_meta_pairs, live_pairs, snap_omap_present=True):
     put(BLK_CONT_OMAP, omap_superblock(BLK_CONT_OMAP, LIVE_XID, BLK_CONT_OMAP_TREE))
 
     put(BLK_VOL, apsb(VOL_OID, LIVE_XID, BLK_VOL_OMAP, CATALOG_OID,
-                      SNAP_META_OID if snap_meta_pairs else 0))
+                      BLK_SNAP_META if snap_meta_pairs else 0))
     put(BLK_VOL_OMAP_TREE, omap_tree_node(
         0x102, LIVE_XID, live_pairs))
     put(BLK_VOL_OMAP, omap_superblock(0x102, LIVE_XID, BLK_VOL_OMAP_TREE))
@@ -357,17 +358,11 @@ def build_image(snap_meta_pairs, live_pairs, snap_omap_present=True):
 
     if snap_meta_pairs:
         put(BLK_SNAP_META, btree_leaf(
-            SNAP_META_OID, LIVE_XID, OBJ_FSTREE, snap_meta_pairs, root=True))
-        put(BLK_SNAP_SBLOCK, apsb(SNAP_SBLOCK_OID, SNAP_XID,
-                                  BLK_SNAP_OMAP, SNAP_CATALOG_OID,
+            BLK_SNAP_META, LIVE_XID, OBJ_FSTREE, snap_meta_pairs, root=True))
+        put(BLK_SNAP_SBLOCK, apsb(SNAP_SBLOCK_OID, SNAP_XID, 0, CATALOG_OID,
                                   0, label=LABEL))
-        if snap_omap_present:
-            put(BLK_SNAP_OMAP_TREE, omap_tree_node(
-                0x103, SNAP_XID, SNAP_OMAP_PAIRS))
-            put(BLK_SNAP_OMAP, omap_superblock(
-                0x103, SNAP_XID, BLK_SNAP_OMAP_TREE))
         put(BLK_SNAP_CATALOG, btree_leaf(
-            SNAP_CATALOG_OID, SNAP_XID, OBJ_FSTREE, OLD_CATALOG, root=True))
+            CATALOG_OID, SNAP_XID, OBJ_FSTREE, OLD_CATALOG, root=True))
 
     put(BLK_LIVE_FILE, LIVE_TXT.ljust(BLOCK_SIZE, b"\x00"))
     put(BLK_OLD_FILE, OLD_TXT.ljust(BLOCK_SIZE, b"\x00"))
@@ -376,14 +371,11 @@ def build_image(snap_meta_pairs, live_pairs, snap_omap_present=True):
 
 LIVE_CATALOG, OLD_CATALOG = cat_kv()
 
-# volume-omap mappings for the live volume: catalog + snap-meta + backup sb
+# The volume's omap: its catalog now, and as the snapshot has it.
 LIVE_OMAP_PAIRS = [
+    (CATALOG_OID, BLK_SNAP_CATALOG, SNAP_XID),
     (CATALOG_OID, BLK_CATALOG, LIVE_XID),
-    (SNAP_META_OID, BLK_SNAP_META, LIVE_XID),
-    (SNAP_SBLOCK_OID, BLK_SNAP_SBLOCK, LIVE_XID),
 ]
-# the snapshot-time omap maps the snapshot's own catalog root
-SNAP_OMAP_PAIRS = [(SNAP_CATALOG_OID, BLK_SNAP_CATALOG, SNAP_XID)]
 
 
 def build_apfs():
@@ -450,3 +442,74 @@ def build_two_volumes():
          extent_value(BLOCK_SIZE, first + 4))], root=True))
     put(first + 4, CLONE_TXT)
     return bytes(out)
+
+
+SEAL_META_OID = 0x500
+SEAL_ROOT_OID = 0x502
+SEALED_TXT = b"sealed\n"
+BTNODE_HASHED = 0x0008
+BTNODE_NOHEADER = 0x0010
+
+
+def _bare(node, hashed):
+    """A node of a sealed volume's catalog: without a header of its own, for
+    what is in it is hashed in the node above."""
+    data = bytearray(node)
+    data[0:32] = bytes(32)
+    data[32:34] = struct.pack("<H", struct.unpack("<H", data[32:34])[0]
+                              | hashed | BTNODE_NOHEADER)
+    return bytes(data)
+
+
+def build_sealed():
+    """The system volume of a Mac since macOS 11. The first node of its
+    catalog names the leaf by how far its number is from its own, with the
+    leaf's SHA-256; the first node's is in an object of its own. Where the
+    files are is in another tree, by the blocks its nodes are at."""
+    out = bytearray(build_apfs_no_snapshots())
+    first = len(out) // BLOCK_SIZE
+    out += bytes(6 * BLOCK_SIZE)
+
+    def put(blk, data):
+        out[blk * BLOCK_SIZE:(blk + 1) * BLOCK_SIZE] = data
+
+    leaf_at, root_at, meta_at, top_at, fext_at, file_at = range(first,
+                                                                first + 6)
+    key = struct.pack("<Q", (TYPE_INODE << 60) | 2)
+    leaf = _bare(btree_leaf(0, 0, 0, [
+        (key, inode_value(2, 0, 0, is_dir=True)),
+        (struct.pack("<Q", (TYPE_INODE << 60) | 3),
+         inode_value(3, 2, len(SEALED_TXT))),
+        (drec_key("sealed.txt"), drec_value(3))]), BTNODE_HASHED)
+    root = bytearray(_bare(btree_leaf(0, 0, 0, [
+        (key, struct.pack("<Q", 7) + hashlib.sha256(leaf).digest())],
+        root=True), BTNODE_HASHED))
+    flags = struct.unpack("<H", root[32:34])[0] & ~BTNODE_LEAF
+    root[32:36] = struct.pack("<HH", flags, 1)
+    put(leaf_at, leaf)
+    put(root_at, bytes(root))
+
+    meta = bytes(8) + struct.pack("<QQII", SEAL_META_OID, 2, 0x1E, 0)
+    meta += struct.pack("<IIIIQ", 2, 0, 1, 0x80, 0)
+    meta = meta.ljust(0x80, b"\0") + hashlib.sha256(root).digest()
+    put(meta_at, seal(meta.ljust(BLOCK_SIZE, b"\0")))
+
+    extent = btree_leaf(fext_at, 2, 0x1F, [
+        (struct.pack("<QQ", 3, 0), struct.pack("<QQ", BLOCK_SIZE, file_at))])
+    put(fext_at, extent)
+    top = bytearray(btree_leaf(top_at, 2, 0x1F, [
+        (struct.pack("<QQ", 3, 0), struct.pack("<Q", fext_at))], root=True))
+    top[32:36] = struct.pack("<HH", BTNODE_ROOT, 1)
+    put(top_at, seal(bytes(8) + bytes(top[8:])))
+    put(file_at, SEALED_TXT.ljust(BLOCK_SIZE, b"\0"))
+
+    put(BLK_VOL_OMAP_TREE, omap_tree_node(0x102, LIVE_XID, [
+        (SEAL_META_OID, meta_at, LIVE_XID), (SEAL_ROOT_OID, root_at, LIVE_XID),
+        (SEAL_ROOT_OID + 7, leaf_at, LIVE_XID)]))
+    vol = bytearray(apsb(VOL_OID, LIVE_XID, BLK_VOL_OMAP, SEAL_ROOT_OID, 0))
+    vol[56:64] = struct.pack("<Q", 0x21)
+    vol[1024:1044] = struct.pack("<QQI", SEAL_META_OID, top_at, 0x40000002)
+    put(BLK_VOL, seal(bytes(8) + bytes(vol[8:])))
+    out[40:48] = struct.pack("<Q", len(out) // BLOCK_SIZE)
+    put(0, seal(bytes(8) + bytes(out[8:BLOCK_SIZE])))
+    return bytes(out), leaf_at
