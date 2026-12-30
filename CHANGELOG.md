@@ -11,10 +11,25 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-30
+
+This release only corrects faults. All of them were found by running 0.27.0, and then the corrected
+version, on eleven public disks that Strata had never been used on. The most serious one, the empty
+system volume of recent Macs, is in every earlier release too.
+
 **Look again at these, if done with 0.27.0 or earlier** (details under Fixed): the system volume of a
 Mac with macOS 11 or later, the snapshots of any Mac, the Recycle Bin of USB sticks and memory cards
 (FAT and exFAT), the years of Linux text logs that repeat a part of themselves, and the content of
 large deleted files on NTFS.
+
+**Known limits:**
+
+- **The sealed system volume of a Mac** could not be compared with another tool, as none of those
+  used here reads it. Its files were checked against the hashes that Apple keeps in the volume.
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could not be reached. They agreed in the
+  checks of 0.25.0.
+- The other limits named in the notes of 0.27.0 still hold.
 
 ### Fixed
 
