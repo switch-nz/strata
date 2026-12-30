@@ -44,6 +44,7 @@ S_IFLNK = 0xA000
 
 FILE_TYPES = {1: "file", 2: "dir", 3: "chardev", 4: "blockdev",
               5: "fifo", 6: "socket", 7: "symlink"}
+NAME_TYPES = {name: num for num, name in FILE_TYPES.items()}
 
 KINDS = {0x1000: 5, 0x2000: 3, S_IFDIR: 2, 0x6000: 4, S_IFREG: 1,
          S_IFLNK: 7, 0xC000: 6}         # the type in a mode -> in a name
@@ -496,10 +497,11 @@ class Ext4FS(extlost.Lost):
 
     def _named_inode(self, num, ftype):
         """The inode a name in a folder gives, and whether it is one: a
-        name whose inode is damaged is still listed."""
+        name whose inode is damaged is still listed. Two names can give one
+        inode as different things, and at most one of them is right."""
         ino = self.inode(num)
-        if ino is not None and num in self._sound:
-            return ino, self._sound[num]
+        if ino is not None and (num, ftype) in self._sound:
+            return ino, self._sound[num, ftype]
         kind = KINDS.get(ino.mode & S_IFMT) if ino is not None else None
         good = kind is not None and (not ftype or ftype == kind) and (
             not ino.inline or self.feature_incompat & INCOMPAT_INLINE_DATA)
@@ -513,7 +515,7 @@ class Ext4FS(extlost.Lost):
                 self._inode_cache[num] = ino
         elif not self._inode_checksum_ok(ino):
             self.damage.add(WRONG_INODE, "inode %d" % num, "ext:%d" % num)
-        self._sound[num] = good
+        self._sound[num, ftype] = good
         return ino, good
 
     def inode(self, num):
@@ -957,9 +959,11 @@ class Ext4FS(extlost.Lost):
         ino = self.inode(num)
         if ino is None or entry.get("deleted") or num >> 32:
             return ino
-        good = self._sound.get(num)
+        good = self._sound.get((num, NAME_TYPES.get(entry.get("type"), 0)))
         if good is None:
-            good = ino.mode & S_IFMT in KINDS
+            good = ino.mode & S_IFMT in KINDS and (
+                not ino.inline or
+                self.feature_incompat & INCOMPAT_INLINE_DATA)
         return ino if good else None
 
     def read_file(self, entry, max_bytes=None, stream=""):

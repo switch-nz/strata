@@ -13,7 +13,8 @@ records, not how the code changed.
 
 **Look again at these, if done with 0.27.0 or earlier** (details under Fixed): the system volume of a
 Mac with macOS 11 or later, the snapshots of any Mac, the Recycle Bin of USB sticks and memory cards
-(FAT and exFAT), and the years of Linux text logs that repeat a part of themselves.
+(FAT and exFAT), the years of Linux text logs that repeat a part of themselves, and the content of
+large deleted files on NTFS.
 
 ### Fixed
 
@@ -56,6 +57,21 @@ Windows computers, three of Linux computers, an external drive, the disks of a N
   of the set's volumes. It is now shown as a member of the set, when its records are at its end.
 - **LVM thin volumes of some NAS devices** are still not read, but the note now gives the reason: the
   maker's own type of storage pool.
+
+Three more public disks, two of Windows and one of Linux, were kept aside until all of the above was
+corrected. They showed these four:
+
+- **A deleted file on NTFS could be shown with another file's size and content.** The record of a
+  large or much fragmented file points to further records. When one of those had been given to
+  another file since, Strata took that file's content for the deleted one's. It now says that the
+  content cannot be found, or how much of it can. On the disk this was so for 3 of 13,217 deleted
+  files.
+- **Older lines that were added to the end of a Linux text log** could put the lines before them in
+  the year before.
+- **Names of deleted files on ext volumes** that directly follow the index of a large folder are now
+  listed, without a number.
+- **An existing file on an ext volume could lose its dates in a list** when a damaged folder entry
+  gives the same number as something else, as on a disk imaged while in use.
 
 ### Validation
 

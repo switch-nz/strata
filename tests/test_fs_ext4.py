@@ -684,6 +684,14 @@ class DeletedByName(unittest.TestCase):
             got = Gone._leftovers(self.named(), data.ljust(1024, b"\0"), True)
             self.assertEqual(got, [(self.INO, "gone.txt", 1),
                                    (0, "overwritten.txt", 1)])
+        # The index ends on the first name's number: that is its own then.
+        for data, end in ((root, 48), (node, 16)):
+            got = Gone._leftovers(self.named(), (
+                data[:end] + build.dirent(self.INO, "first.txt", 1)[4:]
+                + old).ljust(1024, b"\0"), True)
+            self.assertEqual(got, [(0, "first.txt", 1),
+                                   (self.INO, "gone.txt", 1),
+                                   (0, "overwritten.txt", 1)])
         broken = bytearray(root.ljust(1024, b"\0"))
         broken[34] = 200                    # more than there is room for
         self.assertEqual(Gone._leftovers(self.named(), broken, True), [])
@@ -794,6 +802,37 @@ class Robustness(unittest.TestCase):
         for read in (fs.read_file, lambda e: fs.read_range(e, 0, 10)):
             with self.assertRaisesRegex(ValueError, "offset 0 on"):
                 read(entry)
+
+    def test_two_names_that_say_different_things_of_one_inode(self):
+        """As on a disk imaged while it was in use. The name that says what
+        the inode is has its size and dates, whichever is listed first."""
+        for first in (2, 12):
+            img = build.Ext4Image(blocks=64)
+            img.superblock(build.INCOMPAT_FILETYPE, 0, journal_inum=0)
+            for num, entries in ((2, [(12, "sub", 2), (13, "snapshot", 2)]),
+                                 (12, [(13, "file.dat", 1)])):
+                block = img.alloc()
+                img.write_block(block, build.dir_block(
+                    [(num, ".", 2), (2, "..", 2)] + entries))
+                img.set_inode(num, build.inode_bytes(
+                    0x41ED, build.BLOCK_SIZE,
+                    struct.pack("<15I", block, *[0] * 14)))
+            block = img.alloc()
+            img.write_block(block, b"hello")
+            img.set_inode(13, build.inode_bytes(
+                0x81A4, 5, struct.pack("<15I", block, *[0] * 14)))
+            fs = mount(img.to_bytes())
+            fs.listdir(first)
+            right = next(e for e in fs.listdir(12)
+                         if e["name"] == "file.dat")
+            wrong = next(e for e in fs.listdir(2) if e["name"] == "snapshot")
+            self.assertNotIn("damaged", right)
+            self.assertEqual(right["size"], 5)
+            self.assertTrue(right["modified"])
+            self.assertEqual(fs.read_file(right), b"hello")
+            self.assertTrue(wrong["damaged"])
+            self.assertIsNone(wrong["modified"])
+            self.assertTrue(fs.damage_texts())
 
     def test_an_empty_block_in_the_extent_tree(self):
         """Linux gives an input/output error for such a file."""

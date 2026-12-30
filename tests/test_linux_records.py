@@ -261,6 +261,14 @@ class TextLogs(unittest.TestCase):
                         for m in ("Jan", "Apr", "Jul", "Oct", "Dec"))
         self.assertEqual(years(year + lines(9) + b"Jan 10 10:00:00 box a: b\n"),
                          ["2021"] * 5 + ["2022"] * 2)
+        # Older lines added at the end, in a file that was last written when
+        # the lines before them were: those are not of the year before.
+        late = b"".join(b"Feb 10 13:30:0%d box a: %d\n" % (n, n)
+                        for n in range(3))
+        self.assertEqual(years(late + lines(5, 6, 7), datetime.datetime(
+            2022, 2, 10, 13, 30, 5)), ["2022"] * 6)
+        self.assertEqual(years(late + lines(5, 6, 7), datetime.datetime(
+            2022, 1, 7, 10, 0, 1)), ["2021"] * 3 + ["2022"] * 3)
         # Two parts said twice, each of its own year.
         self.assertEqual(years(year + year + part + part),
                          ["2021"] * 10 + ["2022"] * 8)

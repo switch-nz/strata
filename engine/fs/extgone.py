@@ -223,18 +223,21 @@ class Gone(object):
         """Names left in the unused part of a folder's block. The first entry
         of a block stays when its file is deleted, without its number (0). A
         block that became part of a large folder's index keeps the names it
-        had, past the end of what the index uses."""
+        had, past the end of what the index uses. The index can end on the
+        number of the first of them."""
         fs, out, i = self.fs, [], 0
         while i + 8 <= len(data):
             inum, rec_len, name_len = struct.unpack_from("<IHB", data, i)
             if rec_len < 8 or i + rec_len > len(data):
                 break
             end = i + rec_len
-            at = i + ((8 + name_len + 3) & ~3) if inum else i
+            at, index_end = i + ((8 + name_len + 3) & ~3) if inum else i, None
             if indexed and data[i + 8:i + 10] == b".." and name_len == 2:
-                at = self._past_index(data, i + 20)
+                index_end = self._past_index(data, i + 20)
             elif indexed and not inum and rec_len == len(data):
-                at = self._past_index(data, 8)
+                index_end = self._past_index(data, 8)
+            if index_end:
+                at = index_end - 4
             while at + 12 <= end:
                 num, rl, nl, kind = struct.unpack_from("<IHBB", data, at)
                 name = data[at + 8:at + 8 + nl]
@@ -249,8 +252,10 @@ class Gone(object):
                              or fs.has_filetype and _is_text(name))):
                     # A number no file has was written over; the rest is a
                     # whole entry.
-                    out.append((num if num <= fs.inodes_count else 0,
-                                name.decode("utf-8", "replace"), kind))
+                    if at + 4 == index_end or \
+                            not fs.first_ino <= num <= fs.inodes_count:
+                        num = 0
+                    out.append((num, name.decode("utf-8", "replace"), kind))
                     at += (8 + nl + 3) & ~3
                 else:
                     at += 4

@@ -606,6 +606,62 @@ class NtfsRobustness(unittest.TestCase):
         self.assertEqual(volume(False, 16).record(n).size(), 0)
         self.assertEqual(volume(True).record(n).size(), 0)
 
+    def pieces(self, in_use, owners=(29, 29), listed=(0, 2)):
+        """A file whose content is described by the records 30 and 31, two
+        clusters each, of which `owners` have them now."""
+        n, runs = 29, ((90, 2), (94, 2))
+        body = b"".join(struct.pack(
+            "<IHBBQQH", 0x80, 32, 0, 26, vcn, 1 << 48 | 30 + vcn // 2,
+            0).ljust(32, b"\0") for vcn in listed)
+        fn = build.file_name_body("big.msi", 5, size=4 * build.CLUSTER)
+        recs = [(n, build.mft_record(n, [
+            build.resident_attr(0x10, build.std_info()),
+            build.resident_attr(0x20, body),
+            build.resident_attr(0x30, fn, indexed=True)], in_use=in_use))]
+        for k, owner in enumerate(owners):
+            data = bytearray(build.nonresident_attr(
+                0x80, [runs[k]], 4 * build.CLUSTER if not k else 0))
+            struct.pack_into("<QQ", data, 16, 2 * k, 2 * k + 1)
+            recs.append((30 + k, build.mft_record(
+                30 + k, [bytes(data)], in_use=in_use or owner != n,
+                base_reference=owner)))
+        vol = bytearray(self.good)
+        for at, rec in recs:
+            pos = 4 * build.CLUSTER + at * build.RECORD
+            vol[pos:pos + build.RECORD] = rec
+        want = b"".join(vol[a * build.CLUSTER:(a + c) * build.CLUSTER]
+                        for a, c in runs)
+        return ntfs.NtfsFS(BytesImage(vol)), want
+
+    def test_a_record_of_the_list_that_is_another_files_now(self):
+        """A deleted file was given the size and content of the file that has
+        its second record by now."""
+        big = 4 * build.CLUSTER
+        for in_use in (True, False):
+            e = {"mft": 29, "deleted": not in_use}
+            said = "note" if in_use else "recovery"
+            fs, want = self.pieces(in_use)
+            self.assertEqual(fs.read_file(e), want)
+            self.assertNotIn("another file now", fs.stat(e).get(said, ""))
+            # The first piece is gone: nothing is known of the content.
+            fs, _ = self.pieces(in_use, (16, 29))
+            self.assertEqual(fs.build_tree()[0][29]["size"], 0)
+            for read in (lambda: fs.read_file(e),
+                         lambda: fs.read_range(e, 0, 5)):
+                with self.assertRaisesRegex(ValueError, "another file now"):
+                    read()
+            self.assertIn("another file now", fs.stat(e)[said])
+            self.assertNotIn("intact", fs.stat(e)[said])
+            # The second is: the first is what can be read.
+            fs, want = self.pieces(in_use, (29, 16))
+            self.assertEqual(fs.read_file(e), want[:big // 2])
+            self.assertIn("the first %d of %d bytes" % (big // 2, big),
+                          fs.stat(e)[said])
+        # A piece in the middle that is not there does not move the next.
+        fs, _ = self.pieces(True, listed=(2,))
+        with self.assertRaises(ValueError):
+            fs.read_file({"mft": 29})
+
     def test_record_count_bounded_by_volume(self):
         data = bytearray(self.good[:4096])
         data[13] = 8                                  # 4096-byte clusters
