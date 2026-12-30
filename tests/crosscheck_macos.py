@@ -37,6 +37,7 @@ sys.path.insert(0, HERE)
 
 import imagebuild_decmpfs as dc  # noqa: E402
 from engine import ewf, filesearch, lzbitmap, volume  # noqa: E402
+from engine.fs import apfskeys  # noqa: E402
 from engine.fs.ntfs import open_fs  # noqa: E402
 
 MIB = 1 << 20
@@ -476,12 +477,44 @@ def moment(ns, seconds):
 PASSWORD = "a password for the test"
 
 
+def key_records(fs):
+    """The small fields of the records an encrypted APFS volume keeps its
+    keys in, which Apple does not describe: how a key made from the password
+    alone differs from one tied to a Mac's chip has to be read off them."""
+    if not hasattr(fs, "keybag_users"):
+        return
+    def items(blob, path=""):
+        for tag, val in apfskeys._der(blob):
+            at = "%s/%x" % (path, tag)
+            if tag in (0x30, 0xA3):
+                yield from items(val, at)
+            else:
+                yield at, val
+    ident = bytes.fromhex(fs.c.nx["uuid"])
+    bag = apfskeys.read_keybag(fs.source, fs.block_size,
+                               *fs.c.nx["keylocker"][:2], ident,
+                               apfskeys.KEYBAG_CONTAINER)
+    own = [e for e in bag if e.uuid.bytes == bytes.fromhex(fs.uuid)]
+    at = struct.unpack_from("<QQ", [e for e in own if e.tag == 3][0].data)
+    keys = apfskeys.read_keybag(fs.source, fs.block_size, *at,
+                                bytes.fromhex(fs.uuid),
+                                apfskeys.KEYBAG_VOLUME)
+    for kind, some in (("volume", [e for e in own if e.tag == 2]),
+                       ("user", [e for e in keys if e.tag == 3])):
+        for e in some:
+            yield "%s %s" % (kind, " ".join(
+                "%s:%d:%s" % (path, len(val), val[:24].hex())
+                for path, val in items(e.data)))
+
+
 def opened(img, layout, part):
     fs = open_fs(volume.region(img, layout, part))
     if getattr(fs, "encrypted", False):
         got = fs.unlock(PASSWORD)
         if not got["unlocked"]:
             raise RuntimeError("not unlocked: %s" % got["reason"])
+        for line in key_records(fs):
+            print("key record:", line, flush=True)
     return fs
 
 
