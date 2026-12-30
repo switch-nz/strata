@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.27.1**
+  ([docs/validation/0.27.1.md](docs/validation/0.27.1.md)). New in it: what eleven public disks that
+  Strata had never been used on showed.
+
 ## [0.27.1] - 2026-12-30
 
 This release only corrects faults. All of them were found by running 0.27.0, and then the corrected
