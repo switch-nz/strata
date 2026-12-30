@@ -143,13 +143,22 @@ def _runs(stretch):
     return set(zip(keys, keys[1:], keys[2:])) or {tuple(keys)}
 
 
+def _in_year(year, when):
+    """A line's time in a year, or on 1 March for a 29 February it lacks."""
+    if when[:2] == (2, 29) and not calendar.isleap(year):
+        when = (3, 1) + when[2:]
+    return datetime.datetime(year, *when)
+
+
 def _give_years(rows, dated):
     """Back from the last line, a stretch of lines in order at a time. A
     stretch that ends later in the year than the next one begins is of the
     year before. A clock set back by up to a week is not a new year. Nor is a
     log that says a part twice, as one can after the computer lost power: a
     stretch with lines of a later one is of the same year, and in such a log
-    so is one that would leave half a year without a line."""
+    so is one that would leave half a year without a line. A program can also
+    add older lines at the end, from before it started: then a stretch ends
+    when the file was last written, and the last one does not."""
     stretches, last = [], None
     for row in rows:
         if isinstance(row["time"], tuple):
@@ -173,6 +182,9 @@ def _give_years(rows, dated):
         for r in runs:
             repeats = repeats or not seen.isdisjoint(r)
             seen.update(r)
+        ends = [abs(dated - _in_year(dated.year, s[-1]["time"]))
+                <= datetime.timedelta(days=1) for s in stretches]
+        repeats = repeats or bool(ends) and not ends[-1] and any(ends)
         for stretch, r in zip(reversed(stretches), reversed(runs)):
             first, final = stretch[0]["time"], stretch[-1]["time"]
             # 29 February decides itself: only a leap year has one.

@@ -127,6 +127,12 @@ NO_MFT_COPY = ("The first record of the file table and the copy the volume "
 BAD_PIECES = ("A file's list of the records that describe it is damaged, or "
               "points at one that is: part of its content or some of its "
               "names are missing here.")
+PIECES_GONE = ("The file record that said where this content is cannot be "
+               "used: it is damaged, or it describes another file now. How "
+               "long the content was and where it is are not known.")
+REST_GONE = ("A file record that said where a part of this content is cannot "
+             "be used: it is damaged, or it describes another file now. Only "
+             "the first %d of %d bytes can be found.")
 SHORT_RUNS = ("The list of where a file's content is ends before the content "
               "does: the rest of the file is missing here.")
 NOT_IN_LOG = ("The content of a small file was not on the disk yet when the "
@@ -269,6 +275,7 @@ class MftRecord:
         self.base_reference = 0
         self.sequence = 0
         self._follow_list = follow_list
+        self.lost_data = set()  # streams whose record is not there any more
         self._parse(buf)
 
     def _parse(self, buf):
@@ -367,6 +374,7 @@ class MftRecord:
             body = b""
         if not body:
             self._broken_list()
+            self._lose_data({""})
             return
 
         wanted = {}
@@ -405,6 +413,10 @@ class MftRecord:
                          or rec.base_reference != self.number
                          for rec in records.values()):
             self._broken_list()
+        # A record that is another file's by now says nothing of this one.
+        for ref, rec in records.items():
+            if rec is not None and rec.base_reference != self.number:
+                records[ref] = None
 
         for (type_id, name), entries in wanted.items():
             if type_id == FILE_NAME:
@@ -428,6 +440,11 @@ class MftRecord:
                         pieces.append(a)
             if not pieces:
                 continue
+            if have is not None and have.start_vcn > min(
+                    a.start_vcn for a in pieces):
+                self.attrs.remove(have)
+                pieces.append(have)
+                have = None
             if have is None:
                 pieces.sort(key=lambda a: a.start_vcn)
                 first = pieces[0]
@@ -436,21 +453,37 @@ class MftRecord:
                     first.body, list(first.runs), first.alloc_size,
                     first.real_size, first.flags, first.start_vcn,
                     first.compression_unit, first._init_size)
-                for extra in pieces[1:]:
-                    merged.runs.extend(extra.runs)
-                    merged.real_size = max(merged.real_size, extra.real_size)
-                    merged.alloc_size = max(merged.alloc_size, extra.alloc_size)
+                if first.start_vcn:
+                    continue            # where it begins is not known
+                self._join(merged, pieces[1:])
                 self.attrs.append(merged)
                 self._interpret(merged)
             else:
-                for extra in sorted(pieces, key=lambda a: a.start_vcn):
-                    if extra.start_vcn > have.start_vcn:
-                        have.runs.extend(extra.runs)
-                        have.real_size = max(have.real_size, extra.real_size)
-                        have.alloc_size = max(have.alloc_size, extra.alloc_size)
+                self._join(have, [a for a in pieces
+                                  if a.start_vcn > have.start_vcn])
 
         if not self.in_use:
             self._data_not_in_list(records.values())
+        self._lose_data({name for type_id, name in wanted if type_id == DATA}
+                        | ({""} if broken else set()))
+
+    @staticmethod
+    def _join(a, pieces):
+        """Add an attribute's further pieces, up to the first that is not
+        there: what follows it would be read in its place."""
+        at = a.start_vcn + sum(n for _lcn, n in a.runs)
+        for extra in sorted(pieces, key=lambda p: p.start_vcn):
+            if extra.start_vcn != at:
+                break
+            a.runs.extend(extra.runs)
+            a.real_size = max(a.real_size, extra.real_size)
+            a.alloc_size = max(a.alloc_size, extra.alloc_size)
+            at += sum(n for _lcn, n in extra.runs)
+
+    def _lose_data(self, listed):
+        """Of the streams the list names, those that were not found."""
+        if not self.is_dir:
+            self.lost_data = listed - {a.name for a in self.data_attrs()}
 
     def _data_not_in_list(self, records):
         """Adds the $DATA that a deleted file's other records still hold but
@@ -1047,6 +1080,8 @@ class NtfsFS:
             if a.name == stream:
                 self._whole_runs(rec, a)
                 return self.read_attr(a, max_bytes)
+        if stream in rec.lost_data:
+            raise ValueError(PIECES_GONE)
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
                                [a.name for a in rec.data_attrs() if a.name])
@@ -1065,6 +1100,8 @@ class NtfsFS:
             if a.name == stream:
                 self._whole_runs(rec, a)
                 return self.read_attr_range(a, off, length)
+        if stream in rec.lost_data:
+            raise ValueError(PIECES_GONE)
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
                                [a.name for a in rec.data_attrs() if a.name])
@@ -1288,7 +1325,8 @@ class NtfsFS:
             "modified": rec.si.get("modified"),
             "accessed": rec.si.get("accessed"),
             "mft_modified": rec.si.get("mft_modified"),
-            "resident": all(a.resident for a in rec.data_attrs()) or None,
+            "resident": not rec.lost_data and all(
+                a.resident for a in rec.data_attrs()) or None,
             "streams": streams,
             "system": n < 16,
             "fixup_ok": rec.fixup_ok,
@@ -1575,7 +1613,23 @@ class NtfsFS:
             info["recovery"] = ("Record marked not-in-use. Runlist is intact "
                                 "but clusters may have been reallocated; "
                                 "verify content before relying on it.")
+        gone = PIECES_GONE if want in rec.lost_data else self._rest_gone(
+            rec, want)
+        if gone and entry.get("deleted"):
+            info["recovery"] = "Record marked not-in-use. " + gone
+        elif gone:
+            info["note"] = " ".join(
+                t for t in (gone, info.get("note")) if t)
         return info
+
+    def _rest_gone(self, rec, stream):
+        """What to say of content whose list of runs ends too early."""
+        for a in rec.data_attrs():
+            if a.name == stream and not a.resident:
+                got = sum(n for _lcn, n in a.runs) * self.cluster_size
+                if got < a.real_size:
+                    return REST_GONE % (got, a.real_size)
+        return None
 
     def damage_texts(self):
         return list(self.findings) + self.damage.texts()
