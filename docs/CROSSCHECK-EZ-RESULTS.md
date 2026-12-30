@@ -97,12 +97,13 @@ compared now, and what that surfaced is in the baseline. See the note in
 
 ## Open items
 
-- **Amcache hive with a gap in its transaction logs** (sequence 23 to 27):
-  Strata will not replay logs across the gap, because the missing logs could
-  have changed the same keys; AmcacheParser replays anyway, and one file
-  entry (`gkape.exe`) comes only from that replay. Strata keeps refusing:
-  a replay across missing logs could show keys in a state the hive never
-  had.
+- **Amcache hive whose transaction logs begin after its own number** (23 in
+  the hive, 27 in the log): closed. Strata 0.27.1 and earlier took this for a
+  gap and refused the logs, so one file entry (`gkape.exe`) was missing. Windows
+  reuses a log only once the hive holds everything before it, so nothing is
+  missing between the two; the logs are applied now, and AmcacheParser and
+  Strata list the same entries. A gap between the entries of the logs is still
+  never crossed.
 - The ShimCache and Amcache views do not replay a dirty hive's transaction
   logs (the registry viewer does).
 - Shellbags have no reference (SBECmd is not open source).

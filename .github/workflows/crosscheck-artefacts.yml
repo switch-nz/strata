@@ -24,6 +24,7 @@ on:
       - "engine/pst.py"
       - "engine/recyclebin.py"
       - "engine/registry.py"
+      - "engine/reglog.py"
       - "engine/usnjrnl.py"
       - "tests/crosscheck.py"
       - "tests/crosscheck_artefacts*"
