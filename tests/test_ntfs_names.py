@@ -221,6 +221,15 @@ class Names(unittest.TestCase):
         self.assertFalse(got["a.txt"]["deleted"])
         self.assertEqual(got["a.txt"]["size_was"], 99)
         self.assertIn('another file\'s: new.txt', fs.stat(got["a.txt"])["note"])
+        # The other way round: a file newer than the table, whose record was
+        # still free there.
+        fs = self.fs([block([entry("a.txt", 41, 5)], [])],
+                     item(41, "older.txt", 5, 5, 5))
+        self.assertIn("a.txt", self.left(fs))
+        # One that was deleted since the folder was read is not a file here.
+        fs = self.fs([block([entry("a.txt", 41, 4)], [])],
+                     item(41, "older.txt", 5, 5, 5))
+        self.assertNotIn("a.txt", self.left(fs))
 
     def test_a_walk_and_hashing(self):
         fs = self.fs([block([], [entry("old.txt", 41, 3),

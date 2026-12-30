@@ -1503,7 +1503,8 @@ class NtfsFS:
     def _anothers(self, ref):
         """True when a file record is not that of the file `ref` was for."""
         rec = self.record(ref & REF_MASK, cache=False)
-        return rec is not None and (rec.sequence - (ref >> 48)) & 0xFFFF > (
+        # Its number of uses goes up by one when a record is freed.
+        return rec is not None and (rec.sequence - (ref >> 48)) & 0xFFFF != (
             0 if rec.in_use else 1)
 
     def _short_name(self, x, folder):
