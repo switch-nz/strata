@@ -209,6 +209,19 @@ class Names(unittest.TestCase):
         self.assertEqual(e["size_was"], 99)
         self.assertIn("file record, 41, cannot be read", fs.stat(e)["note"])
 
+    def test_a_listed_name_whose_record_is_another_files_now(self):
+        # Copied while in use: the folder is older than the file table.
+        fs = self.fs([block([entry("a.txt", 41, 3, size=99),
+                             entry("ATXT~1.TXT", 41, 3, namespace=2),
+                             entry("b.txt", 42, 4)], [])],
+                     item(41, "new.txt", 5, 5, 5, in_use=True),
+                     item(42, "b.txt", FOLDER, 4, SEQ, in_use=True))
+        got = self.left(fs)
+        self.assertEqual(list(got), ["a.txt"])
+        self.assertFalse(got["a.txt"]["deleted"])
+        self.assertEqual(got["a.txt"]["size_was"], 99)
+        self.assertIn('another file\'s: new.txt', fs.stat(got["a.txt"])["note"])
+
     def test_a_walk_and_hashing(self):
         fs = self.fs([block([], [entry("old.txt", 41, 3),
                                  entry("Sub", 42, 3, is_dir=True)])])

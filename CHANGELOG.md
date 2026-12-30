@@ -11,6 +11,46 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+These faults were found by running 0.27.1, unchanged, on eleven more public disks (six Windows, five
+Mac), nine of which Strata had never been used on. All of them are in earlier releases too.
+
+**Look again at these, if done with 0.27.1 or earlier**: anything taken from the registry of
+Windows 8.1 or later when the hive was "dirty" (its newest changes were left out), any encrypted
+volume of a Mac with a T2 chip or Apple silicon that was given up because of its password, and lists
+read from an APFS volume that was still locked.
+
+### Fixed
+
+- **The newest registry changes were left out.** Windows writes changes to a hive's transaction logs
+  first, and to the hive some time later. Strata applied the logs only when they began exactly at the
+  number in the hive, and otherwise said that the changes in between "have been overwritten". That
+  was false: Windows reuses a log only when the hive holds all that came before, and leaves the
+  number in the hive behind. On five of six Windows disks nearly every dirty hive was affected, and
+  hours of changes were missing. They are applied now, and agree with another registry tool in every
+  key and time on the disk that was checked again. Nothing is applied across a gap between the
+  entries of the logs, as before. Logs that are older than the hive, as in an image made while
+  Windows was running, are not applied, since they would put older data back; Strata says so.
+- **A Mac's encrypted volume whose key is tied to its security chip** (T2 or Apple silicon) answered
+  "Incorrect password" to any password, the right one too. Strata says now that no password opens
+  such a volume from an image, before and after one is tried.
+- **A locked APFS volume looked empty.** Its lists said "No browser history found", "No messages" and
+  the like, and a timeline was built with no files. Everything that reads such a volume says now that
+  it is locked. A list that cannot be read, for this or another reason, keeps the reason on screen.
+- **A healthy APFS volume could be called damaged, and its snapshots left out**, when the snapshots
+  were listed: the block of the snapshot list was looked up as if it were an object's number.
+- **Ordinary partitions were said to disagree with the partition table**, which "is the easier of the
+  two to falsify": the Windows Recovery partition, Linux file systems and LUKS in an MBR's Linux
+  partition, BitLocker in an MBR partition, and members of a Linux mirror. They are not remarked on
+  now. The Microsoft Reserved partition, which never holds a file system, is no longer described as
+  possibly damaged.
+- **Deleted NTFS files whose list of file records is gone**: the records that still name the file as
+  the one they belong to are looked for, and give its name, size and content where they have them.
+  Where they do not, Strata says that the list is gone, not that a record is damaged.
+- **A name in an NTFS folder whose file record is another file's by now**, as in an image made while
+  the computer was in use, is listed, with what the folder says of it.
+- **The time zone of a Mac** was not found on any APFS volume.
+- **A startup item of a Mac that is a link** to a file on the same volume was reported as unreadable.
+
 ### Validation
 
 - **Examiner validation pack for 0.27.1**

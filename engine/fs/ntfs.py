@@ -51,6 +51,11 @@ LEFT_RENAMED = ("The file still has its record, %d, under another name or in "
 LEFT_LIVE = ("The folder lists this file, but its file record, %d, cannot "
              "be read. Its name, size and times here are from the folder's "
              "index; where its content is, is not known.")
+LEFT_LIVE_REUSED = ("The folder lists this file, but its file record, %d, is "
+                    "another file's: %s. A disk that was copied while in use "
+                    "can look like this. The name, size and times here are "
+                    "from the folder's index; where the content is, is not "
+                    "known.")
 BAD_INDEX = ("A folder's index could not be read, so names of deleted files "
              "in it may be missing here.")
 ORPHANS_NOTE = ("This folder is not on the volume. It lists the files and "
@@ -130,6 +135,10 @@ BAD_PIECES = ("A file's list of the records that describe it is damaged, or "
 PIECES_GONE = ("The file record that said where this content is cannot be "
                "used: it is damaged, or it describes another file now. How "
                "long the content was and where it is are not known.")
+LIST_GONE = ("The list of the file records that describe this file was kept "
+             "outside its own record, and is gone. What those of its records "
+             "that are left say is shown; how long the content was and where "
+             "it is, none of them says.")
 REST_GONE = ("A file record that said where a part of this content is cannot "
              "be used: it is damaged, or it describes another file now. Only "
              "the first %d of %d bytes can be found.")
@@ -276,6 +285,7 @@ class MftRecord:
         self.sequence = 0
         self._follow_list = follow_list
         self.lost_data = set()  # streams whose record is not there any more
+        self.list_gone = False  # what lists its other records is gone
         self._parse(buf)
 
     def _parse(self, buf):
@@ -372,12 +382,14 @@ class MftRecord:
                 body = bytes(got[:listing.real_size])
         except Exception:
             body = b""
+        wanted = {}
         if not body:
             self._broken_list()
-            self._lose_data({""})
-            return
-
-        wanted = {}
+            wanted = self._without_list()
+            if not wanted:
+                self._lose_data({""})
+                return
+            broken = True
         pos = 0
         guard = 0
         while pos + 26 <= len(body) and guard < 4096:
@@ -398,6 +410,10 @@ class MftRecord:
             if ref != self.number:
                 wanted.setdefault((type_id, name), []).append((start_vcn, ref))
             pos += entry_len
+        if broken and body and not self.in_use:
+            for key, more in self._without_list().items():
+                have = wanted.setdefault(key, [])
+                have += [x for x in more if x not in have]
 
         records = {}
         for entries in wanted.values():
@@ -498,6 +514,19 @@ class MftRecord:
                         and (DATA, a.name) not in have:
                     have.add((DATA, a.name))
                     self.attrs.append(a)
+
+    def _without_list(self):
+        """What a deleted file's list would have said, from the records that
+        name it as the one they belong to. {} for a file that is there: its
+        list is only missing where the volume is damaged."""
+        out = {}
+        self.list_gone = not self.in_use
+        for number in self.fs.belonging(self) if self.list_gone else ():
+            rec = self.fs.record(number, cache=False, follow_list=False)
+            for a in rec.attrs if rec else ():
+                out.setdefault((a.type_id, a.name), []).append(
+                    (a.start_vcn, number))
+        return out
 
     def _broken_list(self):
         if self.in_use and getattr(self.fs, "damage", None) is not None:
@@ -825,6 +854,28 @@ class NtfsFS:
             self._cache[n] = rec
         return rec if rec.valid else None
 
+    def belonging(self, rec):
+        """The freed records that say they are a part of this freed one."""
+        got = self.__dict__.get("_parts")
+        if got is None:
+            got = {}
+            size = self.record_size
+            for first, count, offset in self._record_spans(self.record_count):
+                try:
+                    buf = self.source.read_at(offset, count * size)
+                except Exception:
+                    continue
+                for at in range(0, len(buf) - 47, size):
+                    if buf[at:at + 4] == b"FILE" and not buf[at + 22] & 1 \
+                            and any(buf[at + 32:at + 38]):
+                        base = struct.unpack_from("<Q", buf, at + 32)[0]
+                        got.setdefault(base & REF_MASK, []).append(
+                            (first + at // size, base >> 48))
+            self._parts = got
+        # A record's number of uses goes up by one when it is freed.
+        return [n for n, seq in got.get(rec.number, ())
+                if (rec.sequence - seq) & 0xFFFF <= 1]
+
     def attribute_extents(self, attr):
         out = []
         remaining = attr.real_size
@@ -1081,7 +1132,7 @@ class NtfsFS:
                 self._whole_runs(rec, a)
                 return self.read_attr(a, max_bytes)
         if stream in rec.lost_data:
-            raise ValueError(PIECES_GONE)
+            raise ValueError(self._why_gone(rec))
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
                                [a.name for a in rec.data_attrs() if a.name])
@@ -1101,7 +1152,7 @@ class NtfsFS:
                 self._whole_runs(rec, a)
                 return self.read_attr_range(a, off, length)
         if stream in rec.lost_data:
-            raise ValueError(PIECES_GONE)
+            raise ValueError(self._why_gone(rec))
         if stream:
             raise NoSuchStream(entry.get("name"), stream,
                                [a.name for a in rec.data_attrs() if a.name])
@@ -1411,7 +1462,9 @@ class NtfsFS:
                 number = x.ref = None       # its start is written over
             if live:
                 listed.add(x.name)      # the short forms too
-                if number in nodes:
+                if number in nodes and (
+                        x.space == 2 or number in have.get(x.name, ())
+                        or not self._anothers(x.ref)):
                     continue
             elif number is None:
                 if x.name in have:
@@ -1446,6 +1499,12 @@ class NtfsFS:
     def sequence_of(self, number):
         rec = self.record(number, cache=False)
         return rec.sequence if rec else 0
+
+    def _anothers(self, ref):
+        """True when a file record is not that of the file `ref` was for."""
+        rec = self.record(ref & REF_MASK, cache=False)
+        return rec is not None and (rec.sequence - (ref >> 48)) & 0xFFFF > (
+            0 if rec.in_use else 1)
 
     def _short_name(self, x, folder):
         if x.ref is None:
@@ -1489,6 +1548,10 @@ class NtfsFS:
         info["mft_record"] = e["number"]
         if not e["deleted"]:
             info["note"] = LEFT_LIVE % e["number"]
+            if self._anothers(e["number"] | e["sequence"] << 48):
+                info["note"] = LEFT_LIVE_REUSED % (
+                    e["number"], self.record(e["number"],
+                                             cache=False).best_name())
             return info
         info["recovery"] = LEFT_NOTE + " " + self._left_now(
             e["number"], e["sequence"])
@@ -1613,14 +1676,18 @@ class NtfsFS:
             info["recovery"] = ("Record marked not-in-use. Runlist is intact "
                                 "but clusters may have been reallocated; "
                                 "verify content before relying on it.")
-        gone = PIECES_GONE if want in rec.lost_data else self._rest_gone(
-            rec, want)
+        gone = self._why_gone(rec) if want in rec.lost_data \
+            else self._rest_gone(rec, want)
         if gone and entry.get("deleted"):
             info["recovery"] = "Record marked not-in-use. " + gone
         elif gone:
             info["note"] = " ".join(
                 t for t in (gone, info.get("note")) if t)
         return info
+
+    @staticmethod
+    def _why_gone(rec):
+        return LIST_GONE if rec.list_gone else PIECES_GONE
 
     def _rest_gone(self, rec, stream):
         """What to say of content whose list of runs ends too early."""

@@ -606,6 +606,49 @@ class NtfsRobustness(unittest.TestCase):
         self.assertEqual(volume(False, 16).record(n).size(), 0)
         self.assertEqual(volume(True).record(n).size(), 0)
 
+    def test_a_deleted_file_whose_attribute_list_is_gone(self):
+        # Seen on a public Windows 11 disk: the list was outside the record
+        # and its place is used by something else. The records it named still
+        # say whose they are.
+        n, big = 29, 4 * build.CLUSTER
+        fn = build.file_name_body("a long name.msi", 5, size=big)
+        first = build.nonresident_attr(0x80, [(90, 4)], big)
+
+        def volume(seq=7, in_use=False, part_seq=6):
+            data = bytearray(self.good)
+            data[100 * build.CLUSTER:101 * build.CLUSTER] = \
+                b"another file's".ljust(build.CLUSTER, b"x")
+            for at, rec in (
+                    (n, build.mft_record(n, [
+                        build.resident_attr(0x10, build.std_info()),
+                        build.nonresident_attr(0x20, [(100, 1)], 96)],
+                        in_use=in_use, seq=seq)),
+                    (30, build.mft_record(30, [
+                        build.resident_attr(0x30, fn, indexed=True)],
+                        in_use=in_use, base_reference=n | part_seq << 48)),
+                    (31, build.mft_record(
+                        31, [first], in_use=in_use,
+                        base_reference=n | part_seq << 48))):
+                pos = 4 * build.CLUSTER + at * build.RECORD
+                data[pos:pos + build.RECORD] = rec
+            return ntfs.NtfsFS(BytesImage(data)), \
+                bytes(data[90 * build.CLUSTER:94 * build.CLUSTER])
+
+        fs, want = volume()
+        node = fs.build_tree()[0][n]
+        self.assertEqual((node["name"], node["size"], node["deleted"]),
+                         ("a long name.msi", big, True))
+        self.assertEqual(fs.read_file({"mft": n, "deleted": True}), want)
+        # The parts are of a file that had the record before this one.
+        fs, _ = volume(part_seq=3)
+        e = {"mft": n, "deleted": True}
+        self.assertEqual(fs.build_tree()[0][n]["size"], 0)
+        with self.assertRaisesRegex(ValueError, "The list of the file rec"):
+            fs.read_file(e)
+        self.assertIn("The list of the file rec", fs.stat(e)["recovery"])
+        # Of a file that is there, only what its list says is taken.
+        self.assertEqual(volume(in_use=True)[0].record(n).size(), 0)
+
     def pieces(self, in_use, owners=(29, 29), listed=(0, 2)):
         """A file whose content is described by the records 30 and 31, two
         clusters each, of which `owners` have them now."""
