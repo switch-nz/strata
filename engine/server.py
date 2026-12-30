@@ -7739,7 +7739,8 @@ def _read_autostart(s, part, fs, root, progress):
         if not got:
             continue
         try:
-            data = b"" if got[0] == "other" else fs.read_file(e, 32 << 20)
+            data = b"" if got[0] == "other" else fs.read_file(
+                _behind_link(fs, e), 32 << 20)
         except Exception:
             if not e.get("deleted"):
                 unread.append(e["path"])
@@ -8036,6 +8037,22 @@ def _resolve_path(fs, path):
         node = node_of(hit)
         here = hit.get("path") or (here + "/" + want)
     return None
+
+def _behind_link(fs, entry):
+    """The file a symbolic link leads to, where it is on the same volume;
+    any other entry as it is."""
+    e, seen = entry, 0
+    while e.get("type") == "symlink" and seen < 8:
+        seen += 1
+        target = e.get("link_target") or fs.read_file(e, 4096).decode(
+            "utf-8", "replace")
+        path = posixpath.normpath(posixpath.join(
+            posixpath.dirname(e.get("path") or "/"), target))
+        # /etc, /tmp and /var of a Mac are links into /private.
+        e = _resolve_path(fs, path) or _resolve_path(fs, "/private" + path)
+        if e is None:
+            raise ValueError("the link leads to nothing on this volume")
+    return e
 
 def _markup_kind(data, name=""):
     head = data[:4096].lstrip()[:512].lower()

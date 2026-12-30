@@ -496,8 +496,8 @@ class ApfsVolume(apfsgone.Lost):
 
         self.omap = {}
         if self.omap_oid:
-            omap_block = container.resolve(self.omap_oid) or self.omap_oid
-            buf2 = container.read_block(omap_block, label="volume omap",
+            # Named by its block too, not by an object number.
+            buf2 = container.read_block(self.omap_oid, label="volume omap",
                                         damage=self.damage, text=BAD_MAP)
             if len(buf2) >= 56:
                 tree = struct.unpack("<Q", buf2[48:56])[0]
@@ -1005,6 +1005,12 @@ class ApfsVolume(apfsgone.Lost):
                 out[-1]["name_only"] = True
             if (ino.get("mode") or 0) & 0xF000 == 0xA000:
                 out[-1]["type"] = "symlink"
+                # Where it leads is in an attribute, not in its content.
+                for x in recs["xattr"].get(d["file_id"], ()):
+                    if x["name"] == "com.apple.fs.symlink" \
+                            and x.get("value"):
+                        out[-1]["link_target"] = x["value"].split(
+                            b"\0")[0].decode("utf-8", "replace")
         for e in out:
             if not e["is_dir"] and not self.locked \
                     and recs["inode"].get(e["oid"], {}).get("bsd_flags", 0) \
@@ -1207,9 +1213,9 @@ class ApfsVolume(apfsgone.Lost):
             return []
         recs = []
         names = {}
-        root = self.resolve(self.snap_meta_oid)
-        if root is None:
-            root = self.snap_meta_oid
+        # This tree, its nodes and the snapshots' superblocks are named by
+        # their block. The same number may be an object's in the map.
+        root = self.snap_meta_oid
         buf = self._node(root, label="snapshot metadata tree")
         if (len(buf) < 56
                 or ObjHeader(buf).kind not in (OBJ_BTREE, OBJ_BTREE_NODE)):
@@ -1241,10 +1247,7 @@ class ApfsVolume(apfsgone.Lost):
             rtype = (packed >> 60) & 0x0F
             if not node.leaf:
                 if len(val) >= 8:
-                    child_oid = struct.unpack("<Q", val[0:8])[0]
-                    child = self.resolve(child_oid)
-                    if child is None:
-                        child = child_oid
+                    child = struct.unpack("<Q", val[0:8])[0]
                     self._walk_snap_meta(child, recs, names, depth + 1, seen)
                 continue
             if rtype == TYPE_SNAP_METADATA:
@@ -1296,9 +1299,7 @@ class ApfsVolume(apfsgone.Lost):
         if r["dataless"]:
             raise ValueError("Snapshot %r is dataless: its file contents "
                              "were removed, only metadata remains." % name)
-        blk = self.resolve(r["sblock_oid"])
-        if blk is None:
-            blk = r["sblock_oid"]
+        blk = r["sblock_oid"]
         buf = self.c.read_block(blk, label="snapshot superblock")
         if len(buf) < APSB_MIN or buf[32:36] != APFS_MAGIC:
             raise ValueError("Snapshot %r: object %d is not a readable "
