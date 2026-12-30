@@ -235,9 +235,11 @@ class Lost(object):
         self._keys_lost()
 
     def _keys_lost(self):
-        """Nothing can be told of a volume that is locked. Called again when
-        its keys are set."""
-        self._lost = {} if self.encrypted and self.keys is None else None
+        """Nothing can be told of a volume that is locked, and nothing is
+        deleted from one that is sealed. Called again when its keys are
+        set."""
+        self._lost = {} if self.sealed or self.encrypted \
+            and self.keys is None else None
         self._more = None
         self.__dict__.pop("_live_spans", None)
 

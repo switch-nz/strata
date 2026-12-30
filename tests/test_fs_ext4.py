@@ -14,6 +14,7 @@ import imagebuild_ext4 as build                                   # noqa: E402
 from engine.ewf import OffsetReader, open_image, RawImage         # noqa: E402
 from engine import volume                                         # noqa: E402
 from engine.fs import ext4                                        # noqa: E402
+from engine.fs.extgone import Gone                                # noqa: E402
 from engine.fs.ntfs import open_fs                                # noqa: E402
 
 
@@ -488,6 +489,15 @@ class Replayed(unittest.TestCase):
                 fs = mount(bytes(bad))
                 self.assertEqual(fs.read_file({"inode": 12})[:4], want)
                 self.assertIn("checksum", " ".join(fs.journal.findings))
+                note = volume.scan(MemImage(bytes(bad)))["partitions"][0][
+                    "note"]
+                if (block, offset) == (6, 50):
+                    self.assertIn("1 transactions", note)
+                    self.assertIn("as Linux would", note)
+                elif block == 5:        # a copy, in a sound transaction
+                    self.assertIn("0 blocks", note)
+                    self.assertIn("newest copy of 1 more blocks fails", note)
+                    self.assertNotIn("as Linux would", note)
 
 
 class DeletedByName(unittest.TestCase):
@@ -658,6 +668,29 @@ class DeletedByName(unittest.TestCase):
         self.assertEqual(fs.read_file(got[0]), b"")
         self.assertIn("Only the name is left", fs.stat(got[0])["recovery"])
 
+    def test_names_left_in_the_index_of_a_large_folder(self):
+        """The block a folder had before it got an index, and one that became
+        a part of the index, keep their names past what the index uses."""
+        old = build.dirent(self.INO, "gone.txt", 1) + \
+            build.dirent(0xFFFFFFF0, "overwritten.txt", 1)
+        left = bytes(16) + old
+        root = build.dirent(2, ".", 2, 12) + build.dirent(2, "..", 2, 12)[:8] \
+            + b"..\0\0" + struct.pack("<IBBBB", 0, 1, 8, 1, 0) + \
+            struct.pack("<HHI", 100, 2, 1) + bytes(8) + left
+        root = root[:16] + struct.pack("<H", 1012) + root[18:]
+        node = struct.pack("<IHH", 0, 1024, 0) + \
+            struct.pack("<HHI", 126, 1, 2) + left
+        for data in (root, node):
+            got = Gone._leftovers(self.named(), data.ljust(1024, b"\0"), True)
+            self.assertEqual(got, [(self.INO, "gone.txt", 1),
+                                   (0, "overwritten.txt", 1)])
+        broken = bytearray(root.ljust(1024, b"\0"))
+        broken[34] = 200                    # more than there is room for
+        self.assertEqual(Gone._leftovers(self.named(), broken, True), [])
+
+    def named(self):
+        return mount(bytes(self.image)).gone
+
 
 class Journal(Ext4Fixture):
     def test_journal_info(self):
@@ -761,6 +794,23 @@ class Robustness(unittest.TestCase):
         for read in (fs.read_file, lambda e: fs.read_range(e, 0, 10)):
             with self.assertRaisesRegex(ValueError, "offset 0 on"):
                 read(entry)
+
+    def test_an_empty_block_in_the_extent_tree(self):
+        """Linux gives an input/output error for such a file."""
+        for empty_root in (False, True):
+            img = bytearray(build.build_ext4())
+            at = build.Ext4Image.inode_offset(build.INO_DEEP) + 40
+            leaf = struct.unpack_from("<I", img, at + 16)[0]
+            if empty_root:
+                struct.pack_into("<H", img, at + 2, 0)
+            else:
+                struct.pack_into("<H", img, leaf * 1024 + 2, 0)
+            fs = mount(bytes(img))
+            e = next(e for e in fs.listdir(2)
+                     if e["inode"] == build.INO_DEEP)
+            with self.assertRaises(ValueError):
+                fs.read_file(e)
+            self.assertTrue(fs.damage_texts())
 
     def test_directory_with_zero_rec_len_terminates(self):
         data = bytearray(build.build_ext4())

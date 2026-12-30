@@ -76,6 +76,12 @@ def parse_info2(data):
 
 from .nodes import node_of as _node_of
 
+def is_record(name):
+    """Whether a name is that of a deleted file or of the note about it."""
+    name = name or ""
+    return len(name) > 2 and name[0] == "$" and name[1] in "IiRr"
+
+
 def scan(fs, listdir, root_node, progress=None):
     out = []
     findings = []
@@ -99,13 +105,20 @@ def scan(fs, listdir, root_node, progress=None):
         except Exception:
             findings.append("Could not read %s." % root.get("name"))
             continue
-        for u in users:
-            if not u.get("is_dir"):
-                continue
+        folders = [(u.get("name"), u) for u in users if u.get("is_dir")]
+        # FAT and exFAT have no owners, so Windows keeps no folder for each
+        # user there: what was deleted lies straight in the bin, folders too.
+        if not folders or any(is_record(e.get("name"))
+                              or (e.get("name") or "").lower() == "info2"
+                              for e in users):
+            folders = [(n, u) for n, u in folders
+                       if (n or "").upper().startswith("S-1-")]
+            folders.append((None, root))
+        for sid, u in folders:
             bins += 1
-            sid = u.get("name")
             try:
-                entries = listdir(_node_of(u), u.get("path") or "/")
+                entries = users if u is root else \
+                    listdir(_node_of(u), u.get("path") or "/")
             except Exception:
                 findings.append("Could not read %s\\%s."
                                 % (root.get("name"), sid))
@@ -116,7 +129,7 @@ def scan(fs, listdir, root_node, progress=None):
                 if e.get("name_only"):
                     continue
                 nm = e.get("name") or ""
-                if len(nm) > 2 and nm[0] == "$" and nm[1] in "IiRr":
+                if is_record(nm):
                     key = nm[2:]
                     (meta if nm[1] in "Ii" else content)[key.lower()] = e
             for key, ie in meta.items():
@@ -170,7 +183,7 @@ def scan(fs, listdir, root_node, progress=None):
                 try:
                     recs = parse_info2(fs.read_file(e, 8 << 20))
                 except Exception:
-                    findings.append("Could not read INFO2 for %s." % sid)
+                    findings.append("Could not read %s." % (e.get("path") or "INFO2"))
                     continue
                 for r in recs:
                     out.append({"sid": sid, "bin": root.get("name"),

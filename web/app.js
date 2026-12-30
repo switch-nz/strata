@@ -8655,7 +8655,7 @@ function renderRecycleBin(r, part) {
       <div class="name">${esc(it.original_name || it.r_name || '—')}</div>
       <div class="path">${esc(it.original_path || 'original path unknown')}</div>
       <div class="meta">${it.deleted_at ? 'deleted ' + fmt.time(it.deleted_at)
-        : 'deletion time unknown'} · ${esc(it.sid || '')}</div>
+        : 'deletion time unknown'}${it.sid ? ' · ' + esc(it.sid) : ''}</div>
     </div>`).join('');
   bindResults(box, el => {
     const it = items[+el.dataset.i];
@@ -8717,7 +8717,7 @@ function renderSnapshots(r, part) {
     <div class="result" data-i="${i}">
       <div class="top">
         <span class="kind">snapshot</span>
-        <span class="off">${s.snapshot_xid ? 'xid ' + s.snapshot_xid : ''}</span>
+        <span class="off">${s.xid ? 'xid ' + s.xid : ''}</span>
       </div>
       <div class="name">${esc(s.name || '')}</div>
       <div class="meta">${s.created_at ? fmt.time(s.created_at) : ''}${

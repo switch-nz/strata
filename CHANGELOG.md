@@ -11,6 +11,52 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+**Look again at these, if done with 0.27.0 or earlier** (details under Fixed): the system volume of a
+Mac with macOS 11 or later, the snapshots of any Mac, the Recycle Bin of USB sticks and memory cards
+(FAT and exFAT), and the years of Linux text logs that repeat a part of themselves.
+
+### Fixed
+
+These were found by running 0.27.0 on eight public disks that it had never been used on: two of
+Windows computers, three of Linux computers, an external drive, the disks of a NAS and a recent Mac.
+
+- **The system volume of a Mac with macOS 11 (2020) or later was shown as empty**, with a note that
+  its catalog was damaged. Apple keeps that volume in a sealed form, which Strata did not read. It is
+  now listed and read in full. On a macOS 26 disk, all 1,383,486 hashes that Apple keeps of its
+  files match what Strata reads. Users' own files are on another volume, and were read before too.
+- **APFS snapshots were never found on a real Mac disk.** The screen said that there were none. They
+  are now listed and open, local Time Machine snapshots among them.
+- **Damage on one APFS volume was reported on all volumes of the disk**, and their deleted files
+  were said to be uncertain because of it.
+- **The Recycle Bin of FAT and exFAT volumes was shown as empty.** Windows keeps no folder for each
+  user there, and Strata looked only in those. This is the case for most USB sticks and memory
+  cards. The same holds for the RECYCLED folder of older Windows versions.
+- **Text logs of Linux could get wrong years.** The older form of a log line has no year. When a log
+  held the same stretch twice, as after a crash, Strata took each repeat for another year. On one
+  disk entries of 2020 were dated as far back as 2000.
+- **Files that exist could be listed only under $OrphanFiles on ext volumes**, when an old folder
+  that nothing names had left its place to a newer one. They are now listed in the folder they are
+  in, and the old folder says whose its place is now.
+- **A file whose map is damaged could be shown and hashed as zeros** on ext4, when a block of its
+  map was empty. Strata now says that the content cannot be read, as Linux does.
+- **More names of deleted files on ext volumes.** Those that are left in the index blocks of large
+  folders are now listed. On three Linux disks there were about 22,000.
+- **More names of deleted files on NTFS**: a name left in a folder's index is now listed when one or
+  two of its times have been written over. Those times are left empty.
+- **A Linux volume that was not shut down cleanly** was said to show all changes from its journal,
+  also when some of them failed their checksum and were left out. The note now gives their number.
+- **Linux swap partitions** were noted as damaged or of the wrong type. The note now says what they
+  are.
+- **Text files that begin with the word "From"** were listed as mailboxes.
+- **Scheduled tasks** could say that the volume has no registry when only a restore point's copy of
+  Windows had none.
+- **Linux sign-ins:** the note about a file now says when it is only the last record that is cut
+  short, and when the file is a deleted one.
+- **One disk of a RAID 0, 5, 6 or 10 set, opened alone,** could be listed as if it held the whole
+  of the set's volumes. It is now shown as a member of the set, when its records are at its end.
+- **LVM thin volumes of some NAS devices** are still not read, but the note now gives the reason: the
+  maker's own type of storage pool.
+
 ### Validation
 
 - **Examiner validation pack for 0.27.0**

@@ -271,6 +271,24 @@ class OneDisk(unittest.TestCase):
         self.assertIn("Assemble the set", p["note"])
 
 
+    def test_one_disk_of_a_set_without_room_before_its_data(self):
+        """Records at the end of the disk (version 1.0): the set's volume
+        starts where the disk does, and goes on on the others."""
+        lvm = imagebuild_lvm.build(imagebuild_ext4.build_ext4())
+        for whole, name in ((lvm, "LVM2"),
+                            (imagebuild_ext4.build_ext4(), "ext4")):
+            self.assertGreater(len(whole), 256 * 512)
+            half = whole[:240 * 512]
+            row, = volume.scan(Mem(b.member(
+                half, 0, 5, 5, minor=0, layout=2, size=256 * 512)))["partitions"]
+            self.assertEqual(row["detected"], "Linux RAID", name)
+            self.assertIn("Only a part of each file", row["note"])
+            # A set's old records behind a volume that is whole.
+            rows = volume.scan(Mem(b.member(
+                whole, 0, 5, 5, minor=0, layout=2)))["partitions"]
+            self.assertEqual(rows[0]["detected"], name)
+
+
 class OverTheApi(test_raid_exhibit.Base):
 
     def test_the_sets_on_some_images(self):

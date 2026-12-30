@@ -49,10 +49,12 @@ def _note(fs, text, path):
 def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
           budget=None, state=None):
     """Append everything below a folder to `out`, each folder followed by
-    what is in it, but what is in deleted folders last. The place of a deleted
-    folder can be a new folder's by now, whose files would otherwise be listed
-    as the deleted one's, and not where they are. What could not be walked is counted in `state` and noted
-    as damage of the volume, which is shown with whatever is made of this."""
+    what is in it, but what is in deleted folders, and in those made for what
+    no folder names, last. The place of a deleted or lost folder can be a new
+    folder's by now, whose files would otherwise be listed as the old one's,
+    and not where they are. What could not be walked is counted in `state` and
+    noted as damage of the volume, which is shown with whatever is made of
+    this."""
     def open_folder(node, at):
         try:
             return iter(fs.listdir(node, at))
@@ -92,7 +94,7 @@ def _walk(fs, root_node, path, out, max_depth, seen, progress=None,
                 if max_depth >= MAX_DEPTH:
                     _note(fs, TOO_DEEP, at)
                 continue
-            if e.get("deleted"):
+            if e.get("deleted") or e.get("made"):
                 later.append((node, at, base + len(stack)))
                 continue
             seen.add(node)

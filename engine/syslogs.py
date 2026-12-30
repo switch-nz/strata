@@ -7,6 +7,7 @@ newer form has both.
 """
 
 import bz2
+import calendar
 import datetime
 import lzma
 import re
@@ -129,30 +130,78 @@ def _utc(when, zone):
     return t.isoformat() + ("." + part[:6] if part else "") + "Z"
 
 
+_WEEK = datetime.timedelta(days=7)
+_YEAR = datetime.timedelta(days=365)
+_HALF_YEAR = datetime.timedelta(days=180)
+
+
+def _runs(stretch):
+    """Three lines in a row, or the whole of a shorter stretch. One line
+    alone can be the same in two years."""
+    keys = [hash((r["time"], r["host"], r["program"], r["pid"], r["text"]))
+            for r in stretch]
+    return set(zip(keys, keys[1:], keys[2:])) or {tuple(keys)}
+
+
 def _give_years(rows, dated):
-    """Back from the last line: a line whose date is later in the year than
-    the one after it is of the year before. A clock set back by up to a week
-    is not a new year."""
-    year, after = dated.year if dated else None, None
+    """Back from the last line, a stretch of lines in order at a time. A
+    stretch that ends later in the year than the next one begins is of the
+    year before. A clock set back by up to a week is not a new year. Nor is a
+    log that says a part twice, as one can after the computer lost power: a
+    stretch with lines of a later one is of the same year, and in such a log
+    so is one that would leave half a year without a line."""
+    stretches, last = [], None
+    for row in rows:
+        if isinstance(row["time"], tuple):
+            try:
+                at = datetime.datetime(2000, *row["time"])   # a leap year
+            except ValueError:
+                row["time"] = None
+                continue
+            # On from 2 January to 30 December is back over the new year.
+            if last is None or at < last - _WEEK \
+                    or at > last + _YEAR - _WEEK:
+                stretches.append([])
+            stretches[-1].append(row)
+            last = at
     if dated:
         # The file may have been written a moment before its last line.
-        after = dated + datetime.timedelta(days=1)
-    for row in reversed(rows):
-        if not isinstance(row["time"], tuple):
-            continue
-        parts, row["time"] = row["time"], None
-        if year is None:
-            continue
-        row["guessed"] = True
-        # 29 February decides itself: only a leap year has one.
-        for y in range(year, year - 9, -1):
-            try:
-                t = datetime.datetime(y, *parts)
-            except ValueError:
-                continue
-            if t <= after + datetime.timedelta(days=7):
-                row["time"], year, after = t.isoformat(), y, t
-                break
+        end = after = dated + datetime.timedelta(days=1)
+        year, known, repeats = dated.year, {}, False
+        runs = [_runs(s) for s in stretches] if len(stretches) > 1 else [()]
+        seen = set()
+        for r in runs:
+            repeats = repeats or not seen.isdisjoint(r)
+            seen.update(r)
+        for stretch, r in zip(reversed(stretches), reversed(runs)):
+            first, final = stretch[0]["time"], stretch[-1]["time"]
+            # 29 February decides itself: only a leap year has one.
+            leap = any(row["time"][:2] == (2, 29) for row in stretch)
+            again = [known[k] for k in r if k in known]
+            if again:
+                year = max(set(again), key=again.count)
+            else:
+                latest = (after + _WEEK).year
+                for y in range(latest, latest - 9, -1):
+                    if leap and not calendar.isleap(y):
+                        continue
+                    t = datetime.datetime(y, *final)
+                    if t <= after + _WEEK or repeats and t <= end + _WEEK \
+                            and after - (t - _YEAR) > _HALF_YEAR:
+                        year = y
+                        break
+                else:
+                    break
+            after = datetime.datetime(year, *first)
+            for k in r:
+                known.setdefault(k, year)
+            for row in stretch:
+                row["guessed"] = True
+                row["time"] = datetime.datetime(year, *row["time"]).isoformat()
+    for stretch in stretches:
+        for row in stretch:
+            if isinstance(row["time"], tuple):
+                row["time"] = None
 
 
 # What a line says of the people who used the computer.

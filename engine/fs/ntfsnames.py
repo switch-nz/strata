@@ -24,7 +24,9 @@ class Name(object):
     __slots__ = ("name", "space", "ref", "times", "size", "flags", "offset")
 
     def __init__(self, raw, at, ref, offset):
-        self.times = struct.unpack_from("<4Q", raw, at + 8)
+        # One that was written over is not known.
+        self.times = tuple(t if _time_ok(t) else 0 for t in
+                           struct.unpack_from("<4Q", raw, at + 8))
         self.size, = struct.unpack_from("<Q", raw, at + 48)
         self.flags, = struct.unpack_from("<I", raw, at + 56)
         count, self.space = raw[at + 64], raw[at + 65]
@@ -33,31 +35,33 @@ class Name(object):
         self.ref, self.offset = ref, offset
 
 
-def _plausible(raw, at, end, folder):
-    """Whether a $FILE_NAME in `folder` (a reference) is at `at`."""
+def _time_ok(t):
+    """Times from 1970 to 2200: a FILETIME counts from 1601. Some tools and
+    drivers leave one at zero."""
+    return t == 0 or 0x019DB1DED53E8000 <= t < 0x02A00000_00000000
+
+
+def _plausible(raw, at, end, folder, whole=False):
+    """Whether a $FILE_NAME in `folder` (a reference) is at `at`. `whole` says
+    that the entry's own start is there and fits: then up to two of the times
+    can have been written over by the 16 bytes that end what is in use."""
     if at + FILE_NAME > end or \
             struct.unpack_from("<Q", raw, at)[0] != folder:
         return False
     count, space = raw[at + 64], raw[at + 65]
     if not count or space > 3 or at + FILE_NAME + count * 2 > end:
         return False
-    # Times from 1970 to 2200: a FILETIME counts from 1601. Some tools and
-    # drivers leave one at zero.
-    times = struct.unpack_from("<4Q", raw, at + 8)
-    return any(times) and all(
-        t == 0 or 0x019DB1DED53E8000 <= t < 0x02A00000_00000000
-        for t in times) and b"\0\0" not in (
+    good = [_time_ok(t) and t
+            for t in struct.unpack_from("<4Q", raw, at + 8)]
+    return any(good) and good.count(False) <= (2 if whole else 0) \
+        and b"\0\0" not in (
             raw[k:k + 2] for k in range(at + 66, at + 66 + count * 2, 2))
 
 
 def _scan(raw, start, end, folder, base):
     at = (start + 7) & ~7
     while at + FILE_NAME <= end:
-        if not _plausible(raw, at, end, folder):
-            at += 8
-            continue
-        need = FILE_NAME + raw[at + 64] * 2
-        ref = None
+        ref, need = None, FILE_NAME + raw[at + 64] * 2
         if at >= 16:
             number, length, key = struct.unpack_from("<QHH", raw, at - 16)
             # What is in use ends with 16 bytes that can cover the start of
@@ -65,6 +69,9 @@ def _scan(raw, start, end, folder, base):
             if key == need and need + 16 <= length <= need + 32 \
                     and number >> 48:
                 ref = number
+        if not _plausible(raw, at, end, folder, ref is not None):
+            at += 8
+            continue
         yield Name(raw, at, ref, None if base is None else base + at)
         at += (need + 7) & ~7
 

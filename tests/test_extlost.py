@@ -106,6 +106,32 @@ class Lost(unittest.TestCase):
         self.assertNotIn("/$OrphanFiles/inode 15/inner.txt", paths)
         self.assertIn("/$OrphanFiles/inode 16", paths)
 
+    def test_a_lost_folder_whose_block_is_a_folders_that_is_there(self):
+        """What is in the block is in the folder that has it, once."""
+        img = build.Ext4Image(blocks=64)
+        img.superblock(build.INCOMPAT_FILETYPE, 0, journal_inum=0)
+        blocks = {n: img.alloc() for n in (2, 13)}
+        for num, entries in ((2, [(13, "real", 2)]), (13, [
+                (14, "sub", 2), (15, "file.txt", 1)])):
+            img.write_block(blocks[num], build.dir_block(
+                [(num, ".", 2), (2, "..", 2)] + entries))
+        blocks[14], blocks[12] = img.alloc(), blocks[13]
+        img.write_block(blocks[14], build.dir_block(
+            [(14, ".", 2), (13, "..", 2), (15, "again.txt", 1)]))
+        for num in (2, 12, 13, 14):
+            img.set_inode(num, build.inode_bytes(
+                FOLDER, build.BLOCK_SIZE,
+                struct.pack("<15I", blocks[num], *[0] * 14)))
+        img.set_inode(15, build.inode_bytes(FILE, 0, bytes(60)))
+        fs = mount(img.to_bytes())
+        got = {e["path"]: e for e in filesearch.collect(fs, 2)}
+        self.assertEqual(sorted(got), [
+            "/$OrphanFiles", "/$OrphanFiles/inode 12", "/real",
+            "/real/file.txt", "/real/sub", "/real/sub/again.txt"])
+        self.assertIn("folder inode 13 now",
+                      fs.stat(got["/$OrphanFiles/inode 12"])["note"])
+        self.assertNotIn("note", fs.stat(got["/real"]))
+
     def test_what_was_found_is_kept(self):
         fs, kept = mount(volume()), []
         fs.lost_store = (lambda: None, kept.append)

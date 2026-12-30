@@ -17,6 +17,24 @@ def build_message(headers, body):
     return ("\n".join(lines) + "\n\n" + body + "\n").encode("utf-8")
 
 
+class WhatIsAnMbox(unittest.TestCase):
+
+    def test_by_its_first_lines(self):
+        for head in (
+                b"From a@b.c Mon Jan  1 00:00:00 2024\nReceived: x\n",
+                b"From - Tue Feb 13 10:00:00 2024\r\nX-Mozilla-Status: 0001",
+                b"From 17@xxx Tue Feb 13 10:00:00 +0000 2024\n",
+                b"From 9fceb02d0ae598e95dc970b74767f19372d61af8 Mon Sep 17 "
+                b"00:00:00 2001\nFrom: A <a@b.c>\n",
+                b"From someone\nReturn-Path: <a@b.c>\n"):
+            self.assertTrue(mbox.looks_like_mbox(head), head)
+        for head in (
+                b"From Someone's blog\n\nThis program does a thing.\n",
+                b"From the man page:\n  LESSOPEN may be set.\n",
+                b"From ", b"From: a@b.c\n", b""):
+            self.assertFalse(mbox.looks_like_mbox(head), head)
+
+
 class HtmlToText(unittest.TestCase):
 
     def test_strips_tags_keeps_text(self):

@@ -63,6 +63,15 @@ class RecycleBinPresence(unittest.TestCase):
         r = artifacts.presence_recyclebin(fs, 0)
         self.assertEqual(r, {"found": True, "count": 1})
 
+    def test_a_bin_without_folders_for_each_user(self):
+        """FAT and exFAT, with a deleted folder in it."""
+        fs = FakeFs({0: [d(1, "$RECYCLE.BIN")],
+                     1: [f("$Ifoo.txt"), f("$Rfoo.txt"), f("$Ibar"),
+                         d(2, "$Rbar"), f("desktop.ini")],
+                     2: [f("$Inot"), f("inside.txt")]})
+        r = artifacts.presence_recyclebin(fs, 0)
+        self.assertEqual(r, {"found": True, "count": 2})
+
 
 class PrefetchPresence(unittest.TestCase):
 

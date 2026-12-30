@@ -129,6 +129,19 @@ class TwoWindows(unittest.TestCase):
         self.assertTrue(any("could be read in " + OLD in f
                             for f in got["findings"]), got["findings"])
 
+    def test_a_copy_without_a_registry(self):
+        """Restore points can hold a task file and no hive: that is said of
+        them, and not of the volume, whose own Windows was read."""
+        copy = "ProgramData/Microsoft/Windows/SystemRestore/Windows"
+        got = self.ask("tasks", {
+            NEW + "/System32/Tasks/T": self.new,
+            copy + "/System32/Tasks/T": self.new}, {
+            NEW + "/System32/config/SOFTWARE": software(
+                {"T": (self.new, RAN)})})
+        text = " ".join(got["findings"])
+        self.assertNotIn("on this volume", text)
+        self.assertIn("could be read in /" + copy, text)
+
     def test_one_windows_is_not_labelled(self):
         got = self.ask("tasks", {NEW + "/System32/Tasks/T": self.new}, {
             NEW + "/System32/config/SOFTWARE": software(

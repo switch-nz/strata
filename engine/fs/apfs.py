@@ -9,24 +9,34 @@ from .. import xattr as xattr_mod
 from ..text import t as _t
 from ..crypto import aes
 import datetime
+import hashlib
 import struct
 
 NX_MAGIC = b"NXSB"
 APFS_MAGIC = b"APSB"
 
 OBJECT_TYPE_MASK = 0x0000FFFF
-OBJ_BTREE_NODE = 0x0003
+OBJ_BTREE = 0x0002             # the first block of a tree
+OBJ_BTREE_NODE = 0x0003        # one below it
 
 BTNODE_ROOT = 0x0001
 BTNODE_LEAF = 0x0002
 BTNODE_FIXED_KV_SIZE = 0x0004
+BTNODE_HASHED = 0x0008
+
+OMAP_VAL_DELETED = 0x1
+INCOMPAT_SEALED = 0x20
+OBJ_PHYSICAL = 0x40000000
+# How the blocks of a sealed volume's catalog are hashed (apfs_hash_type_t).
+SEAL_HASHES = {1: "sha256", 2: "sha512_256", 3: "sha384", 4: "sha512"}
+
+TYPE_SNAP_METADATA = 1
 TYPE_INODE = 3
 TYPE_XATTR = 4
 TYPE_DSTREAM_ID = 6
 TYPE_FILE_EXTENT = 8
 TYPE_DIR_REC = 9
-TYPE_SNAP_METADATA = 0x0B
-TYPE_SNAP_NAME = 0x0C
+TYPE_SNAP_NAME = 11
 SNAP_META_DATALESS = 0x1
 SNAP_META_MERGE_IN_PROGRESS = 0x2
 
@@ -211,6 +221,8 @@ BAD_MAP = ("The map of where the volume's parts are is damaged: files and "
 BAD_CATALOG = ("The catalog, which lists every file and folder, is damaged: "
                "files and folders are missing from the listing, or shown "
                "wrong.")
+BAD_SNAPSHOTS = ("The list of the volume's snapshots is damaged: snapshots may "
+                 "be missing here.")
 BAD_INODE = ("A file or folder is named, but the record that describes it is "
              "missing: its size, times and content are not known.")
 
@@ -314,7 +326,9 @@ class ApfsContainer:
         where to note it when it is not the container's own."""
         buf = self.source.read_at(blk * self.block_size, self.block_size)
         if text and not _object_ok(buf):
-            (damage or self.damage).add(text, "block %d" % blk)
+            # An empty Damage is false.
+            (self.damage if damage is None else damage).add(
+                text, "block %d" % blk)
         if verify and len(buf) >= 32:
             stored = struct.unpack("<Q", buf[0:8])[0]
             if stored and stored != fletcher64(buf):
@@ -332,10 +346,19 @@ class ApfsContainer:
         tree_oid = struct.unpack("<Q", buf[48:56])[0]
         mapping = {}
         self._walk_omap(tree_oid, mapping, seen=set())
-        return mapping
+        return self._mapped(mapping)
+
+    @staticmethod
+    def _mapped(mapping):
+        """Without what the newest entry says is gone. Such an entry stays
+        while a snapshot needs the older ones."""
+        return {oid: v for oid, v in mapping.items()
+                if not v[3] & OMAP_VAL_DELETED}
 
     def _walk_omap(self, node_block, mapping, depth=0, seen=None,
-                   damage=None, text=BAD_CONTAINER_MAP):
+                   damage=None, text=BAD_CONTAINER_MAP, newest=None):
+        """`newest` is the last transaction to take entries of: that of a
+        snapshot."""
         if seen is None:
             seen = set()
         if depth > 16 or not node_block or node_block in seen:
@@ -353,7 +376,7 @@ class ApfsContainer:
                 continue
             oid, xid = struct.unpack("<QQ", key[0:16])
             if node.leaf:
-                if len(val) < 16:
+                if len(val) < 16 or newest is not None and xid > newest:
                     continue
                 flags, size = struct.unpack("<II", val[0:8])
                 paddr = struct.unpack("<Q", val[8:16])[0]
@@ -364,7 +387,7 @@ class ApfsContainer:
                 if len(val) >= 8:
                     child = struct.unpack("<Q", val[0:8])[0]
                     self._walk_omap(child, mapping, depth + 1, seen, damage,
-                                    text)
+                                    text, newest)
 
     def resolve(self, oid):
         hit = self.omap.get(oid)
@@ -420,7 +443,10 @@ class ApfsVolume(apfsgone.Lost):
     name = "APFS"
     root_node = 2
 
-    def __init__(self, container, buf, block, oid):
+    def __init__(self, container, buf, block, oid, snapshot_of=None,
+                 newest=None):
+        """For a snapshot, the volume it is of, and the transaction it was
+        taken at."""
         self.c = container
         self.source = container.source
         self.block_size = container.block_size
@@ -442,7 +468,9 @@ class ApfsVolume(apfsgone.Lost):
         self.reserve_blocks = struct.unpack("<Q", buf[72:80])[0]
         self.alloc_count = struct.unpack("<Q", buf[88:96])[0]
         self.root_tree_type = struct.unpack("<I", buf[116:120])[0]
-        self.omap_oid = struct.unpack("<Q", buf[128:136])[0]
+        # A snapshot has no object map of its own: it is in the volume's.
+        self.omap_oid = snapshot_of.omap_oid if snapshot_of is not None \
+            else struct.unpack("<Q", buf[128:136])[0]
         self.root_tree_oid = struct.unpack("<Q", buf[136:144])[0]
         self.extentref_oid = struct.unpack("<Q", buf[144:152])[0]
         self.snap_meta_oid = struct.unpack("<Q", buf[152:160])[0]
@@ -458,6 +486,13 @@ class ApfsVolume(apfsgone.Lost):
             if len(buf) >= 272 else 1
         self.keys = None
         self.unlocked_by = None
+        # The system volume of a Mac since macOS 11: nothing on it changes,
+        # each block of its catalog is hashed in the one above it, and where
+        # its files are is in a tree of its own.
+        self.sealed = bool(self.incompat & INCOMPAT_SEALED) \
+            and len(buf) >= 1044
+        self.integrity_oid, self.fext_oid, self.fext_type = \
+            struct.unpack_from("<QQI", buf, 1024) if self.sealed else (0, 0, 0)
 
         self.omap = {}
         if self.omap_oid:
@@ -466,8 +501,10 @@ class ApfsVolume(apfsgone.Lost):
                                         damage=self.damage, text=BAD_MAP)
             if len(buf2) >= 56:
                 tree = struct.unpack("<Q", buf2[48:56])[0]
-                container._walk_omap(tree, self.omap, damage=self.damage,
-                                     text=BAD_MAP)
+                container._walk_omap(
+                    tree, self.omap, damage=self.damage, text=BAD_MAP,
+                    newest=newest)
+                self.omap = container._mapped(self.omap)
         # Encrypted when apfs_fs_flags lacks APFS_FS_UNENCRYPTED and the
         # object map marks objects encrypted: both, so a volume whose flag
         # word is merely zero (some tools write none) is not taken as one.
@@ -493,6 +530,47 @@ class ApfsVolume(apfsgone.Lost):
             got = {v[0] for v in self.omap.values()
                    if v[3] & self.OMAP_VAL_ENCRYPTED}
             self._enc_blocks = got
+        return got
+
+    def _hashed_node(self, block, digest):
+        """A block of a sealed volume's catalog. It has no checksum: `digest`
+        is its hash, from the block above it, or None when that is not
+        known."""
+        raw = buf = self.source.read_at(block * self.block_size,
+                                        self.block_size)
+        if self.encrypted and block in self._encrypted_blocks():
+            if self.keys is None:
+                return b""
+            buf = apfskeys.decrypt_sectors(
+                self.keys[0], self.keys[1],
+                block * self.block_size // apfskeys.SECTOR, raw)
+        if len(buf) < self.block_size:
+            self.damage.add(BAD_CATALOG, "block %d" % block)
+        elif digest and digest not in (self._seal_hash(buf),
+                                       self._seal_hash(raw)):
+            self.damage.add(BAD_CATALOG, "block %d" % block)
+        return buf
+
+    def _seal_hash(self, data):
+        return hashlib.new(self._seal()[0], data).digest()
+
+    def _seal(self):
+        """(name of the hash, hash of the catalog's first block), either None
+        if it is not known."""
+        got = self.__dict__.get("_seal_of")
+        if got is None:
+            got = None, None
+            block = self.resolve(self.integrity_oid)
+            buf = self._node(self.integrity_oid if block is None else block,
+                             label="seal") if self.integrity_oid else b""
+            if len(buf) >= 56:
+                kind, at = struct.unpack_from("<II", buf, 40)
+                name = SEAL_HASHES.get(kind)
+                if name in hashlib.algorithms_available:
+                    size = hashlib.new(name).digest_size
+                    top = buf[at:at + size]
+                    got = name, top if len(top) == size and any(top) else None
+            self._seal_of = got
         return got
 
     def _node(self, block, label=""):
@@ -603,17 +681,54 @@ class ApfsVolume(apfsgone.Lost):
             self.damage.add(BAD_CATALOG, "its first block")
             self._records = recs
             return recs
-        self._walk_catalog(root_block, recs, seen=set())
+        self._walk_catalog(root_block, recs, seen=set(),
+                           digest=self._seal()[1] if self.sealed else None)
+        if self.sealed and self.fext_oid:
+            block = self.fext_oid if self.fext_type & OBJ_PHYSICAL \
+                else self.resolve(self.fext_oid)
+            if block is None:
+                self.damage.add(BAD_CATALOG, "object %d" % self.fext_oid)
+            else:
+                self._walk_extents(block, recs["extent"], set())
         self._records = recs
         return recs
 
-    def _walk_catalog(self, block, recs, depth=0, seen=None):
+    def _walk_extents(self, block, extents, seen, depth=0):
+        """The tree that says where the files of a sealed volume are."""
+        if depth > 24 or block in seen:
+            return
+        seen.add(block)
+        buf = self._node(block, label="file extent node")
+        if len(buf) < 56:
+            return
+        node = BTreeNode(buf, self.block_size)
+        for key, val in node.items():
+            if node.leaf:
+                if len(key) >= 16 and len(val) >= 16:
+                    oid, logical = struct.unpack_from("<QQ", key)
+                    length, phys = struct.unpack_from("<QQ", val)
+                    extents.setdefault(oid, []).append({
+                        "logical": logical,
+                        "length": length & 0x00FFFFFFFFFFFFFF,
+                        "crypto": length >> 56, "phys": phys,
+                        "crypto_id": 0})
+            elif len(val) >= 8:
+                child = struct.unpack_from("<Q", val)[0]
+                if not self.fext_type & OBJ_PHYSICAL:
+                    child = self.resolve(child)
+                if child is None:
+                    self.damage.add(BAD_CATALOG, "block %d" % block)
+                else:
+                    self._walk_extents(child, extents, seen, depth + 1)
+
+    def _walk_catalog(self, block, recs, depth=0, seen=None, digest=None):
         if seen is None:
             seen = set()
         if depth > 24 or block in seen:
             return
         seen.add(block)
-        buf = self._node(block, label="catalog node")
+        buf = self._hashed_node(block, digest) if self.sealed \
+            else self._node(block, label="catalog node")
         if len(buf) < 56:
             return
         node = BTreeNode(buf, self.block_size)
@@ -624,11 +739,21 @@ class ApfsVolume(apfsgone.Lost):
             if len(key) < 8 or len(val) < 8:
                 continue
             child_oid = struct.unpack("<Q", val[0:8])[0]
+            digest = None
+            if node.flags & BTNODE_HASHED:
+                # Counted from the first block's own number.
+                child_oid += self.root_tree_oid
+                digest = self._digest_in(val)
             child = self.resolve(child_oid)
             if child is None:
                 self.damage.add(BAD_CATALOG, "object %d" % child_oid)
                 child = child_oid
-            self._walk_catalog(child, recs, depth + 1, seen)
+            self._walk_catalog(child, recs, depth + 1, seen, digest)
+
+    def _digest_in(self, val):
+        name = self._seal()[0]
+        size = hashlib.new(name).digest_size if name else 0
+        return val[8:8 + size] if size and len(val) >= 8 + size else None
 
     def _read_leaf(self, node, recs):
         """Add what a catalog block without further ones below it says."""
@@ -1087,14 +1212,13 @@ class ApfsVolume(apfsgone.Lost):
             root = self.snap_meta_oid
         buf = self._node(root, label="snapshot metadata tree")
         if (len(buf) < 56
-                or ObjHeader(buf).kind != OBJ_BTREE_NODE):
-            self.findings.append("Snapshot metadata tree %d is not in the "
-                                 "volume object map." % self.snap_meta_oid)
+                or ObjHeader(buf).kind not in (OBJ_BTREE, OBJ_BTREE_NODE)):
+            self.damage.add(BAD_SNAPSHOTS, "block %d" % root)
             return []
         self._walk_snap_meta(root, recs, names, seen=set())
+        by_xid = {xid: name for name, xid in names.items()}
         for r in recs:
-            if not r["name"] and r["xid"] in names:
-                r["name"] = names[r["xid"]]
+            r["name"] = r["name"] or by_xid.get(r["xid"]) or ""
         recs = [r for r in recs if r["name"]]
         recs.sort(key=lambda r: r["created_at"] or "", reverse=True)
         return recs
@@ -1179,7 +1303,8 @@ class ApfsVolume(apfsgone.Lost):
         if len(buf) < APSB_MIN or buf[32:36] != APFS_MAGIC:
             raise ValueError("Snapshot %r: object %d is not a readable "
                              "volume superblock." % (name, r["sblock_oid"]))
-        v = ApfsVolume(self.c, buf, blk, r["sblock_oid"])
+        v = ApfsVolume(self.c, buf, blk, r["sblock_oid"], snapshot_of=self,
+                       newest=r["xid"])
         if self.keys is not None and v.encrypted:
             v.keys = self.keys
             v._raw_keys = self._raw_keys

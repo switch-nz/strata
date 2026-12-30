@@ -237,6 +237,33 @@ class TextLogs(unittest.TestCase):
         self.assertEqual(self.times(
             b"Feb 14 10:00:00 box a: b\nFeb 14 09:00:00 box a: c\n",
             self.WHEN), ["2022-02-14T10:00:00", "2022-02-14T09:00:00"])
+        # Nor is one set back over the new year.
+        self.assertEqual(self.times(
+            b"Jan  2 00:00:00 box a: b\nDec 30 00:00:00 box a: c\n"
+            b"Jan  3 00:00:00 box a: d\n", self.WHEN),
+            ["2022-01-02T00:00:00", "2021-12-30T00:00:00",
+             "2022-01-03T00:00:00"])
+
+    def test_a_log_that_says_a_part_twice(self):
+        def lines(*days):
+            return b"".join(b"Jan %2d 10:00:00 box a[%d]: b\n" % (d, d)
+                            for d in days)
+
+        def years(data, dated=self.WHEN):
+            return [t[:4] for t in self.times(data, dated)]
+        part = lines(1, 2, 3, 20)
+        self.assertEqual(years(part * 3), ["2022"] * 12)
+        # A stretch that shares nothing with the others, months from them if
+        # it were of another year.
+        self.assertEqual(years(lines(12, 15) + part + part), ["2022"] * 10)
+        # One line that is the same in two years is chance.
+        year = b"".join(b"%s 10 10:00:00 box a: b\n" % m.encode()
+                        for m in ("Jan", "Apr", "Jul", "Oct", "Dec"))
+        self.assertEqual(years(year + lines(9) + b"Jan 10 10:00:00 box a: b\n"),
+                         ["2021"] * 5 + ["2022"] * 2)
+        # Two parts said twice, each of its own year.
+        self.assertEqual(years(year + year + part + part),
+                         ["2021"] * 10 + ["2022"] * 8)
 
     def test_the_newer_form(self):
         rows, other = syslogs.parse(
@@ -366,7 +393,8 @@ class OnAVolume(unittest.TestCase):
         ended, = [x for x in got["items"] if x["kind"] == "session"]
         self.assertEqual((ended["ended_by"], ended["end"][:19]),
                          ("end", "2022-04-15T05:21:39"))
-        self.assertIn("/var/log/wtmp: part", got["findings"][0])
+        self.assertIn("/var/log/wtmp: the last record is cut short",
+                      got["findings"][0])
         self.assertIn("wtmp.db", got["findings"][1])
 
     def test_commands(self):

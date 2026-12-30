@@ -1,4 +1,5 @@
 from .nodes import node_of as _node_of
+from .recyclebin import is_record
 
 def _safe_listdir(fs, node, path):
     try:
@@ -35,14 +36,15 @@ def presence_recyclebin(fs, root):
     if node is None:
         return {"found": False, "count": 0}
     keys = set()
-    for sid in _safe_listdir(fs, node, path):
-        if not sid.get("is_dir"):
-            continue
-        sid_path = path.rstrip("/") + "/" + sid["name"]
-        for e in _safe_listdir(fs, _node_of(sid), sid_path):
-            nm = e.get("name") or ""
-            if len(nm) > 2 and nm[0] == "$" and nm[1] in "IiRr":
-                keys.add((sid["name"], nm[2:]))
+    for e in _safe_listdir(fs, node, path):
+        name = e.get("name") or ""
+        if is_record(name):             # FAT and exFAT: no folder for each user
+            keys.add((None, name[2:].lower()))
+        elif e.get("is_dir"):
+            for r in _safe_listdir(fs, _node_of(e),
+                                   path.rstrip("/") + "/" + name):
+                if is_record(r.get("name")):
+                    keys.add((name, r["name"][2:].lower()))
     return {"found": bool(keys), "count": len(keys)}
 
 def presence_prefetch(fs, root):

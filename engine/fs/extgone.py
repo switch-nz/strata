@@ -31,6 +31,13 @@ def split(node):
     return node & 0xFFFFFFFF, node >> 32
 
 
+def _is_text(name):
+    try:
+        return len(name) > 3 and name.decode("utf-8").isprintable()
+    except UnicodeDecodeError:
+        return False
+
+
 class _File(object):
     """One file that had an inode number."""
     __slots__ = ("gen", "kind", "first", "best", "links", "dtime", "live")
@@ -214,34 +221,52 @@ class Gone(object):
 
     def _leftovers(self, data, indexed):
         """Names left in the unused part of a folder's block. The first entry
-        of a block stays when its file is deleted, without its number (0)."""
+        of a block stays when its file is deleted, without its number (0). A
+        block that became part of a large folder's index keeps the names it
+        had, past the end of what the index uses."""
         fs, out, i = self.fs, [], 0
         while i + 8 <= len(data):
             inum, rec_len, name_len = struct.unpack_from("<IHB", data, i)
             if rec_len < 8 or i + rec_len > len(data):
                 break
             end = i + rec_len
-            if indexed and (data[i + 8:i + 10] == b"..") and name_len == 2:
-                break                   # the folder's index follows
-            if indexed and not inum and rec_len == len(data):
-                break                   # a block of the index
             at = i + ((8 + name_len + 3) & ~3) if inum else i
+            if indexed and data[i + 8:i + 10] == b".." and name_len == 2:
+                at = self._past_index(data, i + 20)
+            elif indexed and not inum and rec_len == len(data):
+                at = self._past_index(data, 8)
             while at + 12 <= end:
                 num, rl, nl, kind = struct.unpack_from("<IHBB", data, at)
                 name = data[at + 8:at + 8 + nl]
-                if ((fs.first_ino <= num <= fs.inodes_count or not num) and nl
+                if (nl
                         and rl >= 8 + nl and not rl % 4
                         and at + rl <= len(data) and at + 8 + nl <= end
                         and (kind in TYPES if fs.has_filetype else not kind)
                         and min(name) >= 32 and b"/" not in name
                         and (num or fs.has_filetype)
-                        and name not in (b".", b"..")):
-                    out.append((num, name.decode("utf-8", "replace"), kind))
+                        and name not in (b".", b"..")
+                        and (not num or fs.first_ino <= num <= fs.inodes_count
+                             or fs.has_filetype and _is_text(name))):
+                    # A number no file has was written over; the rest is a
+                    # whole entry.
+                    out.append((num if num <= fs.inodes_count else 0,
+                                name.decode("utf-8", "replace"), kind))
                     at += (8 + nl + 3) & ~3
                 else:
                     at += 4
             i = end
         return out
+
+    @staticmethod
+    def _past_index(data, at):
+        """Where the unused part of a block of an index begins, whose list
+        of blocks is at `at`."""
+        if at + 4 > len(data):
+            return len(data)
+        most, used = struct.unpack_from("<HH", data, at)
+        if not 0 < used <= most or at + most * 8 > len(data):
+            return len(data)
+        return at + used * 8
 
     def _folder_copies(self, ino):
         """[(sequence, folder block's bytes)] for a folder: the journal's
@@ -335,7 +360,7 @@ class Gone(object):
                     keep(num, name, kind, seq, f)
             if data is not None:
                 left(self._leftovers(data, indexed), seq)
-        if not ino.inline and not ino.origin:
+        if not ino.inline and not ino.origin and not fs.anothers(ino):
             data = fs.read_inode_data(ino)
             for at in range(0, len(data), fs.block_size):
                 left(self._leftovers(data[at:at + fs.block_size], indexed),

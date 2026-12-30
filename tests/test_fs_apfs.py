@@ -192,8 +192,75 @@ class Snapshots(ApfsFixture):
         self.assertEqual(sv.stat(entry)["object_id"], 3)
         self.assertEqual(sv.stat(entry)["mode"], "0o100644")
 
+    def test_the_volume_shows_its_newest_catalog(self):
+        self.assertEqual([e["name"] for e in self.fs.listdir()],
+                         ["live.txt"])
+
+    def test_what_was_deleted_from_the_object_map_is_not_used(self):
+        data = bytearray(build.build_apfs())
+        at = build.BLK_VOL_OMAP_TREE * build.BLOCK_SIZE
+        end = at + build.BLOCK_SIZE - 40
+        for value in (end - 16, end):
+            if struct.unpack_from("<Q", data, value + 8)[0] == \
+                    build.BLK_CATALOG:
+                struct.pack_into("<I", data, value, 1)
+        data[at:at + 8] = bytes(8)
+        data[at:at + build.BLOCK_SIZE] = build.seal(
+            bytes(data[at:at + build.BLOCK_SIZE]))
+        self.assertEqual(mount(bytes(data)).listdir(), [])
+        self.assertEqual([e["name"] for e in mount(bytes(data))
+                          .snapshot_volume(build.SNAP_NAME).listdir()],
+                         ["old.txt"])
+
+    def test_a_damaged_list_of_them_is_told(self):
+        data = bytearray(build.build_apfs())
+        at = build.BLK_SNAP_META * build.BLOCK_SIZE
+        data[at:at + build.BLOCK_SIZE] = b"\xff" * build.BLOCK_SIZE
+        fs = mount(bytes(data))
+        self.assertEqual(fs.snapshots(), [])
+        self.assertTrue(fs.damage_texts()[0].startswith(apfs.BAD_SNAPSHOTS))
+
     def test_unknown_snapshot_name_raises(self):
         self.assertRaises(ValueError, self.fs.snapshot_volume, "nope")
+
+
+class Sealed(unittest.TestCase):
+    """The system volume of a Mac since macOS 11 was listed as empty and
+    called damaged."""
+
+    def test_it_is_read(self):
+        fs = mount(build.build_sealed()[0])
+        entry, = fs.listdir()
+        self.assertEqual(entry["name"], "sealed.txt")
+        self.assertEqual(fs.read_file(entry), build.SEALED_TXT)
+        self.assertEqual(fs.damage_texts(), [])
+        self.assertEqual(fs.info()["findings"], [])
+        self.assertEqual(fs.find_lost(), {})
+
+    def test_a_changed_block_is_told_by_its_hash(self):
+        data, leaf = build.build_sealed()
+        at = data.index(b"sealed.txt", leaf * build.BLOCK_SIZE)
+        fs = mount(data[:at] + b"S" + data[at + 1:])
+        self.assertEqual([e["name"] for e in fs.listdir()], ["Sealed.txt"])
+        said, = fs.damage_texts()
+        self.assertTrue(said.startswith(apfs.BAD_CATALOG))
+        self.assertIn("block %d" % leaf, said)
+
+
+class DamageOfAnother(unittest.TestCase):
+    def test_it_is_not_this_volumes(self):
+        """What the search for deleted files found damaged in one volume was
+        said of every other volume of the container."""
+        data = bytearray(build.build_two_volumes())
+        container = apfs.ApfsContainer(MemImage(bytes(data)))
+        first, second = container.volumes()
+        at = second.resolve(second.root_tree_oid) * build.BLOCK_SIZE
+        data[at + 3000] ^= 1
+        fs = mount(bytes(data))
+        fs.find_lost()
+        self.assertEqual(fs.damage_texts(), [])
+        self.assertEqual(apfs.ApfsContainer(MemImage(bytes(data)))
+                         .volumes()[0].damage_texts(), [])
 
 
 class NoSnapshots(unittest.TestCase):
