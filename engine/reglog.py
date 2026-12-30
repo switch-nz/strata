@@ -144,45 +144,6 @@ def parse_log(raw):
         pos += size
     return out
 
-def _run(got):
-    """The entries of one log that belong together: the first carries the
-    number in the log's own base block, and each one after it follows on.
-    Lower numbers behind them are left over from an earlier use of the file.
-    Also returned: how many entries follow with a higher number, over a gap."""
-    run, want = [], got["base_sequence"]
-    for i, e in enumerate(got["entries"]):
-        if e["sequence"] != want:
-            return run, sum(1 for x in got["entries"][i:]
-                            if x["sequence"] > want)
-        run.append(e)
-        want += 1
-    return run, 0
-
-def _key_times(data, start, end):
-    """(offset, last written) of the key records in a range of a hive."""
-    pos = data.find(b"nk", start, end)
-    while pos >= 0:
-        if pos % 8 == 4 and pos + 12 <= len(data):
-            size, _sig, flags, when = struct.unpack_from("<iHHQ", data,
-                                                         pos - 4)
-            if size <= -80 and flags < 0x400 and (
-                    0x01A0000000000000 < when < 0x0200000000000000):
-                yield pos, when
-        pos = data.find(b"nk", pos + 2, end)
-
-def _hive_is_newer(hive, out, spans):
-    """True when the pages the logs would replace hold a key changed later
-    than any key the logs hold: the hive file was then written after its logs
-    were, as happens when a disk is imaged while Windows is running."""
-    ours = theirs = 0
-    for start, end in spans:
-        for pos, when in _key_times(hive, start, end):
-            if hive[pos:pos + 10] != out[pos:pos + 10]:
-                ours = max(ours, when)
-        for _pos, when in _key_times(out, start, end):
-            theirs = max(theirs, when)
-    return bool(theirs) and ours > theirs
-
 def recover(hive, logs):
     report = {"dirty": False, "recovered": False, "applied": [],
               "pages_written": 0, "bytes_written": 0, "findings": [],
@@ -196,13 +157,11 @@ def recover(hive, logs):
     report["primary"], report["secondary"] = seq1, seq2
     report["dirty"] = seq1 != seq2
 
-    entries, skipped = {}, 0
+    entries = {}
     for raw in logs or ():
         got = parse_log(raw)
         report["findings"].extend(got["findings"])
-        run, over = _run(got)
-        skipped += over
-        for e in run:
+        for e in got["entries"]:
             entries.setdefault(e["sequence"], (e, raw))
     report["log_sequences"] = sorted(entries)
 
@@ -217,45 +176,42 @@ def recover(hive, logs):
             "from this evidence.")
         return None, report
 
-    newer = [n for n in entries if n >= seq2]
-    if not newer:
+    start = seq2
+    if start not in entries:
+        newer = [n for n in entries if n > start]
+        if not newer:
+            report["findings"].append(
+                "The hive is dirty, at sequence %d, and the logs beside it "
+                "hold only older changes, up to %d, which it already has. "
+                "What the last transaction changed is not recoverable from "
+                "them." % (seq2, max(entries)))
+            return None, report
+        oldest = min(newer)
         report["findings"].append(
-            "The hive is dirty, at sequence %d, and the logs beside it "
-            "hold only older changes, up to %d, which it already has. "
-            "What the last transaction changed is not recoverable from "
-            "them." % (seq2, max(entries)))
+            "The hive is at sequence %d but the oldest surviving log entry is "
+            "%d. The transactions in between have been overwritten — a "
+            "transaction log is circular — so this hive cannot be brought up "
+            "to date from these logs. It is reported as it stands, dirty."
+            % (seq2, oldest))
         return None, report
 
-    # Windows writes every change to a log first and to the hive some time
-    # later. It starts a log from the beginning only once the hive holds all
-    # that came before, but it does not bring the hive's own number up to
-    # date then, so the first entry of a log is often well past that number.
-    start = min(newer)
     ordered = []
     want = start
     while want in entries:
         ordered.append(entries[want])
         want += 1
-    beyond = [n for n in entries if n >= want]
-    if beyond and start != seq2:
-        report["findings"].append(
-            "The logs hold changes %d to %d and then %d to %d, and those in "
-            "between are missing. Nothing is applied across a gap, so the "
-            "hive is reported as it stands, dirty."
-            % (start, want - 1, min(beyond), max(beyond)))
-        return None, report
-    skipped += len(beyond)
-    if skipped:
+    # Windows writes its two logs in turn, so one of them usually holds older
+    # entries, which are in the hive already.
+    beyond = sum(1 for n in entries if n >= want)
+    if beyond:
         report["findings"].append(
             "%d log entr%s beyond a gap in the sequence %s not applied."
-            % (skipped, "y" if skipped == 1 else "ies",
-               "was" if skipped == 1 else "were"))
+            % (beyond, "y" if beyond == 1 else "ies",
+               "was" if beyond == 1 else "were"))
 
     out = bytearray(hive)
     pages = written = 0
     last_seq = None
-    spans = set()
-    applied = []
     for entry, raw in ordered:
         need = HIVE_BASE_BLOCK + entry["hbins_size"]
         # A hive cannot sensibly grow by more than the log that grew it.
@@ -274,33 +230,16 @@ def recover(hive, logs):
             if dest + length > len(out):
                 out.extend(bytes(dest + length - len(out)))
             out[dest:dest + length] = raw[at:at + length]
-            spans.add((dest, dest + length))
             pages += 1
             written += length
         last_seq = entry["sequence"]
-        applied.append(last_seq)
-
-    if _hive_is_newer(hive, out, spans):
-        report["findings"].append(
-            "The hive holds keys changed after the last change in its logs, "
-            "so it was written after them; a disk imaged while Windows was "
-            "running looks like this. The logs were not applied, because "
-            "they would put older data back. The hive is reported as it "
-            "stands, and some of its newest changes may be incomplete.")
-        return None, report
-    if start != seq2:
-        report["findings"].append(
-            "The hive's own number is %d and its logs begin at %d. Windows "
-            "reuses a log only when the hive already holds everything before "
-            "it, so changes %d to %d were applied to the hive as it stands."
-            % (seq2, start, start, last_seq))
+        report["applied"].append(entry["sequence"])
 
     struct.pack_into("<II", out, 4, last_seq, last_seq)
     struct.pack_into("<I", out, 40, ordered[-1][0]["hbins_size"])
     struct.pack_into("<I", out, 508, base_checksum(bytes(out[:508])))
 
     report["recovered"] = True
-    report["applied"] = applied
     report["pages_written"] = pages
     report["bytes_written"] = written
     report["sequence_after"] = last_seq

@@ -234,11 +234,8 @@ def log_entry(sequence, hbins_size, pages):
     return head + struct.pack("<Q", marvin32(head)) + body
 
 
-def build_log(entries, sequence=None):
-    """A transaction log: 512-byte base block then the given entries. Windows
-    puts the number of the first entry in the base block."""
-    if sequence is None:
-        sequence = struct.unpack_from("<I", entries[0], 12)[0]
+def build_log(entries, sequence=1):
+    """A transaction log: 512-byte base block then the given entries."""
     blk = bytearray(512)
     struct.pack_into("<4sII", blk, 0, b"regf", sequence, sequence)
     return bytes(blk) + b"".join(entries)
