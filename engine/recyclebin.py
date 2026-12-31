@@ -79,6 +79,8 @@ from .nodes import node_of as _node_of
 def is_record(name):
     """Whether a name is that of a deleted file or of the note about it."""
     name = name or ""
+    if name.upper() == "$I30":
+        return False            # a folder's own index, which an AD1 lists
     return len(name) > 2 and name[0] == "$" and name[1] in "IiRr"
 
 
@@ -87,8 +89,12 @@ def scan(fs, listdir, root_node, progress=None):
     findings = []
 
     roots = []
+    # An AD1 puts names of its own above each volume's top folder.
+    tops = getattr(fs, "volume_tops", None)
     try:
-        for e in listdir(root_node, "/"):
+        for e in (e for node, path in (tops() if tops else
+                                       [(root_node, "/")])
+                  for e in listdir(node, path)):
             n = (e.get("name") or "").lower()
             if e.get("is_dir") and n in ("$recycle.bin", "recycler", "recycled"):
                 roots.append(e)

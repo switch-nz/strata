@@ -1,4 +1,5 @@
 from .. import ad1 as ad1_mod
+from ..text import t as _t
 from .streams import UnsupportedStream
 
 CHUNK_MAP_CAP = 16384
@@ -16,8 +17,51 @@ class Ad1FS:
         self._sources = {sr["at"]: sr for sr in self.img.sources}
         self._cache = {}
 
+    def volume_tops(self):
+        """[(node, path)] of the top folder of each volume held here. The
+        container puts the names of the source and of "[root]" above what is
+        on the volume, so "/Windows" is not at the container's own top."""
+        out = []
+        for sr in self.img.sources:
+            at, path = sr["at"], "/" + (sr["name"] or "source")
+            for o in self.img.top_level(sr["root"]):
+                if o["type"] == ad1_mod.TYPE_DIR and o["name"] == "[root]":
+                    self._cache[o["at"]] = o
+                    at, path = o["at"], path + "/" + o["name"]
+                    break
+            out.append((at, path))
+        return out
+
+    def _streams(self, o):
+        """The named streams of a file, which lie under it as items."""
+        if o["type"] == ad1_mod.TYPE_DIR or not o["child"]:
+            return {}
+        return {c["name"]: c for c in self.img.children(o["at"])
+                if self.img.metadata(c).get("class")
+                == ad1_mod.CLASS_STREAM}
+
+    def _index_name(self, o, md, path):
+        """A name still to be read in the folder's index, with what the
+        index said of the file. No file with it was there to be copied."""
+        try:
+            was = int(md.get("index_size") or "")
+        except ValueError:
+            was = None
+        times = {k: ad1_mod.timestamp(md.get("index_" + k)) for k in
+                 ("created", "modified", "changed", "accessed")}
+        return {
+            "name": o["name"], "path": path.rstrip("/") + "/" + o["name"],
+            "is_dir": False, "deleted": True, "name_only": True,
+            "size": 0, "size_was": was,
+            "created": times["created"], "modified": times["modified"],
+            "accessed": times["accessed"], "changed": times["changed"],
+            "oid": o["at"], "id": "ad1:%d" % o["at"], "streams": [],
+        }
+
     def _entry(self, o, path):
         md = self.img.metadata(o)
+        if md.get("class") == ad1_mod.CLASS_INDEX_NAME and not o["size"]:
+            return self._index_name(o, md, path)
         is_dir = o["type"] == ad1_mod.TYPE_DIR
         name = o["name"]
         return {
@@ -35,7 +79,8 @@ class Ad1FS:
             "sha1": md.get("sha1"),
             "oid": o["at"],
             "id": "ad1:%d" % o["at"],
-            "streams": [],
+            "streams": [{"name": n, "size": c["size"]}
+                        for n, c in self._streams(o).items()],
         }
 
     def _source_entry(self, sr, path):
@@ -88,7 +133,7 @@ class Ad1FS:
         out.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         return out
 
-    def _object_for(self, entry):
+    def _object_for(self, entry, stream=""):
         oid = entry.get("oid")
         if oid is None:
             return None
@@ -97,20 +142,21 @@ class Ad1FS:
             got = self.img.object(oid)
             if got is not None:
                 self._cache[oid] = got
+        if stream:
+            found = self._streams(got).get(stream) if got else None
+            if found is None:
+                raise UnsupportedStream("AD1", stream)
+            return found
         return got
 
     def read_file(self, entry, max_bytes=None, stream=""):
-        if stream:
-            raise UnsupportedStream("AD1", stream)
-        o = self._object_for(entry)
+        o = self._object_for(entry, stream)
         if o is None:
             return b""
         return self.img.read_object(o, max_bytes)
 
     def read_range(self, entry, off, length, stream=""):
-        if stream:
-            raise UnsupportedStream("AD1", stream)
-        o = self._object_for(entry)
+        o = self._object_for(entry, stream)
         if o is None:
             return b""
         return self.img.read_range(o, off, length)
@@ -120,6 +166,15 @@ class Ad1FS:
         if o is None:
             return {}
         md = self.img.metadata(o)
+        if md.get("class") == ad1_mod.CLASS_INDEX_NAME and not o["size"]:
+            return {"filesystem": "AD1", "recorded": md, "size": 0,
+                    "recovery": _t("ad1.index_name")}
+        streams, size = self._streams(o), o["size"]
+        if stream:
+            if stream not in streams:
+                raise UnsupportedStream("AD1", stream)
+            o = streams[stream]
+            md = self.img.metadata(o)
         chunks = []
         try:
             chunks = self.img.chunk_table(o)
@@ -135,6 +190,10 @@ class Ad1FS:
                           for c in chunks[:CHUNK_MAP_CAP]],
             "chunk_map_truncated": len(chunks) > CHUNK_MAP_CAP,
             "recorded": md,
+            "streams": ([{"name": "", "default": True, "size": size}]
+                        if streams else [])
+                       + [{"name": n, "size": c["size"]}
+                          for n, c in streams.items()],
             "note": ("A logical image holds selected files, not media. There "
                      "is no location on disk for this item, no slack and no "
                      "unallocated space around it — the offsets in this "

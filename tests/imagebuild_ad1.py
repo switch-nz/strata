@@ -181,10 +181,73 @@ def build_ad1(chunk_mutator=None):
     layout["readme.txt"] = readme
     _link_siblings(w, [docs, readme])
 
+    return _finish(w, docs, layout)
+
+
+def build_volume(files, streams=(), index_names=(), whole=()):
+    """An AD1 of a whole volume, as FTK Imager makes it: the source holds one
+    folder, "[root]", and the volume's folders lie in that.
+
+    files: {"Windows/a.txt": bytes}; streams: [(file, name, bytes)];
+    index_names: [(folder, name, size)], names left in a folder's index;
+    whole: files whose times fall on a whole second."""
+    w = _Writer()
+    layout = {"chunk_size": CHUNK_SIZE, "base": SEGMENT_HEADER}
+    tree = {}
+    for path, data in files.items():
+        at = tree
+        for part in path.split("/")[:-1]:
+            at = at.setdefault(part, {})
+        at[path.split("/")[-1]] = data
+
+    def item(kind, name, meta, data=b"", child=0):
+        raw = name.encode("utf-8")
+        table = _chunks(w, data, None, name)
+        return w.put(struct.pack("<5QII", 0, child, _meta_chain(w, meta),
+                                 table, len(data), kind, len(raw)) + raw)
+
+    def meta_of(data, mark, whole_second=False):
+        cut = 15 if whole_second else None
+        return [(2, 0x0002, mark), (3, 0x0003, str(len(data))),
+                (5, 0x0007, CREATED[:cut]), (5, 0x0008, MODIFIED[:cut]),
+                (5, 0x0009, ACCESSED[:cut]),
+                (1, 0x5001, hashlib.md5(data).hexdigest())]
+
+    def folder(name, holds, path):
+        rels = []
+        for n, what in holds.items():
+            here = (path + "/" + n).lstrip("/")
+            if isinstance(what, dict):
+                rels.append(folder(n, what, here))
+                continue
+            under = [item(TYPE_FILE, s, meta_of(d, "D"), d)
+                     for f, s, d in streams if f == here]
+            _link_siblings(w, under)
+            rels.append(item(1 if under else TYPE_FILE, n,
+                             meta_of(what, "1", here in whole), what,
+                             under[0] if under else 0))
+        for where, n, size in index_names:
+            if where == path:
+                empty = hashlib.md5(b"").hexdigest()
+                rels.append(item(2, n, [
+                    (2, 0x0002, "61"), (1, 0x5001, empty),
+                    (1, 0xA028, n), (3, 0xA029, str(size)),
+                    (3, 0xA02A, str(size)), (5, 0xA02B, CREATED),
+                    (5, 0xA02C, MODIFIED), (5, 0xA02D, MODIFIED),
+                    (5, 0xA02E, ACCESSED)]))
+        _link_siblings(w, rels)
+        return item(TYPE_DIR, name, [(2, 0x0002, "3"), (5, 0x0007, CREATED)],
+                    child=rels[0] if rels else 0)
+
+    return _finish(w, folder("[root]", tree, ""), layout,
+                   "E:\\:OS [NTFS]")
+
+
+def _finish(w, top, layout, source_name=None):
     src_meta = _meta_chain(w, [(1, 0x9005, "DATA"), (1, 0x9006, "1A2B-3C4D"),
                                (1, 0x900C, "Windows 10")])
-    raw = SOURCE_NAME.encode("utf-8")
-    source = w.put(struct.pack("<3Q16xII", 0, docs, src_meta, 0, len(raw))
+    raw = (source_name or SOURCE_NAME).encode("utf-8")
+    source = w.put(struct.pack("<3Q16xII", 0, top, src_meta, 0, len(raw))
                    + raw)
     layout["source"] = source
 

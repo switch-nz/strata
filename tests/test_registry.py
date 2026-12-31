@@ -358,6 +358,30 @@ class TransactionLog(unittest.TestCase):
         self.assertEqual(report["applied"], [])
         self.assertTrue(any("gap" in f for f in report["findings"]))
 
+    def test_a_damaged_first_change_is_a_gap(self):
+        # The first log's only entry is there and its content is damaged; the
+        # other log goes on from it.
+        a, b = (bytearray(build.build_log([build.log_entry(
+            n, len(self.fresh_bins), [(0, self.fresh_bins)])]))
+            for n in (40, 41))
+        a[512 + 200] ^= 0xFF
+        for logs in ([a, b], [b, a]):
+            new, report = reglog.recover(self.stale, [bytes(x) for x in logs])
+            self.assertIsNone(new)
+            self.assertEqual(report["applied"], [])
+            self.assertTrue(any("Change 40 is in a log but is damaged" in f
+                                for f in report["findings"]),
+                            report["findings"])
+
+    def test_a_damaged_last_change_leaves_those_before_it(self):
+        entries = [build.log_entry(n, len(self.fresh_bins),
+                                   [(0, self.fresh_bins)]) for n in (40, 41)]
+        log = bytearray(build.build_log(entries))
+        log[512 + len(entries[0]) + 200] ^= 0xFF
+        new, report = reglog.recover(self.stale, [bytes(log)])
+        self.assertIsNotNone(new)
+        self.assertEqual(report["applied"], [40])
+
     def test_entries_left_from_an_earlier_use_are_not_a_gap(self):
         entries = [build.log_entry(n, len(self.fresh_bins),
                                    [(0, self.fresh_bins)])

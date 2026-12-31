@@ -11,6 +11,31 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+These faults were found by running 0.27.2, unchanged, on one more public image that Strata had never
+been used on: an AD1 of a used Windows 11 computer. All but the first are in earlier releases too.
+
+**Look again at these, if done with 0.27.2 or earlier**: any AD1 of a Windows volume, and, with 0.27.2
+only, a dirty registry hive whose newest changes were applied although Strata also said that a log
+entry fails its data hash.
+
+### Fixed
+
+- **Registry changes were applied after one that is damaged.** When the first change in one log could
+  not be read, 0.27.2 applied those of the other log all the same and called the hive recovered.
+  Nothing is applied across such a gap now, and Strata says which change is damaged and which later
+  ones it left out.
+- **AD1: the logs beside a registry hive were not found**, nor the "-wal" file beside a database.
+  Strata said that there was no usable log and that the last changes could not be recovered, though
+  the logs were in the image.
+- **AD1: the Recycle Bin, the time zone and the Triage counts came out empty**, because the image puts
+  names of its own above the folders of the volume.
+- **AD1: named streams of files were not listed**, among them Zone.Identifier, which says that a file
+  was downloaded. They are listed and can be opened now.
+- **AD1: names left in a folder's index were listed as existing, empty files.** They are marked now as
+  names only, with the dates and the size that the index held.
+- **AD1: a date on a whole second** was shown as it stands in the image (20240331T203200), and left out
+  of the timeline when Strata ran on Python 3.10 or earlier.
+
 ### Validation
 
 - **Examiner validation pack for 0.27.2**
