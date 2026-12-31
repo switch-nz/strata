@@ -102,20 +102,28 @@ class Gone(unittest.TestCase):
         self.assertNotIn("/was.txt", self.all)      # it was only renamed
         self.assertEqual(self.fs.damage_texts(), [])
 
-    def test_content_and_what_is_said_of_it(self):
-        e = self.all["/Docs/gone.txt"]
-        self.assertEqual(e["size"], len(TEXT))
-        self.assertTrue(e["modified"])
-        self.assertEqual(self.fs.read_file(e), TEXT)
-        self.assertEqual(self.fs.read_range(e, 4, 5), TEXT[4:9])
-        text = self.fs.stat(e)["recovery"]
-        self.assertIn("in the volume's journal", text)
-        self.assertIn("2 of its 2 blocks have been given", text)
+    def free(self):
+        """The volume when nothing has taken the deleted file's blocks."""
         data = bytearray(self.data)
         for start, count in self.fs.allocation_fork.extents:
             data[start * BLOCK:(start + count) * BLOCK] = bytes(count * BLOCK)
-        self.assertIn("None of its 2 blocks", open_fs(bytes(data)).stat(e)[
-            "recovery"])
+        return open_fs(bytes(data))
+
+    def test_content_and_what_is_said_of_it(self):
+        e, free = self.all["/Docs/gone.txt"], self.free()
+        self.assertEqual(e["size"], len(TEXT))
+        self.assertTrue(e["modified"])
+        self.assertEqual(free.read_file(e), TEXT)
+        self.assertEqual(free.read_range(e, 4, 5), TEXT[4:9])
+        # An existing file has all of it now.
+        for read in (lambda: self.fs.read_file(e),
+                     lambda: self.fs.read_range(e, 4, 5)):
+            self.assertRaisesRegex(ValueError, "belongs to other files", read)
+        text = self.fs.stat(e)["recovery"]
+        self.assertIn("in the volume's journal", text)
+        self.assertIn("2 of its 2 blocks have been given", text)
+        self.assertIn("content of this deleted file is not shown", text)
+        self.assertIn("None of its 2 blocks", free.stat(e)["recovery"])
 
     def test_by_its_number(self):
         e = open_fs(bytes(self.data)).entry_by_node(903)
@@ -139,11 +147,11 @@ class Gone(unittest.TestCase):
         self.assertIn("not on the volume", fs.stat(top)["note"])
 
     def test_a_file_in_more_pieces_than_its_record_has(self):
-        e = dict(self.all["/Docs/gone.txt"], size=9000)
+        e, free = dict(self.all["/Docs/gone.txt"], size=9000), self.free()
         with self.assertRaisesRegex(ValueError, "first 8192 of"):
-            self.fs.read_file(e)
-        self.assertEqual(len(self.fs.read_range(e, 0, 8192)), 8192)
-        self.assertEqual(self.fs.damage_texts(), [])
+            free.read_file(e)
+        self.assertEqual(len(free.read_range(e, 0, 8192)), 8192)
+        self.assertEqual(free.damage_texts(), [])
 
     def test_content_that_is_nowhere_is_refused(self):
         for more, why in (({"_no_content": hfsgone.LINK}, "several names"),

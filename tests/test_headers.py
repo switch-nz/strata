@@ -31,6 +31,13 @@ def lost(data, length, at=0):
     return bytes(out)
 
 
+def content(fs, e):
+    try:
+        return fs.read_file(e)
+    except ValueError as exc:       # a deleted file whose space was reused
+        return str(exc)
+
+
 def opened(data):
     """(paths, the partition's entry, the file system) of a whole image."""
     source = BytesImage(data)
@@ -42,7 +49,7 @@ def opened(data):
     root = getattr(fs, "root_node", None)
     out = {}
     for e in filesearch.collect(fs, root):
-        out[e["path"]] = None if e["is_dir"] else fs.read_file(e)
+        out[e["path"]] = None if e["is_dir"] else content(fs, e)
     return out, part, fs
 
 

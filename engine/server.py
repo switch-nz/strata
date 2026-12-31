@@ -111,6 +111,7 @@ from .fs import streams as streams_mod
 from .fs import apfs as apfs_mod
 from .fs import zfs as zfs_mod
 from .fs import fatlost as fatlost_mod
+from .fs import reused as reused_mod
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "web")
@@ -1961,6 +1962,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": str(exc), "evidence": True})
         if isinstance(exc, ntfs_mod.EncryptedVolume):
             return self._send(400, {"error": str(exc)})     # no fault
+        if isinstance(exc, reused_mod.AnothersContent):
+            return self._send(400, {"error": str(exc), "reused": True})
         ref = uuid.uuid4().hex[:12]
         print("Strata error %s: %s\n%s"
               % (ref, exc, traceback.format_exc()))
@@ -6285,6 +6288,14 @@ class Handler(BaseHTTPRequestHandler):
             except _STREAM_ERRORS as exc:
                 return self._send(400,
                                   _stream_error(exc, body.get("stream") or ""))
+            except reused_mod.AnothersContent as exc:
+                # The name and the dates are still the file's own. The
+                # folder was made before the content was asked for.
+                if body.get("manifest", True) and not body.get("dest"):
+                    _manifest_failure(out_dir, entry, s, snap, exc)
+                s.case.log("export.refused", {"path": entry.get("path"),
+                                              "why": str(exc), "snap": snap})
+                raise
             out = {"path": safe, "bytes": n,
                    "stream": body.get("stream") or None,
                    "sha256": rec["sha256"], "manifest": rec}
@@ -6335,14 +6346,7 @@ class Handler(BaseHTTPRequestHandler):
                         failed += 1
                     except Exception as exc:
                         failed += 1
-                        _append_manifest(out_dir, {
-                            "source": p, "listed_size": t.get("size") or 0,
-                            "deleted": bool(t.get("deleted")),
-                            "modified": t.get("modified"),
-                            "exported_at": casedb_mod.utcnow(),
-                            "examiner": s.case.examiner,
-                            "snapshot": "" if snap is None else snap,
-                            "note": _t("server.export.failed", exc)}, s)
+                        _manifest_failure(out_dir, t, s, snap, exc)
                 s.case.log("export.folder", {"path": entry.get("path"),
                                              "dest": out_dir, "files": done,
                                              "failed": failed,
@@ -6816,6 +6820,18 @@ def _append_manifest(out_dir, rec, session):
             w.writeheader()
         w.writerow(_csv_safe(rec))
     return path
+
+def _manifest_failure(out_dir, entry, session, snap, exc):
+    """A line for a file whose content could not be exported."""
+    return _append_manifest(out_dir, {
+        "source": entry.get("path") or entry.get("name") or "item",
+        "listed_size": entry.get("size") or 0,
+        "deleted": bool(entry.get("deleted")),
+        "modified": entry.get("modified"),
+        "exported_at": casedb_mod.utcnow(),
+        "examiner": session.case.examiner,
+        "snapshot": "" if snap is None else snap,
+        "note": _t("server.export.failed", exc)}, session)
 
 _PLUGIN_LOCK = []
 

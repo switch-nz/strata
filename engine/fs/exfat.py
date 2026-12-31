@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs, slack_of
 from .damage import Damage, short_read
-from . import fatlost
+from . import fatlost, reused
 from .fat import AFTER_END, BAD_ENTRY, BROKEN, LOST
 import datetime
 import struct
@@ -396,12 +396,36 @@ class ExfatFS(fatlost.Lost):
         cut = max(0, cut)
         return data[:cut] + bytes(len(data) - cut)
 
+    def _all_used(self, runs):
+        """Whether the volume has every cluster of these runs as used."""
+        used = self._load_bitmap()
+        return all(
+            c - 2 >> 3 < len(used) and used[c - 2 >> 3] >> (c - 2 & 7) & 1
+            for r in runs for c in range(r["cluster"],
+                                         r["cluster"] + r["clusters"]))
+
+    def taken_by(self, entry, stream=""):
+        runs = self.runs(entry) if entry["size"] and \
+            entry.get("deleted") else ()
+        if not runs or not self._all_used(runs):
+            return None
+
+        def chain(e):
+            whole, size = self._dir_streams.get(
+                e["start_cluster"], (False, 0)) if e["is_dir"] else (
+                    e.get("contiguous"), e["size"])
+            return self.chain(e["start_cluster"], whole, size)
+        return reused.by_place(self, runs,
+                               lambda: reused.listed(self, chain),
+                               reused.moved(entry))
+
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
             raise UnsupportedStream("exFAT", stream)
         size = entry["size"]
         if not entry.get("start_cluster") or not size:
             return b""
+        reused.refuse(self, entry)
         limit = size if max_bytes is None else min(size, max_bytes)
         out = bytearray()
         for r in self.runs(entry):
@@ -418,6 +442,7 @@ class ExfatFS(fatlost.Lost):
         size = entry["size"]
         if not entry.get("start_cluster") or not size:
             return b""
+        reused.refuse(self, entry)
         length = min(length, max(0, size - off))
         got = read_runs(self.source, self.runs(entry), off, length)
         self._told_short(entry, len(got), length)
@@ -465,6 +490,7 @@ class ExfatFS(fatlost.Lost):
                     "Directory entry deleted and the FAT chain released. "
                     "Content assumed contiguous from the start cluster; verify "
                     "before relying on it.")
+                reused.tell(self, entry, info)
         return info
 
     def damage_texts(self):

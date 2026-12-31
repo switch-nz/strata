@@ -3,6 +3,7 @@ files, for hashes, tags and whatever else a case keeps about them."""
 
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -23,13 +24,21 @@ from test_index_api import Api                              # noqa: E402
 
 
 def volume():
-    """HELLO.TXT's cluster was a deleted file's before, which was longer."""
+    """HELLO.TXT's cluster was a deleted file's before, which was longer: its
+    second cluster is still free, so what is there is shown with a warning."""
     data = bytearray(build.build_fat(16))
-    listed = {e["name"]: e for e in fat.FatFS(
-        BytesImage(bytes(data))).listdir(0)}
+    fs = fat.FatFS(BytesImage(bytes(data)))
+    listed = {e["name"]: e for e in fs.listdir(0)}
     hello, over = listed["HELLO.TXT"], listed["_ELETED.TXT"]
+    start = over["start_cluster"]
+    struct.pack_into("<H", data, hello["entry_offset"] + 26, start)
+    for n in range(fs.num_fats):
+        at = (fs.reserved_sectors + n * fs.fat_size) * fs.bytes_per_sector
+        struct.pack_into("<H", data, at + 2 * start, 0xFFFF)
+    at = fs.cluster_offset(start)
+    data[at:at + over["size"]] = b"plain text".ljust(over["size"], b".")
     data[over["entry_offset"]:over["entry_offset"] + 32] = build.short_entry(
-        b"\xE5AST    TXT", 0x20, hello["start_cluster"], 400)
+        b"\xE5AST    TXT", 0x20, start, over["size"])
     return bytes(data)
 
 

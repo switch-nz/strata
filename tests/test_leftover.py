@@ -45,10 +45,17 @@ def lost(layout):
             if p.get("lost")]
 
 
+def content(fs, e):
+    try:
+        return fs.read_file(e)
+    except ValueError as exc:       # a deleted file whose space was reused
+        return str(exc)
+
+
 def files(source, layout, at):
     part = next(p for p in layout["partitions"] if p["offset"] == at)
     fs = ntfs.open_fs(volume.region(source, layout, part))
-    return {e["path"]: None if e["is_dir"] else fs.read_file(e)
+    return {e["path"]: None if e["is_dir"] else content(fs, e)
             for e in filesearch.collect(fs, getattr(fs, "root_node", None))}
 
 

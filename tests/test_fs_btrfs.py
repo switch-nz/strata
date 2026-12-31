@@ -134,6 +134,10 @@ class Reads(unittest.TestCase):
         st = self.fs.stat(gone["reused.bin"])
         self.assertEqual(st["blocks_reused"], 1)
         self.assertIn("given to other files", st["recovery"])
+        self.assertIn("is not shown", st["recovery"])
+        for e in (gone["reused.bin"], {"inode": gone["reused.bin"]["inode"]}):
+            with self.assertRaisesRegex(ValueError, "belongs to other files"):
+                self.fs.read_file(e)
 
     def test_deleted_folders(self):
         inner = named(self.fs, self.root["gone-folder"]["inode"],

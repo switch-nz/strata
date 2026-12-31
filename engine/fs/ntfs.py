@@ -7,7 +7,7 @@ import struct
 import datetime
 import threading
 
-from . import lznt1, ntfsnames, ntfsreplay, wof
+from . import lznt1, ntfsnames, ntfsreplay, reused, wof
 from .. import native
 
 STANDARD_INFORMATION = 0x10
@@ -1117,9 +1117,73 @@ class NtfsFS:
                 lambda text: _note(self.findings, text))
         return got
 
+    def _all_used(self, runs):
+        """Whether the volume has every cluster of these runs as used."""
+        rec = self.record(6)
+        bits = next((a for a in rec.data_attrs() if not a.name), None) \
+            if rec else None
+        for r in runs if bits is not None else ():
+            at, end = r["cluster"], r["cluster"] + r["clusters"]
+            while at < end:
+                first = at // 8
+                raw = self.read_attr_range(bits, first, min(
+                    1 << 20, (end + 7) // 8 - first))
+                last = min(end, (first + len(raw)) * 8)
+                if last <= at:
+                    return False
+                want = (1 << last - at) - 1
+                if int.from_bytes(raw, "little") >> at - first * 8 & want \
+                        != want:
+                    return False
+                at = last
+        return bits is not None
+
+    def _owned(self):
+        """(start, end, who) of what each existing record has: its content,
+        and what the volume keeps of it, such as a folder's index."""
+        out, size = [], self.cluster_size
+        for n in range(int(self.record_count)):
+            rec = self.record(n, cache=False, follow_list=False)
+            if rec is None or not rec.in_use:
+                continue
+            for a in rec.attrs:
+                for lcn, count in () if a.resident else a.runs:
+                    if lcn is not None:
+                        out.append((lcn * size, (lcn + count) * size,
+                                    n if not rec.base_reference else
+                                    rec.base_reference & REF_MASK))
+        return out
+
+    def _path_of(self, n):
+        """The path of an existing record, for naming it."""
+        parts, seen = [], set()
+        while n != ROOT and n not in seen and len(parts) < 64:
+            seen.add(n)
+            rec = self.record(n, cache=False)
+            if rec is None:
+                break
+            parts.append(rec.best_name() or "record %d" % n)
+            n = ROOT if rec.parent is None else rec.parent
+        return "/" + "/".join(reversed(parts))
+
+    def taken_by(self, entry, stream=""):
+        rec = self.record(entry["mft"]) if entry["mft"] < LEFT else None
+        if rec is None or rec.in_use:
+            return None
+        name = wof.STREAM if not stream and self._compact_os(rec) \
+            is not None else stream
+        runs = [r for a in rec.data_attrs() if a.name == name
+                for r in (() if a.resident else self.attribute_extents(a))
+                if not r["sparse"]]
+        if not runs or not self._all_used(runs):
+            return None
+        got = reused.by_place(self, runs, self._owned)
+        return got and reused.AnothersContent(self._path_of(got.owner))
+
     def read_file(self, entry, max_bytes=None, stream=""):
         if entry["mft"] >= LEFT:
             raise ValueError(LEFT_NO_CONTENT)
+        reused.refuse(self, entry, stream)
         rec = self.record(entry["mft"])
         if not rec:
             return no_record(entry)
@@ -1141,6 +1205,7 @@ class NtfsFS:
     def read_range(self, entry, off, length, stream=""):
         if entry["mft"] >= LEFT:
             raise ValueError(LEFT_NO_CONTENT)
+        reused.refuse(self, entry, stream)
         rec = self.record(entry["mft"])
         if not rec:
             return no_record(entry)
@@ -1684,6 +1749,7 @@ class NtfsFS:
         elif gone:
             info["note"] = " ".join(
                 t for t in (gone, info.get("note")) if t)
+        reused.tell(self, entry, info)
         return info
 
     @staticmethod
