@@ -13,7 +13,18 @@ def _find_dir(fs, root, *names):
     presence check is allowed, not a walk of the tree. Returns
     (node, path) for the last name found, or (None, None) as soon as one
     is missing."""
-    node, path = root, "/"
+    # An AD1 puts names of its own above each volume's top folder.
+    tops = getattr(fs, "volume_tops", None)
+    if tops and root == getattr(fs, "root_node", None):
+        for node, path in tops():
+            got = _walk_down(fs, node, path, names)
+            if got[0] is not None:
+                return got
+        return None, None
+    return _walk_down(fs, root, "/", names)
+
+
+def _walk_down(fs, node, path, names):
     for name in names:
         low = name.lower()
         found = next((e for e in _safe_listdir(fs, node, path)

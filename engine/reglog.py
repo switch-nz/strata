@@ -85,7 +85,9 @@ def hive_sequences(hive):
     return seq1, seq2, hbins
 
 def parse_log(raw):
-    out = {"entries": [], "findings": [], "base_sequence": None}
+    # "damaged" is the number of an entry that is there but cannot be used.
+    out = {"entries": [], "findings": [], "base_sequence": None,
+           "damaged": None}
     if len(raw) < LOG_ENTRY_START:
         out["findings"].append("The log is shorter than its own base block.")
         return out
@@ -99,6 +101,11 @@ def parse_log(raw):
             break
         size, flags, seq, hbins, pages = struct.unpack_from("<IIIII", raw,
                                                             pos + 4)
+        want = out["base_sequence"]
+        if want is not None:
+            want += len(out["entries"])
+        if seq == want:
+            out["damaged"] = seq            # until it proves whole, below
         if size < 512 or size % 512 or pos + size > len(raw):
             out["findings"].append(
                 "A log entry at 0x%X declares an implausible size (%d); the "
@@ -141,6 +148,7 @@ def parse_log(raw):
             "sequence": seq, "flags": flags, "hbins_size": hbins,
             "pages": refs, "offset": pos, "size": size,
         })
+        out["damaged"] = None
         pos += size
     return out
 
@@ -196,12 +204,14 @@ def recover(hive, logs):
     report["primary"], report["secondary"] = seq1, seq2
     report["dirty"] = seq1 != seq2
 
-    entries, skipped = {}, 0
+    entries, skipped, damaged = {}, 0, []
     for raw in logs or ():
         got = parse_log(raw)
         report["findings"].extend(got["findings"])
         run, over = _run(got)
         skipped += over
+        if got["damaged"] is not None:
+            damaged.append(got["damaged"])
         for e in run:
             entries.setdefault(e["sequence"], (e, raw))
     report["log_sequences"] = sorted(entries)
@@ -243,6 +253,16 @@ def recover(hive, logs):
             "between are missing. Nothing is applied across a gap, so the "
             "hive is reported as it stands, dirty."
             % (start, want - 1, min(beyond), max(beyond)))
+        return None, report
+    # The first change of a log can be there and be damaged. Those after it,
+    # in the other log, then follow a change that is missing.
+    lost = [n for n in damaged if seq2 <= n < start and n not in entries]
+    if lost:
+        report["findings"].append(
+            "Change %d is in a log but is damaged, so it cannot be read. The "
+            "logs hold later ones, %d to %d. Nothing is applied across a "
+            "gap, so the hive is reported as it stands, dirty, without them."
+            % (max(lost), start, max(entries)))
         return None, report
     skipped += len(beyond)
     if skipped:

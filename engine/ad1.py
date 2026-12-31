@@ -14,7 +14,13 @@ IMAGE_MAGIC = b"ADLOGICALIMAGE\x00\x00"
 TYPE_FILE = 0
 TYPE_DIR = 5
 
+# What an item was on the disk, as its metadata gives it. A plain file or
+# folder needs no such mark here.
+CLASS_STREAM = "D"          # a named stream of the file it lies under
+CLASS_INDEX_NAME = "61"     # a name left in the folder's own index, no file
+
 KEYS = {
+    0x0002: "class",
     0x0003: "logical_size",
     0x0004: "physical_size",
     0x0007: "created",
@@ -27,6 +33,11 @@ KEYS = {
     0xA009: "group_sid",
     0xA00A: "group_name",
     0xA028: "source_name",
+    0xA02A: "index_size",
+    0xA02B: "index_created",
+    0xA02C: "index_modified",
+    0xA02D: "index_changed",
+    0xA02E: "index_accessed",
 }
 
 IMAGE_KEYS = {
@@ -38,7 +49,7 @@ IMAGE_KEYS = {
     0x900C: "source_os",
 }
 
-_TS = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})\.(\d+)$")
+_TS = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:\.(\d+))?$")
 
 _SOURCE = re.compile(
     r"^(?P<image>[^:]*):Partition\s+(?P<number>\d+)\s*\[(?P<size>[^\]]*)\]"
@@ -82,12 +93,14 @@ class Ad1Error(ValueError):
 def looks_like_ad1(head):
     return head[:len(SEGMENT_MAGIC)] == SEGMENT_MAGIC
 
-def _ts(text):
+def timestamp(text):
     m = _TS.match(text or "")
     if not m:
         return text or None
     y, mo, d, h, mi, s, frac = m.groups()
-    return "%s-%s-%sT%s:%s:%s.%sZ" % (y, mo, d, h, mi, s, frac[:6])
+    # A time on a whole second is written without a fraction.
+    return "%s-%s-%sT%s:%s:%s%sZ" % (y, mo, d, h, mi, s,
+                                     "." + frac[:6] if frac else "")
 
 class Ad1Segments:
 
@@ -287,21 +300,31 @@ class Ad1:
         names = names or KEYS
         out = {}
         at, seen = rel, set()
+        # An item has up to a few hundred short records, mostly one after
+        # another: read them together.
+        start, held = 0, b""
+
+        def take(where, length):
+            nonlocal start, held
+            if not start <= where <= where + length <= start + len(held):
+                start, held = where, self._read(where, max(length, 8192))
+            return held[where - start:where - start + length]
+
         while at and at not in seen:
             seen.add(at)
-            r = self._read(at, 20)
+            r = take(at, 20)
             if len(r) < 20:
                 break
             nxt, kind, key, ln = struct.unpack_from("<QIII", r, 0)
             if ln > (1 << 16):
                 break
-            raw = self._read(at + 20, ln)
+            raw = take(at + 20, ln)
             text = raw.decode("utf-8", "replace")
             name = names.get(key)
             if name is None:
                 out.setdefault("unknown", {})["0x%04X" % key] = text
             elif kind == 5:
-                out[name] = _ts(text)
+                out[name] = timestamp(text)
             else:
                 out[name] = text
             at = nxt

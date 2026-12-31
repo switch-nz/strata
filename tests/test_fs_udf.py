@@ -2,6 +2,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -97,6 +98,24 @@ class Reading(unittest.TestCase):
         got = tree(fs)
         self.assertNotIn("/a.txt", got)
         self.assertIn("/old", got)
+        self.assertIn("damaged", fs.findings[0])
+
+    def test_a_folder_whose_size_is_far_too_large(self):
+        # The empty bytes after its names are passed over in one go.
+        fs = udf.Udf(Img(self.simple()))
+        data = b.ident("a.txt", 2) + bytes(8 << 20) + b"\1\1\1\1" * 3 + \
+            b.ident("b.txt", 3) + bytes(8 << 20)
+        looked = []
+
+        class Counted(bytes):
+            def __getitem__(self, at):
+                looked.append(at)
+                return bytes.__getitem__(self, at)
+        with mock.patch.object(fs, "_content", return_value=Counted(data)):
+            got = [udf.text(name) for _flags, name, _node in
+                   fs._identifiers({"size": len(data)})]
+        self.assertEqual(got, ["a.txt", "b.txt"])
+        self.assertLess(len(looked), 50)
         self.assertIn("damaged", fs.findings[0])
 
     def test_a_folder_inside_itself(self):

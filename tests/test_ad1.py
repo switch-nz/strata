@@ -3,6 +3,7 @@ fed a single-segment image from imagebuild_ad1."""
 
 import hashlib
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -11,7 +12,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import imagebuild_ad1 as build                                    # noqa: E402
-from engine import ad1, ewf                                       # noqa: E402
+import imagebuild_registry as registry_build                      # noqa: E402
+from engine import ad1, artifacts, ewf, recyclebin, server        # noqa: E402
 from engine.fs import ad1fs, ntfs                                 # noqa: E402
 
 CS = build.CHUNK_SIZE
@@ -252,6 +254,101 @@ class DamagedChunks(Ad1Case):
         self.assertEqual(got[CS:2 * CS], bytes(CS))
         self.assertEqual(got[2 * CS:], BIG[2 * CS:])
         self.assertTrue(fs.img.findings)
+
+
+def record(name, size):
+    """A Recycle Bin record ($I) of Windows 10."""
+    raw = (name + "\0").encode("utf-16-le")
+    return struct.pack("<QQQI", 2, size, 0x01DA76E0D2F80000,
+                       len(raw) // 2) + raw
+
+
+class WholeVolume(unittest.TestCase):
+    """An AD1 of a whole volume, where "E:\\:OS [NTFS]" and "[root]" lie above
+    the volume's own folders."""
+
+    HIVE = "Windows/System32/config/SYSTEM"
+    BIN = "$Recycle.Bin/S-1-5-21-1-2-3-1001/"
+
+    def setUp(self):
+        stale, log, _bins = registry_build.build_dirty_pair()
+        self.stale = stale
+        files = {
+            self.HIVE: stale, self.HIVE + ".LOG1": log,
+            self.BIN + "$IABCDEF.txt": record("C:\\Users\\a\\plan.txt", 4),
+            self.BIN + "$RABCDEF.txt": b"plan",
+            # A folder's index is an item in the folder; it is no record.
+            "$Recycle.Bin/$I30": bytes(64), self.BIN + "$I30": bytes(64),
+            "Windows/Prefetch/A.EXE-1.pf": b"MAM",
+            "Users/a/setup.exe": b"MZ setup", "Users/a/old.dll": b"old",
+        }
+        data, _ = build.build_volume(
+            files, whole=("Users/a/old.dll",),
+            streams=[("Users/a/setup.exe", "Zone.Identifier",
+                      b"[ZoneTransfer]\r\nZoneId=3\r\n")],
+            index_names=[("Users/a", "gone.docx", 1234)])
+        self.dir = tempfile.mkdtemp(prefix="strata-ad1-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "volume.ad1")
+        with open(self.path, "wb") as fh:
+            fh.write(data)
+        img = ewf.open_image(self.path)
+        self.addCleanup(img.close)
+        self.fs = ntfs.open_fs(img)
+
+    def at(self, path):
+        return server._resolve_path(self.fs, path)
+
+    def folder(self, path):
+        e = self.at(path)
+        return by_name(self.fs.listdir(e["oid"], e["path"]))
+
+    def test_a_path_from_the_volumes_top_is_found(self):
+        e = self.at("/windows/system32/config/system")
+        self.assertEqual(e["path"], "/E:\\:OS [NTFS]/[root]/" + self.HIVE)
+        self.assertEqual(self.at(e["path"])["oid"], e["oid"])
+        self.assertIsNone(self.at("/Windows/nothing"))
+
+    def test_the_logs_beside_a_hive_are_found(self):
+        got = server._beside(self.fs, self.at("/" + self.HIVE),
+                             (".log1", ".log2"))
+        self.assertEqual([e["name"] for e in got], ["SYSTEM.LOG1"])
+
+    def test_the_recycle_bin_is_read(self):
+        got = recyclebin.scan(self.fs, self.fs.listdir, self.fs.root_node)
+        self.assertEqual(got["bins"], 1)
+        self.assertEqual([i.get("original_path") for i in got["items"]],
+                         ["C:\\Users\\a\\plan.txt"])
+        self.assertEqual(got["findings"], [])
+        there = artifacts.presence(self.fs, self.fs.root_node)
+        self.assertTrue(there["recyclebin"]["found"], there)
+        self.assertTrue(there["prefetch"]["found"], there)
+
+    def test_named_streams_are_listed_and_read(self):
+        e = self.folder("/Users/a")["setup.exe"]
+        self.assertEqual(e["streams"], [{"name": "Zone.Identifier",
+                                         "size": 26}])
+        self.assertEqual(self.fs.read_file(e), b"MZ setup")
+        self.assertIn(b"ZoneId=3", self.fs.read_file(
+            e, stream="Zone.Identifier"))
+        self.assertEqual(self.fs.read_range(e, 1, 12, "Zone.Identifier"),
+                         b"ZoneTransfer")
+        self.assertEqual(self.fs.stat(e, "Zone.Identifier")["size"], 26)
+        with self.assertRaises(ValueError):
+            self.fs.read_file(e, stream="other")
+
+    def test_a_name_left_in_the_index_is_not_a_file(self):
+        e = self.folder("/Users/a")["gone.docx"]
+        self.assertTrue(e["deleted"])
+        self.assertTrue(e["name_only"])
+        self.assertEqual(e["size_was"], 1234)
+        self.assertEqual(e["created"], "2024-03-15T10:20:31.125Z")
+        self.assertIsNone(e.get("md5"))
+        self.assertIn("not in the image", self.fs.stat(e)["recovery"])
+
+    def test_a_time_on_a_whole_second(self):
+        e = self.folder("/Users/a")["old.dll"]
+        self.assertEqual(e["modified"], "2024-03-15T13:45:30Z")
 
 
 class _Bytes(object):

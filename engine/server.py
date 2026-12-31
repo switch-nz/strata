@@ -8022,9 +8022,22 @@ def _detect_timezone(s, fs, part):
     return out
 
 def _resolve_path(fs, path):
-    node = _root_node(fs)
-    here = ""
-    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    """The entry at a path. In a container that puts names of its own above
+    a volume's top folder (an AD1), a path from the volume's top is looked
+    for in each volume, and a full path from the container's top."""
+    tops = getattr(fs, "volume_tops", None)
+    if tops is None:
+        return _resolve_from(fs, _root_node(fs), "",
+                             path.replace("\\", "/"))
+    # Its own names may hold a backslash ("E:\\:OS [NTFS]").
+    for node, top in [(_root_node(fs), "")] + tops():
+        hit = _resolve_from(fs, node, top, path)
+        if hit is not None:
+            return hit
+    return None
+
+def _resolve_from(fs, node, here, path):
+    parts = [p for p in path.split("/") if p]
     for i, want in enumerate(parts):
         try:
             listing = fs.listdir(node, here or "/")

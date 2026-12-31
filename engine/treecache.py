@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 
-VERSION = 8
+VERSION = 9
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
