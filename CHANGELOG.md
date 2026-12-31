@@ -11,6 +11,10 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-31
+
+This release only corrects faults.
+
 These faults were found by running 0.27.1, unchanged, on eleven more public disks (six Windows, five
 Mac), nine of which Strata had never been used on. All of them are in earlier releases too.
 
@@ -18,6 +22,15 @@ Mac), nine of which Strata had never been used on. All of them are in earlier re
 Windows 8.1 or later when the hive was "dirty" (its newest changes were left out), any encrypted
 volume of a Mac with a T2 chip or Apple silicon that was given up because of its password, and lists
 read from an APFS volume that was still locked.
+
+**Known limits:**
+
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could still not be reached. They agreed in the
+  checks of 0.25.0.
+- **Two public disks with Windows 11** that were chosen for the same check could not be downloaded
+  yet, so they are not among the eleven.
+- The other limits named in the notes of 0.27.1 and 0.27.0 still hold.
 
 ### Fixed
 
