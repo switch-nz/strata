@@ -224,6 +224,15 @@ def _recovered(r):
                 and (r.get("page") is not None or r.get("from")))
 
 
+def _apart(r):
+    """Whether a row is deleted or recovered, and is listed apart from the
+    others. That an app marked something as deleted is a record like any
+    other, so that does not count."""
+    return bool(r.get("deleted") or r.get("older") or r.get("leftover")
+                or r.get("file_deleted")
+                or (r.get("_file") or {}).get("deleted"))
+
+
 def _recovered_ref(r):
     return _t("lists.ref.page", r["page"]) if r.get("page") is not None \
         else r.get("from")
@@ -1039,7 +1048,7 @@ class Row:
         return {"section": self.section.name, "key": self.key(),
                 "title": self.title, "source": self.source,
                 "record": None if self.record is None else str(self.record),
-                "cells": self.cells()}
+                "cells": self.cells(), "deleted": self.apart()}
 
     def entry(self):
         return self.section.entry(self.raw) or None
@@ -1048,6 +1057,9 @@ class Row:
         r = self.raw
         return bool(r.get("deleted") or r.get("deleted_flag")
                     or (r.get("_file") or {}).get("deleted"))
+
+    def apart(self):
+        return _apart(self.raw)
 
     def happened(self):
         """[(time, what happened)]: only what the record says."""
@@ -1086,6 +1098,7 @@ class Reading:
         self.list = LISTS[kind]
         self._rows = {}
         self._found = {}
+        self._ordered = {}
 
     def sections(self):
         return [s.name for s in self.list.sections]
@@ -1116,6 +1129,17 @@ class Reading:
                 i for i, row in enumerate(self.rows(section))
                 if words in row.words()]}
         return self._found["at"]
+
+    def ordered(self, section, words=""):
+        """(the places find() gives, with the deleted and recovered rows
+        after the others, how many of those there are)."""
+        if self._ordered.get("for") != (section, words):
+            raw, at = self.raw(section), self.find(section, words)
+            gone = [i for i in at if _apart(raw[i])]
+            if gone:
+                at = [i for i in at if not _apart(raw[i])] + gone
+            self._ordered = {"for": (section, words), "is": (at, len(gone))}
+        return self._ordered["is"]
 
     def count(self):
         return sum(len(self.raw(s)) for s in self.sections())
@@ -1157,16 +1181,19 @@ def _csv(section, rows, exhibit, volume, safe):
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow([c.key for c in section.columns] + [
-        "time_zone", "source_file", "source_record", "exhibit", "volume"])
-    n = 0
+        "time_zone", "source_file", "source_record", "deleted_or_recovered",
+        "exhibit", "volume"])
+    n = gone = 0
     for row in rows:
         n += 1
+        gone += row.apart()
         vals = [row.values[c.key] for c in section.columns] + [
-            row.zone(), row.source, row.record, exhibit, volume]
+            row.zone(), row.source, row.record,
+            _t("lists.yes") if row.apart() else "", exhibit, volume]
         w.writerow(safe(dict(enumerate(
             "; ".join(v) if isinstance(v, list) else v
             for v in vals))).values())
-    return n, "\ufeff" + buf.getvalue()
+    return n, gone, "\ufeff" + buf.getvalue()
 
 
 def export(reading, exhibit, volume, about, safe):
@@ -1176,7 +1203,9 @@ def export(reading, exhibit, volume, about, safe):
     out, total, held = io.BytesIO(), 0, []
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for s in reading.list.sections:
-            n, text = _csv(s, reading.rows(s.name), exhibit, volume, safe)
+            at, _gone = reading.ordered(s.name)
+            n, gone, text = _csv(s, (reading.row(s.name, i) for i in at),
+                                 exhibit, volume, safe)
             if not n and len(reading.list.sections) > 1:
                 held.append("%s: 0" % name_of(reading.kind, s.name))
                 continue
@@ -1187,6 +1216,8 @@ def export(reading, exhibit, volume, about, safe):
             held.append("%s: %s, %d. SHA-256 %s" % (
                 name, name_of(reading.kind, s.name), n,
                 hashlib.sha256(data).hexdigest()))
+            if gone:
+                held.append("  " + _t("lists.export.apart", gone))
         lines = about + ["", _t("lists.export.files")] + held + [
             "", _t("lists.export.how"), "", _t("lists.export.columns")] + [
             "%s: %s" % (k, v) for k, v in dict(

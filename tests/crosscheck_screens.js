@@ -158,7 +158,7 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       const heads = [...document.querySelectorAll('#dirlist thead th')]
         .map(x => x.innerText.trim().toLowerCase());
       const at = heads.findIndex(x => x.startsWith('modified'));
-      return [...document.querySelectorAll('#dirlist tbody tr')].map(tr => ({
+      return [...document.querySelectorAll('#dirlist tbody tr:not(.is-apart)')].map(tr => ({
         name: [...tr.querySelector('.nm').childNodes].filter(n => n.nodeType === 3)
           .map(n => n.data).join(''),
         modified: tr.children[at].innerText }));
@@ -297,7 +297,7 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       await page.click('#list-open');
       await page.waitForSelector('.list-rows tbody tr', { timeout: 20000 });
       const got = { saved, table: await page.innerText('.list-rows') };
-      await page.click('.list-rows tbody tr:first-child input');
+      await page.click('.list-rows tbody tr:not(.is-apart) input');
       await page.waitForFunction(() => / 1$/.test(
         document.querySelector('#list-chosen').textContent), null,
                                  { timeout: 10000 });

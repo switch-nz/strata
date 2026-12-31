@@ -169,12 +169,7 @@ class Volumes(unittest.TestCase):
 class Exported(test_index_api.Api):
 
     def test_name_and_dates_are_in_the_manifest(self):
-        # The session of this test's own client.
-        s = next(rec["session"]
-                 for rec in list(server.REGISTRY._sessions.values())
-                 if rec["session"].current is not None and
-                 rec["session"].current.path.startswith(self.dir))
-        s.pin()
+        s = self.session
         part = next(p["offset"] for p in s.current.volumes["partitions"]
                     if p.get("allocated"))
         fs = s.fs(part)

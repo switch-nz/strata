@@ -689,13 +689,18 @@ class Case:
         self._migrate_evidence_definition()
         self._migrate_tagged_items()
         self._add_columns("evidence", ("verification", "TEXT"))
+        # Where a file is from (engine/origin.py). Empty in what an older
+        # version kept.
+        self._add_columns("tagged_items", ("came_from", "TEXT"))
+        self._add_columns("file_hashes", ("came_from", "TEXT"))
+        self._add_columns("report_rows", ("deleted", "INTEGER"))
         self._add_columns("saved_searches", ("summary", "TEXT"))
         self._add_columns("attack_tags", ("target_label", "TEXT"))
         self._add_columns(
             "search_hits", ("evidence_id", "INTEGER"), ("part", "INTEGER"),
             ("snap", "TEXT"), ("snap_name", "TEXT"), ("kind", "TEXT"),
             ("raw", "INTEGER"), ("offset", "INTEGER"),
-            ("more_in_file", "INTEGER"))
+            ("more_in_file", "INTEGER"), ("came_from", "TEXT"))
         self.index_reset = False
         self.index_db = None
         self.index_pending = 0
@@ -1859,7 +1864,7 @@ class Case:
 
     @_writes
     def tag_item(self, evidence_id, item, tag, note="", part=0, snap=None,
-                 snap_name=None):
+                 snap_name=None, came_from=None):
         node = str(node_key(item))
         if snap is not None:
             # The same file in a snapshot is an item of its own.
@@ -1867,7 +1872,8 @@ class Case:
         cur = self.db.execute(
             "INSERT INTO tagged_items (evidence_id,part,node,path,name,size,"
             "is_dir,deleted,tag,note,created_at,examiner,modified,accessed,"
-            "file_created,contiguous,snap,snap_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "file_created,contiguous,snap,snap_name,came_from) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node,tag) DO UPDATE SET note=excluded.note",
             (evidence_id, part, node, item.get("path"), item.get("name"),
              item.get("size"), int(bool(item.get("is_dir"))),
@@ -1875,7 +1881,7 @@ class Case:
              item.get("modified"), item.get("accessed"), item.get("created"),
              int(bool(item.get("contiguous")))
              if item.get("contiguous") is not None else None,
-             None if snap is None else str(snap), snap_name))
+             None if snap is None else str(snap), snap_name, came_from))
         self.db.commit()
         self.log("item.tag", {"evidence_id": evidence_id, "part": part,
                               "path": item.get("path"), "name": item.get("name"),
@@ -2011,8 +2017,9 @@ class Case:
         self.db.executemany(
             "INSERT INTO search_hits (search_id,name,path,node,size,is_dir,"
             "deleted,where_found,term,context,file_offset,encoding,modified,"
-            "evidence_id,part,snap,snap_name,kind,raw,offset,more_in_file) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "evidence_id,part,snap,snap_name,kind,raw,offset,more_in_file,"
+            "came_from) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(sid, h.get("name"), h.get("path"),
               str(node_key(h.get("entry") or h)),
               h.get("size"), int(bool(h.get("is_dir"))),
@@ -2025,7 +2032,7 @@ class Case:
               None if h.get("snap") is None else str(h["snap"]),
               h.get("snap_name"), h.get("kind"),
               int(bool(h.get("raw"))), h.get("offset"),
-              h.get("more_in_file")) for h in hits])
+              h.get("more_in_file"), h.get("came_from")) for h in hits])
         self.db.commit()
         self.log("search.save", {"evidence_id": evidence_id, "part": part,
                                  "name": name, "hits": len(hits),
@@ -2070,16 +2077,17 @@ class Case:
              if "@" in (r["node"] or "")})
         self.db.executemany(
             "INSERT INTO file_hashes (evidence_id,part,node,path,name,size,"
-            "deleted,md5,sha1,sha256,fuzzy,read_bytes,computed_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "deleted,md5,sha1,sha256,fuzzy,read_bytes,came_from,"
+            "computed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(evidence_id,part,node) DO UPDATE SET "
             "size=excluded.size, md5=excluded.md5, sha1=excluded.sha1, sha256=excluded.sha256, "
             "fuzzy=excluded.fuzzy, "
-            "read_bytes=excluded.read_bytes, computed_at=excluded.computed_at",
+            "read_bytes=excluded.read_bytes, came_from=excluded.came_from, "
+            "computed_at=excluded.computed_at",
             [(evidence_id, part, r["node"], r.get("path"), r.get("name"),
               r.get("size"), int(bool(r.get("deleted"))), r.get("md5"),
               r.get("sha1"), r.get("sha256"), r.get("fuzzy"), r.get("read"),
-              utcnow())
+              r.get("came_from"), utcnow())
              for r in rows])
         self.db.commit()
         return len(rows)
@@ -2179,11 +2187,12 @@ class Case:
                 n += self.db.execute(
                     "INSERT OR IGNORE INTO report_rows (evidence_id, part, "
                     "kind, section, key, read_id, title, source, record, "
-                    "cells, examiner, chosen_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "cells, deleted, examiner, chosen_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (evidence_id, part, kind, r["section"], r["key"], rid,
                      r["title"], r["source"], r["record"],
-                     json.dumps(r["cells"]), self.examiner,
+                     json.dumps(r["cells"]),
+                     int(bool(r.get("deleted"))), self.examiner,
                      utcnow())).rowcount
         if n:
             self.log("report.rows", {

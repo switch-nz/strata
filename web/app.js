@@ -1665,7 +1665,8 @@ async function listInto(holder, part, nodeId, depth, path, dirName) {
     el.title = r.fs.damage.join('\n');
     frag.appendChild(el);
   }
-  for (const e of r.entries) {
+  for (const e of r.entries.filter(x => !x.deleted)
+    .concat(r.entries.filter(x => x.deleted))) {
     const childId = nodeValue(e);
     frag.appendChild(node({
       label: e.tree_label || e.name,
@@ -3005,6 +3006,7 @@ async function showEntry(e, part, from = null, stream = null) {
       e.name_only ? !e.is_dir && e.size_was != null && [txt('ui.kv.size_then'), fmt.bytes(e.size_was)]
         : [txt('ui.kv.size'), fmt.bytes(stream ? stream.size : e.size), true],
       stream && [txt('ui.kv.file_size'), fmt.bytes(e.size)],
+      st.came_from && [txt('ui.kv.came_from'), st.came_from],
       e.short_name && [txt('ui.kv.short_name'), e.short_name],
       e.mft !== undefined && (!e.name_only || e.number != null)
         && [txt('ui.kv.mft_record'), e.name_only ? e.number : e.mft],
@@ -3726,7 +3728,8 @@ function visibleEntries() {
   const q = dirView.filter.trim().toLowerCase();
   const base = q ? dirView.entries.filter(e =>
     (e.name || '').toLowerCase().includes(q)) : dirView.entries;
-  return sortEntries(base);
+  const all = sortEntries(base);
+  return all.filter(e => !e.deleted).concat(all.filter(e => e.deleted));
 }
 
 async function previewDir(entries, name, part, id = undefined, self = null,
@@ -3986,12 +3989,17 @@ function renderDirView() {
   const wide = dirView.recursive;
   const cols = folderColumns();
 
+  const gone = matched.filter(e => e.deleted).length;
+  const goneHead = n => esc(txt('ui.apart.gone', { gone: fmt.count(n) }));
   const rowsHTML = (from, to) => entries.slice(from, to).map((e, n) => {
     const i = from + n;
+    const head = !e.deleted || entries[i - 1]?.deleted ? '' : `
+        <tr class="is-apart"><td colspan="${cols.length + 1}">${
+      goneHead(gone)}</td></tr>`;
     const t = e.type_check;
     const bad = t && t.mismatch;
     const mk = matchOf(e);
-    return `
+    return `${head}
         <tr data-i="${i}" class="${e._nav ? 'is-nav ' : ''}${
       e.deleted ? 'is-del' : ''}${bad ? ' is-typemis' : ''}${
       mk ? ' is-match-' + mk : ''}">
@@ -4005,7 +4013,10 @@ function renderDirView() {
 
   const shots = entries.map((e, i) => [e, i])
                        .filter(([e]) => !e.is_dir && IMG_RE.test(e.name));
-  const shotsHTML = (from, to) => shots.slice(from, to).map(([e, i]) => `
+  const goneShots = shots.filter(([e]) => e.deleted).length;
+  const shotsHTML = (from, to) => shots.slice(from, to).map(([e, i], n) => `${
+    !e.deleted || shots[from + n - 1]?.[0].deleted ? ''
+      : `<div class="is-apart">${goneHead(goneShots)}</div>`}
         <figure class="dv-shot" data-i="${i}">
           <img loading="lazy" alt="" src="${thumbnailURL(e, part)}"
                data-full="${esc(fileURL(e, part))}">
@@ -4842,6 +4853,24 @@ function textHTML(text, cls = 'pv-text', more = false) {
 }
 
 // Said above a list that has more than it shows.
+// Rows with the deleted and recovered ones after the others, each part under
+// how many there are. `row(x, i)` gets the place of x in `items`, so that a
+// row still leads to its own item. At most `most` rows are drawn.
+function rowsApart(items, gone, row, { most = Infinity, words = 'ui.apart',
+                                       wrap = x => x } = {}) {
+  const live = [], was = [];
+  items.forEach((x, i) => (gone(x) ? was : live).push(i));
+  const draw = list => list.map(i => row(items[i], i)).join('');
+  if (!was.length) return draw(live.slice(0, most));
+  const n = { live: fmt.count(live.length), gone: fmt.count(was.length) };
+  const left = Math.max(0, most - live.length);
+  return wrap(`<div class="results-head is-live">${esc(txt(`${words}.live`, n))}</div>`)
+    + draw(live.slice(0, most))
+    + wrap(`<div class="results-head is-gone">${esc(txt(`${words}.gone`, n))}${
+      left ? '' : ` · ${esc(txt('ui.apart.not_drawn'))}`}</div>`)
+    + draw(was.slice(0, left));
+}
+
 const listCut = (shown, total) => (total > shown
   ? `<p class="hint">${esc(txt('ui.cut.list',
       { shown: fmt.count(shown), total: fmt.count(total) }))}</p>` : '');
@@ -6162,6 +6191,9 @@ async function loadTags() {
   tabCount('tags', S.tags.length);
 }
 
+const cameFrom = x => (x.came_from ? `<div class="meta">${
+  esc(txt('ui.apart.from', { where: x.came_from }))}</div>` : '');
+
 function renderTags() {
   const box = $('#tag-results');
   const filter = $('#tag-filter').value;
@@ -6177,7 +6209,7 @@ function renderTags() {
     box.innerHTML = `<p class="empty">${txt('help.nothing_tagged_yet_select_file_use_tag')}</p>`;
     return;
   }
-  box.innerHTML = items.map((t, i) => `
+  box.innerHTML = rowsApart(items, t => t.deleted, (t, i) => `
     <div class="result" data-i="${i}">
       <div class="top"><span class="kind">${esc(t.tag)}</span>
         <span class="off">${t.deleted ? 'deleted' : ''}</span></div>
@@ -6186,9 +6218,10 @@ function renderTags() {
       ${t.snap_name ? `<div class="sub">${esc(txt('ui.snaps.in',
         { name: t.snap_name }))}</div>` : ''}
       ${t.note ? `<div class="sub">${esc(t.note)}</div>` : ''}
+      ${cameFrom(t)}
       <div class="meta">${fmt.bytes(t.size)} · ${esc(t.examiner || '')} ·
         ${fmt.time(t.created_at)}</div>
-    </div>`).join('');
+    </div>`);
   bindResults(box, el => {
     const t = items[+el.dataset.i];
     openTagged(t);
@@ -6771,7 +6804,8 @@ function showCarveHit(h, part) {
                   evidence: h.evidence }));
   $('#btn-carve-mark').addEventListener('click', async () => {
     if (await useOwner({ ev_id: h.evidence })) {
-      markIn(part, h.offset, h.length, carveLabel(h), 'carver');
+      markIn(part, h.offset, h.length, carveLabel(h), 'carver',
+             h.space ? txt(`ui.carve.space.${h.space}`) : '');
     }
   });
 }
@@ -7311,7 +7345,7 @@ async function openSavedSearch(id) {
     more_in_file: h.more_in_file, name: h.name, path: h.path, size: h.size, deleted: !!h.deleted,
     is_dir: !!h.is_dir, modified: h.modified, where: h.where_found,
     term: h.term, context: h.context, file_offset: h.file_offset,
-    node: h.node, entry: null,
+    node: h.node, entry: null, came_from: h.came_from,
   }));
   S.fileHits = hits.map(stampExhibit);
   renderFileHits(S.fileHits, part, `saved "${r.name}" · ${hits.length} hits · ${
@@ -7349,7 +7383,7 @@ function renderFileHits(hits, part, headline, prefix = '') {
     return;
   }
   box.innerHTML = prefix + `<div class="results-head">${esc(headline)}</div>` +
-    hits.map((h, i) => `
+    rowsApart(hits, h => h.deleted || h.raw, (h, i) => `
       <div class="result ${h.match_kind ? 'match-' + h.match_kind : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(
@@ -7370,7 +7404,8 @@ function renderFileHits(hits, part, headline, prefix = '') {
         <div class="sub">${esc(h.context || '')}</div>
         <div class="meta">${fmt.bytes(h.size)} · ${fmt.time(h.modified)}${
           h.more_in_file ? ` · ${h.more_in_file} more in this file` : ''}</div>
-      </div>`).join('');
+        ${cameFrom(h)}
+      </div>`, { words: 'ui.apart.hits' });
   bindResults(box, el => openHit(hits[+el.dataset.i], part),
     el => {
       const h = hits[+el.dataset.i];
@@ -7472,7 +7507,7 @@ function renderHashes(r, part) {
         { name: snapNamed(part) }))}</div>`;
   box.innerHTML = hashFailures(r) + apart
     + `<div class="results-head">${summary}</div>` +
-    rows.map((h, i) => `
+    rowsApart(rows, h => h.deleted, (h, i) => `
       <div class="result ${h.match_kind ? 'match-' + h.match_kind : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${h.match_kind
@@ -7485,7 +7520,8 @@ function renderHashes(r, part) {
         <div class="sub mono">${esc((h.md5 || '').slice(0, 32))}</div>
         ${h.matches ? `<div class="meta">in ${h.matches.map(m =>
           esc(m.set)).join(', ')}</div>` : ''}
-      </div>`).join('');
+        ${cameFrom(h)}
+      </div>`);
   bindResults(box, el => {
     const h = rows[+el.dataset.i];
     openHit({ ...h, snap: snapParam(part), snap_name: snapNamed(part) },
@@ -7700,7 +7736,7 @@ async function showList() {
     ? [txt('ui.lists.part'), txt('ui.lists.says'), txt('ui.lists.source'),
        txt('ui.lists.chosen_by')]
     : cols.map(c => c.label).concat(txt('ui.lists.source'));
-  const body = r.rows.map(x => v.chosen ? `<tr>${tick(x, true)}
+  const line = x => v.chosen ? `<tr>${tick(x, true)}
       <td>${esc(x.label)}</td>
       <td><div class="list-cell">${x.cells.map(([label, kind, val]) =>
         `${esc(label)}: ${cell(kind, val)}`).join('<br>')}</div></td>
@@ -7708,7 +7744,16 @@ async function showList() {
       <td>${esc(x.examiner || '')}<br>${esc(fmt.time(x.chosen_at))}</td></tr>`
     : `<tr>${tick(x, x.chosen)}${cols.map(c =>
         `<td><div class="list-cell">${cell(c.kind, x.values[c.key])}</div></td>`)
-        .join('')}<td>${from(x)}</td></tr>`).join('');
+        .join('')}<td>${from(x)}</td></tr>`;
+  // The server gives the deleted and recovered rows after the others.
+  const gone = v.chosen ? 0 : r.gone;
+  const apartHead = (what, n) => `<tr class="is-apart"><td colspan="${
+    head.length + 1}">${esc(txt(`ui.apart.${what}`,
+    { [what]: fmt.count(n) }))}</td></tr>`;
+  const body = r.rows.map((x, i) => (!gone ? ''
+    : !i && !x.deleted ? apartHead('live', r.total - gone)
+      : x.deleted && (!i || !r.rows[i - 1].deleted) ? apartHead('gone', gone)
+        : '') + line(x)).join('');
   box.innerHTML = `<div class="list-view">
     <div class="results-head">${esc(r.name)} · ${esc(txt('ui.lists.read_at',
       { when: fmt.time(r.read_at) }))}</div>
@@ -7954,8 +7999,8 @@ function drawCookieList(box, items, product) {
           : ''}</div>${listCut(BROWSER_ROWS, items.length)}
     <table class="dv-list">
       <thead><tr><th>${txt('ui.draw_cookie_list.host')}</th><th>${txt('ui.render_registry.name')}</th><th>${txt('ui.draw_cookie_list.path')}</th>
-        <th>${txt('ui.draw_cookie_list.created')}</th><th>${txt('ui.last_reached')}</th><th>${txt('ui.draw_cookie_list.expires')}</th><th>${txt('ui.draw_cookie_list.flags')}</th></tr></thead>
-      <tbody>${items.slice(0, BROWSER_ROWS).map(c => `
+        <th>${txt('ui.draw_cookie_list.created')}</th><th>${txt('ui.last_reached')}</th><th>${txt('ui.draw_cookie_list.expires')}</th><th>${txt('ui.draw_cookie_list.flags')}</th><th>${txt('ui.kv.came_from')}</th></tr></thead>
+      <tbody>${rowsApart(items, c => c.deleted, c => `
         <tr>
           <td class="nm">${esc(c.host || '')}</td>
           <td>${esc(c.name || '')}</td>
@@ -7967,7 +8012,9 @@ function drawCookieList(box, items, product) {
                              c.encrypted && 'encrypted value',
                              c.deleted && c.note]
                             .filter(Boolean).join(', ')}</td>
-        </tr>`).join('')}</tbody></table>`;
+          <td class="ty2">${esc(c.db || '')}</td>
+        </tr>`, { most: BROWSER_ROWS, wrap: x =>
+          `<tr class="is-apart"><td colspan="8">${x}</td></tr>` })}</tbody></table>`;
 }
 
 function drawBrowserList(box, items, product, what, asDownloads) {
@@ -7981,7 +8028,7 @@ function drawBrowserList(box, items, product, what, asDownloads) {
     (items.some(h => h.deleted && h.page) ? `<div class="notice">${
       txt('help.recovered_browser_rows')}</div>` : '') +
     listCut(BROWSER_ROWS, items.length) +
-    items.slice(0, BROWSER_ROWS).map((h, i) => asDownloads ? `
+    rowsApart(items, h => h.deleted, (h, i) => asDownloads ? `
       <div class="result" data-i="${i}">
         <div class="top">
           <span class="kind">${txt('ui.draw_browser_list.download')}</span>
@@ -7994,6 +8041,7 @@ function drawBrowserList(box, items, product, what, asDownloads) {
                                        { when: fmt.time(h.finished_at) }) : ''}${
           h.state ? ' · ' + esc(String(h.state)) : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
+        ${dbOf(h)}
       </div>` : `
       <div class="result ${h.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
@@ -8005,7 +8053,8 @@ function drawBrowserList(box, items, product, what, asDownloads) {
         <div class="meta">${h.visited_at ? fmt.time(h.visited_at) : 'no timestamp'}${
           h.visit_count ? ' · ' + h.visit_count + ' visits' : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
-      </div>`).join('');
+        ${dbOf(h)}
+      </div>`, { most: BROWSER_ROWS });
 }
 
 function drawCacheList(box, items, product) {
@@ -8818,6 +8867,9 @@ async function openSnapshot(part, i, s) {
                                   { created: fmt.time(s.created_at) }));
 }
 
+// The database a row of a browser is from.
+const dbOf = h => cameFrom({ came_from: h.db });
+
 function renderBrowser(r, part) {
   const box = $('#art-results');
   const hist = r.history || [];
@@ -8850,7 +8902,7 @@ function renderBrowser(r, part) {
     notes + (others.length || cache.length
       ? `<p class="hint">${esc(txt('ui.browser.pick_left'))}</p>` : '') +
     listCut(BROWSER_ROWS, r.history_count ?? hist.length) +
-    hist.slice(0, BROWSER_ROWS).map((h, i) => `
+    rowsApart(hist, h => h.deleted, (h, i) => `
       <div class="result ${h.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(h.product || h.source || '')}${
@@ -8862,7 +8914,8 @@ function renderBrowser(r, part) {
         <div class="meta">${h.visited_at ? fmt.time(h.visited_at)
           : 'no timestamp'}${h.visit_count ? ' · ' + h.visit_count + ' visits' : ''}${
           h.note ? ' · ' + esc(h.note) : ''}</div>
-      </div>`).join('');
+        ${dbOf(h)}
+      </div>`, { most: BROWSER_ROWS });
   tabCount('triage', hist.length);
 }
 
@@ -9062,7 +9115,8 @@ function renderWallets(r, part) {
 }
 
 // Rows of a result, with the ones that match what is typed above them.
-function artRows(box, head, items, row, words, part, entryOf) {
+function artRows(box, head, items, row, words, part, entryOf,
+                 gone = x => x.deleted) {
   const LIMIT = 2000;
   box.innerHTML = head + `
     <input class="art-filter" type="search" aria-label="${esc(txt('ui.art.filter'))}"
@@ -9074,7 +9128,7 @@ function artRows(box, head, items, row, words, part, entryOf) {
     const hits = want ? items.filter(x => words(x).toLowerCase().includes(want)) : items;
     list.innerHTML = (hits.length > LIMIT
       ? `<p class="hint">${esc(txt('ui.art.first_shown', { shown: LIMIT.toLocaleString(), total: hits.length.toLocaleString() }))}</p>` : '')
-      + (hits.slice(0, LIMIT).map((x, i) => row(x, i)).join('')
+      + (rowsApart(hits, gone, row, { most: LIMIT })
          || `<p class="empty">${txt('ui.art.no_match')}</p>`);
     bindResults(list, el => {
       const e = entryOf(hits[+el.dataset.i]);
@@ -9250,7 +9304,7 @@ function renderPowershell(r, part) {
   artRows($('#art-results'), artHead(r, 'powershell', items.length, {
     files: txt('ui.powershell.files', { count: files.length }) }) + empty,
           items, row, x => [x.command, files[x.file].user, files[x.file].path].join(' '),
-          part, x => files[x.file].entry);
+          part, x => files[x.file].entry, x => files[x.file].deleted);
 }
 
 function renderDefender(r, part) {
@@ -9569,7 +9623,7 @@ function renderEvents(r, part) {
     $('#ev-list').innerHTML = (hits.length > shown.length
       ? `<p class="hint">${esc(txt('ui.events.showing', {
           shown: fmt.count(shown.length), matched: fmt.count(hits.length) }))}</p>`
-      : '') + shown.map(i => {
+      : '') + rowsApart(hits, i => events[i].deleted || events[i].leftover, i => {
         const e = events[i];
         const l = logs[e.log] || {};
         return `<div class="result" data-i="${i}">
@@ -9590,7 +9644,7 @@ function renderEvents(r, part) {
           <div class="path">${esc(e.provider || '')} · ${esc(logName(l))}${
             e.computer ? ' · ' + esc(e.computer) : ''}</div>
         </div>`;
-      }).join('');
+      }, { most: EVENTS_SHOWN });
     bindResults($('#ev-list'), el => {
       const e = events[+el.dataset.i];
       const l = logs[e.log];
@@ -9659,7 +9713,7 @@ function renderLinuxLogs(r, part) {
     $('#ll-list').innerHTML = (hits.length > shown.length
       ? `<p class="hint">${esc(txt('ui.events.showing', {
           shown: fmt.count(shown.length), matched: fmt.count(hits.length) }))}</p>`
-      : '') + (shown.map(i => {
+      : '') + (rowsApart(hits, i => events[i].deleted, i => {
         const e = events[i];
         const l = logs[e.log] || {};
         return `<div class="result ${e.about === 'failed' ? 'match-notable' : ''}" data-i="${i}">
@@ -9676,7 +9730,7 @@ function renderLinuxLogs(r, part) {
           <div class="path">${[e.exe || e.unit, l.source || l.name, e.host]
             .filter(Boolean).map(esc).join(' · ')}</div>
         </div>`;
-      }).join('') || `<p class="empty">${txt('ui.art.no_match')}</p>`);
+      }, { most: EVENTS_SHOWN }) || `<p class="empty">${txt('ui.art.no_match')}</p>`);
     bindResults($('#ll-list'), el => {
       const l = logs[events[+el.dataset.i].log];
       if (l && l.entry) openHit({ ...l.entry, entry: l.entry }, part);
@@ -9746,7 +9800,8 @@ function renderCommands(r, part) {
     `${f.path}: ${txt('ui.commands.untimed', { when: f.modified ? fmt.time(f.modified) : '—' })}`);
   artRows(box, artNotes([...(r.findings || []), ...untimed]) + `<div class="results-head">${
     esc(txt('ui.commands.head', { commands: fmt.count(r.items.length), files: files.length }))}</div>`,
-    r.items, row, x => [x.command, files[x.file].path].join(' '), part, x => files[x.file].entry);
+    r.items, row, x => [x.command, files[x.file].path].join(' '), part, x => files[x.file].entry,
+    x => files[x.file].deleted);
 }
 
 function renderShellbags(r, part) {
@@ -9946,7 +10001,7 @@ function renderLevelDbSweep(r, part) {
       ${esc(stores)}${del ? ' · ' + del + ' deleted' : ''}${
       r.unreadable ? ' · ' + r.unreadable + ' unreadable' : ''}</div>` +
     listCut(LEVELDB_ROWS, r.total) +
-    rows.slice(0, LEVELDB_ROWS).map((x, i) => `
+    rowsApart(rows, x => x.deleted || x.older || x.file_deleted, (x, i) => `
       <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${esc(x.store || '')}${x.deleted ? ' · deleted' : ''}${
@@ -9957,7 +10012,8 @@ function renderLevelDbSweep(r, part) {
         <div class="path">${esc(x.key || '')}</div>
         <div class="sub">${x.deleted ? '<em>value removed</em>'
           : cutValue(x.value, 1000)}</div>
-      </div>`).join('');
+        ${cameFrom({ came_from: x.file })}
+      </div>`, { most: LEVELDB_ROWS });
   tabCount('triage', r.total);
 }
 
@@ -10179,7 +10235,7 @@ class TimelineGraph {
       start: this.view ? this.view[0] : undefined,
       end: this.view ? this.view[1] : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
-      only: tl.only || undefined,
+      only: tl.only || undefined, gone: tl.gone || undefined,
     }).catch(() => null);
     if (seq !== this.seq || S.timeline?.key !== tl.key) return;
     if (!r || r.error || !Array.isArray(r.bins)) {
@@ -10653,6 +10709,7 @@ async function showTimeline(k, summary, since) {
   S.timeline = { ...k, summary, since: since || [], only: '', rows: [], cursor: null, done: false,
                  matched: null, loading: false, range: null,
                  q: $('#time-filter').value.trim(),
+                 gone: $('#time-gone').value,
                  flagged: $('#time-flagged').checked };
   renderTimelineSummary();
   $('#time-graph').hidden = false;
@@ -10732,7 +10789,7 @@ async function loadTimelinePage() {
       key: tl.key, limit: PAGE_ROWS,
       cursor: tl.cursor ? JSON.stringify(tl.cursor) : undefined,
       q: tl.q || undefined, flagged: tl.flagged ? 1 : undefined,
-      only: tl.only || undefined,
+      only: tl.only || undefined, gone: tl.gone || undefined,
       start: tl.range ? tl.range[0] : undefined,
       end: tl.range ? tl.range[1] : undefined });
     if (S.timeline !== tl) return;
@@ -10804,7 +10861,7 @@ function refilterTimeline() {
   S.timeline = { ...tl, rows: [], cursor: null, done: false, matched: null,
                  loading: false, range: timelineGraph.range(),
                  q: $('#time-filter').value.trim(),
-                 only: $('#time-only').value,
+                 only: $('#time-only').value, gone: $('#time-gone').value,
                  flagged: $('#time-flagged').checked };
   const box = $('#time-results');
   box.innerHTML = '';
@@ -10822,6 +10879,7 @@ $('#time-filter')?.addEventListener('input', () => {
   timelineFilterTimer = setTimeout(refilterTimelineAndGraph, 250);
 });
 $('#time-only')?.addEventListener('change', refilterTimelineAndGraph);
+$('#time-gone')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-flagged')?.addEventListener('change', refilterTimelineAndGraph);
 $('#time-zoom')?.addEventListener('click', () => timelineGraph.zoomToSelection());
 $('#time-clear')?.addEventListener('click', () => timelineGraph.select(null));
@@ -11620,10 +11678,10 @@ function volumeFrame(part) {
   return { frame: 'volume', part, name: partName(p) };
 }
 
-function markIn(part, offset, length, label, source) {
+function markIn(part, offset, length, label, source, note = '') {
   const apart = displaced(partIn(S.activeId, part));
   return saveMark(offset + (apart ? 0 : (part || 0)), length, label, source,
-                  '', '', true, apart ? volumeFrame(part) : null);
+                  note, '', true, apart ? volumeFrame(part) : null);
 }
 
 async function saveMark(absOffset, length, label, source, note = '',

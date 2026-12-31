@@ -56,6 +56,17 @@ class Api(unittest.TestCase):
         self.assertEqual(code, 200, r)
         self.addCleanup(self.close)
 
+    @property
+    def session(self):
+        """The session of this test's own client: an earlier test can have
+        left server.SESSION to another one."""
+        s = next(rec["session"]
+                 for rec in list(server.REGISTRY._sessions.values())
+                 if rec["session"].current is not None and
+                 rec["session"].current.path.startswith(self.dir))
+        s.pin()
+        return s
+
     def close(self):
         """Closed once nothing is still running in the background, which the
         next test's disk could otherwise not be opened beside."""
