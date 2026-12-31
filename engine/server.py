@@ -3977,15 +3977,19 @@ class Handler(BaseHTTPRequestHandler):
                     if alignment == 0:
                         alignment = (getattr(fs, "cluster_size", 0)
                                      or getattr(fs, "block_size", 0) or 512)
+            # The whole image, or a volume that cannot be read, has no cluster
+            # size: files start on its sectors.
+            alignment = alignment or 512
             ev = s.current
 
             def run(progress):
+                ended = {}
                 space = _CarveSpace(s, ev, part)
                 exclude = space.used if unalloc else []
                 hits = carve_mod.carve(src, exclude=exclude,
                                        alignment=alignment, align_base=align_base,
                                        progress=progress, signatures=sigs,
-                                       partial=partial)
+                                       partial=partial, ended=ended)
                 counts = space.mark(hits)
                 s.case.log("carve.run", {"part": part, "hits": len(hits),
                                          "partial_hits": sum(
@@ -3997,6 +4001,7 @@ class Handler(BaseHTTPRequestHandler):
                                              len(exclude),
                                          "volumes_not_checked": space.unread,
                                          "starting_in": counts,
+                                         "stopped_at": ended.get("at"),
                                          "alignment": alignment,
                                          "types": (sorted(set(exts))
                                                    if exts is not None
@@ -4005,6 +4010,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {"hits": hits, "excluded_ranges": len(exclude),
                         "space": counts, "unallocated_only": unalloc,
                         "volumes_not_checked": space.unread,
+                        "stopped_at": ended.get("at"),
                         "base": part or 0}
             return self._send(200, s.start_task(
                 "Carve for files", run, keep=("carve", part or 0)))

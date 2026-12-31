@@ -11,6 +11,9 @@ from . import jpegscan
 MAX_CARVE = 128 * 1024 * 1024
 
 PROBE = 8 << 20
+# Most files listed by one carve. More are found on a disk in use when the
+# space its files occupy is carved too.
+MAX_HITS = 100000
 
 CATEGORIES = ("images", "documents", "archives", "databases", "email",
               "media", "system", "executables")
@@ -44,6 +47,10 @@ class Pattern:
             self._rx = re.compile(b"".join(
                 b"." if b is None else re.escape(bytes([b]))
                 for b in self.items), re.DOTALL)
+            runs = [(m.start(), m.end()) for m in re.finditer(
+                b"\1+", bytes(b is not None for b in self.items))]
+            a, b = max(runs, key=lambda r: r[1] - r[0], default=(0, 0))
+            self._anchor = a, bytes(self.items[a:b])
 
     @classmethod
     def _parse(cls, text):
@@ -71,8 +78,20 @@ class Pattern:
     def find(self, buf, start=0):
         if self.literal:
             return buf.find(self.bytes, start)
-        m = self._rx.search(buf, start)
-        return m.start() if m else -1
+        # Search for the longest run of fixed bytes: a pattern that opens with
+        # "any byte" is otherwise tried at every byte there is.
+        at, run = self._anchor
+        i = buf.find(run, start + at)
+        while i >= 0:
+            if self._rx.match(buf, i - at):
+                return i - at
+            i = buf.find(run, i + 1)
+        return -1
+
+    def at(self, buf, i):
+        if self.literal:
+            return buf.startswith(self.bytes, i)
+        return self._rx.match(buf, i) is not None
 
     def rfind(self, buf, start=0):
         if self.literal:
@@ -183,6 +202,41 @@ def _size_zip(buf):
         end = buf.find(b"PK\x05\x06", end + 1)
     return None
 
+class _ZipEnds:
+    """Where ZIPs start whose directory ends further on than the first look
+    at them reaches: each end record says how far before it its archive
+    begins. The data is read once, however many ZIP headers lie in it."""
+
+    def __init__(self, source, end):
+        self.source, self.end = source, end
+        self.lo = self.hi = 0
+        self.sizes = {}
+
+    def size(self, start, cap):
+        stop = min(self.end, start + cap)
+        if not self.lo <= start <= self.hi:
+            self.lo = self.hi = start
+            self.sizes = {}
+        while self.hi < stop:
+            buf = self.source.read_at(self.hi, PROBE)
+            if len(buf) < 22:
+                self.hi = self.end
+                break
+            i = buf.find(b"PK\x05\x06")
+            while 0 <= i <= len(buf) - 22:
+                size, off, comment = struct.unpack("<IIH", buf[i + 12:i + 22])
+                at = self.hi + i
+                if off and size:
+                    self.sizes.setdefault(at - size - off,
+                                          (at - size, at + 22 + comment))
+                i = buf.find(b"PK\x05\x06", i + 1)
+            self.hi += len(buf) - 21
+        found = self.sizes.get(start)
+        if found and found[1] <= stop and \
+                self.source.read_at(found[0], 4) == b"PK\x01\x02":
+            return found[1] - start
+        return None
+
 def _size_pdf(buf):
     end = buf.rfind(b"%%EOF")
     if end < 0:
@@ -199,21 +253,27 @@ def _size_sqlite(buf):
     page_count = struct.unpack(">I", buf[28:32])[0]
     if page_size < 512 or page_size & (page_size - 1) or not page_count:
         return None
-    size = page_size * page_count
-    return size if 0 < size <= len(buf) else None
+    return page_size * page_count
 
 def _size_bmp(buf):
-    if len(buf) < 6:
+    # "BM" is two letters: what follows must be a bitmap's header too.
+    if len(buf) < 30:
         return None
-    size = struct.unpack("<I", buf[2:6])[0]
-    return size if 0 < size <= len(buf) else None
+    size, _, pixels, header = struct.unpack("<IIII", buf[2:18])
+    if header not in (12, 16, 40, 52, 56, 64, 108, 124):
+        return None
+    planes, bits = struct.unpack("<HH", buf[22:26] if header == 12
+                                 else buf[26:30])
+    if planes != 1 or bits not in (0, 1, 2, 4, 8, 16, 24, 32) or \
+            not 14 + header <= pixels <= size:
+        return None
+    return size
 
 def _size_evtx(buf):
     if len(buf) < 48:
         return None
     chunk_count = struct.unpack("<H", buf[42:44])[0]
-    size = 4096 + chunk_count * 65536
-    return size if 0 < size <= len(buf) else None
+    return 4096 + chunk_count * 65536
 
 def _size_pe(buf):
     if len(buf) < 0x40:
@@ -232,7 +292,28 @@ def _size_pe(buf):
             return None
         raw_size, raw_ptr = struct.unpack("<II", buf[s + 16:s + 24])
         end = max(end, raw_ptr + raw_size)
-    return end if 0 < end <= len(buf) else None
+    return end or None
+
+def _pe_signature_end(source, abs_pos, buf, end, cap):
+    """Where a program ends whose sections end at `end`: a digital signature
+    is kept after them, at the place the header's security entry gives. It is
+    taken in only if a certificate is really there."""
+    pe = struct.unpack("<I", buf[0x3C:0x40])[0]
+    kind = buf[pe + 24:pe + 26]
+    at = pe + 24 + (96 if kind == b"\x0b\x01" else 112) + 4 * 8
+    if kind not in (b"\x0b\x01", b"\x0b\x02") or at + 8 > len(buf) or \
+            struct.unpack("<I", buf[at - 36:at - 32])[0] < 5:
+        return end
+    where, size = struct.unpack("<II", buf[at:at + 8])
+    if where < end or size < 8 or where + size > cap:
+        return end
+    head = source.read_at(abs_pos + where, 8)
+    if len(head) < 8:
+        return end
+    length, revision, _kind = struct.unpack("<IHH", head)
+    if not 8 <= length <= size or revision not in (0x100, 0x200):
+        return end
+    return where + size
 
 def _size_jpeg(buf):
     if len(buf) < 4:
@@ -445,7 +526,7 @@ SIGNATURES = [
     Signature("7z", "7-Zip archive", b"7z\xbc\xaf\x27\x1c", sizer=_size_7z,
               max_size=128 << 20, default_size=4 << 20, category="archives"),
     Signature("sqlite", "SQLite database", b"SQLite format 3\x00",
-              sizer=_size_sqlite, max_size=64 << 20, strict=True,
+              sizer=_size_sqlite, max_size=MAX_CARVE, strict=True,
               category="databases"),
     Signature("eml", "MIME message", b"Received: from", max_size=32 << 20,
               default_size=256 << 10, category="email"),
@@ -465,7 +546,7 @@ SIGNATURES = [
     Signature("avi", "AVI video", '"RIFF" ?? ?? ?? ?? "AVI "', sizer=_size_riff,
               max_size=MAX_CARVE, category="media"),
     Signature("evtx", "Windows event log", b"ElfFile\x00", sizer=_size_evtx,
-              max_size=64 << 20, strict=True, category="system"),
+              max_size=MAX_CARVE, strict=True, category="system"),
     Signature("reg", "Registry hive", b"regf", sizer=_size_regf,
               max_size=MAX_CARVE, default_size=4 << 20, category="system"),
     Signature("lnk", "Windows shortcut",
@@ -482,13 +563,18 @@ SIGNATURES = [
               category="system"),
     Signature("plist", "Binary property list", b"bplist00", max_size=16 << 20,
               default_size=1 << 20, category="system"),
-    Signature("exe", "PE executable", b"MZ", sizer=_size_pe, max_size=64 << 20,
+    Signature("exe", "PE executable", b"MZ", sizer=_size_pe, max_size=MAX_CARVE,
               strict=True, category="executables"),
 ]
 
 # Sizers that would run on into a later file given more than the probe up to
 # the next header: the PDF sizer takes the last %%EOF it sees.
 CUT_SIZERS = (_size_pdf,)
+# Most sizers find the same length, if they find one, in the first bytes of
+# the probe as in all of it, which saves reading megabytes for every small
+# file. These two can take the end of the bytes for the end of the file.
+FIRST_LOOK = 64 << 10
+WHOLE_LOOK = (_size_pdf, _size_isobmff)
 
 def catalogue():
     out, by_ext = [], {}
@@ -606,6 +692,34 @@ def signatures_for(extensions=None, custom=None):
         sigs.append(sig)
         canon.append(c)
     return sigs, canon
+
+def _on_grid(buf, sig, pos, alignment, base, limit, columns):
+    """Where in buf (read at pos) the header stands with its file starting on
+    the grid. Only the bytes that can start a file are looked at, which is
+    some ten times faster than a search of them all. columns: the bytes at
+    each place on the grid, kept from one signature to the next."""
+    items = sig.head.items
+    k = next((j for j, b in enumerate(items) if b is not None), None)
+    if k is None:
+        return
+    first = (base + sig.header_offset - pos) % alignment
+    column = columns.get(first + k)
+    if column is None:
+        column = columns[first + k] = buf[first + k::alignment]
+    want, j = bytes([items[k]]), column.find(bytes([items[k]]))
+    while j >= 0:
+        i = first + j * alignment
+        if i >= limit:
+            return
+        if sig.head.at(buf, i):
+            yield i
+        j = column.find(want, j + 1)
+
+def _anywhere(buf, sig, limit):
+    i = sig.head.find(buf, 0)
+    while 0 <= i < limit:
+        yield i
+        i = sig.head.find(buf, i + 1)
 
 def _merge(intervals):
     if not intervals:
@@ -1919,8 +2033,10 @@ def _partial_length(source, sig, abs_pos, end, merged, sector):
 
 def carve(source, start=0, end=None, extensions=None, exclude=None,
           alignment=512, align_base=0, window=8 << 20, progress=None,
-          max_hits=20000, verify_entropy=True, signatures=None,
-          partial=True):
+          max_hits=MAX_HITS, verify_entropy=True, signatures=None,
+          partial=True, ended=None):
+    """ended: a dict that is given "at", the place up to which all was
+    searched, if carving ends early at max_hits."""
     end = end if end is not None else source.size
     sigs = signatures if signatures is not None else [
         s for s in SIGNATURES if extensions is None or s.ext in extensions]
@@ -1928,6 +2044,7 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
     sector = alignment if alignment > 1 else 512
     results = []
     searched_heads = []
+    zip_ends = _ZipEnds(source, end)
     checked = set()       # see _one_file_per_end
     broken = set()        # see _dedupe
     pos = start
@@ -1940,14 +2057,12 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
             break
         last = pos + len(buf) >= end
         limit = len(buf) if last else max(1, len(buf) - overlap)
+        columns = {}
         for sig in sigs:
-            i = 0
-            while True:
-                i = sig.head.find(buf, i)
-                if i < 0 or i >= limit:
-                    break
+            for i in (_on_grid(buf, sig, pos, alignment, align_base, limit,
+                               columns) if alignment > 1
+                      else _anywhere(buf, sig, limit)):
                 abs_pos = pos + i - sig.header_offset
-                i += 1
                 if abs_pos < start or abs_pos >= end or abs_pos < 0:
                     continue
                 if alignment > 1 and (abs_pos - align_base) % alignment:
@@ -1955,7 +2070,8 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                 if merged and _excluded(abs_pos, merged):
                     continue
                 length, method = _determine_length(
-                    source, sig, abs_pos, end, merged=merged, sector=sector)
+                    source, sig, abs_pos, end, merged=merged, sector=sector,
+                    zip_ends=zip_ends)
                 fragments, split_by, verified_by = None, None, None
                 found = None
                 if method == "footer" and merged:
@@ -2056,6 +2172,11 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     break
             if len(results) >= max_hits:
                 break
+        if len(results) >= max_hits:
+            # The types later in the list were not looked for in this window.
+            if ended is not None:
+                ended["at"] = pos
+            break
         if pos + len(buf) >= end:
             pos = end
         else:
@@ -2066,9 +2187,29 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
     results.sort(key=lambda r: (r["offset"], -r["length"]))
     results = _one_file_per_end(source, results, checked, end, merged, sector,
                                 partial)
-    return _dedupe(results, broken)
+    return _dedupe(results, broken, checked, sector, align_base)
 
-def _determine_length(source, sig, abs_pos, end, merged=None, sector=512):
+def _first_size(sig, whole, cut=None):
+    """The length the sizer gives for the bytes up to the next header, or
+    else for all of them: a header can recur inside a file (an EXIF
+    thumbnail, "BM" in pixels)."""
+    if cut is None:
+        nxt = (-1 if sig.header_repeats
+               else sig.head.find(whole, sig.header_offset + 1))
+        cut = whole[:nxt - sig.header_offset] if nxt > sig.header_offset \
+            else whole
+    for buf in (cut, whole) if len(cut) < len(whole) and \
+            sig.sizer not in CUT_SIZERS else (cut,):
+        try:
+            n = sig.sizer(buf)
+        except Exception:
+            n = None
+        if n:
+            return n
+    return None
+
+def _determine_length(source, sig, abs_pos, end, merged=None, sector=512,
+                      zip_ends=None):
     cap = min(sig.max_size, end - abs_pos, MAX_CARVE)
     if cap <= 0:
         return 0, "none"
@@ -2089,22 +2230,19 @@ def _determine_length(source, sig, abs_pos, end, merged=None, sector=512):
         return probe_cache[0]
 
     if sig.sizer:
-        probe, cut = read_probe()
-        tries = [probe]
-        if cut and sig.sizer not in CUT_SIZERS:
-            # The header can recur inside a file (an EXIF thumbnail, "BM" in
-            # pixels), so a structure walk that fails before the next header
-            # is tried again over the whole probe.
-            tries.append(probe_cache[1])
         n = None
-        for buf in tries:
-            try:
-                n = sig.sizer(buf)
-            except Exception:
-                n = None
-            if n:
-                break
+        if cap > FIRST_LOOK and sig.sizer not in WHOLE_LOOK:
+            whole = source.read_at(abs_pos, FIRST_LOOK)
+            n = _first_size(sig, whole)
+        if not n:
+            probe, cut = read_probe()
+            whole = probe_cache[1]
+            n = _first_size(sig, whole, probe)
+        if not n and sig.sizer is _size_zip and cap > PROBE and zip_ends:
+            n = zip_ends.size(abs_pos, cap)
         if n and 0 < n <= cap:
+            if sig.sizer is _size_pe:
+                n = _pe_signature_end(source, abs_pos, whole, n, cap)
             return n, "structure"
     if sig.foot:
         probe, _ = read_probe()
@@ -2191,15 +2329,22 @@ def _one_file_per_end(source, results, checked, end, merged, sector, partial):
             out.append(r)
     return out
 
-def _dedupe(results, broken=()):
+def _dedupe(results, broken=(), checked=(), sector=512, align_base=0):
     """Drops hits that are part of another. broken: (type, offset)
     of ZIPs and PNGs whose own checksums say other data is in them that could
     not be taken out. It may be a file in its own right, so they hide
-    nothing."""
-    out = []
+    nothing. checked: those whose own structure bears out all they hold.
+
+    Any other hit has its length from its header alone. If the rest of it was
+    overwritten, whole files lie in what it claims. One that starts where a
+    file can start is therefore kept, and says which hit it lies in."""
+    out, open_hits = [], []
     for r in results:
+        open_hits = [p for p in open_hits
+                     if p["offset"] + p["length"] > r["offset"]]
+        around = None
         contained = False
-        for prev in reversed(out[-64:]):
+        for prev in reversed(open_hits):
             # A partial file holds only data checked to be its own, so a
             # partial hit inside it is part of it. A whole file inside it
             # (its thumbnail) stays listed: it may be the only complete
@@ -2211,8 +2356,20 @@ def _dedupe(results, broken=()):
                     (prev.get("partial") and r.get("partial"))):
                 continue
             if prev["length"] > r["length"] and _within(r, prev):
+                if prev.get("bounded") and not r.get("partial") and \
+                        r["offset"] > prev["offset"] and \
+                        (r["offset"] - align_base) % sector == 0 and \
+                        (prev["ext"], prev["offset"]) not in checked:
+                    around = around or prev
+                    continue
                 contained = True
                 break
-        if not contained:
-            out.append(r)
+        if contained:
+            continue
+        if around:
+            r = dict(r, inside={"offset": around["offset"],
+                                "ext": around["ext"]})
+        out.append(r)
+        if r.get("bounded") or r.get("partial"):
+            open_hits.append(r)
     return out

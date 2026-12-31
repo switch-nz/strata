@@ -50,6 +50,31 @@ records, not how the code changed.
   the general warning. **Look again** at deleted files that were exported, hashed or quoted from such a
   volume with an earlier version.
 
+- **Carving left whole files out without saying so.** The faults below were found by carving a used
+  Windows 10 disk with 0.27.3 and comparing every hash with the files still on it. Of 32,977 files of
+  the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 31,051 come back exactly
+  and 9 are missed. **Look again** at carving done with an earlier version, above all where existing
+  files were carved too.
+  - A file that starts inside another carved file was dropped as part of it, although the length of the
+    outer one came from its header alone and the rest of it could be long overwritten. It is listed now,
+    marked "inside another", if it starts where a file can start.
+  - Programs over 8 MB were never found, nor were SQLite databases, event logs, bitmaps and ZIPs of that
+    size. Programs, databases and event logs are carved up to 128 MB now, the others up to 64 MB.
+  - Signed programs were cut off before their digital signature, so their hash was not the file's.
+  - A carve ended at 20,000 files and did not say so. It lists up to 100,000 now, and says where it
+    stopped if there are more.
+- **Text that starts with "BM" was carved as a bitmap** if a plausible length followed. The rest of the
+  bitmap's header is checked too.
+
+### Changed
+
+- **Carving is about ten times faster on a full disk, and much more than that on an empty one.** Strata
+  searched every byte for the start of a file, and looks only at the places where a file can start now.
+  With "Cluster aligned" unticked every byte is still searched.
+- **"Cluster aligned" now also holds for a whole image**, which has no cluster size: files are looked for
+  at the start of each 512-byte sector. Every byte was searched before, whether it was ticked or not.
+- **A long list of carved files is drawn in parts**, with a button to show more.
+
 ### Validation
 
 - **Examiner validation pack for 0.27.3**
