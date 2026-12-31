@@ -11,6 +11,10 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.27.3] - 2027-01-01
+
+This release only corrects faults.
+
 All of these faults but the last were found by running 0.27.2, unchanged, on one more public image that
 Strata had never been used on: an AD1 of a used Windows 11 computer. All but the first are in earlier
 releases too.
@@ -18,6 +22,15 @@ releases too.
 **Look again at these, if done with 0.27.2 or earlier**: any AD1 of a Windows volume, and, with 0.27.2
 only, a dirty registry hive whose newest changes were applied although Strata also said that a log
 entry fails its data hash.
+
+**Known limits:**
+
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could still not be reached. They agreed in the
+  checks of 0.25.0.
+- **One public disk with Windows 11** that was chosen for the same check could not be downloaded
+  yet, so it is not among those compared.
+- The other limits named in the notes of 0.27.1 and 0.27.0 still hold.
 
 ### Fixed
 
