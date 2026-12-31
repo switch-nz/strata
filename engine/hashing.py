@@ -11,6 +11,7 @@ _HEX = re.compile(r"\b([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b")
 
 ALGO_BY_LEN = {32: "md5", 40: "sha1", 64: "sha256"}
 
+from . import origin
 from .nodes import lookup, node_of, node_key
 
 CHUNK = 4 << 20
@@ -48,6 +49,7 @@ def hash_entry(fs, entry, max_bytes=None):
         "node": node_key(entry), "name": entry.get("name"),
         "path": entry.get("path"),
         "size": size, "read": read, "deleted": bool(entry.get("deleted")),
+        "came_from": origin.of(fs, entry),
         "md5": md5.hexdigest(), "sha1": sha1.hexdigest(),
         "sha256": sha256.hexdigest(),
         "fuzzy": (fuzzy.digest(lambda: _chunks(fs, entry, limit))

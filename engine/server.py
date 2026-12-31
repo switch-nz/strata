@@ -111,6 +111,7 @@ from .fs import streams as streams_mod
 from .fs import apfs as apfs_mod
 from .fs import zfs as zfs_mod
 from .fs import fatlost as fatlost_mod
+from . import origin as origin_mod
 from .fs import reused as reused_mod
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -2283,6 +2284,7 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     info["stream_unsupported"] = True
             info["partition_offset"] = off
+            info["came_from"] = origin_mod.of(fs, entry)
             if snap is not None and not entry.get("is_dir"):
                 info["not_kept"] = _not_kept(fs, entry, stream)
             if hasattr(fs, "damage_texts"):
@@ -2936,7 +2938,8 @@ class Handler(BaseHTTPRequestHandler):
                     store, bins=self._q("bins", 300, int), start=lo, end=hi,
                     q=(self._q("q", "") or "").strip() or None,
                     flagged=self._q("flagged", "") in ("1", "true"),
-                    only=self._q("only", "") or None)
+                    only=self._q("only", "") or None,
+                    gone={"1": True, "0": False}.get(self._q("gone", "")))
                 if got is None:
                     return self._send(404, {"error": _t("server.timeline.not_built")})
                 return self._send(200, got)
@@ -2962,7 +2965,8 @@ class Handler(BaseHTTPRequestHandler):
                     store, cursor=cursor, limit=self._q("limit", 400, int),
                     q=(self._q("q", "") or "").strip() or None,
                     flagged=self._q("flagged", "") in ("1", "true"),
-                    start=lo, end=hi, only=self._q("only", "") or None)
+                    start=lo, end=hi, only=self._q("only", "") or None,
+                    gone={"1": True, "0": False}.get(self._q("gone", "")))
                 if got is None:
                     return self._send(404, {"error": _t("server.timeline.not_built")})
                 return self._send(200, got)
@@ -4211,7 +4215,8 @@ class Handler(BaseHTTPRequestHandler):
             part, snap = int(body.get("part") or 0), body.get("snap")
             named = None if snap is None else s.snapshot_label(part, snap)
             ids = [s.case.tag_item(s.evidence_id, it, tag, body.get("note", ""),
-                                   part, snap=snap, snap_name=named)
+                                   part, snap=snap, snap_name=named,
+                                   came_from=_came_from(s, part, it, snap))
                    for it in items]
             return self._send(200, {"ids": ids, "count": len(ids),
                                     "counts": s.case.tag_counts()})
@@ -4288,6 +4293,7 @@ class Handler(BaseHTTPRequestHandler):
                     for h in got.get("hits") or []:
                         h["part"] = p["offset"]
                         h["volume"] = p.get("slot")
+                        h["came_from"] = origin_mod.of(fs, h["entry"])
                     merged = _merge_search(merged, got)
                 merged["partitions_searched"] = [
                     {"part": p["offset"], "label": p.get("slot"),
@@ -5378,6 +5384,10 @@ class Handler(BaseHTTPRequestHandler):
                 evidence=None if part is None else s.evidence_id,
                 exhibits={ev.evidence_id: ev.label
                           for ev in s.items.values()})
+            for h in got.get("hits") or []:
+                if h["kind"] == "file" and h["evidence"] in s.items:
+                    h["came_from"] = _came_from(
+                        s, int(h["part"] or 0), h, exhibit=h["evidence"])
             got["damage"] = s.damage_known()
             return self._send(200, got)
 
@@ -6292,7 +6302,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The name and the dates are still the file's own. The
                 # folder was made before the content was asked for.
                 if body.get("manifest", True) and not body.get("dest"):
-                    _manifest_failure(out_dir, entry, s, snap, exc)
+                    _manifest_failure(out_dir, fs, entry, s, snap, exc)
                 s.case.log("export.refused", {"path": entry.get("path"),
                                               "why": str(exc), "snap": snap})
                 raise
@@ -6346,7 +6356,7 @@ class Handler(BaseHTTPRequestHandler):
                         failed += 1
                     except Exception as exc:
                         failed += 1
-                        _manifest_failure(out_dir, t, s, snap, exc)
+                        _manifest_failure(out_dir, fs, t, s, snap, exc)
                 s.case.log("export.folder", {"path": entry.get("path"),
                                              "dest": out_dir, "files": done,
                                              "failed": failed,
@@ -6503,7 +6513,7 @@ _FTYP_MIME = {
 
 MANIFEST_COLS = ["source", "exported_to", "bytes", "md5", "sha1", "sha256",
                  "deleted", "modified", "exported_at", "examiner", "snapshot",
-                 "listed_size", "note", "exhibit"]
+                 "listed_size", "note", "exhibit", "came_from"]
 
 _WIN_BAD = set('<>:"|?*')
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -6793,7 +6803,7 @@ def _export_one(fs, entry, out_dir, session, rel=None, dest=None,
            "exported_at": casedb_mod.utcnow(),
            "examiner": session.case.examiner,
            "snapshot": snap if snap is not None else "",
-           "listed_size": size}
+           "listed_size": size, "came_from": origin_mod.of(fs, entry)}
     notes = []
     if written < size:
         notes.append(_t("server.export.short", written, size))
@@ -6821,7 +6831,7 @@ def _append_manifest(out_dir, rec, session):
         w.writerow(_csv_safe(rec))
     return path
 
-def _manifest_failure(out_dir, entry, session, snap, exc):
+def _manifest_failure(out_dir, fs, entry, session, snap, exc):
     """A line for a file whose content could not be exported."""
     return _append_manifest(out_dir, {
         "source": entry.get("path") or entry.get("name") or "item",
@@ -6831,7 +6841,21 @@ def _manifest_failure(out_dir, entry, session, snap, exc):
         "exported_at": casedb_mod.utcnow(),
         "examiner": session.case.examiner,
         "snapshot": "" if snap is None else snap,
+        "came_from": origin_mod.of(fs, entry),
         "note": _t("server.export.failed", exc)}, session)
+
+def _came_from(session, part, entry, snap=None, exhibit=None):
+    """Where a file is from, or None if its volume cannot be read now."""
+    try:
+        fs = session.fs_at(part, snap=snap, ev=session.items.get(exhibit))
+        if entry.get("node") is not None and node_of(entry) is None:
+            # From a list that only has the handle.
+            handle = str(entry["node"]).split("@", 1)[0]
+            if handle.lstrip("-").isdigit():
+                entry = dict(entry, mft=int(handle), inode=int(handle))
+        return origin_mod.of(fs, entry)
+    except Exception:
+        return None
 
 _PLUGIN_LOCK = []
 
@@ -6992,14 +7016,14 @@ def _list_rows(s, ev, part, got, section, q, start, limit, chosen):
             r["label"] = lists_mod.name_of(got.kind, r["section"])
         return out
     keys = {r["key"] for r in kept}
-    at = got.find(section, q)
+    at, out["gone"] = got.ordered(section, q)
     out["total"], rows = len(at), []
     for i in at[start:start + limit]:
         r = got.row(section, i)
         key = r.key()
         rows.append({"at": i, "key": key, "values": _exact(r.values),
                      "source": r.source, "record": r.record,
-                     "deleted": r.deleted(), "entry": r.entry(),
+                     "deleted": r.apart(), "entry": r.entry(),
                      "chosen": key in keys})
     out["rows"] = rows
     return out

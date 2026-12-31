@@ -1746,5 +1746,15 @@
   "timeline.list_unzoned": "Events with no time zone in the record: {n}, placed as if they were UTC",
   "timeline.no_lists": "No Triage lists are in this timeline.",
   "timeline.lists_since": "Read since this timeline was built, and not in it as they are now: {names}. Build it again to include them.",
-  "timeline.kv_record": "Record"
+  "timeline.kv_record": "Record",
+  "apart.live": "Existing: {live}",
+  "apart.gone": "Deleted or recovered: {gone}",
+  "apart.hits.live": "In existing files: {live}",
+  "apart.hits.gone": "In deleted files, or outside files: {gone}",
+  "apart.not_drawn": "beyond the end of this list",
+  "apart.from": "From: {where}",
+  "kv.came_from": "Came from",
+  "timeline.gone.all": "Existing and deleted",
+  "timeline.gone.live": "Existing files only",
+  "timeline.gone.only": "Deleted files only"
 }
