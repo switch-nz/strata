@@ -188,7 +188,8 @@ class Exported(test_index_api.Api):
                             {"part": part, "entry": gone, "dir": out})
         self.assertEqual((code, r["reused"]), (400, True))
         self.assertEqual(os.listdir(out), ["manifest.csv"])
-        with open(os.path.join(out, "manifest.csv"), newline="") as f:
+        with open(os.path.join(out, "manifest.csv"), newline="",
+                  encoding="utf-8") as f:
             row, = csv.DictReader(f)
         self.assertEqual((row["source"], row["deleted"], row["modified"],
                           row["sha256"], row["exported_to"]),
