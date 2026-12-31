@@ -45,6 +45,8 @@
   "inspect.select_partition_file_carved_item_see": "Select a partition, file, or carved item to see where it\n        lives on the media.",
   "journal_journal_id_cap_max_size_lowest": "Journal {journal_id} · cap {max_size} · lowest valid USN {lowest_valid_usn}. A different journal id means the journal was deleted and recreated, and USNs restart.",
   "key_held_session_only_never_written_case": "The key is held for this session only and is never written to the case file. The unlock itself is recorded; the secret is not.",
+  "carve.space_summary": "These were found by their content, so they have no name, path or dates. Where they start: {where}.",
+  "carve.space_not_checked": "Strata could not list the space of the existing files on {volumes}, so what is found there may be part of an existing file.",
   "keys.unmodified_keys_ignored_while_text_field": "Unmodified keys are ignored while a text field has\n      focus, so none of these fire mid-search.",
   "local_storage_session_storage_indexeddb_sync_data": "Local Storage, Session Storage, IndexedDB and Sync Data, including the write-ahead logs where the most recent writes live.",
   "lzxpress_decompressor_host_compressed_prefetch_files_read": "No LZXPRESS decompressor on this host, so compressed prefetch files were not read. A portable implementation is pending.",

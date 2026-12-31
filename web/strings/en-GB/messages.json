@@ -107,6 +107,10 @@
       "one": "; {count} allocated but never written",
       "other": "; {count} allocated but never written"
     },
+    "not_read": {
+      "one": "; {count} could not be read as a hive",
+      "other": "; {count} could not be read as hives"
+    },
     "read_hives": {
       "one": "Read {count} hive",
       "other": "Read {count} hives"

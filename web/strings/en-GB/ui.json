@@ -163,7 +163,28 @@
   "carve.sig.stop_zeros": "The first sector of nothing but zeros",
   "carve.sig.title_add": "Add a custom signature",
   "carve.sig.title_edit": "Edit custom signature",
-  "carved_referenced_any_directory_entry": "carved · not referenced by any directory entry",
+  "carve.space.unused": "found by content · starts outside the space of the existing files Strata lists on this volume",
+  "carve.space.outside": "found by content · starts outside every volume Strata found",
+  "carve.space.used": "found by content · starts in the space of an existing file",
+  "carve.space.unknown": "found by content · whether an existing file has this space was not checked",
+  "carve.space.flag.used": "in an existing file's space",
+  "carve.space.flag.unknown": "space not checked",
+  "carve.space.count.unused": {
+    "one": "{count} outside the space of existing files",
+    "other": "{count} outside the space of existing files"
+  },
+  "carve.space.count.outside": {
+    "one": "{count} outside every volume",
+    "other": "{count} outside every volume"
+  },
+  "carve.space.count.used": {
+    "one": "{count} in the space of an existing file",
+    "other": "{count} in the space of existing files"
+  },
+  "carve.space.count.unknown": {
+    "one": "{count} where this was not checked",
+    "other": "{count} where this was not checked"
+  },
   "case.cancel": "Cancel",
   "case.case_file": "Case file",
   "case.examiner": "Examiner",

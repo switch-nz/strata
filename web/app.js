@@ -4475,6 +4475,9 @@ function triageItem(kind, it) {
       <span class="tri-name">${esc(it.section)}</span>
       <span class="tri-says">${esc(it.hive || '')}${
         it.exhibit ? ' · ' + esc(it.exhibit) : ''} — <b>${it.count}</b></span>
+      ${it.path || it.deleted ? `<span class="tri-path">${esc(it.path || '')}${
+        it.deleted ? ' · ' + txt('ui.timeline.deleted_flag') : ''}</span>` : ''}
+      ${it.note ? `<span class="tri-path">${esc(it.note)}</span>` : ''}
       </div>`;
   }
   if (kind === 'filetype') {
@@ -4572,11 +4575,14 @@ async function runRegistry() {
   if (r.error) return toast(r.error);
   S.registry = r.hives || [];
   const blank = S.registry.filter(h => h.unreadable && h.empty).length;
-  const bad = S.registry.filter(h => h.unreadable && !h.empty).length;
-  const ok = S.registry.length - blank - bad;
+  const bad = S.registry.filter(h => h.unreadable && h.cause === 'damaged').length;
+  const other = S.registry.filter(h => h.unreadable && !h.empty
+    && h.cause !== 'damaged').length;
+  const ok = S.registry.length - blank - bad - other;
   toast(txt('messages.registry.read_hives', { count: ok })
       + (bad ? txt('messages.registry.would_not_parse', { count: bad })
              : '')
+      + (other ? txt('messages.registry.not_read', { count: other }) : '')
       + (blank ? txt('messages.registry.never_written', { count: blank })
                : '') + '.');
   loadTriage();
@@ -4597,8 +4603,10 @@ function renderRegistryReport() {
   const body = hives.map(h => `
     <div class="regrep">
       <div class="regrep-head">${esc(owner(h)
-        || (h.empty ? 'never written' : 'would not parse'))}
-        <span class="regrep-src">${esc(h.exhibit || '')} · ${esc(h.hive || '')}</span></div>
+        || (h.empty ? 'never written' : h.cause === 'damaged' ? 'would not parse'
+          : 'not read'))}
+        <span class="regrep-src">${esc(h.exhibit || '')} · ${esc(h.hive || '')}${
+          h.deleted ? ' · ' + txt('ui.timeline.deleted_flag') : ''}</span></div>
       ${h.unreadable
         ? `<p class="hint${h.empty ? '' : ' warn'}">${esc(h.note)}</p>` : ''}
       ${(h.sections || []).map(sec => `
@@ -6634,6 +6642,7 @@ async function doCarve() {
     return toast((t && t.error) || txt('messages.carve.signature_unchecked'));
   }
   S.carveHits = [];
+  S.carveUnread = [];
   renderCarve(part);
   const r = await awaitTask(t,
     tk => tk.found ? txt('ui.count.files_located', { count: tk.found })
@@ -6647,8 +6656,22 @@ async function doCarve() {
   carvePickSummary();
   if (!r) return;
   S.carveHits = r.hits.map(stampExhibit);
+  S.carveUnread = r.volumes_not_checked || [];
   renderCarve(part);
   tabCount('carve', r.hits.length);
+}
+
+// What the finds are, and where they start, above the list.
+function carveSpaceNote() {
+  const n = {};
+  for (const h of S.carveHits) if (h.space) n[h.space] = (n[h.space] || 0) + 1;
+  const where = ['unused', 'outside', 'used', 'unknown'].filter(k => n[k])
+    .map(k => txt(`ui.carve.space.count.${k}`, { count: n[k] })).join(', ');
+  if (!where) return '';
+  const left = S.carveUnread || [];
+  return `<div class="notice">${txt('help.carve.space_summary', { where })}${
+    left.length ? ' ' + txt('help.carve.space_not_checked',
+                            { volumes: esc(left.join(', ')) }) : ''}</div>`;
 }
 
 function renderCarve(part) {
@@ -6657,7 +6680,7 @@ function renderCarve(part) {
     box.innerHTML = `<p class="empty">${txt('help.nothing_found_these_settings_try_turning_off')}</p>`;
     return;
   }
-  box.innerHTML = S.carveHits.map((h, i) => `
+  box.innerHTML = carveSpaceNote() + S.carveHits.map((h, i) => `
     <div class="result" data-i="${i}" data-off="${h.offset}" data-part="${
       part ?? ''}">
       <div class="top">
@@ -6667,6 +6690,8 @@ function renderCarve(part) {
           : h.bounded ? '' : `<span class="flag warn">${txt('ui.carve.estimated')}</span>`}
         ${h.fragments ? `<span class="flag warn">${txt('ui.carve.fragmented')}</span>` : ''}
         ${h.custom ? `<span class="flag">${txt('ui.carve.custom_flag')}</span>` : ''}
+        ${h.space === 'used' || h.space === 'unknown' ? `<span class="flag warn">${
+          txt(`ui.carve.space.flag.${h.space}`)}</span>` : ''}
         <span class="off">0x${fmt.hex(h.offset, 8)}</span>
       </div>
       <div class="sub">${esc(h.type)} · ${esc(carveMethod(h.method, h))}${
@@ -6693,7 +6718,7 @@ function showCarveHit(h, part) {
   const gapBytes = fmt.bytes(gaps.reduce((n, g) => n + g.length, 0));
   $('#inspect').innerHTML = `
     <div class="title">${esc(h.type)}</div>
-    <div class="subtitle">${txt('ui.carved_referenced_any_directory_entry')}</div>
+    <div class="subtitle">${txt(`ui.carve.space.${h.space || 'unknown'}`)}</div>
     ${kv([
       [txt('ui.kv.offset'), `0x${fmt.hex(h.offset, 10)}`, true],
       [txt('ui.kv.length'), fmt.bytes(h.length), true],
