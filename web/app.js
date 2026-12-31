@@ -6643,13 +6643,16 @@ async function doCarve() {
   }
   S.carveHits = [];
   S.carveUnread = [];
+  S.carveStopped = null;
   renderCarve(part);
   const r = await awaitTask(t,
     tk => tk.found ? txt('ui.count.files_located', { count: tk.found })
                    : 'Carving',
     { onPartial: (items) => {
+        // Once the list is longer than what is drawn, only its count changes.
+        const drawn = S.carveHits.length;
         S.carveHits = S.carveHits.concat(items.map(stampExhibit));
-        renderCarve(part);
+        if (drawn < CARVE_DRAWN) renderCarve(part);
         tabCount('carve', S.carveHits.length);
       } });
   carveRunning = false;
@@ -6657,8 +6660,16 @@ async function doCarve() {
   if (!r) return;
   S.carveHits = r.hits.map(stampExhibit);
   S.carveUnread = r.volumes_not_checked || [];
+  S.carveStopped = r.stopped_at ?? null;
   renderCarve(part);
   tabCount('carve', r.hits.length);
+}
+
+// A carve that ended before all was searched says so first.
+function carveStoppedNote() {
+  return S.carveStopped == null ? '' : `<div class="notice">${
+    txt('help.carve.stopped', { count: S.carveHits.length.toLocaleString(),
+      offset: `0x${fmt.hex(S.carveStopped, 8)}` })}</div>`;
 }
 
 // What the finds are, and where they start, above the list.
@@ -6674,13 +6685,15 @@ function carveSpaceNote() {
                             { volumes: esc(left.join(', ')) }) : ''}</div>`;
 }
 
-function renderCarve(part) {
+const CARVE_DRAWN = 2000;
+
+function renderCarve(part, shown = CARVE_DRAWN) {
   const box = $('#carve-results');
   if (!S.carveHits.length) {
     box.innerHTML = `<p class="empty">${txt('help.nothing_found_these_settings_try_turning_off')}</p>`;
     return;
   }
-  box.innerHTML = carveSpaceNote() + S.carveHits.map((h, i) => `
+  box.innerHTML = carveStoppedNote() + carveSpaceNote() + S.carveHits.slice(0, shown).map((h, i) => `
     <div class="result" data-i="${i}" data-off="${h.offset}" data-part="${
       part ?? ''}">
       <div class="top">
@@ -6690,13 +6703,19 @@ function renderCarve(part) {
           : h.bounded ? '' : `<span class="flag warn">${txt('ui.carve.estimated')}</span>`}
         ${h.fragments ? `<span class="flag warn">${txt('ui.carve.fragmented')}</span>` : ''}
         ${h.custom ? `<span class="flag">${txt('ui.carve.custom_flag')}</span>` : ''}
+        ${h.inside ? `<span class="flag">${txt('ui.carve.inside_flag')}</span>` : ''}
         ${h.space === 'used' || h.space === 'unknown' ? `<span class="flag warn">${
           txt(`ui.carve.space.flag.${h.space}`)}</span>` : ''}
         <span class="off">0x${fmt.hex(h.offset, 8)}</span>
       </div>
       <div class="sub">${esc(h.type)} · ${esc(carveMethod(h.method, h))}${
         h.entropy != null ? ` · ${txt('ui.carve.entropy', { e: h.entropy })}` : ''}</div>
-    </div>`).join('');
+    </div>`).join('') + (S.carveHits.length <= shown ? '' : `
+    <p class="empty">${txt('ui.carve.drawn', { shown: shown.toLocaleString(),
+      count: S.carveHits.length.toLocaleString() })}
+      <button class="ghost" id="btn-carve-more">${txt('ui.carve.more')}</button></p>`);
+  $('#btn-carve-more')?.addEventListener('click',
+    () => renderCarve(part, shown + 5000));
   const carvePart = el => el.dataset.part === '' ? null : +el.dataset.part;
   bindResults(box, (el) => {
     const h = S.carveHits[+el.dataset.i];
@@ -6733,6 +6752,9 @@ function showCarveHit(h, part) {
     ${h.partial ? `<div class="notice">${txt('help.carve.partial_notice',
       { reason: carvePartialReason(h.partial.reason) })}</div>`
       : h.bounded ? '' : `<div class="notice">${txt('help.carve.estimated_notice')}</div>`}
+    ${h.inside ? `<div class="notice">${txt('help.carve.inside_notice',
+      { type: esc(h.inside.ext.toUpperCase()),
+        offset: `0x${fmt.hex(h.inside.offset, 10)}` })}</div>` : ''}
     ${gaps.length === 1 ? `<div class="notice">${txt('help.carve.fragmented_notice',
       { bytes: gapBytes })}</div>` : ''}
     ${gaps.length > 1 ? `<div class="notice">${txt('help.carve.fragmented_many_notice',

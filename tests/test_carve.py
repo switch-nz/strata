@@ -1,7 +1,10 @@
+import io
 import os
+import random
 import struct
 import sys
 import unittest
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -602,15 +605,18 @@ class StructureSizes(unittest.TestCase):
         self.assertEqual([(h["offset"], h["length"], h["method"]) for h in hits],
                          [(1024, len(doc), "structure")])
 
-    def test_ole_file_holding_another_ole_file_is_one_hit(self):
+    def test_ole_file_holding_another_says_so_of_the_inner_one(self):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import imagebuild_office as office
         outer = office.build_cfb([("Embedded", office.build_doc()),
                                   ("WordDocument", b"W" * 5000)])
         data = outer + b"\x55" * 4096
         hits = self._carve(data, "doc")
-        self.assertEqual([(h["offset"], h["length"]) for h in hits],
-                         [(0, len(outer))])
+        self.assertEqual((hits[0]["offset"], hits[0]["length"]),
+                         (0, len(outer)))
+        self.assertNotIn("inside", hits[0])
+        self.assertEqual([h["inside"] for h in hits[1:]],
+                         [{"offset": 0, "ext": "doc"}])
 
     def test_ole_file_out_of_place_is_not_sized(self):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -640,7 +646,8 @@ class StructureSizes(unittest.TestCase):
     def test_bitmap_holding_its_own_magic_is_sized(self):
         pixels = (b"\x10" * 1000 + b"BM" + b"\x20" * 1000) * 2
         size = 54 + len(pixels)
-        bmp = b"BM" + size.to_bytes(4, "little") + b"\x00" * 48 + pixels
+        bmp = b"BM" + size.to_bytes(4, "little") + bytes(4) + \
+            struct.pack("<IIIIHH", 54, 40, 10, 10, 1, 24) + bytes(24) + pixels
         # Put the inner "BM" on a sector boundary so it reads as a header.
         at = bmp.find(b"BM", 2)
         bmp = bmp[:at] + b"\x00" * (-at % 512) + bmp[at:]
@@ -649,6 +656,149 @@ class StructureSizes(unittest.TestCase):
         hits = self._carve(data, "bmp")
         self.assertEqual(hits[0]["offset"], 0)
         self.assertEqual(hits[0]["length"], len(bmp))
+
+
+def _pe(size, signature=0, pe32=False, revision=0x200, gap=0):
+    """A program whose one section ends at `size`, with a digital signature
+    of `signature` bytes after it (and `gap` other bytes in between)."""
+    opt = 224 if pe32 else 240
+    head = bytearray(b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" +
+                     struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, opt, 2))
+    optional = bytearray(opt)
+    optional[:2] = b"\x0b\x01" if pe32 else b"\x0b\x02"
+    table = 96 if pe32 else 112
+    struct.pack_into("<I", optional, table - 4, 16)
+    if signature:
+        struct.pack_into("<II", optional, table + 32, size + gap, signature)
+    head += optional + b".text\0\0\0" + struct.pack(
+        "<IIII", size, 4096, size - 512, 512) + bytes(16)
+    body = bytes(head).ljust(512, b"\0") + b"\x90" * (size - 512)
+    if signature:
+        body += b"\x11" * gap + struct.pack(
+            "<IHH", signature, revision, 2) + b"\x30" * (signature - 8)
+    return body
+
+
+class WholeFiles(unittest.TestCase):
+    """What a used Windows disk showed when its carved files were compared
+    with the ones still on it."""
+
+    def _carve(self, data, *exts, **kw):
+        return carve.carve(FakeSource(data), extensions=exts, **kw)
+
+    def _spans(self, data, *exts, **kw):
+        return [(h["offset"], h["length"])
+                for h in self._carve(data, *exts, **kw)]
+
+    def test_a_program_keeps_its_signature(self):
+        for kw in ({}, {"pe32": True}, {"gap": 700}):
+            exe = _pe(4096, 1200, **kw)
+            self.assertEqual(self._spans(bytes(512) + exe + b"\x07" * 4096,
+                                         "exe"), [(512, len(exe))])
+
+    def test_a_signature_that_is_not_there_is_not_taken_in(self):
+        exe = _pe(4096, 1200, revision=0x777)
+        self.assertEqual(self._spans(exe + bytes(4096), "exe"), [(0, 4096)])
+        # Nor one that would lie past the end of what is searched.
+        self.assertEqual(self._spans(_pe(4096, 1200)[:5000], "exe"),
+                         [(0, 4096)])
+
+    def test_files_larger_than_the_first_look(self):
+        size = carve.PROBE + (1 << 20)
+        exe = _pe(size, 1200)
+        db = bytearray(b"SQLite format 3\0" + bytes(84)).ljust(size, b"\0")
+        db[16:18] = (4096).to_bytes(2, "big")
+        db[28:32] = (size // 4096).to_bytes(4, "big")
+        bmp = (b"BM" + struct.pack("<IIIIIIHH", size, 0, 54, 40, 10, 10, 1,
+                                   24)).ljust(size, b"\1")
+        log = (b"ElfFile\0" + bytes(34) + struct.pack("<H", 144)).ljust(
+            4096 + 144 * 65536, b"\0")
+        for ext, data in (("exe", exe), ("sqlite", bytes(db)), ("bmp", bmp),
+                          ("evtx", log)):
+            self.assertEqual(self._spans(bytes(512) + data + bytes(512), ext),
+                             [(512, len(data))], ext)
+            # A file that would run past the end is not all there.
+            self.assertEqual(self._spans(data[:-2048], ext), [], ext)
+
+    def test_a_zip_larger_than_the_first_look(self):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            z.writestr("a.bin", _noise(5000) * 2000)
+            z.writestr("b.txt", "end")
+            z.comment = b"a comment"
+        whole = out.getvalue()
+        self.assertGreater(len(whole), carve.PROBE)
+        data = bytes(512) + whole.ljust(-(-len(whole) // 512) * 512, b"\0")
+        self.assertEqual(self._spans(data + whole + bytes(99), "zip"),
+                         [(512, len(whole)), (len(data), len(whole))])
+        # Its middle gone, the end does not belong to the start any more.
+        self.assertEqual(self._spans(whole[:9000000] + whole[9000512:],
+                                     "zip"), [])
+
+    def test_two_letters_are_not_a_bitmap(self):
+        self.assertEqual(self._spans(
+            b"BM" + (3000).to_bytes(4, "little") + b"words " * 900, "bmp"),
+            [])
+
+    def test_a_file_inside_a_wrong_length_is_listed(self):
+        # The program's end was overwritten by another program and a photo.
+        lost = bytearray(_pe(65536))
+        inner, png = _pe(4096), _png(1, 90)
+        lost[8192:8192 + len(inner)] = inner
+        lost[20480:20480 + len(png)] = png
+        lost[30000:30000 + len(png)] = png        # not where a file starts
+        hits = self._carve(bytes(lost), "exe", "png")
+        self.assertEqual([(h["offset"], h["ext"], h.get("inside"))
+                          for h in hits],
+                         [(0, "exe", None),
+                          (8192, "exe", {"offset": 0, "ext": "exe"}),
+                          (20480, "png", {"offset": 0, "ext": "exe"})])
+        # Every byte searched: what starts elsewhere is part of the program.
+        self.assertEqual(self._spans(bytes(lost), "exe", "png", alignment=1),
+                         [(0, 65536), (8192, 4096), (20480, len(png))])
+
+    def test_many_files_inside_one(self):
+        lost = bytearray(_pe(200 * 512 + 512))
+        for i in range(1, 200):
+            png = _png(1, 90)
+            lost[i * 512:i * 512 + len(png)] = png
+        hits = self._carve(bytes(lost), "exe", "png")
+        self.assertEqual(len(hits), 200)
+        self.assertTrue(all(h["inside"]["offset"] == 0 for h in hits[1:]))
+
+    def test_the_grid_finds_what_a_full_search_does(self):
+        rng = random.Random(9)
+        for trial in range(60):
+            buf = bytearray(rng.choice((bytes(40000), _noise(40000, trial))))
+            pos, base = rng.randrange(5000), rng.choice((0, 512, 1024, 7168))
+            for _ in range(40):
+                sig = rng.choice(carve.SIGNATURES)
+                raw = bytes(rng.randrange(256) if b is None else b
+                            for b in sig.head.items)
+                at = (base - pos) % 512 + 512 * rng.randrange(75) + \
+                    sig.header_offset + rng.choice((0, 0, 0, 1))
+                buf[at:at + len(raw)] = raw
+            buf = bytes(buf[:rng.randrange(30000, 40000)])
+            for step in (512, 4096):
+                columns = {}
+                for sig in carve.SIGNATURES:
+                    want = [i for i in carve._anywhere(buf, sig, len(buf) - 99)
+                            if (pos + i - sig.header_offset - base) % step
+                            == 0]
+                    self.assertEqual(want, list(carve._on_grid(
+                        buf, sig, pos, step, base, len(buf) - 99, columns)))
+
+    def test_a_carve_that_stops_early_says_where(self):
+        png = _png(1, 90)
+        data = png.ljust(512, b"\0") * 30
+        ended = {}
+        self.assertEqual(len(self._carve(data, "png", max_hits=20,
+                                         ended=ended, window=5120)), 20)
+        self.assertLessEqual(ended["at"], 20 * 512)
+        self.assertGreater(ended["at"], 0)
+        ended = {}
+        self.assertEqual(len(self._carve(data, "png", ended=ended)), 30)
+        self.assertEqual(ended, {})
 
 
 def _scan_bytes(n, seed, restart_every=0):
