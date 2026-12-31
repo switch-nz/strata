@@ -62,7 +62,8 @@ class PagesOpen(unittest.TestCase):
         c = self.check(imagebuild_ext4.build_ext4(), "ext4")
         _, r = c.call("GET", "/api/artifacts")
         why = {a["id"]: a.get("unavailable_because") for a in r["artifacts"]}
-        self.assertIn("No Windows volume on this image.", why.values())
+        self.assertIn("No volume of a kind that Windows writes to was found on "
+                      "this image.", why.values())
         self.assertNotIn("No readable filesystem on this image.",
                          why.values())
 

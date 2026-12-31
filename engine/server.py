@@ -3050,13 +3050,22 @@ class Handler(BaseHTTPRequestHandler):
                          if p.get("allocated") and p.get("detected")]
                 kinds = {p.get("detected") for p in parts}
                 has_ntfs = "NTFS" in kinds
+                # Windows keeps these on any volume it can write to, and an
+                # AD1 or a folder may hold files copied from one.
+                has_windows = any(
+                    k.upper().startswith(("NTFS", "FAT", "EXFAT", "AD1",
+                                          "LOGICAL")) for k in kinds)
+                copied = kinds and kinds <= {"AD1", "Logical"}
                 has_fs = bool(kinds - {"LVM2"})
                 for a in artifacts_mod.CATALOGUE:
                     ok, reason = True, None
                     if "NTFS" in a["needs"] and not has_ntfs:
-                        ok, reason = False, "No NTFS volume on this image."
-                    elif "Windows volume" in a["needs"] and not has_ntfs:
-                        ok, reason = False, "No Windows volume on this image."
+                        ok, reason = False, _t(
+                            "server.artifacts.copied_files" if copied
+                            else "server.artifacts.no_ntfs")
+                    elif "Windows volume" in a["needs"] and \
+                            not has_windows:
+                        ok, reason = False, _t("server.artifacts.no_windows")
                     elif "filesystem walk" in a["needs"] and not has_fs:
                         ok = False
                         reason = "No readable filesystem on this image."
@@ -3357,7 +3366,7 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         if e.get("is_dir"):
                             continue
-                        hive, head = None, None
+                        hive, head, error = None, None, None
                         try:
                             if (e.get("size") or 0) >= 4096:
                                 hive = s.hive(p["offset"], e, ev=ev)
@@ -3367,12 +3376,13 @@ class Handler(BaseHTTPRequestHandler):
                             try:
                                 fsx = s.fs(p["offset"], ev=ev)
                                 head = fsx.read_file(e, 8 << 20)
-                            except Exception:
-                                head = None
+                            except Exception as exc:
+                                head, error = None, str(exc)
                         rep = regreport_mod.report(
                             hive, e.get("path") or e.get("name"), data=head,
                             whole=head is not None
-                            and len(head) >= (e.get("size") or 0))
+                            and len(head) >= (e.get("size") or 0),
+                            error=error)
                         if not rep.get("kind") and not rep.get("unreadable"):
                             continue
                         rep["exhibit"] = ev.label
@@ -3380,6 +3390,7 @@ class Handler(BaseHTTPRequestHandler):
                         rep["part"] = p["offset"]
                         rep["partition"] = p["slot"]
                         rep["size"] = e.get("size")
+                        rep["deleted"] = bool(e.get("deleted"))
                         out.append(rep)
                 progress(1.0)
                 s.reg_report = out
@@ -3946,7 +3957,6 @@ class Handler(BaseHTTPRequestHandler):
             unalloc = body.get("unallocated_only", True)
             partial = body.get("partial", True) is not False
             alignment = int(body.get("alignment", 512))
-            exclude = []
             align_base = 0
             if part is not None:
                 try:
@@ -3960,17 +3970,16 @@ class Handler(BaseHTTPRequestHandler):
                     if alignment == 0:
                         alignment = (getattr(fs, "cluster_size", 0)
                                      or getattr(fs, "block_size", 0) or 512)
-                    if unalloc:
-                        try:
-                            exclude = fs.allocated_extents()
-                        except Exception:
-                            exclude = []
+            ev = s.current
 
             def run(progress):
+                space = _CarveSpace(s, ev, part)
+                exclude = space.used if unalloc else []
                 hits = carve_mod.carve(src, exclude=exclude,
                                        alignment=alignment, align_base=align_base,
                                        progress=progress, signatures=sigs,
                                        partial=partial)
+                counts = space.mark(hits)
                 s.case.log("carve.run", {"part": part, "hits": len(hits),
                                          "partial_hits": sum(
                                              1 for h in hits
@@ -3979,12 +3988,16 @@ class Handler(BaseHTTPRequestHandler):
                                          "unallocated_only": unalloc,
                                          "allocated_ranges_excluded":
                                              len(exclude),
+                                         "volumes_not_checked": space.unread,
+                                         "starting_in": counts,
                                          "alignment": alignment,
                                          "types": (sorted(set(exts))
                                                    if exts is not None
                                                    else "all"),
                                          "custom": custom})
                 return {"hits": hits, "excluded_ranges": len(exclude),
+                        "space": counts, "unallocated_only": unalloc,
+                        "volumes_not_checked": space.unread,
                         "base": part or 0}
             return self._send(200, s.start_task(
                 "Carve for files", run, keep=("carve", part or 0)))
@@ -7864,6 +7877,50 @@ def _live_first(one, other):
     return other if one is None or (
         one.get("deleted") and not other.get("deleted")) else one
 
+class _CarveSpace:
+    """Which of the space that is carved belongs to existing files, so that a
+    find is not said to be from unused space unless that was looked at."""
+
+    def __init__(self, s, ev, part):
+        self.used, self.unread, self._volumes = [], [], []
+        for p in ev.volumes["partitions"] if ev is not None else ():
+            if part is not None and p["offset"] != part or \
+                    not p.get("allocated") or p.get("container"):
+                continue
+            base, extents = 0 if part is not None else p["offset"], None
+            try:
+                if part is not None or (
+                        volume_mod.placed_plainly(ev.volumes, p["offset"])
+                        and s.reader(p["offset"], p["size"], p["slot"],
+                                     ev=ev) is None):
+                    extents = s.fs(p["offset"], ev=ev).allocated_extents()
+            except Exception:
+                extents = None
+            self._volumes.append((base, base + p["size"], extents is not None))
+            if extents is None:
+                self.unread.append(p.get("slot") or "0x%X" % p["offset"])
+            else:
+                self.used += [(base + a, base + b) for a, b in extents]
+        self._whole = part is None
+        self._merged = carve_mod._merge(self.used)
+
+    def where(self, offset):
+        """"used": where the content of an existing file is. "unused": in a
+        volume, and not there. "outside": in no volume. "unknown"."""
+        inside = [read for a, b, read in self._volumes if a <= offset < b]
+        if self._merged and carve_mod._excluded(offset, self._merged):
+            return "used"
+        if not inside:
+            return "outside" if self._whole and self._volumes else "unknown"
+        return "unused" if all(inside) else "unknown"
+
+    def mark(self, hits):
+        counts = {}
+        for h in hits:
+            h["space"] = self.where(h["offset"])
+            counts[h["space"]] = counts.get(h["space"], 0) + 1
+        return counts
+
 def _root_node(fs):
     root = getattr(fs, "root_node", None)
     if root is None:
@@ -8620,14 +8677,18 @@ def _triage(s):
             "items": [], "action": "registry",
         })
     else:
-        rows, bad, blank = [], [], []
+        rows, bad, blank, other = [], [], [], []
         for h in reg:
             if h.get("unreadable"):
-                (blank if h.get("empty") else bad).append({
+                cause = h.get("cause")
+                (blank if h.get("empty") else bad if cause == "damaged"
+                 else other).append({
                     "hive": h.get("hive") or "(unnamed hive)",
                     "exhibit": h.get("exhibit"),
+                    "deleted": h.get("deleted"),
                     "section": ("allocated but never written"
-                                if h.get("empty") else "would not parse"),
+                                if h.get("empty") else "would not parse"
+                                if cause == "damaged" else "not read"),
                     "note": h.get("why"),
                     "count": h.get("size")})
                 continue
@@ -8643,6 +8704,8 @@ def _triage(s):
             for sec in h.get("sections") or []:
                 if sec.get("count"):
                     rows.append({"hive": label,
+                                 "path": h.get("hive"),
+                                 "deleted": h.get("deleted"),
                                  "exhibit": h.get("exhibit"),
                                  "section": sec["title"],
                                  "count": sec["count"]})
@@ -8650,11 +8713,16 @@ def _triage(s):
                        ("USB storage attached", "Networks joined",
                         "Auto-start programs (machine)",
                         "Auto-start programs (user)", "Local accounts")]
+        read = len(reg) - len(bad) - len(blank) - len(other)
         detail = ""
         if bad:
             detail += ("%d hive%s has a valid header but would not parse — "
                        "that is damage, and it is listed first. "
                        % (len(bad), "" if len(bad) == 1 else "s"))
+        if other:
+            detail += ("%d file%s named like a hive could not be read as one. "
+                       "The reason is given with each. "
+                       % (len(other), "" if len(other) == 1 else "s"))
         if blank:
             detail += ("%d hive%s allocated and never written, which is "
                        "normal and means nothing is missing. "
@@ -8664,11 +8732,11 @@ def _triage(s):
             "severity": "medium" if bad else "info",
             "title": "%d registry section%s with content across %d hive%s"
                      % (len(rows), "" if len(rows) == 1 else "s",
-                        len(reg), "" if len(reg) == 1 else "s"),
+                        read, "" if read == 1 else "s"),
             "detail": detail + "Machine identity, attached USB devices, "
                                "networks joined, auto-start programs and "
                                "accounts.",
-            "items": bad + (interesting or rows) + blank,
+            "items": bad + (interesting or rows) + other + blank,
             "action": "registry",
         })
 

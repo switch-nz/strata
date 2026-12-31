@@ -551,10 +551,24 @@ def why_unreadable(data, whole=True):
     return ("The header is a valid hive but the body would not parse. This is "
             "damage, not an empty file.")
 
-def report(hive, name="", data=None, whole=True):
+def _cause(data):
+    """Why there is no hive, as a word. Only a valid header with a body that
+    does not parse is damage."""
+    if data is None:
+        return "not_read"
+    if not data.strip(b"\x00"):
+        return "empty"
+    if data[:4] != b"regf":
+        return "not_a_hive"
+    if len(data) >= 12 and data[4:8] != data[8:12]:
+        return "mid_write"
+    return "damaged"
+
+def report(hive, name="", data=None, whole=True, error=None):
     if hive is None:
-        why = why_unreadable(data, whole) if data is not None else None
+        why = why_unreadable(data, whole) if data is not None else error
         return {"hive": name, "kind": None, "sections": [], "unreadable": True,
+                "cause": _cause(data),
                 "empty": data is not None and not (data or b"").strip(b"\x00"),
                 "why": why,
                 "note": (why + " " if why else

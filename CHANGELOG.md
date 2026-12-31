@@ -11,6 +11,23 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A deleted file's name was reported as a damaged registry hive.** Where only the name of a deleted
+  hive is left in its folder, the Triage summary said that a hive "has a valid header but would not
+  parse" and called it damage. Damage is only said now of a file that was read and has a valid header.
+  Anything else that could not be read is listed apart, with the reason.
+- **The Triage summary listed two hives of the same kind without telling them apart**, such as the SAM in
+  use and the copy that Windows XP keeps in its repair folder. Each line has the path of its hive now,
+  and says if that file was deleted.
+- **"No Windows volume on this image" was shown for an AD1 of a Windows computer**, so Prefetch,
+  shortcuts and the Recycle Bin could not be opened from the list of artifacts. They can be now, also
+  on FAT and exFAT volumes.
+- **Carving a whole image ignored "Unallocated space only".** The space of existing files was searched
+  too, and every find was described as "not referenced by any directory entry". That space is left
+  out now on every volume that Strata can read. The list says how many finds start outside the space of
+  existing files, how many start in it, and where that could not be checked.
+
 ### Validation
 
 - **Examiner validation pack for 0.27.3**
