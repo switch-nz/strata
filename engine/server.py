@@ -6289,10 +6289,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400,
                                   _stream_error(exc, body.get("stream") or ""))
             except reused_mod.AnothersContent as exc:
-                # The name and the dates are still the file's own.
+                # The name and the dates are still the file's own. The
+                # folder was made before the content was asked for.
                 if body.get("manifest", True) and not body.get("dest"):
-                    out_dir = os.path.abspath(os.path.expanduser(out_dir))
-                    os.makedirs(out_dir, exist_ok=True)
                     _manifest_failure(out_dir, entry, s, snap, exc)
                 s.case.log("export.refused", {"path": entry.get("path"),
                                               "why": str(exc), "snap": snap})
