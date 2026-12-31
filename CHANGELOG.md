@@ -11,8 +11,9 @@ records, not how the code changed.
 
 ## [Unreleased]
 
-These faults were found by running 0.27.2, unchanged, on one more public image that Strata had never
-been used on: an AD1 of a used Windows 11 computer. All but the first are in earlier releases too.
+All of these faults but the last were found by running 0.27.2, unchanged, on one more public image that
+Strata had never been used on: an AD1 of a used Windows 11 computer. All but the first are in earlier
+releases too.
 
 **Look again at these, if done with 0.27.2 or earlier**: any AD1 of a Windows volume, and, with 0.27.2
 only, a dirty registry hive whose newest changes were applied although Strata also said that a log
@@ -35,6 +36,10 @@ entry fails its data hash.
   names only, with the dates and the size that the index held.
 - **AD1: a date on a whole second** was shown as it stands in the image (20240331T203200), and left out
   of the timeline when Strata ran on Python 3.10 or earlier.
+- **A damaged UDF disc could keep Strata busy for a long time.** A folder whose damaged record claims a
+  size far beyond what was written was gone through four bytes at a time, once for each earlier state
+  of the disc. What is listed is the same as before. Random damage in Strata's own tests found this
+  one.
 
 ### Validation
 

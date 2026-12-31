@@ -185,7 +185,7 @@ def build_ad1(chunk_mutator=None):
 
 
 def build_volume(files, streams=(), index_names=(), whole=()):
-    """An AD1 of a whole volume, as FTK Imager makes it: the source holds one
+    """An AD1 of a whole volume, as imaging tools make it: the source holds one
     folder, "[root]", and the volume's folders lie in that.
 
     files: {"Windows/a.txt": bytes}; streams: [(file, name, bytes)];

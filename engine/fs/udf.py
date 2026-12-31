@@ -596,11 +596,14 @@ class Udf:
             d = data[i:i + 38]
             if tag(d) != FILE_IDENT:
                 self._say(_t("udf.directory_damaged"))
-                i += 4                  # the next one that is sound
-                while i + 38 <= len(data) and (
-                        data[i:i + 2] != b"\1\1" or
-                        tag(data[i:i + 38]) != FILE_IDENT):
-                    i += 4
+                # The next one that is sound. A damaged size can add millions of
+                # empty bytes, so they are searched and not stepped through.
+                i = data.find(b"\1\1", i + 4)
+                while i >= 0 and (i % 4 or
+                                  tag(data[i:i + 38]) != FILE_IDENT):
+                    i = data.find(b"\1\1", i + 1)
+                if i < 0:
+                    return
                 continue
             flags, n = d[18], d[19]
             use, = struct.unpack_from("<H", d, 36)
