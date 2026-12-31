@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.27.2**
+  ([docs/validation/0.27.2.md](docs/validation/0.27.2.md)). New in it: what eleven more public disks
+  showed, six of Windows and five of recent Macs.
+
 ## [0.27.2] - 2026-12-31
 
 This release only corrects faults.
