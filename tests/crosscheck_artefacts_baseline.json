@@ -884,14 +884,6 @@
     "reference": "python-evtx"
   },
   {
-    "case": "public:artefact/ez-amcache/Win10/APTSimulatorVM/Amcache.hve.gz",
-    "facet": "artefact",
-    "kind": "only_ref",
-    "key": "*",
-    "reason": "The hive is dirty and its transaction logs skip from sequence 23 to 27. Strata will not replay across the gap (the missing logs could have changed these keys); AmcacheParser replays anyway, and gkape.exe comes only from that replay.",
-    "reference": "AmcacheParser"
-  },
-  {
     "case": "public:artefact/ez-mft/xw/$MFT",
     "facet": "artefact",
     "kind": "only_ref",

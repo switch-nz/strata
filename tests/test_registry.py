@@ -336,24 +336,48 @@ class TransactionLog(unittest.TestCase):
         self.assertEqual(got["entries"], [])
         self.assertTrue(any("header hash" in f for f in got["findings"]))
 
-    def test_sequence_gap_is_not_replayed(self):
-        entry = build.log_entry(12, len(self.fresh_bins),
-                                [(0, self.fresh_bins)])
-        new, report = reglog.recover(self.stale, [build.build_log([entry])])
-        self.assertIsNone(new)
-        self.assertEqual(report["log_sequences"], [12])
-        self.assertTrue(any("overwritten" in f for f in report["findings"]))
+    def test_a_log_that_begins_after_the_hives_number(self):
+        # Windows leaves the hive's own number behind: on public Windows 10
+        # and 11 disks nearly every dirty hive has logs that begin later.
+        entries = [build.log_entry(n, len(self.fresh_bins),
+                                   [(0, self.fresh_bins)]) for n in (40, 41)]
+        new, report = reglog.recover(
+            self.stale, [build.build_log(entries[1:]),
+                         build.build_log(entries[:1])])
+        self.assertEqual(new[4096:], self.fresh_bins)
+        self.assertEqual(report["applied"], [40, 41])
+        self.assertFalse(any("overwritten" in f for f in report["findings"]))
+        self.assertTrue(any("begin at 40" in f for f in report["findings"]))
 
-    def test_a_log_one_entry_too_late_is_refused(self):
-        # stale is at 10; the log that held entry 10 has been used again, as
-        # on the running machine in the known-state sample. Even one missing
-        # entry is a gap, and nothing is replayed across a gap.
-        entry = build.log_entry(11, len(self.fresh_bins),
-                                [(0, self.fresh_bins)])
-        new, report = reglog.recover(self.stale, [build.build_log([entry])])
+    def test_a_gap_between_the_logs_is_not_crossed(self):
+        entries = [build.log_entry(n, len(self.fresh_bins),
+                                   [(0, self.fresh_bins)]) for n in (40, 42)]
+        new, report = reglog.recover(
+            self.stale, [build.build_log([e]) for e in entries])
         self.assertIsNone(new)
         self.assertEqual(report["applied"], [])
-        self.assertTrue(any("overwritten" in f for f in report["findings"]))
+        self.assertTrue(any("gap" in f for f in report["findings"]))
+
+    def test_entries_left_from_an_earlier_use_are_not_a_gap(self):
+        entries = [build.log_entry(n, len(self.fresh_bins),
+                                   [(0, self.fresh_bins)])
+                   for n in (40, 32, 33)]
+        new, report = reglog.recover(self.stale, [build.build_log(entries)])
+        self.assertIsNotNone(new)
+        self.assertEqual(report["applied"], [40])
+        self.assertFalse(any("gap" in f for f in report["findings"]))
+
+    def test_a_hive_written_after_its_logs_keeps_its_newer_keys(self):
+        # Imaged while running: the hive file was read after the logs.
+        hive = bytearray(self.stale)
+        pos = hive.index(b"nk", 4096)
+        when = struct.unpack_from("<Q", hive, pos + 4)[0]
+        struct.pack_into("<Q", hive, pos + 4, when + 600 * 10 ** 7)
+        new, report = reglog.recover(bytes(hive), [self.log])
+        self.assertIsNone(new)
+        self.assertEqual(report["applied"], [])
+        self.assertTrue(any("older data back" in f
+                            for f in report["findings"]))
 
     def test_entries_beyond_gap_are_reported(self):
         e10 = build.log_entry(10, len(self.fresh_bins), [(0, self.fresh_bins)])

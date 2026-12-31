@@ -14,12 +14,22 @@ records, not how the code changed.
 These faults were found by running 0.27.1, unchanged, on eleven more public disks (six Windows, five
 Mac), nine of which Strata had never been used on. All of them are in earlier releases too.
 
-**Look again at these, if done with 0.27.1 or earlier**: any encrypted volume of a Mac with a T2 chip
-or Apple silicon that was given up because of its password, and lists read from an APFS volume that
-was still locked.
+**Look again at these, if done with 0.27.1 or earlier**: anything taken from the registry of
+Windows 8.1 or later when the hive was "dirty" (its newest changes were left out), any encrypted
+volume of a Mac with a T2 chip or Apple silicon that was given up because of its password, and lists
+read from an APFS volume that was still locked.
 
 ### Fixed
 
+- **The newest registry changes were left out.** Windows writes changes to a hive's transaction logs
+  first, and to the hive some time later. Strata applied the logs only when they began exactly at the
+  number in the hive, and otherwise said that the changes in between "have been overwritten". That
+  was false: Windows reuses a log only when the hive holds all that came before, and leaves the
+  number in the hive behind. On five of six Windows disks nearly every dirty hive was affected, and
+  hours of changes were missing. They are applied now, and agree with another registry tool in every
+  key and time on the two disks that were checked again. Nothing is applied across a gap between the
+  entries of the logs, as before. Logs that are older than the hive, as in an image made while
+  Windows was running, are not applied, since they would put older data back; Strata says so.
 - **A Mac's encrypted volume whose key is tied to its security chip** (T2 or Apple silicon) answered
   "Incorrect password" to any password, the right one too. Strata says now that no password opens
   such a volume from an image, before and after one is tried.
