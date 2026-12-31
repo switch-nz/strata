@@ -25,6 +25,7 @@ from ..lzo import lzo1x_decompress
 from ..vhdx import crc32c
 from ..zstd import zstd_decompress
 from .btrfslog import Replay
+from . import reused
 from .damage import MOST, Damage, no_record
 from .streams import UnsupportedStream
 from .xxhash import xxh64
@@ -982,7 +983,21 @@ class BtrfsFS(object):
             no_record(entry)
         return ino
 
+    def taken_by(self, entry, stream=""):
+        """Each extent has the number of the transaction that wrote it, so
+        an extent there now with another number is not this file's."""
+        ino = self.inode(entry["inode"])
+        extents = [x for x in self.extents(ino)
+                   if x.disk or x.inline is not None] \
+            if ino is not None and ino.gone else []
+        for x in extents:
+            if x.inline is not None or self._in_use(
+                    x.disk, x.disk_length) in (None, x.generation):
+                return None
+        return reused.AnothersContent("") if extents else None
+
     def read_file(self, entry, max_bytes=None, stream=""):
+        reused.refuse(self, entry, stream)
         ino = self._for(entry, stream)
         if ino is None:
             return b""
@@ -991,6 +1006,7 @@ class BtrfsFS(object):
                           else min(size, max_bytes), entry)
 
     def read_range(self, entry, off, length, stream=""):
+        reused.refuse(self, entry, stream)
         ino = self._for(entry, stream)
         return b"" if ino is None else self._read(ino, off, length,
                                                      entry)
@@ -1240,6 +1256,7 @@ class BtrfsFS(object):
                          + self._elsewhere())
         if ino.gone:
             info["recovery"] = self._recovery(ino, extents, info)
+            reused.tell(self, entry, info, info["recovery"])
         if notes:
             info["note"] = " ".join(notes)
         return info

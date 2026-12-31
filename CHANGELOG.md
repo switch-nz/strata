@@ -27,6 +27,15 @@ records, not how the code changed.
   too, and every find was described as "not referenced by any directory entry". That space is left
   out now on every volume that Strata can read. The list says how many finds start outside the space of
   existing files, how many start in it, and where that could not be checked.
+- **A deleted file was shown with another file's content.** Its record goes on saying where its content
+  was after that space was given to another file. On NTFS and exFAT Strata only warned, the same for
+  every deleted file, that this might be so. It checks now which existing file has the space, also on
+  FAT, HFS+, ext2/3/4 and Btrfs. If all of it is another file's, Strata keeps the deleted file's name,
+  dates and size, says so and names the file that has the space now. It no longer gives that content as the
+  deleted file's in the byte view, the preview, hashes, exports and searches. An export has a line for
+  it in its manifest, with the reason. A file whose space is only partly taken is read as before, with
+  the general warning. **Look again** at deleted files that were exported, hashed or quoted from such a
+  volume with an earlier version.
 
 ### Validation
 

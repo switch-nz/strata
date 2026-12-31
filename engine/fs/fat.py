@@ -5,7 +5,7 @@ from array import array
 import sys
 
 from .damage import Damage, short_read
-from . import fatlost
+from . import fatlost, reused
 from .ranges import read_runs
 
 BROKEN = ("The file allocation table is damaged: what says where a file goes "
@@ -537,10 +537,22 @@ class FatFS(fatlost.Lost):
                  (0x10, "directory"), (0x20, "archive")]
         return [n for bit, n in flags if a & bit]
 
+    def taken_by(self, entry, stream=""):
+        clusters = self._clusters(entry) if entry["start_cluster"] else ()
+        if not entry.get("deleted") or not clusters or \
+                not entry["size"] or \
+                self._in_use(entry) < len(clusters):
+            return None
+        return reused.by_place(
+            self, self.runs(clusters[0], entry["size"], clusters),
+            lambda: reused.listed(self, lambda e: self.chain(
+                e["start_cluster"])), reused.moved(entry))
+
     def read_file(self, entry, max_bytes=None):
         size = entry["size"]
         if not entry["start_cluster"] or size == 0:
             return b""
+        reused.refuse(self, entry)
         limit = size if max_bytes is None else min(size, max_bytes)
         out = bytearray()
         if entry.get("deleted"):
@@ -564,6 +576,7 @@ class FatFS(fatlost.Lost):
         length = min(length, max(0, size - off))
         if length <= 0:
             return b""
+        reused.refuse(self, entry)
         if entry.get("deleted"):
             return self.source.read_at(
                 self.cluster_offset(entry["start_cluster"]) + off, length)
@@ -633,6 +646,7 @@ class FatFS(fatlost.Lost):
                         "cluster when it deleted the file, and every place "
                         "that fits what is left is in use by other files, "
                         "so what is read here is not this file.")
+                reused.tell(self, entry, info)
         return info
 
     def damage_texts(self):

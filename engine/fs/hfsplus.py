@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import read_runs
 from .damage import Damage, short_read
-from . import hfsgone, hfsjournal
+from . import hfsgone, hfsjournal, reused
 from .. import decmpfs
 from .. import xattr as xattr_mod
 from ..text import t as _t
@@ -748,8 +748,23 @@ class HfsPlus:
             cache[key] = got
         return got
 
+    def taken_by(self, entry, stream=""):
+        if not entry.get("deleted") or entry.get("_no_content"):
+            return None
+        fork = "rsrc" if stream or "_decmpfs" in entry else "data"
+        extents = self._all_extents(entry, fork)
+        used, total = hfsgone.in_use(self, extents)
+        if not total or used < total:
+            return None
+        size = self.block_size
+        return reused.by_place(
+            self, [{"offset": s * size, "length": n * size}
+                   for s, n in extents],
+            lambda: [(a, b, "") for a, b in self.allocated_extents()])
+
     def read_file(self, entry, max_bytes=None, stream=""):
         self._content_known(entry, stream)
+        reused.refuse(self, entry, stream)
         if not stream and "_decmpfs" in entry:
             comp = self._decompressed(entry)
             want = comp.size if max_bytes is None else min(comp.size, max_bytes)
@@ -776,6 +791,7 @@ class HfsPlus:
 
     def read_range(self, entry, off, length, stream=""):
         self._content_known(entry, stream)
+        reused.refuse(self, entry, stream)
         if not stream and "_decmpfs" in entry:
             return self._decompressed(entry).read_at(off, length)
         if stream in ("rsrc", "resource"):
@@ -802,6 +818,7 @@ class HfsPlus:
         extents = self._all_extents(entry, "data")
         if entry.get("deleted"):
             info["recovery"] = hfsgone.text(self, entry, extents)
+            reused.tell(self, entry, info, info["recovery"])
         if extents and not entry.get("is_dir"):
             runs = []
             remaining = entry.get("size") or 0

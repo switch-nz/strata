@@ -1,7 +1,7 @@
 from .streams import UnsupportedStream
 from .ranges import known, read_runs, slack_of
 from .damage import Damage, no_record
-from . import extgone, extlost
+from . import extgone, extlost, reused
 from ..vhdx import crc32c
 import base64
 import datetime
@@ -966,9 +966,22 @@ class Ext4FS(extlost.Lost):
                 self.feature_incompat & INCOMPAT_INLINE_DATA)
         return ino if good else None
 
+    def taken_by(self, entry, stream=""):
+        ino = self.inode(entry["inode"])
+        if ino is None or not (ino.deleted or ino.origin):
+            return None
+        runs = self._stat(entry).get("runs") or ()
+        used, total = self.gone.in_use(runs)
+        if not total or used < total:
+            return None
+        return reused.by_place(
+            self, runs,
+            lambda: [(a, b, "") for a, b in self.allocated_extents()])
+
     def read_file(self, entry, max_bytes=None, stream=""):
         if stream:
             raise UnsupportedStream("ext4", stream)
+        reused.refuse(self, entry)
         ino = self._content_of(entry)
         if not ino:
             return no_record(entry)
@@ -980,6 +993,7 @@ class Ext4FS(extlost.Lost):
     def read_range(self, entry, off, length, stream=""):
         if stream:
             raise UnsupportedStream("ext4", stream)
+        reused.refuse(self, entry)
         ino = self._content_of(entry)
         if not ino:
             return no_record(entry)
@@ -997,6 +1011,7 @@ class Ext4FS(extlost.Lost):
         if entry["inode"] in (extlost.NODE, extlost.EMPTY_NODE):
             return self._lost_stat(entry["inode"])
         info = self._stat(entry)
+        reused.tell(self, entry, info, info.get("recovery"))
         if entry.get("unnamed") or entry["inode"] in (self._lost or ()):
             if entry.get("deleted"):
                 info["recovery"] = extlost.LOST + info.get("recovery", "")

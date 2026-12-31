@@ -162,13 +162,8 @@ def top(path):
             "made": True}
 
 
-def text(fs, entry, extents):
-    """What is known of a deleted file, for its details."""
-    out = FOUND % (entry["_found"], "folder" if entry["is_dir"] else "file")
-    if entry["is_dir"]:
-        return out
-    if entry.get("_no_content"):
-        return out + " " + NO_CONTENT % entry["_no_content"]
+def in_use(fs, extents):
+    """(blocks of these that are in use now, blocks in all)."""
     used = total = 0
     for start, count in extents:
         total += count
@@ -182,6 +177,17 @@ def text(fs, entry, extents):
                 bits &= (1 << 8 * len(raw) - start % 8) - 1
             over = (at + len(raw)) * 8 - end
             used += bin(bits >> over if over > 0 else bits).count("1")
+    return used, total
+
+
+def text(fs, entry, extents):
+    """What is known of a deleted file, for its details."""
+    out = FOUND % (entry["_found"], "folder" if entry["is_dir"] else "file")
+    if entry["is_dir"]:
+        return out
+    if entry.get("_no_content"):
+        return out + " " + NO_CONTENT % entry["_no_content"]
+    used, total = in_use(fs, extents)
     if used:
         out += REUSED % (used, total)
     elif total:
