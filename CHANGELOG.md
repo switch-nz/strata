@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.27.3**
+  ([docs/validation/0.27.3.md](docs/validation/0.27.3.md)). New in it: what one more public image, an
+  AD1 of a used Windows 11 computer, showed.
+
 ## [0.27.3] - 2027-01-01
 
 This release only corrects faults.
