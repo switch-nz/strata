@@ -11,6 +11,19 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Where every result came from.** The Inspector, tagged files, search results, hashes, the manifest of an
+  export and the case report say which record a file was read from: for example its record in the file
+  table (MFT), a folder entry marked as deleted, an older copy in the journal, or an unused part of a
+  folder that only has the name left. Rows from browsers and app storage name the database or file. A mark
+  on a carved file says that it was found by its content, and what is known of the space it is in.
+- **Deleted and recovered results are kept apart from existing ones, with a count of each.** They come after
+  the others, under a heading of their own, in folders, tagged files, search results, hashes and the
+  lists under Triage. The case report has them in a table of their own. The CSV files of a list have
+  them last, with a column that marks them, and the text beside the files says how many they are. The
+  timeline stays in order of time, and can show existing or deleted files alone. Nothing is left out.
+
 ### Fixed
 
 - **A deleted file's name was reported as a damaged registry hive.** Where only the name of a deleted

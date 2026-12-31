@@ -49,13 +49,13 @@ class Volumes(test_index_api.Api):
 
     def used(self):
         """The first file of the volume: where it is in the image."""
-        s = server.SESSION
+        s = self.session
         p = next(p for p in s.current.volumes["partitions"]
                  if p.get("allocated"))
         return p, p["offset"] + min(s.fs(p["offset"]).allocated_extents())[0]
 
     def test_an_unread_hive_is_not_damage(self):
-        server.SESSION.reg_report = [
+        self.session.reg_report = [
             dict(regreport.report(None, "/a/system", error="Only a name."),
                  deleted=True, size=0),
             dict(regreport.report(None, "/b/system", data=b"regf" * 9),
@@ -71,7 +71,7 @@ class Volumes(test_index_api.Api):
 
     def test_windows_artifacts_are_offered_on_what_windows_writes_to(self):
         def why(kind):
-            for p in server.SESSION.current.volumes["partitions"]:
+            for p in self.session.current.volumes["partitions"]:
                 if p.get("detected"):
                     p["detected"] = kind
             return {r["id"]: r.get("unavailable_because")
@@ -96,7 +96,7 @@ class Volumes(test_index_api.Api):
             got = self.task("carve", part=None)
             free = self.task("carve", part=None, unallocated_only=False)
             one = self.task("carve", part=part["offset"])
-            with mock.patch.object(type(server.SESSION.fs(part["offset"])),
+            with mock.patch.object(type(self.session.fs(part["offset"])),
                                    "allocated_extents", side_effect=OSError):
                 lost = self.task("carve", part=None)
         self.assertTrue(carve._excluded(at, asked[0]))

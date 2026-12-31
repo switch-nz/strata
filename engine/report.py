@@ -78,6 +78,7 @@ body { font: 13px/1.6 ui-monospace, "SF Mono", Consolas, monospace;
 h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
 h2 { font-size: 14px; font-weight: 600; margin: 32px 0 8px;
      padding-bottom: 5px; border-bottom: 2px solid var(--ink); }
+h4 { font-size: 12px; margin: 12px 0 4px; }
 h3 { font-size: 12px; font-weight: 600; margin: 18px 0 6px; color: var(--dim);
      text-transform: uppercase; letter-spacing: .08em; }
 .sub { color: var(--dim); margin: 0 0 20px; }
@@ -143,6 +144,28 @@ def _list_time(when, tz):
     return "%s <span class=note>%s</span>" % (
         _e(str(when).replace("T", " ")), _e(_t("lists.zone.none")))
 
+def _apart(rows, live, gone, table):
+    """The rows as one table, or as two where some are deleted or recovered:
+    those come after the others, each under how many they are."""
+    was = [r for r in rows if r.get("deleted")]
+    if not was:
+        return [table(rows)]
+    return ["<h4>%s</h4>" % _t(live, len(rows) - len(was)),
+            table([r for r in rows if not r.get("deleted")])
+            if len(was) < len(rows) else "",
+            "<h4>%s</h4>" % _t(gone, len(was)),
+            '<p class="note">%s</p>' % _t("report.note.apart"), table(was)]
+
+def _was_deleted(r):
+    """Of a row chosen with an older version, only its text says it."""
+    if r.get("deleted") is not None:
+        return bool(r["deleted"])
+    said = {_t("lists.state." + k) for k in (
+        "deleted", "leftover", "older", "file_deleted", "recovered")}
+    return any(part in said for _label, _kind, value in r["cells"]
+               if isinstance(value, str)
+               for part in [value] + value.split(", "))
+
 def _cell(kind, value, tz):
     if kind == triagelists.TIME:
         return "<br>".join(_list_time(x, tz) for x in value)
@@ -174,21 +197,25 @@ def _lists(rows, of_exhibit, tz):
             "report.list.head", of_exhibit(r) + _e(r.get("volume")),
             _when(r["read_at"], tz), _e(r.get("read_by") or ""),
             len(got), format(r["rows"], ",")))
-        body = []
-        for r in got:
+
+        def row(r):
             said = "<br>".join(
                 "<span class=note>%s:</span> %s" % (
                     _e(label), _cell(kind, value, tz))
                 for label, kind, value in r["cells"])
-            body.append([
+            return [
                 said,
                 "%s%s" % (_e(r.get("source") or ""),
                           "<br><span class=note>%s</span>" % _e(r["record"])
                           if r.get("record") else ""),
                 "%s<br><span class=note>%s</span>" % (
-                    _e(r.get("examiner")), _when(r["chosen_at"], tz))])
-        out.append(_table([_t("report.col.row"), _t("report.col.source"),
-                           _t("report.col.chosen_by")], body, ""))
+                    _e(r.get("examiner")), _when(r["chosen_at"], tz))]
+
+        out += _apart(
+            [dict(r, deleted=_was_deleted(r)) for r in got],
+            "report.rows.live", "report.rows.gone", lambda some: _table(
+                [_t("report.col.row"), _t("report.col.source"),
+                 _t("report.col.chosen_by")], [row(r) for r in some], ""))
         if r["notes"]:
             out.append('<p class="note"><b>%s</b></p>'
                        % _t("report.list.limits"))
@@ -366,26 +393,30 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
         out.append("<p>" + "".join(
             '<span class=tag>%s &middot; %d</span>' % (_e(k), v)
             for k, v in sorted(counts.items())) + "</p>")
-    rows = []
-    for item in tagged:
-        rows.append([
+
+    def tagged_row(item):
+        return [
             "<span class=tag>%s</span>" % _e(item.get("tag")),
             "%s%s<br><span class=note>%s</span>" % (
                 _e(item.get("name")),
                 (' <span class=del>%s</span>' % _t("report.deleted"))
                 if item.get("deleted") else "",
                 of_exhibit(item) + _e(item.get("path")) + in_snapshot(item)),
+            _e(item.get("came_from") or _t("report.not_kept")),
             _size(item.get("size")),
             _when(item.get("modified"), tz),
             "%s<br><span class=note>%s</span>" % (
                 _e(item.get("examiner")), _when(item.get("created_at"), tz)),
             _e(item.get("note") or ""),
-        ])
-    out.append(_table(
+        ]
+
+    out += _apart(tagged, "report.files.live", "report.files.gone",
+                  lambda some: _table(
         [_t("report.col.tag"), _t("report.col.file"),
-         "#" + _t("report.col.size"), _t("report.col.modified"),
-         _t("report.col.tagged_by"), _t("report.col.note")],
-        rows, _t("report.empty.tagged")))
+         _t("report.col.came_from"), "#" + _t("report.col.size"),
+         _t("report.col.modified"), _t("report.col.tagged_by"),
+         _t("report.col.note")],
+        [tagged_row(x) for x in some], _t("report.empty.tagged")))
 
     lists = case.get("lists") or []
     if lists:
@@ -444,7 +475,8 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
             _e(b.get("mark_in") or _t("report.a_file")))
          if b.get("frame") in ("file", "volume") else "0x%X" % (b.get("offset") or 0)),
         str(b.get("length") or 1),
-        of_exhibit(b) + _e(b.get("source") or "") + in_snapshot(b),
+        of_exhibit(b) + _e(_t("report.mark.carved") if b.get("source") == "carver"
+                           else b.get("source") or "") + in_snapshot(b),
         "%s<br><span class=note>%s</span>" % (_e(b.get("examiner")),
                                               _when(b.get("created_at"), tz)),
         _e(b.get("note") or ""),

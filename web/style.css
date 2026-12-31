@@ -1967,6 +1967,15 @@ tr.is-match-known_good td.nm { color: var(--good); }
   color: var(--dimmer);
   white-space: nowrap;
 }
+.results-head.is-live, .results-head.is-gone { padding: 8px 14px 4px; }
+.dv-list td .results-head { padding: 0; }
+/* What is deleted or recovered begins here. */
+.dv-list tr.is-apart td, .dv-gallery .is-apart, .results-head.is-gone {
+  color: var(--alarm); border-top: 1px solid var(--alarm-line);
+}
+.dv-list tr.is-apart td { padding-top: 8px; font-size: 11px; cursor: default; }
+.dv-list tr.is-apart .results-head.is-gone { border-top: 0; }
+.dv-gallery .is-apart { grid-column: 1 / -1; padding-top: 8px; font-size: 11px; }
 .dv-list tr.is-nav td, .pv-item.is-nav .nm { color: var(--amber); }
 .dv-list tr.is-nav .g, .pv-item.is-nav .glyph { color: var(--amber); }
 

@@ -506,7 +506,8 @@ def _only(db, only):
 
 NOTHING = object()
 
-def _filters(q=None, flagged=False, start=None, end=None, only=None):
+def _filters(q=None, flagged=False, start=None, end=None, only=None,
+             gone=None):
     where, args = [], []
     if only is NOTHING:
         where.append("0")
@@ -522,6 +523,8 @@ def _filters(q=None, flagged=False, start=None, end=None, only=None):
         args += [like, like]
     if flagged:
         where.append("flagged = 1")
+    if gone is not None:
+        where.append("deleted = %d" % bool(gone))
     if start is not None:
         where.append("sort >= ?")
         args.append(float(start))
@@ -531,12 +534,14 @@ def _filters(q=None, flagged=False, start=None, end=None, only=None):
     return where, args
 
 def page(path, cursor=None, limit=400, q=None, flagged=False, start=None,
-         end=None, only=None):
+         end=None, only=None, gone=None):
+    """`gone`: only what is of deleted files (True) or of others (False)."""
     db = _open(path)
     if db is None:
         return None
     try:
-        where, args = _filters(q, flagged, start, end, _only(db, only))
+        where, args = _filters(q, flagged, start, end, _only(db, only),
+                               gone)
         # fid and aid follow path and action order, so ordering by them is
         # ordering by path and action.
         k1, k2 = ("fid", "aid") if _normalised(db) else ("path", "action")
@@ -673,7 +678,7 @@ def _minute(t):
     return (t // 60) * 60
 
 def histogram(path, bins=300, start=None, end=None, q=None, flagged=False,
-              only=None):
+              only=None, gone=None):
     db = _open(path)
     if db is None:
         return None
@@ -743,7 +748,7 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False,
         counts = [0] * n
         before = after = 0
         col = "f" if flagged else "n"
-        if fast and not q and not only and width >= 60:
+        if fast and not q and not only and gone is None and width >= 60:
             by = "minute"
             m_lo = int(lo // 60)
             step = int(width // 60)
@@ -757,7 +762,7 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False,
                                 "WHERE m < ?" % col, (m_lo,)).fetchone()[0]
             after = db.execute("SELECT COALESCE(SUM(%s), 0) FROM buckets "
                                "WHERE m >= ?" % col, (m_hi,)).fetchone()[0]
-        elif fast and not q and not only:
+        elif fast and not q and not only and gone is None:
             by = "event"
             where, args = _filters(None, flagged, lo, hi)
             for b, c in db.execute(
@@ -785,7 +790,8 @@ def histogram(path, bins=300, start=None, end=None, q=None, flagged=False,
                                   + " AND ".join(w), a).fetchone()[0])
         else:
             by = "event"
-            where, args = _filters(q, flagged, only=_only(db, only))
+            where, args = _filters(q, flagged, only=_only(db, only),
+                                   gone=gone)
             clause = (" WHERE " + " AND ".join(where)) if where else ""
             for b, c in db.execute(
                     "SELECT CASE WHEN sort < ? THEN -1 WHEN sort >= ? THEN -2 "
