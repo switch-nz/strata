@@ -1,7 +1,7 @@
 # Roadmap
 
 What Strata does not do yet, kept as a working list of features and known
-work. What it already does is in the [README](../README.md), and what changed
+work. What it already does is in [Capabilities](CAPABILITIES.md), and what changed
 in each release is in the [CHANGELOG](../CHANGELOG.md).
 
 This is a plan, not a promise. An item is ticked only once it has been
