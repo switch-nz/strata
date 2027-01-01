@@ -6734,6 +6734,7 @@ function renderCarve(part, shown = CARVE_DRAWN) {
         <span>${fmt.bytes(h.length)}</span>
         ${h.partial ? `<span class="flag warn">${txt('ui.carve.partial')}</span>`
           : h.bounded ? '' : `<span class="flag warn">${txt('ui.carve.estimated')}</span>`}
+        ${h.content === 'damaged' ? `<span class="flag warn">${txt('ui.carve.damaged')}</span>` : ''}
         ${h.fragments ? `<span class="flag warn">${txt('ui.carve.fragmented')}</span>` : ''}
         ${h.custom ? `<span class="flag">${txt('ui.carve.custom_flag')}</span>` : ''}
         ${h.inside ? `<span class="flag">${txt('ui.carve.inside_flag')}</span>` : ''}
@@ -6742,6 +6743,7 @@ function renderCarve(part, shown = CARVE_DRAWN) {
         <span class="off">0x${fmt.hex(h.offset, 8)}</span>
       </div>
       <div class="sub">${esc(h.type)} · ${esc(carveMethod(h.method, h))}${
+        carveContent(h) ? ` · ${carveContent(h)}` : ''}${
         h.entropy != null ? ` · ${txt('ui.carve.entropy', { e: h.entropy })}` : ''}</div>
     </div>`).join('') + (S.carveHits.length <= shown ? '' : `
     <p class="empty">${txt('ui.carve.drawn', { shown: shown.toLocaleString(),
@@ -6776,6 +6778,7 @@ function showCarveHit(h, part) {
       [txt('ui.kv.length'), fmt.bytes(h.length), true],
       [txt('ui.kv.extension'), h.ext],
       [txt('ui.kv.length_from'), carveMethod(h.method, h)],
+      carveContent(h) && [txt('ui.kv.content'), carveContent(h)],
       h.entropy != null && [txt('ui.kv.entropy'), h.entropy + ' bits/byte'],
       h.fragments && [txt('ui.kv.fragments'), h.fragments.length],
       gaps.length && [txt('ui.kv.gap'), gapBytes],
@@ -6784,7 +6787,11 @@ function showCarveHit(h, part) {
     ])}
     ${h.partial ? `<div class="notice">${txt('help.carve.partial_notice',
       { reason: carvePartialReason(h.partial.reason) })}</div>`
-      : h.bounded ? '' : `<div class="notice">${txt('help.carve.estimated_notice')}</div>`}
+      : !h.bounded ? `<div class="notice">${txt('help.carve.estimated_notice')}</div>`
+      : h.content === 'damaged' ? `<div class="notice">${txt('help.carve.damaged_notice')}</div>`
+      : h.content || h.verified_by || gaps.length ? ''
+      : `<div class="notice">${txt(h.method === 'frames' ? 'help.carve.frames_notice'
+          : 'help.carve.unchecked_notice')}</div>`}
     ${h.inside ? `<div class="notice">${txt('help.carve.inside_notice',
       { type: esc(h.inside.ext.toUpperCase()),
         offset: `0x${fmt.hex(h.inside.offset, 10)}` })}</div>` : ''}
@@ -6822,6 +6829,7 @@ const CARVE_LENGTH = {
 };
 const CARVE_METHOD = {
   structure: 'ui.carve.method.structure', footer: 'ui.carve.method.footer',
+  frames: 'ui.carve.method.frames',
   next_header: 'ui.carve.method.next_header',
   allocated: 'ui.carve.method.allocated',
   empty_sector: 'ui.carve.method.empty_sector', limit: 'ui.carve.method.limit',
@@ -6835,6 +6843,7 @@ const CARVE_PARTIAL_REASON = {
   limit: 'ui.carve.partial_reason.limit',
   next_header: 'ui.carve.partial_reason.next_header',
   not_image_data: 'ui.carve.partial_reason.not_image_data',
+  not_this_file: 'ui.carve.partial_reason.not_this_file',
   other_file: 'ui.carve.partial_reason.other_file',
 };
 
@@ -6846,6 +6855,15 @@ function carveMethod(m, h) {
                { reason: carvePartialReason(h && h.partial && h.partial.reason) });
   }
   return CARVE_METHOD[m] ? txt(CARVE_METHOD[m]) : m;
+}
+
+// What the file's own checksums say of its content. Nothing for a file whose
+// end is an estimate or was lost: the list already says so.
+function carveContent(h) {
+  if (!h.bounded) return '';
+  if (h.content === 'ok') return txt('ui.carve.content.ok');
+  if (h.content === 'damaged') return txt('ui.carve.content.damaged');
+  return h.verified_by ? '' : txt('ui.carve.content.unchecked');
 }
 
 function carveLabel(h) {

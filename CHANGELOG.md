@@ -23,6 +23,15 @@ records, not how the code changed.
   lists under Triage. The case report has them in a table of their own. The CSV files of a list have
   them last, with a column that marks them, and the text beside the files says how many they are. The
   timeline stays in order of time, and can show existing or deleted files alone. Nothing is left out.
+- **Cabinets (CAB), icons (ICO) and MP3s are carved.** A cabinet's checksums are checked and its signature
+  is kept. An MP3 is listed from its tag, or from its first frame if it has none, to where its audio
+  frames stop. On two used Windows 10 disks 944 of 947 cabinets, all 137 icons and all 24 MP3s came back
+  exactly. Of the other cabinets two are stored in pieces, and one is larger than the 128 MB that Strata carves.
+- **Carved files say if their content was checked.** PNGs, ZIPs, gzip files and cabinets hold checksums,
+  and a SQLite database says where its tables are. A carved file that does not agree with them is marked "damaged".
+  For the other types Strata says that the content was not checked. "Length from the format's own
+  structure" could be read as proof that the whole file was there. It only ever said how long the file
+  was.
 
 ### Fixed
 
@@ -52,8 +61,8 @@ records, not how the code changed.
 
 - **Carving left whole files out without saying so.** The faults below were found by carving a used
   Windows 10 disk with 0.27.3 and comparing every hash with the files still on it. Of 32,977 files of
-  the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 31,051 come back exactly
-  and 9 are missed. **Look again** at carving done with an earlier version, above all where existing
+  the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 32,572 come back exactly
+  and 9 are missed, each of them stored in several pieces. **Look again** at carving done with an earlier version, above all where existing
   files were carved too.
   - A file that starts inside another carved file was dropped as part of it, although the length of the
     outer one came from its header alone and the rest of it could be long overwritten. It is listed now,
@@ -63,6 +72,12 @@ records, not how the code changed.
   - Signed programs were cut off before their digital signature, so their hash was not the file's.
   - A carve ended at 20,000 files and did not say so. It lists up to 100,000 now, and says where it
     stopped if there are more.
+- **Carved gzip files, rich text and shortcuts had the wrong end**, so their hash was almost never the
+  file's. They were cut at a size limit, at the next file of the same type, or at the first closing
+  brace of the text. They are read to their real end now. Where the rest was overwritten, the part that is
+  left is listed and marked "partial", as photos were already.
+- **Other data that starts like a JPEG or a gzip file was carved as one.** What follows the first three
+  bytes is checked now.
 - **Text that starts with "BM" was carved as a bitmap** if a plausible length followed. The rest of the
   bitmap's header is checked too.
 

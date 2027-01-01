@@ -21,5 +21,12 @@
     "kind": "only_ref",
     "key": "@4718592 txt",
     "reason": "A plain text file; Strata has no text signature. It used to be counted as covered because it lay inside a 1.68 MB header-to-footer JPEG hit at byte 3424256: that JPEG is the alternate data stream 'here' of MFT entry 44, fragmented after its first 10 clusters. Strata now keeps only those 5,120 bytes (exactly the first run, per The Sleuth Kit's istat) as a partial photo, so the text file is no longer inside any hit."
+  },
+  {
+    "case": "public:dftt-8-jpeg-search",
+    "facet": "carve",
+    "kind": "only_ref",
+    "key": "@6166564 jpg",
+    "reason": "A JPEG inside misc/file11.dat that does not start on a sector (byte 6166564 is 36 bytes into one). This comparison carves from sector starts, where Strata does not look for it; with every byte searched it finds the same 271,181 bytes as Foremost. It used to be counted as covered because it lay inside the 4 MB that Strata gave the gzip file at byte 5327360. Strata now reads that file to its real end, 207,272 bytes on, so the JPEG is no longer inside any hit."
   }
 ]
