@@ -179,15 +179,16 @@ filenames, or raw media including unallocated space. Coverage is reported:
 what was searched, what was skipped as encrypted or compressed, and where the
 walk was truncated.
 
-**Carving** — 29 built-in signatures across images, documents, archives,
+**Carving** — 31 built-in file types across images, documents, archives,
 databases, email, media, system artefacts and executables. Where a format
 carries its own length, that length is used instead of scanning for a footer;
-every hit records how its length was decided. A file split into up to eight
+every hit records how its length was decided, and whether the content agrees
+with the file's own checksums where it has any. A file split into up to eight
 fragments is rejoined when the gaps between them are still-allocated extents,
 or, for PNG and ZIP, when removing the gaps makes the file's own CRCs agree,
 including two gaps in one PNG chunk or ZIP member, a gap in a ZIP's directory,
 and a gap that holds another file of the same type.
-A JPEG or PNG photo whose end was overwritten is kept up to where its own
+A JPEG, PNG, gzip, RTF or MP3 whose end was overwritten is kept up to where its own
 data stops, and marked as partial with the reason it stops there.
 Custom header/footer signatures can be added.
 

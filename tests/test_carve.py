@@ -5,6 +5,7 @@ import struct
 import sys
 import unittest
 import zipfile
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -799,6 +800,200 @@ class WholeFiles(unittest.TestCase):
         ended = {}
         self.assertEqual(len(self._carve(data, "png", ended=ended)), 30)
         self.assertEqual(ended, {})
+
+
+def _gzip(data, name=b""):
+    c = zlib.compressobj(6, zlib.DEFLATED, -15)
+    return (b"\x1f\x8b\x08" + bytes([8 if name else 0]) + bytes(6) +
+            (name + b"\0" if name else b"") + c.compress(data) + c.flush() +
+            struct.pack("<II", zlib.crc32(data), len(data)))
+
+
+def _cab(blocks=3, signature=0, seed=5):
+    body, data = b"", []
+    for i in range(blocks):
+        raw = _noise(1000 + i, seed + i)
+        rest = struct.pack("<HH", len(raw), len(raw))
+        total = 0
+        for part in (raw, rest):
+            whole = len(part) & ~3
+            for j in range(0, whole, 4):
+                total ^= struct.unpack("<I", part[j:j + 4])[0]
+            total ^= int.from_bytes(part[whole:], "big")
+        data.append(struct.pack("<I", total) + rest + raw)
+    reserve = 20 if signature else 0
+    first = 36 + (4 + reserve if signature else 0) + 8
+    names = struct.pack("<IIHHHH", 3000, 0, 0, 0, 0, 0x20) + b"a.txt\0"
+    body = b"".join(data)
+    size = first + len(names) + len(body)
+    head = b"MSCF" + struct.pack("<IIIIIBBHHHHH", 0, size, 0, first, 0, 3, 1,
+                                 1, 1, 4 if signature else 0, 7, 0)
+    if signature:
+        head += struct.pack("<HBB", reserve, 0, 0) + b"\0\0\x10\0" + \
+            struct.pack("<II", size, signature) + bytes(8)
+    return (head + struct.pack("<IHH", first + len(names), blocks, 0) + names +
+            body + (b"\x30\x82" + _noise(signature - 2) if signature else b""))
+
+
+def _icon(sizes=(16, 32)):
+    pictures = []
+    for n in sizes:
+        pictures.append(struct.pack("<IiiHHIIiiII", 40, n, 2 * n, 1, 32, 0, 0,
+                                    0, 0, 0, 0) + _noise(n * n * 4 + n * 4))
+    pictures.append(_png(1, 200))
+    rows, at = b"", 6 + 16 * len(pictures)
+    for n, pic in zip(list(sizes) + [0], pictures):
+        rows += struct.pack("<BBBBHHII", n, n, 0, 0, 1, 32, len(pic), at)
+        at += len(pic)
+    return b"\0\0\1\0" + struct.pack("<H", len(pictures)) + rows + \
+        b"".join(pictures)
+
+
+def _mp3(frames=40, tag=0, declared=None, end_tag=False, first=0):
+    # MPEG 1 layer III, 128 kbit/s, 44100 Hz: 417 bytes a frame.
+    head = b"\xff\xfb\x90\x00"
+    out = b""
+    if tag:
+        out = b"ID3\x03\0\0" + bytes([0, 0, tag >> 7, tag & 127]) + bytes(tag)
+    for i in range(frames):
+        side = bytes([first if i == 0 else 90]) + bytes(31)
+        body = _noise(417 - 36, i).replace(b"\xff", b"\x01")
+        if i == 0 and declared is not None:
+            side = bytes(32)
+            body = (b"Info" + struct.pack(">II", 1, declared)).ljust(381,
+                                                                    b"\0")
+        out += head + side + body
+    return out + (b"TAG" + bytes(125) if end_tag else b"")
+
+
+def _lnk(name="a.txt"):
+    return (b"\x4c\0\0\0\x01\x14\x02\0\0\0\0\0\xc0\0\0\0\0\0\0\x46" +
+            struct.pack("<I", 1 | 4 | 0x80) + bytes(52) +
+            struct.pack("<H", 22) + bytes(22) +
+            struct.pack("<H", len(name)) + name.encode("utf-16-le") +
+            struct.pack("<II", 12, 0xA000000B) + bytes(4) + bytes(4))
+
+
+class FilesReadToTheirEnd(unittest.TestCase):
+    """Types that do not say how long they are in one place."""
+
+    def _hits(self, data, *exts, **kw):
+        return carve.carve(FakeSource(data), extensions=exts, **kw)
+
+    def _one(self, ext, data, **kw):
+        # Something else on both sides, as on a disk.
+        disk = bytes(512) + data + bytes(-len(data) % 512) + _noise(5000, 77)
+        hits = self._hits(disk, ext, **kw)
+        self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                         [(512, len(data))], ext)
+        return hits[0]
+
+    def test_exact_ends(self):
+        rtf = b"{\\rtf1 {\\b a\\} } \\bin3 }}} text\r\n}"
+        for ext, data, content in (
+                ("gz", _gzip(_noise(9000)), "ok"),
+                ("gz", _gzip(b"text " * 90000, b"a.log"), "ok"),
+                ("gz", _gzip(b"one") + _gzip(b"two"), "ok"),
+                ("rtf", rtf, None), ("rtf", rtf + b"\r\n\0", None),
+                ("rtf", rtf[:-1] + b"more " * 30000 + b"}", None),
+                ("lnk", _lnk(), None),
+                ("cab", _cab(), "ok"), ("cab", _cab(signature=900), "ok"),
+                ("ico", _icon(), None),
+                ("mp3", _mp3(), None), ("mp3", _mp3(tag=600), None),
+                ("mp3", _mp3(tag=600, end_tag=True), None),
+                ("mp3", _mp3(1000, declared=999), None)):
+            for kw in ({}, {"alignment": 1}):
+                hit = self._one(ext, data, **kw)
+                self.assertEqual(hit.get("content"), content, ext)
+                self.assertTrue(hit["bounded"], ext)
+                self.assertNotIn("partial", hit)
+        self.assertEqual(self._one("mp3", _mp3())["method"], "frames")
+        self.assertEqual(self._one("mp3", _mp3(declared=39))["method"],
+                         "structure")
+
+    def test_overwritten_from_a_sector_on(self):
+        words = b" ".join(b"%d" % (n * n) for n in range(4000))
+        for ext, data in (("gz", _gzip(words)),
+                          ("rtf", b"{\\rtf1 " + b"words " * 2000 + b"}"),
+                          ("mp3", _mp3(declared=39))):
+            data = data[:4096] + bytes(4096)
+            hit, = self._hits(data, ext)
+            self.assertEqual(hit["partial"], {"reason": "not_this_file"}, ext)
+            self.assertFalse(hit["bounded"])
+            self.assertLessEqual(hit["length"], 4096 + 512, ext)
+            self.assertGreater(hit["length"], 3000, ext)
+            self.assertEqual(self._hits(data, ext, partial=False), [], ext)
+
+    def test_cut_off_by_the_end_or_an_existing_file(self):
+        data = _gzip(_noise(20000))
+        hit, = self._hits(data[:8192], "gz")
+        self.assertEqual((hit["length"], hit["partial"]["reason"]),
+                         (8192, "end_of_data"))
+        hit, = self._hits(data, "gz", exclude=[(4096, 8192)])
+        self.assertEqual((hit["length"], hit["partial"]["reason"]),
+                         (4096, "allocated"))
+
+    def test_damage_their_checksums_show(self):
+        gz = bytearray(_gzip(_noise(9000)))
+        gz[-8] ^= 1
+        cab = bytearray(_cab())
+        cab[-700] ^= 1
+        png = bytearray(_png())
+        png[3000] ^= 1
+        packed = bytearray(_zip(4, 3000, method=zipfile.ZIP_STORED))
+        packed[1000] ^= 1
+        for ext, data in (("gz", gz), ("cab", cab), ("png", png),
+                          ("zip", packed)):
+            hit, = self._hits(bytes(data) + bytes(600), ext)
+            self.assertEqual(hit.get("content"), "damaged", ext)
+        for ext, data in (("png", _png()), ("zip", _zip())):
+            hit, = self._hits(data + bytes(600), ext)
+            self.assertEqual(hit.get("content"), "ok", ext)
+
+    def test_a_database_with_a_page_overwritten(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.db")
+            db = sqlite3.connect(path)
+            db.execute("pragma page_size=4096")
+            db.execute("create table t(a integer primary key, b)")
+            db.executemany("insert into t(b) values(?)",
+                           [("row %d " % i * 20,) for i in range(2000)])
+            db.commit()
+            db.close()
+            with open(path, "rb") as f:
+                data = f.read()
+        hit, = self._hits(data, "sqlite")
+        self.assertNotIn("content", hit)       # it keeps no checksum
+        hit, = self._hits(data[:40960] + b"\x07" * 4096 + data[45056:],
+                          "sqlite")
+        self.assertEqual(hit.get("content"), "damaged")
+
+    def test_short_headers_in_other_data(self):
+        for ext, data in (
+                ("ico", b"\0\0\1\0" + bytes(2000)),
+                ("ico", b"\0\0\1\0\1\0" + b"\x10\x10\0\0\1\0\x20\0" +
+                 struct.pack("<II", 500, 22) + _noise(900)),
+                ("mp3", b"\xff\xfb\x90\x00" + _noise(4000)),
+                ("mp3", _mp3(3)), ("mp3", _mp3(first=40)[:417 * 30]),
+                ("mp3", b"ID3\x03\0\0\0\0\0\x10" + _noise(3000)),
+                ("mp3", b"\xff" * 9000),
+                ("cab", b"MSCF" + bytes(3000)),
+                ("gz", b"\x1f\x8b\x08\0" + bytes(6) + b"\xff" * 3000),
+                ("gz", b"\x1f\x8b\x08\xe0" + bytes(3000)),
+                ("jpg", b"\xff\xd8\xff\xd9" + bytes(3000)),
+                ("jpg", b"\xff\xd8\xff\x8b" + _noise(300) + b"\xff\xd9")):
+            self.assertEqual(self._hits(data, ext), [], (ext, data[:12]))
+
+    def test_a_song_is_listed_once(self):
+        # Frames further on start on sectors too, and the cover has a header.
+        song = _mp3(1300, tag=5000)
+        song = song[:512] + _png(1, 90) + song[512 + len(_png(1, 90)):]
+        for kw in ({}, {"alignment": 1}):
+            hits = self._hits(song + bytes(600), "mp3", "png", **kw)
+            self.assertEqual([(h["ext"], h["offset"], h["length"])
+                              for h in hits], [("mp3", 0, len(song))])
 
 
 def _scan_bytes(n, seed, restart_every=0):

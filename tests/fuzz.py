@@ -362,6 +362,16 @@ def _rejoin_seed(ext):
         bytes(2048)
 
 
+def _walk_seed(ext):
+    import test_carve as made
+    return {"gz": lambda: made._gzip(b"text and " * 3000 + made._noise(3000)),
+            "rtf": lambda: b"{\\rtf1 {a} \\bin3 }}} " + b"word " * 900 + b"}",
+            "lnk": made._lnk, "cab": lambda: made._cab(signature=900),
+            "ico": made._icon,
+            "mp3": lambda: made._mp3(tag=300, declared=39, end_tag=True),
+            }[ext]()
+
+
 def run_carve(data, ext):
     from engine import carve
     carve.carve(BytesImage(data), extensions=[ext], alignment=512)
@@ -1583,6 +1593,9 @@ def targets():
     # and directories to look for gaps.
     for ext in ("jpg", "gif", "pdf", "png", "zip"):
         out["carve-" + ext] = (lambda ext=ext: _rejoin_seed(ext),
+                               lambda d, ext=ext: run_carve(d, ext))
+    for ext in ("gz", "rtf", "lnk", "cab", "ico", "mp3"):
+        out["carve-" + ext] = (lambda ext=ext: _walk_seed(ext),
                                lambda d, ext=ext: run_carve(d, ext))
     # An AD1 opens through the filesystem dispatcher, like a volume.
     out["ad1"] = (lambda: imagebuild_ad1.build_ad1()[0], run_fs)

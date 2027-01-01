@@ -5,6 +5,7 @@ import zlib
 from . import entropy as entropy_mod
 from . import carvegap
 from . import carvepdf
+from . import carvewalk
 from . import gifscan
 from . import jpegscan
 
@@ -18,7 +19,7 @@ MAX_HITS = 100000
 CATEGORIES = ("images", "documents", "archives", "databases", "email",
               "media", "system", "executables")
 
-BOUNDED = ("structure", "footer")
+BOUNDED = ("structure", "frames", "footer")
 
 class SignatureError(ValueError):
 
@@ -113,7 +114,7 @@ class Signature:
                  category="documents", footer_last=False, footer_extra=0,
                  missing_footer=None, stop_at_allocated=True,
                  stop_at_zeros=False, custom=False,
-                 header_repeats=False):
+                 header_repeats=False, walk=None, starts=None):
         self.ext = ext
         self.name = name
         self.head = Pattern(header)
@@ -136,6 +137,11 @@ class Signature:
         # The header also opens structures inside one file (a ZIP's local
         # file headers), so a second match is not the start of a new file.
         self.header_repeats = header_repeats
+        # walk: reads the file to its end (engine/carvewalk.py). A strict
+        # type it does not take for one is not listed. starts: a cheap look
+        # at what follows a header too short to go by.
+        self.walk = walk
+        self.starts = starts
 
 def _size_png(buf):
     if len(buf) < 8:
@@ -352,6 +358,13 @@ def _size_jpeg(buf):
                 i += 1
     return None
 
+def _jpeg_starts(buf, i):
+    """Whether what follows the start-of-image mark at i is a segment one can
+    open with: three bytes alone turn up in other data."""
+    marker = buf[i + 3:i + 4]
+    return marker == b"\xff" or bool(marker) and (
+        marker[0] in _JPEG_SEGMENTS or marker[0] in _JPEG_SOF)
+
 def _size_regf(buf):
     if len(buf) < 0x30:
         return None
@@ -493,7 +506,8 @@ def _size_isobmff(buf):
 
 SIGNATURES = [
     Signature("jpg", "JPEG image", b"\xFF\xD8\xFF", b"\xFF\xD9",
-              sizer=_size_jpeg, strict=True, category="images"),
+              sizer=_size_jpeg, strict=True, starts=_jpeg_starts,
+              category="images"),
     Signature("png", "PNG image", b"\x89PNG\r\n\x1a\n", b"IEND\xaeB`\x82",
               sizer=_size_png, strict=True, category="images"),
     Signature("gif", "GIF image", b"GIF89a", b"\x00\x3B", sizer=_size_gif,
@@ -508,19 +522,25 @@ SIGNATURES = [
               default_size=4 << 20, category="images"),
     Signature("webp", "WebP image", '"RIFF" ?? ?? ?? ?? "WEBP"',
               sizer=_size_riff, max_size=64 << 20, category="images"),
+    Signature("ico", "Windows icon", b"\0\0\1\0", max_size=16 << 20,
+              walk=carvewalk.walk_icon, starts=carvewalk.icon_starts,
+              strict=True, stop_at_allocated=False, category="images"),
     Signature("pdf", "PDF document", b"%PDF-", b"%%EOF", sizer=_size_pdf,
               max_size=64 << 20, strict=True, category="documents"),
     Signature("doc", "OLE compound file (DOC, XLS, PPT, MSG)",
               b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", sizer=_size_ole,
               max_size=64 << 20,
               default_size=4 << 20, category="documents"),
-    Signature("rtf", "Rich text", b"{\\rtf", b"}", max_size=16 << 20,
-              category="documents"),
+    Signature("rtf", "Rich text", b"{\\rtf", max_size=16 << 20,
+              walk=carvewalk.walk_rtf, strict=True, category="documents"),
     Signature("zip", "ZIP / OOXML container", b"PK\x03\x04", sizer=_size_zip,
               max_size=64 << 20, strict=True, category="archives",
               header_repeats=True),
-    Signature("gz", "gzip archive", b"\x1f\x8b\x08", max_size=64 << 20,
-              default_size=4 << 20, category="archives"),
+    Signature("gz", "gzip archive", b"\x1f\x8b\x08", max_size=MAX_CARVE,
+              walk=carvewalk.walk_gzip, strict=True, category="archives"),
+    Signature("cab", "Windows cabinet", b"MSCF\0\0\0\0", max_size=MAX_CARVE,
+              walk=carvewalk.walk_cab, starts=carvewalk.cab_starts,
+              strict=True, stop_at_allocated=False, category="archives"),
     Signature("rar", "RAR archive", b"Rar!\x1a\x07", max_size=64 << 20,
               default_size=4 << 20, category="archives"),
     Signature("7z", "7-Zip archive", b"7z\xbc\xaf\x27\x1c", sizer=_size_7z,
@@ -545,13 +565,23 @@ SIGNATURES = [
               max_size=MAX_CARVE, category="media"),
     Signature("avi", "AVI video", '"RIFF" ?? ?? ?? ?? "AVI "', sizer=_size_riff,
               max_size=MAX_CARVE, category="media"),
+    Signature("mp3", "MP3 audio", b"ID3", max_size=MAX_CARVE,
+              walk=carvewalk.walk_mp3, starts=carvewalk.id3_starts,
+              strict=True, category="media"),
+] + [
+    Signature("mp3", "MP3 audio", bytes([0xFF, b]), max_size=MAX_CARVE,
+              walk=carvewalk.walk_mp3, starts=carvewalk.mp3_starts,
+              strict=True, category="media")
+    for b in (0xFB, 0xFA, 0xF3, 0xF2, 0xE3, 0xE2)
+] + [
     Signature("evtx", "Windows event log", b"ElfFile\x00", sizer=_size_evtx,
               max_size=MAX_CARVE, strict=True, category="system"),
     Signature("reg", "Registry hive", b"regf", sizer=_size_regf,
               max_size=MAX_CARVE, default_size=4 << 20, category="system"),
     Signature("lnk", "Windows shortcut",
               b"\x4c\x00\x00\x00\x01\x14\x02\x00", max_size=64 << 10,
-              default_size=8 << 10, category="system"),
+              default_size=8 << 10, walk=carvewalk.walk_lnk,
+              category="system"),
     Signature("pf", "Prefetch (uncompressed)", b"\x11\x00\x00\x00SCCA",
               sizer=_size_prefetch, max_size=8 << 20, default_size=256 << 10,
               category="system"),
@@ -589,7 +619,7 @@ def catalogue():
         if sig.header_offset:
             head = "@%d: %s" % (sig.header_offset, head)
         row["headers"].append(head)
-        how = ("structure" if sig.sizer else
+        how = ("structure" if sig.sizer or sig.walk else
                "footer" if sig.foot else "estimate")
         rank = ("estimate", "footer", "structure")
         if rank.index(how) > rank.index(row["length"]):
@@ -699,7 +729,10 @@ def _on_grid(buf, sig, pos, alignment, base, limit, columns):
     some ten times faster than a search of them all. columns: the bytes at
     each place on the grid, kept from one signature to the next."""
     items = sig.head.items
-    k = next((j for j, b in enumerate(items) if b is not None), None)
+    # A byte that is not zero, if it has one: most of a disk can be zeros.
+    k = next((j for j, b in enumerate(items) if b), None)
+    if k is None:
+        k = next((j for j, b in enumerate(items) if b is not None), None)
     if k is None:
         return
     first = (base + sig.header_offset - pos) % alignment
@@ -1811,7 +1844,7 @@ def _first_empty_sector(buf, size):
 # Reasons a partial file stops, as hit["partial"]["reason"].
 PARTIAL_REASONS = ("next_header", "other_file", "empty_sector",
                    "not_image_data", "checksum", "allocated", "end_of_data",
-                   "limit")
+                   "limit", "not_this_file")
 
 _PRINTABLE = bytes(range(0x20, 0x7F)) + b"\t\n\r"
 
@@ -2047,6 +2080,7 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
     zip_ends = _ZipEnds(source, end)
     checked = set()       # see _one_file_per_end
     broken = set()        # see _dedupe
+    songs = []            # where MP3s were found
     pos = start
     total = max(1, end - start)
     overlap = max(4096, max([len(s.head) + s.header_offset for s in sigs] or [0]))
@@ -2069,9 +2103,28 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     continue
                 if merged and _excluded(abs_pos, merged):
                     continue
-                length, method = _determine_length(
-                    source, sig, abs_pos, end, merged=merged, sector=sector,
-                    zip_ends=zip_ends)
+                if sig.starts and not sig.starts(buf, i - sig.header_offset):
+                    continue
+                walked = stopped = None
+                if sig.walk:
+                    if sig.ext == "mp3" and any(
+                            a < abs_pos < b for a, b in songs):
+                        continue            # a frame further on in a song
+                    walked, stopped = _walk(source, sig, abs_pos, end, merged)
+                    if walked is None and sig.strict or \
+                            stopped and not partial:
+                        continue
+                if walked:
+                    length = walked.length
+                    method = "partial" if stopped else walked.method
+                    if sig.ext == "mp3":
+                        songs = songs[-64:] + [(abs_pos, abs_pos + length)]
+                    if sig.ext in ("mp3", "gz") or walked.content == "ok":
+                        checked.add((sig.ext, abs_pos))
+                else:
+                    length, method = _determine_length(
+                        source, sig, abs_pos, end, merged=merged,
+                        sector=sector, zip_ends=zip_ends)
                 fragments, split_by, verified_by = None, None, None
                 found = None
                 if method == "footer" and merged:
@@ -2124,7 +2177,6 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                                 verified_by = check
                         else:
                             fragments, split_by = None, None
-                stopped = None
                 if partial and sig.ext in _PARTIAL and fragments is None \
                         and method in ("none", "footer"):
                     # No structure to size it, or a footer reached only
@@ -2141,6 +2193,17 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                 del searched_heads[:-64]
                 if not length:
                     continue
+                content = walked.content if walked else None
+                if method in BOUNDED and not sig.custom and \
+                        sig.ext in _CONTENT and length <= PROBE:
+                    content = carvewalk.content_of(sig.ext, b"".join(
+                        source.read_at(o, n) for o, n in
+                        fragments or [[abs_pos, length]]),
+                        known=bool(verified_by) or sig.ext == "png" and
+                        (sig.ext, abs_pos) in checked)
+                    if content == "damaged" and sig.ext != "sqlite":
+                        broken.add((sig.ext, abs_pos))
+                        checked.discard((sig.ext, abs_pos))
                 head_len = fragments[0][1] if fragments else length
                 head = source.read_at(abs_pos, min(512, head_len))
                 hit = {
@@ -2164,6 +2227,8 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                         hit["verified_by"] = verified_by
                 if stopped:
                     hit["partial"] = {"reason": stopped}
+                if content:
+                    hit["content"] = content
                 if sig.custom:
                     hit["custom"] = True
                     hit["id"] = "carve:%d:%s:custom" % (abs_pos, sig.ext)
@@ -2188,6 +2253,49 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
     results = _one_file_per_end(source, results, checked, end, merged, sector,
                                 partial)
     return _dedupe(results, broken, checked, sector, align_base)
+
+# Types whose own checksums, or whose tables' places, are looked at.
+_CONTENT = ("png", "zip", "sqlite")
+
+
+class _Reader:
+    """read(offset, size) from one place on and no further than cap, for a
+    file that is read from its start to an end not yet known."""
+
+    def __init__(self, source, base, cap):
+        self.source, self.base, self.cap = source, base, cap
+        self.at, self.buf = 0, b""
+
+    def __call__(self, offset, size):
+        size = min(size, self.cap - offset)
+        if offset < 0 or size <= 0:
+            return b""
+        i = offset - self.at
+        if i < 0 or i + size > len(self.buf):
+            ahead = FIRST_LOOK if not self.buf else 1 << 20
+            self.at, i = offset, 0
+            self.buf = self.source.read_at(
+                self.base + offset, min(max(size, ahead), self.cap - offset))
+        return self.buf[i:i + size]
+
+
+def _walk(source, sig, abs_pos, end, merged):
+    """(what the type's walk found, why it stops early if it does)."""
+    cap, stop = min(sig.max_size, MAX_CARVE), "limit"
+    if end - abs_pos <= cap:
+        cap, stop = end - abs_pos, "end_of_data"
+    if merged and sig.stop_at_allocated:
+        nxt = _next_excluded(abs_pos, merged)
+        if nxt is not None and nxt - abs_pos <= cap:
+            cap, stop = nxt - abs_pos, "allocated"
+    try:
+        got = sig.walk(_Reader(source, abs_pos, cap), cap)
+    except (struct.error, ValueError, IndexError):
+        got = None
+    if got is None or got.length <= 0:
+        return None, None
+    return got, stop if got.partial == "end" else got.partial
+
 
 def _first_size(sig, whole, cut=None):
     """The length the sizer gives for the bytes up to the next header, or

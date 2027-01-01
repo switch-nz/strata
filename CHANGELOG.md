@@ -23,6 +23,14 @@ records, not how the code changed.
   lists under Triage. The case report has them in a table of their own. The CSV files of a list have
   them last, with a column that marks them, and the text beside the files says how many they are. The
   timeline stays in order of time, and can show existing or deleted files alone. Nothing is left out.
+- **Cabinets (CAB), icons (ICO) and MP3s are carved.** A cabinet's checksums are checked and its signature
+  is kept. An MP3 is listed from its tag, or from its first frame if it has none, to where its audio
+  frames stop.
+- **Carved files say if their content was checked.** PNGs, ZIPs, gzip files and cabinets hold checksums,
+  and a SQLite database says where its tables are. A carved file that does not agree with them is marked "damaged".
+  For the other types Strata says that the content was not checked. "Length from the format's own
+  structure" could be read as proof that the whole file was there. It only ever said how long the file
+  was.
 
 ### Fixed
 
@@ -63,6 +71,12 @@ records, not how the code changed.
   - Signed programs were cut off before their digital signature, so their hash was not the file's.
   - A carve ended at 20,000 files and did not say so. It lists up to 100,000 now, and says where it
     stopped if there are more.
+- **Carved gzip files, rich text and shortcuts had the wrong end**, so their hash was almost never the
+  file's. They were cut at a size limit, at the next file of the same type, or at the first closing
+  brace of the text. They are read to their real end now. Where the rest was overwritten, the part that is
+  left is listed and marked "partial", as photos were already.
+- **Other data that starts like a JPEG or a gzip file was carved as one.** What follows the first three
+  bytes is checked now.
 - **Text that starts with "BM" was carved as a bitmap** if a plausible length followed. The rest of the
   bitmap's header is checked too.
 
