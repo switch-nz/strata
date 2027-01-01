@@ -132,7 +132,7 @@
   "toast.browser_refused_clipboard_access": "The browser refused clipboard access.",
   "toast.cancelled": "Cancelled.",
   "toast.content_index_reset_schema_update_needs_rebuilding": "The content index was reset by a schema update and needs rebuilding — the audit log records what it held.",
-  "toast.content_item_present_volume": "The content of this item is not present on the volume.",
+  "toast.content_item_present_volume": "There is no content to open from this record: it is not in the bin, or Strata cannot tell which file there it is.",
   "toast.copied_characters": "{what} copied — {characters} characters.",
   "toast.copied_v": "Copied {value}.",
   "toast.could_read_those_bytes_message": "Could not read those bytes: {message}",

@@ -11,6 +11,36 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Fixed
+
+Statements that were untrue, or surer than the evidence allows. They were found by comparing what
+0.28.0 says with what is on a Windows 11, a macOS and a Linux disk.
+
+- **Recycle Bin**: a record without its content no longer says that the content does not survive. Strata
+  now looks at the old path, and says so if a file is there: it may have been put back.
+- **Shortcuts, jump lists, Prefetch, Recycle Bin and Mail**: what was read from deleted files is marked
+  and kept apart from the rest, with a count, on the screen, in exported lists and in the report.
+- **Browsing list**: one damaged leftover row in a database no longer makes the whole list fail
+  ("IndexError"). A list that fails for any reason is now in the audit log and in the report.
+- **Empty lists** for sign-ins, scheduled tasks, camera, microphone and location use, Linux logs, the
+  Recycle Bin and Prefetch say which records were looked for. "No records of sign-ins on this volume" was
+  also said of Windows disks with thousands of them in the event log.
+- **Triage and the startup list name more of what Strata does not read**: on Linux all the cron folders,
+  systemd and autostart entries, not only `/etc/crontab`; on a Mac the system logs, audit records,
+  permission databases (TCC), location records, FSEvents, the Trash and others, none of which it named.
+- **File types**: symbolic links are no longer taken for files with the wrong content. Mac libraries for
+  several processors are no longer called Java classes, and a Mac's `.so` files no longer contradict
+  their name. Triage counts only real text extensions as "a text extension over other content".
+- **Damaged volumes**: a deleted compressed file whose space was written over no longer makes its volume
+  damaged.
+- **Deleted files left out because other files have all of their space now** are counted as that, and not
+  as files that could not be read, or as empty.
+- **Triage** no longer says that the change journal has not been read after it was.
+- **Smaller**: a random number in a shortcut is not shown as a network card's address; pages that Windows
+  Widgets or Teams opened are not shown as typed by a person; the note on a registry hive that differs
+  from its logs no longer says which of them is older; records that left the change journal are not said
+  to be gone; Prefetch counts files and program names apart.
+
 ### Validation
 
 - **Examiner validation pack for 0.28.0**

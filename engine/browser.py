@@ -96,6 +96,15 @@ def _json_object(text):
         return {}
     return got if isinstance(got, dict) else {}
 
+def by_app(rows, path):
+    """Say of the visits in an app's own web pages that nobody typed them:
+    such a page has no address bar, and the app opens it as "typed"."""
+    if "/ebwebview/" in (path or "").lower():
+        for r in rows:
+            if (r.get("transition") or "").startswith("typed"):
+                r["transition"] = "typed (opened by an app, not by a person)"
+    return rows
+
 def _file_path(uri):
     """The path in a file: address, written as its own system writes it."""
     if not isinstance(uri, str) or not uri.startswith("file://"):

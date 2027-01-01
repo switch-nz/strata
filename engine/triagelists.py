@@ -34,10 +34,12 @@ _CLOCK = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d")
 
 class Column:
     """One value of a row. `event` names what happened at a time, or is a
-    function of the row that gives the name or None."""
+    function of the row that gives the name or None. `told` is for a value
+    that came to a list later: a row that was chosen before has none."""
 
-    def __init__(self, key, kind=TEXT, event=None, get=None):
+    def __init__(self, key, kind=TEXT, event=None, get=None, told=False):
         self.key, self.kind, self.event = key, kind, event
+        self.told = told
         self.get = get or (lambda r: r.get(key))
 
     @property
@@ -200,7 +202,8 @@ def _jump_notes(got):
     out = ["%s: %s" % (x.get("source"), f) for x in got.get("jumplists") or []
            for f in x.get("findings") or []]
     st = got.get("stat") or {}
-    for key in ("empty", "unparsed", "jumplists_empty", "jumplists_unparsed"):
+    for key in ("empty", "unparsed", "jumplists_empty", "jumplists_unparsed",
+                "reused"):
         if st.get(key):
             out.append(_t("lists.lnk." + key, st[key]))
     return out
@@ -229,8 +232,19 @@ def _apart(r):
     others. That an app marked something as deleted is a record like any
     other, so that does not count."""
     return bool(r.get("deleted") or r.get("older") or r.get("leftover")
-                or r.get("file_deleted")
-                or (r.get("_file") or {}).get("deleted"))
+                or _file_gone(r))
+
+
+def _file_gone(r):
+    """Whether the file a row was read from is a deleted one."""
+    return bool(r.get("file_deleted") or r.get("deleted_entry") or any(
+        isinstance(r.get(k), dict) and r[k].get("deleted")
+        for k in ("_file", "entry", "store_entry")))
+
+
+def _from_gone():
+    return Column("state", get=lambda r: _t("lists.state.file_deleted")
+                  if _file_gone(r) else None, told=True)
 
 
 def _recovered_ref(r):
@@ -288,8 +302,8 @@ def _runs(r):
 
 
 def _prefetch_notes(got):
-    return [_t("lists.prefetch." + k, got[k]) for k in ("failed", "undecoded")
-            if got.get(k)] + ["%s: %s" % (r.get("source"), f)
+    return [_t("lists.prefetch." + k, got[k])
+            for k in ("failed", "undecoded", "reused") if got.get(k)] + ["%s: %s" % (r.get("source"), f)
                               for r in got.get("items") or []
                               for f in r.get("findings") or []]
 
@@ -624,7 +638,7 @@ LISTS = {
                   else r.get("recoverable_size")),
             "sid", Column("content", get=lambda r: r.get("r_path")),
             Column("missing", get=lambda r: r.get("orphan") and _t(
-                "lists.orphan." + r["orphan"]))),
+                "lists.orphan." + r["orphan"])), _from_gone()),
         lambda r: r.get("original_path") or r.get("r_name"), _bin_source,
         lambda r: _ref("number", "index")(r)
         if r.get("source") == "INFO2" else None)]),
@@ -636,7 +650,7 @@ LISTS = {
             _time("target_modified", "lnk_modified"),
             _time("target_accessed", "lnk_accessed"),
             "drive_type", "volume_serial", "volume_label", "machine_id",
-            "mac_address", "working_dir", "description"),
+            "mac_address", "working_dir", "description", _from_gone()),
         lambda r: r.get("target_path") or r.get("source_name"),
         lambda r: r.get("source")),
         Section(
@@ -648,7 +662,7 @@ LISTS = {
             _time("target_created", "lnk_created"),
             _time("target_modified", "lnk_modified"),
             _time("target_accessed", "lnk_accessed"),
-            "volume_serial", "machine_id", "arguments"),
+            "volume_serial", "machine_id", "arguments", _from_gone()),
         lambda r: r.get("target_path"), lambda r: r.get("source"),
         _jump_ref)], _jump_notes),
 
@@ -719,7 +733,7 @@ LISTS = {
     "prefetch": List([Section(
         "items", _of("items"), _cols(
             "name", _time("run_times", "prefetch", _runs), _num("run_count"),
-            _num("file_count"), "path_hash"),
+            _num("file_count"), "path_hash", _from_gone()),
         lambda r: r.get("name"), lambda r: r.get("source"))],
         _prefetch_notes),
 
@@ -774,7 +788,7 @@ LISTS = {
             "message_id", Column("attachments", get=_attached),
             Column("deleted", get=lambda r: _t("lists.yes")
                    if r.get("deleted_flag") else None),
-            Column("body", get=_mail_text)),
+            Column("body", get=_mail_text), _from_gone()),
         lambda r: r.get("subject") or _t("lists.no_subject"),
         lambda r: r.get("store"), _store_ref,
         lambda r: r.get("store_entry"))], _mail_notes),
@@ -788,7 +802,9 @@ LISTS = {
         lambda r: r.get("file"), _ref("sequence", "sequence"))],
         lambda got: _cut_note("local_storage", "total")(got) + (
             [_t("lists.leveldb.unreadable", got["unreadable"])]
-            if got.get("unreadable") else [])),
+            if got.get("unreadable") else []) + (
+            [_t("server.reused", got["reused"])]
+            if got.get("reused") else [])),
 
     "vss": List([Section(
         "snapshots", _of("snapshots"), _cols(
@@ -1034,8 +1050,10 @@ class Row:
 
     def key(self):
         """The same for the same record read again, and for no other."""
+        told = {c.key for c in self.section.columns if c.told}
         said = json.dumps([self.section.name, self.source, self.record,
-                           self.values], sort_keys=True)
+                           {k: v for k, v in self.values.items()
+                            if k not in told}], sort_keys=True)
         return hashlib.sha256(said.encode()).hexdigest()[:32]
 
     def words(self):
@@ -1056,7 +1074,7 @@ class Row:
     def deleted(self):
         r = self.raw
         return bool(r.get("deleted") or r.get("deleted_flag")
-                    or (r.get("_file") or {}).get("deleted"))
+                    or _file_gone(r))
 
     def apart(self):
         return _apart(self.raw)

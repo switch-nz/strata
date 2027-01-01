@@ -224,7 +224,7 @@ def _lists(rows, of_exhibit, tz):
     return out
 
 def render(data, evidence_detail=None, tz=None, index_status=None,
-           damage=None):
+           damage=None, failed=None):
     case = data or {}
     name = case.get("name") or _t("report.untitled_case")
     integ = case.get("audit_integrity") or {}
@@ -380,6 +380,16 @@ def render(data, evidence_detail=None, tz=None, index_status=None,
                                      " (%s)" % _e(d["snap"])),
               "%d" % (d.get("part") or 0),
               "<br>".join(_e(t) for t in d["texts"])] for d in damage], ""))
+
+    if failed:
+        out.append("<h3>%s</h3>" % _t("report.h.failed"))
+        out.append('<p class="note">%s</p>' % _t("report.note.failed"))
+        out.append(_table(
+            [_t("report.col.exhibit"), _t("report.col.slot"),
+             _t("report.col.list"), _t("report.col.error")],
+            [[_e(f.get("exhibit")), _e(f.get("volume")),
+              _e(triagelists.name_of(f["list"])), _e(f["error"])]
+             for f in failed], ""))
 
     out.append("<h2>%s</h2>" % _t("report.h.coverage"))
     if index_status:

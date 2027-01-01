@@ -334,5 +334,6 @@ def summarise(report):
                 "sequence %d to %d."
                 % (report["pages_written"], report["bytes_written"],
                    report["secondary"], report["sequence_after"]))
-    return ("Dirty and not recoverable from the logs present — shown as it "
-            "stands, which is the state before the last transaction.")
+    return ("Dirty, and nothing was applied from the logs present: shown as "
+            "the hive file itself stands. Changes Windows had not yet written "
+            "to it may be missing.")

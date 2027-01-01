@@ -1573,6 +1573,42 @@ class Session:
                     if len(texts) > len(before):    # a new kind of it
                         self.case.log("volume.damage", row)
 
+    FAILED_KEY = "failed:"
+
+    def note_failed(self, kind, part, error, evidence_id):
+        """Keep with the case that a list could not be made, until it is:
+        a list that is missing must not be taken for an empty one."""
+        if self.case is None or evidence_id is None:
+            return
+        try:
+            where = "%s%s:%s:%s" % (self.FAILED_KEY, evidence_id, part, kind)
+            known = any(k == where and v for k, v in
+                        self.case.starting(self.FAILED_KEY))
+            if not error and not known:
+                return
+            row = {"evidence": evidence_id, "part": part, "list": kind,
+                   "error": error}
+            self.case.keep(where, json.dumps(row) if error else "")
+            if error:
+                self.case.log("list.failed", row)
+        except Exception:
+            traceback.print_exc()
+
+    def failed_lists(self):
+        out = []
+        for _key, value in self.case.starting(self.FAILED_KEY) \
+                if self.case is not None else ():
+            try:
+                row = json.loads(value)
+            except ValueError:
+                continue                        # made since
+            ev = self.items.get(row["evidence"])
+            if ev is not None:
+                slot = next((p.get("slot") for p in ev.volumes["partitions"]
+                             if p.get("offset") == row["part"]), None)
+                out.append(dict(row, exhibit=ev.label, volume=slot))
+        return out
+
     def damage_known(self):
         """Every volume of the case found damaged so far, those of earlier
         sittings included."""
@@ -1614,13 +1650,16 @@ class Session:
                 task["progress"] = 1.0
                 if keep:
                     self.keep_artefact(keep[0], keep[1], task["result"])
+                    self.note_failed(keep[0], keep[1], "", exhibit)
             except TaskCancelled:
                 task["state"] = "cancelled"
                 task["error"] = "Cancelled by the examiner."
             except Exception as exc:
-                task["state"] = "error"
                 task["error"] = "%s: %s" % (type(exc).__name__, exc)
                 task["trace"] = traceback.format_exc()
+                if keep:
+                    self.note_failed(keep[0], keep[1], task["error"], exhibit)
+                task["state"] = "error"
             finally:
                 task["finished_at"] = time.time()
                 try:
@@ -2797,7 +2836,7 @@ class Handler(BaseHTTPRequestHandler):
             fs = s.fs(part)
             root = _root_node(fs)
             out = recyclebin_mod.scan(fs, lambda node, p: fs.listdir(node, p),
-                                      root)
+                                      root, find=lambda p: _resolve_path(fs, p))
             trash = [x for x in _linux_unread(s, part) if x["kind"] == "trash"]
             if trash:
                 out["findings"] = out["findings"] + [
@@ -2828,7 +2867,7 @@ class Handler(BaseHTTPRequestHandler):
             found, jumps = [], []
             stat = {"seen": 0, "empty": 0, "unparsed": 0,
                     "jumplists": 0, "jumplists_empty": 0,
-                    "jumplists_unparsed": 0}
+                    "jumplists_unparsed": 0, "reused": 0}
             for e in filesearch_mod.collect(fs, root):
                 if e.get("is_dir"):
                     continue
@@ -2837,8 +2876,12 @@ class Handler(BaseHTTPRequestHandler):
                     stat["jumplists"] += 1
                     try:
                         data = fs.read_file(e, 16 << 20)
+                    except reused_mod.AnothersContent:
+                        stat["reused"] += 1
+                        continue
                     except Exception:
-                        data = b""
+                        stat["jumplists_unparsed"] += 1
+                        continue
                     if not data:
                         stat["jumplists_empty"] += 1
                         continue
@@ -2860,8 +2903,12 @@ class Handler(BaseHTTPRequestHandler):
                 stat["seen"] += 1
                 try:
                     data = fs.read_file(e, 1 << 20)
+                except reused_mod.AnothersContent:
+                    stat["reused"] += 1
+                    continue
                 except Exception:
-                    data = b""
+                    stat["unparsed"] += 1
+                    continue
                 if not data:
                     stat["empty"] += 1
                     continue
@@ -4500,7 +4547,7 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 found, history, downloads, cookies = [], [], [], []
                 notes, unread, lost, safari = [], [], [], []
-                others = []
+                others, reused = [], 0
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 for i, e in enumerate(entries):
@@ -4524,7 +4571,11 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     try:
                         head = fs.read_file(e, 16)
+                    except reused_mod.AnothersContent:
+                        reused += 1
+                        continue
                     except Exception:
+                        lost.append(e.get("path"))
                         continue
                     if not sqlitedb_mod.looks_like_sqlite(head):
                         continue
@@ -4550,7 +4601,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "kind": kind, "product": product,
                                   "size": e.get("size"),
                                   "deleted": bool(gone)})
-                    h = browser_mod.history(db) or []
+                    h = browser_mod.by_app(browser_mod.history(db) or [],
+                                           e.get("path"))
                     for r in h:
                         r.update(gone, product=product, db=e.get("path"))
                     history += h
@@ -4582,6 +4634,8 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 cookies.sort(key=lambda c: (c.get("host") or "",
                                             c.get("name") or ""))
+                if reused:
+                    notes.append(_t("server.reused", reused))
                 if unread:
                     notes.insert(0, "Strata does not read the history of "
                                  "Internet Explorer, or of Edge before 2020. "
@@ -4644,7 +4698,7 @@ class Handler(BaseHTTPRequestHandler):
                 root = _root_node(fs)
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
-                rows, stores, by_store, failed = [], {}, {}, 0
+                rows, stores, by_store, failed, reused = [], {}, {}, 0, 0
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -4662,6 +4716,9 @@ class Handler(BaseHTTPRequestHandler):
                         data = fs.read_file(e, 128 << 20)
                         r = (leveldb_mod.read_log(data) if is_log
                              else leveldb_mod.read_sst(data))
+                    except reused_mod.AnothersContent:
+                        reused += 1
+                        continue
                     except Exception:
                         failed += 1
                         continue
@@ -4686,7 +4743,8 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 rows.sort(key=lambda x: (bool(x.get("deleted")), x["older"]))
                 return {"local_storage": rows[:20000], "stores": stores,
-                        "unreadable": failed, "total": len(rows)}
+                        "unreadable": failed, "reused": reused,
+                        "total": len(rows)}
 
             return self._send(200, s.start_task(
                 "leveldb", run, label="Reading LevelDB stores",
@@ -4970,7 +5028,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 stores, messages, findings, apple = [], [], [], []
-                unread = []
+                unread, reused = [], 0
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -4983,6 +5041,9 @@ class Handler(BaseHTTPRequestHandler):
                         head = fs.read_file(e, 8)
                         if mbox_mod.may_be_mbox(head):
                             head = fs.read_file(e, mbox_mod.HEAD)
+                    except reused_mod.AnothersContent:
+                        reused += 1
+                        continue
                     except Exception:
                         unread.append(e.get("path"))
                         continue
@@ -5017,6 +5078,8 @@ class Handler(BaseHTTPRequestHandler):
                         m["store"] = e.get("path")
                         m["store_entry"] = store_entry
                         messages.append(m)
+                if reused:
+                    findings.insert(0, _t("server.reused", reused))
                 if unread:
                     findings.insert(0, _t("server.unread.mail_check",
                                           len(unread), unread[0]))
@@ -5043,7 +5106,7 @@ class Handler(BaseHTTPRequestHandler):
             def run(progress):
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
-                items, undecoded, failed = [], 0, 0
+                items, undecoded, failed, reused = [], 0, 0, 0
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -5053,12 +5116,14 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     try:
                         r = prefetch_mod.parse(fs.read_file(e, 8 << 20))
+                    except reused_mod.AnothersContent:
+                        reused += bool(_PREFETCH_NAME.search(e["name"]))
+                        continue
                     except Exception:
                         r = None
                     if r is None:
                         # Colour profiles and others are called .pf too.
-                        failed += bool(re.search(
-                            r"-[0-9A-F]{6,8}\.pf$", e["name"], re.I))
+                        failed += bool(_PREFETCH_NAME.search(e["name"]))
                         continue
                     if r.get("undecoded"):
                         undecoded += 1
@@ -5068,7 +5133,7 @@ class Handler(BaseHTTPRequestHandler):
                 progress(1.0)
                 items.sort(key=lambda r: r.get("last_run") or "", reverse=True)
                 return {"items": items, "undecoded": undecoded,
-                        "failed": failed,
+                        "failed": failed, "reused": reused,
                         "decompressor": prefetch_mod.decompression_available()}
 
             return self._send(200, s.start_task(
@@ -7807,6 +7872,13 @@ def _read_appusage(s, part, fs, root, progress):
     progress(1.0)
     return out
 
+def _some(paths, most):
+    """The first paths of a list, and how many more there are."""
+    return "; ".join(paths[:most]) + (
+        "" if len(paths) <= most
+        else _t("server.and_more", len(paths) - most))
+
+
 def _read_autostart(s, part, fs, root, progress):
     out = {"findings": [], "sources": {}}
     files, unread = [], []
@@ -7836,7 +7908,7 @@ def _read_autostart(s, part, fs, root, progress):
         out["findings"].append(_t("server.autostart." + kind, path, more))
     if got["other"]:
         out["findings"].append(_t("server.autostart.other",
-                                  "; ".join(got["other"][:20])))
+                                  _some(got["other"], 20)))
     out["items"], out["total"] = got["items"], len(got["items"])
     progress(1.0)
     return out
@@ -8347,7 +8419,7 @@ def _render_report(s):
     detail = [{"label": ev.label, "id": ev.evidence_id,
                "partitions": ev.volumes.get("partitions") or []}
               for ev in s.items.values()]
-    damage = s.damage_known()
+    damage, failed = s.damage_known(), s.failed_lists()
 
     applied = s.case.get("timezone_offset")
     tz = json.loads(applied) if applied else None
@@ -8377,7 +8449,8 @@ def _render_report(s):
     except Exception:
         status = None
     return report_mod.render(data, evidence_detail=detail, tz=tz,
-                             index_status=status, damage=damage)
+                             index_status=status, damage=damage,
+                             failed=failed)
 
 def _ese_cell(v):
     if isinstance(v, (bytes, bytearray, memoryview)):
@@ -8563,8 +8636,11 @@ def _read_commands(s, part, fs, root, progress):
 MAX_COMMANDS = 100000
 
 
+_PREFETCH_NAME = re.compile(r"-[0-9A-F]{6,8}\.pf$", re.I)
+
+
 def _linux_unread(s, part, ev=None):
-    """Linux's own records on a volume: see engine/unread.py."""
+    """Linux's or macOS's own records on a volume: see engine/unread.py."""
     ev = ev or s.current
     held = ev.__dict__.setdefault("linux_unread", {})
     if part not in held:
@@ -8572,8 +8648,10 @@ def _linux_unread(s, part, ev=None):
             fs = s.fs(part, ev=ev)
         except Exception:
             return []               # locked, perhaps opened later
-        held[part] = (unread_mod.linux(fs, _root_node(fs))
-                      if fs.name in _CASED and fs.name != "HFSX" else [])
+        held[part] = (
+            unread_mod.mac(fs, _root_node(fs))
+            if fs.name in ("APFS", "HFS+", "HFSX") else
+            unread_mod.linux(fs, _root_node(fs)) if fs.name in _CASED else [])
     return held[part]
 
 
@@ -8648,17 +8726,16 @@ def _triage(s):
         })
     else:
         high = [m for m in mism if m.get("severity") == "high"]
+        hidden = sum(map(filetype_mod.hides, mism))
         checked = sum(v.get("checked") or 0 for v in scans.values())
         out.append({
             "kind": "filetype",
             "severity": "high" if high else "info",
             "title": "%d file%s whose content contradicts its name"
                      % (len(mism), "" if len(mism) == 1 else "s"),
-            "detail": "%d of them %s a text extension over real binary "
-                      "content, which is the shape of something renamed to be "
-                      "overlooked. %s files checked."
-                      % (len(high), "is" if len(high) == 1 else "are",
-                         format(checked, ",")),
+            "detail": _t("server.types.hidden", format(hidden, ","),
+                         format(checked, ",")) if hidden else
+                      _t("server.types.none_hidden", format(checked, ",")),
             "items": mism[:200], "items_total": len(mism),
             "action": "filetypes",
         })
@@ -8667,8 +8744,8 @@ def _triage(s):
         for p in ev.volumes["partitions"]:
             if not (p.get("allocated") and p.get("detected") == "NTFS"):
                 continue
-            got = getattr(ev, "usn", None)
-            if got and got.get("part") == p["offset"]:
+            got = (getattr(ev, "usn", None) or {}).get(p["offset"])
+            if got:
                 st = got["stats"]
                 recs = got["records"]
                 dels = sum(1 for r in recs if "deleted" in r.get("reasons", []))

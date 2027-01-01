@@ -320,7 +320,7 @@ class TransactionLog(unittest.TestCase):
         self.assertIsNone(new)
         self.assertFalse(report["recovered"])
         self.assertTrue(report["findings"])
-        self.assertIn("not recoverable", reglog.summarise(report))
+        self.assertIn("nothing was applied", reglog.summarise(report))
 
     def test_corrupt_entry_data_is_refused(self):
         bad = bytearray(self.log)
