@@ -143,8 +143,16 @@ class Leftover(unittest.TestCase):
         layout = volume.scan(source)
         self.assertEqual(lost(layout), [])
         self.assertIn("At sector 63, outside the partitions, is the first "
-                      "record of a volume (FAT16) of 20480000 bytes",
+                      "record of a volume (FAT16) of 20480000 bytes, more "
+                      "than the rest of the disk.",
                       " ".join(layout["findings"]))
+
+        struct.pack_into("<I", big, 32, (source.size - 63 * 512) // 512)
+        source = disk(MIB + len(FAT) + MIB,
+                      [(MIB, FAT), (63 * 512, bytes(big))],
+                      [(MIB, len(FAT), 6)])
+        self.assertIn("which reaches into the partitions there are now",
+                      " ".join(volume.scan(source)["findings"]))
 
     def test_an_earlier_volume_over_a_later_one(self):
         first = bytearray(FAT)

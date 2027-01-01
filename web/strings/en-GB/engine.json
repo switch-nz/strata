@@ -1264,5 +1264,6 @@
   "server.unread.linux.changes": "Changes to files and folders (FSEvents)",
   "filetype.deleted": "The file is deleted, so what is there can be another file's.",
   "server.types.deleted": "%s deleted files are listed after these. What is there now can be another file's, so a difference says little.",
-  "server.unread.mail_app": "%d store(s) of the Mail app of Windows are on this volume. Strata does not read these, so mail may be missing here: %s"
+  "server.unread.mail_app": "%d store(s) of the Mail app of Windows are on this volume. Strata does not read these, so mail may be missing here: %s",
+  "server.unread.mail_express": "%d mail file(s) of Outlook Express (.dbx) are on this volume. Strata does not read these, so mail may be missing here. The first is %s"
 }

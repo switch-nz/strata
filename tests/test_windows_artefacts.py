@@ -215,6 +215,14 @@ class RegistryReport(unittest.TestCase):
               r["last_removed"], r["note"]) for r in got],
             [(None, "2026-12-23T05:16:08.277525Z", FT_ISO, None,
               "Disk drive"), ("AA0001", None, None, None, None)])
+        # Windows 7: only the first date, a level further down.
+        got = rows(Hive({
+            base + "AA0002&0": {},
+            base + "AA0002&0" + date + "00000065\\00000000": {"Data": old}}),
+            "SYSTEM", "usb")
+        self.assertEqual(
+            [(r["first_seen"], r["last_connected"]) for r in got],
+            [("2026-12-23T05:16:08.277525Z", None)])
 
     def test_time_zone_and_gpt_drive(self):
         ident = uuid.uuid4()

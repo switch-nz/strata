@@ -275,6 +275,49 @@ class Wal(Folder):
                          [([None, "https://example.org/3", 1003],
                            "unallocated")])
 
+    def test_a_first_text_whose_length_was_written_over_too(self):
+        names = ["first", "second", "x" * 70]   # the kind of that: 2 bytes
+        data, _at = self.older(
+            "CREATE TABLE t (id TEXT, name TEXT, n INTEGER)",
+            [("id-%d" % n, name, 1000 + n) for n, name in enumerate(names)])
+        got = sqlitedb.open_db(bytes(data)).recover()["records"]
+        self.assertEqual([r["values"] for r in got],
+                         [["id-2", names[2], 1002]])
+
+    def test_a_row_that_begins_with_text_is_one_there_was(self):
+        """Deleted rows of a table that starts with a text, most with their
+        first 4 bytes written over and some joined into one free space."""
+        r = random.Random(7)
+        words = "alpha beta gamma d\u00e9lta \u6771\u4eac login mail".split()
+        path = os.path.join(self.dir, "text.db")
+        con = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(con.close)
+        con.execute("PRAGMA secure_delete = 0")
+        con.execute("CREATE TABLE t (id TEXT, title TEXT, size INTEGER, "
+                    "url TEXT)")
+        ever, there, n = set(), [], 0
+        con.execute("BEGIN")
+        for _step in range(3000):
+            if r.random() < 0.6 or not there:
+                n += 1
+                row = ("%x-%d" % (r.randrange(16 ** r.randrange(1, 12)), n),
+                       " ".join(r.choices(words, k=r.randrange(6))) or None,
+                       r.randrange(1 << r.randrange(1, 40)),
+                       "https://%s.example/%d" % (r.choice(words[:3]), n))
+                con.execute("INSERT INTO t VALUES (?,?,?,?)", row)
+                ever.add(row)
+                there.append(row)
+            else:
+                row = there.pop(r.randrange(len(there)))
+                con.execute("DELETE FROM t WHERE id = ?", row[:1])
+        con.execute("COMMIT")
+        with open(path, "rb") as f:
+            got = sqlitedb.open_db(f.read()).recover()["records"]
+        self.assertGreater(len(got), 100)
+        for x in got:
+            self.assertIn(tuple(x["values"]), ever)
+            self.assertNotIn(tuple(x["values"]), there)
+
     def test_a_row_whose_end_was_written_over_is_not_listed(self):
         rows = [(n, "https://example.org/%d" % n, 1000 + n)
                 for n in range(1, 5)]

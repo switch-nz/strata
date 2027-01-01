@@ -5028,7 +5028,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 stores, messages, findings, apple = [], [], [], []
-                unread, reused, app = [], 0, []
+                unread, reused, app, express = [], 0, [], []
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -5050,6 +5050,9 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     except Exception:
                         unread.append(e.get("path"))
+                        continue
+                    if head[:4] == _OUTLOOK_EXPRESS:
+                        express.append(e.get("path"))
                         continue
                     if not (mbox_mod.looks_like_mbox(head)
                             or pst_mod.looks_like_pst(head)):
@@ -5091,6 +5094,9 @@ class Handler(BaseHTTPRequestHandler):
                 if app:
                     findings.insert(0, _t("server.unread.mail_app", len(app),
                                           "; ".join(app[:5])))
+                if express:
+                    findings.insert(0, _t("server.unread.mail_express",
+                                          len(express), express[0]))
                 if apple:
                     findings.insert(0, _t("server.unread.emlx", len(apple),
                                           apple[0]))
@@ -8657,6 +8663,7 @@ MAX_COMMANDS = 100000
 _MAIL_APP = re.compile(
     r"/microsoft\.windowscommunicationsapps_[^/]+/.*/HxStore\.hxd$"
     r"|/Comms/UnistoreDB/store\.vol$", re.I)
+_OUTLOOK_EXPRESS = b"\xcf\xad\x12\xfe"           # how its files (.dbx) begin
 _PREFETCH_NAME = re.compile(r"-[0-9A-F]{6,8}\.pf$", re.I)
 
 
