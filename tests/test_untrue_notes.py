@@ -272,6 +272,17 @@ class InACase(unittest.TestCase):
                  if f["kind"] == "usn"]
         self.assertEqual([f.get("not_run") for f in found], [None])
 
+    def test_a_disk_without_windows_is_not_said_to_have_hives(self):
+        s = server.Session()
+        self.addCleanup(s.close_case)
+        t = self.open()
+        s.open(os.path.join(t.dir, "volume.raw"),
+               os.path.join(t.dir, "second"))
+        found = [f for f in server._triage(s)["findings"]
+                 if f["kind"] == "registry"]
+        self.assertIn("does not show that Windows is here",
+                      found[0]["detail"])
+
     def test_the_report_names_the_list_until_it_is_made(self):
         s = server.Session()
         self.addCleanup(s.close_case)
