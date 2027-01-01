@@ -203,6 +203,21 @@ while [ $t -lt 60 ] && grep -qE "^(active|active-idle|write-pending)$" /sys/bloc
   sleep 1
   t=$((t + 1))
 done
+# It calls a set clean before it has written that to the disks, so wait until
+# the counts there stay as they are.
+events() {
+  for p in /dev/vd[a-d][0-9]* /dev/vd[e-h] /dev/md3[0-5]; do
+    mdadm --examine $p 2>/dev/null | grep Events
+  done
+}
+was=$(events)
+while [ $t -lt 60 ]; do
+  sleep 2
+  now=$(events)
+  [ "$now" = "$was" ] && break
+  was=$now
+  t=$((t + 2))
+done
 for p in /dev/vd[a-d][0-9]* /dev/vd[e-h] /dev/md3[0-5]; do
   mdadm --examine $p 2>/dev/null | grep -E "Version|Raid Level|Raid Devices|Chunk Size|Layout|Data Offset|Device Role|this |Events|Array UUID|  UUID" | tr '\n' ';' | sed "s|^|EXAMINE ${p#/dev/} |"
   echo

@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.28.0**
+  ([docs/validation/0.28.0.md](docs/validation/0.28.0.md)). New in it: two
+  used disks carved from end to end and compared by hash.
+
 ## [0.28.0] - 2027-01-01
 
 This release shows where every result came from, keeps deleted and recovered results apart from
