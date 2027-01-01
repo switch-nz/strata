@@ -989,6 +989,12 @@ class FilesReadToTheirEnd(unittest.TestCase):
                           "sqlite")
         self.assertEqual(hit.get("content"), "damaged")
 
+    def test_a_song_cut_off_is_partial(self):
+        song = _mp3(40)
+        hit, = self._hits(song[:417 * 20 + 100], "mp3")
+        self.assertEqual((hit["length"], hit["partial"]),
+                         (417 * 20, {"reason": "end_of_data"}))
+
     def test_short_headers_in_other_data(self):
         for ext, data in (
                 ("ico", b"\0\0\1\0" + bytes(2000)),
@@ -1013,6 +1019,165 @@ class FilesReadToTheirEnd(unittest.TestCase):
             hits = self._hits(song + bytes(600), "mp3", "png", **kw)
             self.assertEqual([(h["ext"], h["offset"], h["length"])
                               for h in hits], [("mp3", 0, len(song))])
+
+
+class Spread:
+    """size bytes, of which only pieces are kept: [(offset, bytes), ...].
+    The rest reads as fill."""
+
+    def __init__(self, size, pieces, fill=b"\xa5"):
+        self.size, self.pieces, self.fill = size, pieces, fill
+
+    def read_at(self, offset, n):
+        n = max(0, min(n, self.size - offset))
+        out = bytearray(self.fill * n)
+        for at, data in self.pieces:
+            a, b = max(at, offset), min(at + len(data), offset + n)
+            if a < b:
+                out[a - offset:b - offset] = data[a - at:b - at]
+        return bytes(out)
+
+
+class LargeFiles(unittest.TestCase):
+    """A file is carved whole, whatever its size, where its format shows how
+    long it is. Each was left out or cut short above 8, 64 or 128 MB."""
+
+    BIG = 200 << 20
+
+    def _carve(self, size, pieces, ext, room=1 << 20, **kw):
+        return carve.carve(Spread(size + room, pieces), extensions=[ext],
+                           window=64 << 20, **kw)
+
+    def _mp4(self, media, index=True):
+        head = struct.pack(">I4s4sI4s4s", 24, b"ftyp", b"isom", 0, b"isom",
+                           b"mp42")
+        box = struct.pack(">I4sQ", 1, b"mdat", media)
+        moov = struct.pack(">I4s", 600, b"moov") + bytes(592) if index else b""
+        return 24 + media + len(moov), [(0, head + box), (24 + media, moov)]
+
+    def _made(self):
+        big = self.BIG
+        size, pieces = self._mp4(big)
+        yield "mp4", size, pieces
+        pe = bytearray(_pe(4096))
+        at = struct.unpack("<I", pe[60:64])[0]
+        row = at + 24 + struct.unpack("<H", pe[at + 20:at + 22])[0]
+        start, = struct.unpack("<I", pe[row + 20:row + 24])
+        pe[row + 16:row + 20] = struct.pack("<I", big - start)
+        yield "exe", big, [(0, bytes(pe[:1024]))]
+        db = bytearray(b"SQLite format 3\0" + bytes(84))
+        db[16:18] = b"\x10\0"
+        db[28:32] = (big // 4096).to_bytes(4, "big")
+        yield "sqlite", big, [(0, bytes(db))]
+        yield "wav", big, [(0, b"RIFF" + struct.pack("<I", big - 8) +
+                            b"WAVEfmt ")]
+        first = b"RIFF" + struct.pack("<I", big - 8) + b"AVI LIST" + \
+            struct.pack("<I", 300) + b"hdrl"
+        more = b"RIFF" + struct.pack("<I", 1000) + b"AVIX"
+        yield "avi", big + 1008, [(0, first), (big, more)]
+
+        def member(name, n):
+            return struct.pack("<HHHHHIIIHH", 45, 0, 0, 0, 0, 1, n, n,
+                               len(name), 0) + name
+        listing = b"PK\1\2" + struct.pack("<H", 45) + member(b"a", big)[:-1] \
+            + struct.pack("<HHHII", 0, 0, 0, 0, 0) + b"a"
+        tail = listing + b"PK\5\6" + struct.pack(
+            "<HHHHIIH", 0, 0, 1, 1, len(listing), big, 0)
+        yield "zip", big + len(tail), [(0, b"PK\3\4" + member(b"a", big)),
+                                       (big, tail)]
+        # ZIP64: its own end record and a locator come before the old one.
+        rec = b"PK\6\6" + struct.pack("<QHHIIQQQQ", 44, 45, 45, 0, 0, 1, 1,
+                                      len(listing), big)
+        tail = listing + rec + b"PK\6\7" + struct.pack(
+            "<IQI", 0, big + len(listing), 1) + b"PK\5\6" + struct.pack(
+            "<HHHHIIH", 0, 0, 0xFFFF, 0xFFFF, 2 ** 32 - 1, 2 ** 32 - 1, 0)
+        yield "zip", big + len(tail), [(0, b"PK\3\4" + member(b"a", big)),
+                                       (big, tail)]
+        table = b"xref\n0 1\n0000000000 65535 f \ntrailer<<>>\nstartxref\n"
+        end = table + b"%d\n%%%%EOF\n" % big
+        # Made to be read while it loads: it has an end near its start too.
+        yield "pdf", big + len(end), [
+            (0, b"%PDF-1.5\n"), (900, b"startxref\n0\n%%EOF\n"), (big, end)]
+
+    def test_whole_at_any_size(self):
+        for ext, size, pieces in self._made():
+            hits = self._carve(size, pieces, ext)
+            self.assertEqual([(h["offset"], h["length"], h["method"])
+                              for h in hits], [(0, size, "structure")], ext)
+
+    def test_pictures_beyond_the_first_look(self):
+        n = 9 << 20
+        scan = (_noise(1 << 16).replace(b"\xff", b"\x7f") + b"\xff\0") * (
+            n >> 16)
+        photo = _jpeg(scan)
+        png = _png(300, 32768)
+        gif = b"GIF89a\x09\0\x09\0\0\0\0,\0\0\0\0\x09\0\x09\0\0\x08" + \
+            (b"\xff" + bytes(range(255))) * (n >> 8) + b"\0;"
+        for ext, data in (("jpg", photo), ("png", png), ("gif", gif)):
+            self.assertGreater(len(data), carve.PROBE)
+            hit, = carve.carve(FakeSource(data + bytes(5000)),
+                               extensions=[ext])
+            self.assertEqual((hit["length"], hit["method"]),
+                             (len(data), "structure"), ext)
+        self.assertEqual(carve.carve(FakeSource(png), extensions=["png"])[0]
+                         ["content"], "ok")
+        bad = bytearray(png)
+        bad[-5000] ^= 1
+        hit, = carve.carve(FakeSource(bytes(bad)), extensions=["png"])
+        self.assertEqual(hit["partial"], {"reason": "checksum"})
+        self.assertGreater(hit["length"], carve.PROBE)
+
+    def test_the_examiners_own_limit(self):
+        for ext, size, pieces in self._made():
+            ended = {}
+            self.assertEqual(self._carve(size, pieces, ext, ended=ended,
+                                         max_size=100 << 20), [], ext)
+            self.assertEqual(ended, {"over": [
+                {"offset": 0, "ext": ext, "length": size}]}, ext)
+            ended = {}
+            self.assertEqual(len(self._carve(size, pieces, ext, ended=ended,
+                                             max_size=size)), 1, ext)
+            self.assertEqual(ended, {}, ext)
+        ended = {}
+        hit, = self._carve(0, [(0, _gzip(_noise(9000)))], "gz", ended=ended,
+                           max_size=4096)
+        self.assertEqual((hit["length"], hit["partial"], ended),
+                         (4096, {"reason": "limit"}, {}))
+        self.assertEqual(self._carve(0, [(0, _gzip(_noise(9000)))], "gz",
+                                     ended=ended, max_size=4096,
+                                     partial=False), [])
+        self.assertEqual(ended["over"], [
+            {"offset": 0, "ext": "gz", "length": None}])
+
+    def test_a_length_that_cannot_be(self):
+        # More than there is, or from a header that is itself damaged.
+        for ext, size, pieces in self._made():
+            if ext in ("exe", "sqlite", "zip", "pdf"):
+                hits = carve.carve(Spread(size - 4096, pieces),
+                                   extensions=[ext], window=64 << 20)
+                self.assertEqual([h["length"] for h in hits
+                                  if h.get("content") != "damaged"], [], ext)
+        db = bytearray(b"SQLite format 3\0" + bytes(84))
+        db[16:18], db[24:28] = b"\x10\0", b"\0\0\0\7"
+        db[28:32] = (self.BIG // 4096).to_bytes(4, "big")
+        self.assertEqual(self._carve(self.BIG, [(0, bytes(db))], "sqlite"),
+                         [])
+
+    def test_a_video_without_its_index(self):
+        size, pieces = self._mp4(20 << 20, index=False)
+        hit, = self._carve(size, pieces, "mp4")
+        self.assertEqual((hit["length"], hit["content"]), (size, "damaged"))
+
+    def test_a_custom_footer_far_on(self):
+        spec = {"name": "Mine", "ext": "my", "header": '"MYHEAD"',
+                "footer": '"MYFOOT"', "max_size": 64 << 20}
+        for mode, want in (("first", 20 << 20), ("last", 30 << 20)):
+            sigs, _ = carve.signatures_for([], [dict(spec, footer_mode=mode)])
+            hits = carve.carve(Spread(50 << 20, [
+                (0, b"MYHEAD"), (20 << 20, b"MYFOOT"), (30 << 20, b"MYFOOT"),
+                (40 << 20, b"MYHEAD")]), signatures=sigs)
+            self.assertEqual([(h["offset"], h["length"]) for h in hits],
+                             [(0, want + 6)], mode)
 
 
 def _scan_bytes(n, seed, restart_every=0):

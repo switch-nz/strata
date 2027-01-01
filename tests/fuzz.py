@@ -372,6 +372,33 @@ def _walk_seed(ext):
             }[ext]()
 
 
+def _long_seed(ext):
+    if ext == "doc":
+        import imagebuild_office
+        return imagebuild_office.build_ppt([["Title", "Body text"]])
+    if ext == "mp4":
+        return b"".join(struct.pack(">I4s", 8 + len(d), k) + d for k, d in (
+            (b"ftyp", b"isom\0\0\0\0isommp42"), (b"mdat", bytes(9000)),
+            (b"moov", bytes(500))))
+    if ext == "avi":
+        return b"".join(b"RIFF" + struct.pack("<I", 4 + len(d)) + k + d
+                        for k, d in ((b"AVI ", b"LIST" + bytes(5000)),
+                                     (b"AVIX", b"LIST" + bytes(3000)),
+                                     (b"AVIX", b"LIST" + bytes(1000))))
+    return _rejoin_seed(ext)
+
+
+def run_carve_long(data, ext):
+    """As if the file were larger than the first look at it."""
+    from engine import carve
+    kept, carve.PROBE = carve.PROBE, 2048
+    try:
+        for most in (None, 4096):
+            carve.carve(BytesImage(data), extensions=[ext], max_size=most)
+    finally:
+        carve.PROBE = kept
+
+
 def run_carve(data, ext):
     from engine import carve
     carve.carve(BytesImage(data), extensions=[ext], alignment=512)
@@ -1594,6 +1621,10 @@ def targets():
     for ext in ("jpg", "gif", "pdf", "png", "zip"):
         out["carve-" + ext] = (lambda ext=ext: _rejoin_seed(ext),
                                lambda d, ext=ext: run_carve(d, ext))
+    for ext in ("jpg", "gif", "pdf", "png", "zip", "doc", "mp4", "avi"):
+        out["carve-long-" + ext] = (
+            lambda ext=ext: _long_seed(ext),
+            lambda d, ext=ext: run_carve_long(d, ext))
     for ext in ("gz", "rtf", "lnk", "cab", "ico", "mp3"):
         out["carve-" + ext] = (lambda ext=ext: _walk_seed(ext),
                                lambda d, ext=ext: run_carve(d, ext))

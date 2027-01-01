@@ -49,6 +49,14 @@
   "inspect.select_partition_file_carved_item_see": "Select a partition, file, or carved item to see where it\n        lives on the media.",
   "journal_journal_id_cap_max_size_lowest": "Journal {journal_id} · cap {max_size} · lowest valid USN {lowest_valid_usn}. A different journal id means the journal was deleted and recreated, and USNs restart.",
   "key_held_session_only_never_written_case": "The key is held for this session only and is never written to the case file. The unlock itself is recorded; the secret is not.",
+  "carve.larger_left_out": {
+    "one": "{count} file is larger than the largest you chose to carve ({most}) and was left out: {where}.",
+    "other": "{count} files are larger than the largest you chose to carve ({most}) and were left out. The first of them: {where}."
+  },
+  "carve.larger_cut": {
+    "one": "{count} file was cut at {most}, the largest you chose to carve.",
+    "other": "{count} files were cut at {most}, the largest you chose to carve."
+  },
   "carve.stopped": "Carving stopped at {count} files, the most one carve lists. What comes after {offset} in the area searched was not fully looked at. Choose fewer file types, or search unallocated space only, and carve again.",
   "carve.space_summary": "These were found by their content, so they have no name, path or dates. Where they start: {where}.",
   "carve.space_not_checked": "Strata could not list the space of the existing files on {volumes}, so what is found there may be part of an existing file.",

@@ -23,10 +23,18 @@ records, not how the code changed.
   lists under Triage. The case report has them in a table of their own. The CSV files of a list have
   them last, with a column that marks them, and the text beside the files says how many they are. The
   timeline stays in order of time, and can show existing or deleted files alone. Nothing is left out.
+- **Large files are carved whole.** Where a file's own structure shows how long it is, Strata carves all of
+  it, whatever its size. Until now files over 8, 64 or 128 MB, depending on the type, were left out or
+  cut short, and Strata did not say so: PDFs and programs over 8 MB were left out, JPEGs, PNGs and GIFs over
+  8 MB were left out or cut, MP4s and MOVs over 8 MB could lose their index, and WAVs, AVIs and Outlook files
+  over 128 MB were cut to between 1 and 16 MB. ZIPs with more than 65,535 files are found too. A header that
+  claims more than 128 MB is only believed if it holds up to a second look.
+- **You can set the largest file to carve.** The choice is "Any size" unless you change it. Strata says how
+  many files your limit left out or cut, and where the first of them are, and the audit log records the limit.
 - **Cabinets (CAB), icons (ICO) and MP3s are carved.** A cabinet's checksums are checked and its signature
   is kept. An MP3 is listed from its tag, or from its first frame if it has none, to where its audio
-  frames stop. On two used Windows 10 disks 944 of 947 cabinets, all 137 icons and all 24 MP3s came back
-  exactly. Of the other cabinets two are stored in pieces, and one is larger than the 128 MB that Strata carves.
+  frames stop. On two used Windows 10 disks 945 of 947 cabinets, all 137 icons and all 24 MP3s came back
+  exactly. The other two cabinets are stored in pieces.
 - **Carved files say if their content was checked.** PNGs, ZIPs, gzip files and cabinets hold checksums,
   and a SQLite database says where its tables are. A carved file that does not agree with them is marked "damaged".
   For the other types Strata says that the content was not checked. "Length from the format's own
@@ -61,14 +69,14 @@ records, not how the code changed.
 
 - **Carving left whole files out without saying so.** The faults below were found by carving a used
   Windows 10 disk with 0.27.3 and comparing every hash with the files still on it. Of 32,977 files of
-  the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 32,572 come back exactly
+  the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 32,585 come back exactly
   and 9 are missed, each of them stored in several pieces. **Look again** at carving done with an earlier version, above all where existing
   files were carved too.
   - A file that starts inside another carved file was dropped as part of it, although the length of the
     outer one came from its header alone and the rest of it could be long overwritten. It is listed now,
     marked "inside another", if it starts where a file can start.
   - Programs over 8 MB were never found, nor were SQLite databases, event logs, bitmaps and ZIPs of that
-    size. Programs, databases and event logs are carved up to 128 MB now, the others up to 64 MB.
+    size. See "Large files are carved whole" above.
   - Signed programs were cut off before their digital signature, so their hash was not the file's.
   - A carve ended at 20,000 files and did not say so. It lists up to 100,000 now, and says where it
     stopped if there are more.
