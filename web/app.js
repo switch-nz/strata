@@ -8730,12 +8730,13 @@ function renderLnk(r, part) {
     txt('ui.items_shortcuts_read', { items: items.length }),
     st.empty ? txt('ui.empty_empty_entries_skipped', { empty: st.empty }) : null,
     st.unparsed ? `${st.unparsed} unreadable` : null,
-    st.reused ? txt('ui.lnk.reused', { count: fmt.count(st.reused) }) : null,
     machines.length ? `${machines.length} machine(s): ${machines.join(', ')}` : null,
     vols.length ? `volumes ${vols.join(', ')}` : null,
     macs.length ? `MAC ${macs.join(', ')}` : null,
   ].filter(Boolean).join(' · ');
 
+  const left = st.reused ? `<div class="notice">${esc(
+    txt('ui.lnk.reused', { count: fmt.count(st.reused) }))}</div>` : '';
   const shortcuts = items.length ? `<div class="results-head">${esc(head)}</div>` +
     rowsApart(items, fromGone, (it, i) => `
       <div class="result ${it.metadata_zeroed ? 'match-notable' : ''}" data-i="${i}">
@@ -8781,7 +8782,7 @@ function renderLnk(r, part) {
         ].filter(Boolean).join(' · ')}</div>
       </div>`);
 
-  box.innerHTML = shortcuts + jumpHead + notes + jumps;
+  box.innerHTML = left + shortcuts + jumpHead + notes + jumps;
   bindResults(box, el => {
     if (el.dataset.j != null) {
       const l = lists[rows[+el.dataset.j].li];
@@ -10051,10 +10052,11 @@ function renderLevelDbSweep(r, part) {
   const stores = Object.entries(r.stores || {})
     .map(([k, n]) => `${k} ${n}`).join(' · ');
   const del = rows.filter(x => x.deleted).length;
-  box.innerHTML = `<div class="results-head">${r.total.toLocaleString()} keys ·
+  box.innerHTML = (r.reused ? `<div class="notice">${esc(txt(
+    'ui.leveldb.reused', { count: fmt.count(r.reused) }))}</div>` : '')
+    + `<div class="results-head">${r.total.toLocaleString()} keys ·
       ${esc(stores)}${del ? ' · ' + del + ' deleted' : ''}${
-      r.unreadable ? ' · ' + r.unreadable + ' unreadable' : ''}${
-      r.reused ? ' · ' + esc(txt('ui.leveldb.reused', { count: fmt.count(r.reused) })) : ''}</div>` +
+      r.unreadable ? ' · ' + r.unreadable + ' unreadable' : ''}</div>` +
     listCut(LEVELDB_ROWS, r.total) +
     rowsApart(rows, x => x.deleted || x.older || x.file_deleted, (x, i) => `
       <div class="result ${x.deleted ? 'match-notable' : ''}" data-i="${i}">
