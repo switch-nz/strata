@@ -61,6 +61,11 @@ answers that come with them.
 - **An earlier volume that the present partitions lie over** is described as that, and not as larger than
   the space there is.
 
+### Changed
+
+- **The README is shorter.** The full list of what Strata reads, with the limits of each format, is now in
+  [Capabilities](docs/CAPABILITIES.md). The screenshots show a public NIST case instead of made-up data.
+
 ### Validation
 
 - **Examiner validation pack for 0.28.0**
