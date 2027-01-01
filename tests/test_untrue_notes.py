@@ -21,6 +21,10 @@ from engine import (autostart, browser, filetype, lnk, recyclebin,  # noqa: E402
 from engine.fs import ntfs, reused                             # noqa: E402
 
 
+def setUpModule():
+    whole.setUpModule()
+
+
 class Bin(unittest.TestCase):
     BIN = {"S-1-5-21-1": {"$IABC.txt": bins.note("C:\\Users\\a.txt")}}
 
