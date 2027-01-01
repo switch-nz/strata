@@ -11,6 +11,12 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+### Validation
+
+- **Examiner validation pack for 0.28.1**
+  ([docs/validation/0.28.1.md](docs/validation/0.28.1.md)). New in it: checks in the browser of a case
+  with two exhibits, and four published training cases.
+
 ## [0.28.1] - 2027-01-02
 
 This release corrects one serious fault in cases with more than one exhibit, and many statements that
