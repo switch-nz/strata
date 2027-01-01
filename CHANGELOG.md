@@ -11,6 +11,39 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.28.0] - 2027-01-01
+
+This release shows where every result came from, keeps deleted and recovered results apart from
+existing ones, and finds many more files by carving, in far less time. Cabinets, icons and MP3s are
+carved too, and large files are carved whole.
+
+**Look again at these, if done with 0.27.3 or earlier** (details under Fixed):
+
+- **Any carving**, above all where existing files were carved too: whole files were left out without
+  a word.
+- **Large files that were carved**: photos, PDFs, videos, ZIPs and programs, most of them from 8 MB, were
+  left out or cut short, and nothing said so.
+- **Hashes of carved signed programs, gzip files, rich text and shortcuts.** They were cut off too early
+  or too late, so the hash was mostly not the file's.
+- **Carved files taken to be whole** because the list said "length from the format's own structure". That
+  only said how long the file was. Strata now says whether the content was checked.
+- **Three messages that could be wrong**: a registry hive reported as damaged where only the name of a
+  deleted hive was left, "No Windows volume on this image" for an AD1 of a Windows computer, and
+  carved files of a whole image described as not referenced by any directory entry.
+- **Deleted files that were exported, hashed or quoted**: all of the content could be another file's.
+
+**Known limits:**
+
+- **Carved files that were stored in pieces** mostly do not come back whole. Strata joins the pieces only
+  for some types, and only where the file itself can confirm the result.
+- **Types that do not say how long they are** (TIFF, RAR and e-mail) still end at an estimate when
+  carved, and Strata says so.
+- **The content of carved JPEGs, programs and older Office files** (DOC, XLS, PPT) is not checked.
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could still not be reached. They agreed in the
+  checks of 0.25.0.
+- The other limits named in the notes of 0.27.3, 0.27.1 and 0.27.0 still hold.
+
 ### Added
 
 - **Where every result came from.** The Inspector, tagged files, search results, hashes, the manifest of an
@@ -66,7 +99,6 @@ records, not how the code changed.
   it in its manifest, with the reason. A file whose space is only partly taken is read as before, with
   the general warning. **Look again** at deleted files that were exported, hashed or quoted from such a
   volume with an earlier version.
-
 - **Carving left whole files out without saying so.** The faults below were found by carving a used
   Windows 10 disk with 0.27.3 and comparing every hash with the files still on it. Of 32,977 files of
   the types Strata carves, 23,061 came back exactly and 1,259 were missed. Now 32,585 come back exactly
