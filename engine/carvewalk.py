@@ -12,7 +12,7 @@ import zlib
 CHUNK = 64 << 10
 SECTOR = 512
 # Most a gzip file is inflated to while its end is looked for.
-INFLATE_LIMIT = 2 << 30
+INFLATE_LIMIT = 64 << 30
 
 
 class Walk:
@@ -224,7 +224,7 @@ def walk_cab(read, cap):
     size, = struct.unpack("<I", head[8:12])
     folders, _count, flags = struct.unpack("<HHH", head[26:32])
     if size > cap:
-        return None
+        return Walk(size)
     end, at, per_folder, per_data = size, 36, 0, 0
     if flags & 4:
         reserve, per_folder, per_data = struct.unpack("<HBB", head[36:40])
@@ -417,14 +417,17 @@ def walk_mp3(read, cap):
         buf = read(pos, 4096)
         skip = len(buf) - len(buf.lstrip(b"\0"))
         pos += skip if skip < len(buf) else 0
-    first, kind, frames, declared = pos, None, 0, None
+    kind, frames, declared, cut = None, 0, None, False
     base, buf = pos, read(pos, min(CHUNK, max(0, cap - pos)))
     while True:
         i = pos - base
         if i + 4 > len(buf) and pos + 4 <= cap:
             base, buf, i = pos, read(pos, min(CHUNK, cap - pos)), 0
         got = _mp3_frame(buf, i)
-        if got is None or kind not in (None, got[1]) or pos + got[0] > cap:
+        if got is None or kind not in (None, got[1]):
+            break
+        if pos + got[0] > cap:
+            cut = True
             break
         if kind is None:
             kind = got[1]
@@ -438,6 +441,8 @@ def walk_mp3(read, cap):
         # The information frame is not counted by most encoders.
         declared = "ok" if frames in (declared, declared + 1) else \
             "short" if frames < declared else None
+    if cut:
+        return Walk(pos, partial="end")
     end = pos
     # Tags at the end: APE, Lyrics3, ID3 version 1.
     tail = read(end, 32)
@@ -453,7 +458,7 @@ def walk_mp3(read, cap):
     if read(end, 3) == b"TAG" and end + 128 <= cap:
         end += 128
     if declared == "short":
-        return Walk(end, partial="end" if pos + 4 > cap else "not_this_file")
+        return Walk(end, partial="end" if end + 4 > cap else "not_this_file")
     return Walk(end, method="structure" if declared == "ok" else "frames")
 
 
@@ -575,3 +580,229 @@ def _sqlite_content(data):
                 return "damaged"
             roots.append(struct.unpack(">I", buf[cell:cell + 4])[0])
     return None
+
+
+# -- files longer than a first look at them --------------------------------------------
+
+LONG = 1 << 20
+_JPEG_MARK = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]", re.DOTALL)
+_JPEG_TABLES = frozenset([0xC4, 0xCC, 0xDB, 0xDD, 0xFE]) | \
+    frozenset(range(0xE0, 0xF0))
+_JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+
+
+def walk_jpeg(read, cap):
+    """By its segments, and between them by the marks that can stand in
+    compressed data. Anything else there is not this picture's."""
+    pos, scanned = 2, False
+    while True:
+        head = read(pos, 4)
+        if len(head) < 2 or head[0] != 0xFF:
+            return None
+        mark = head[1]
+        if mark == 0xFF:
+            pos += 1
+            continue
+        if mark == 0xD9:
+            return Walk(pos + 2) if scanned else None
+        if len(head) < 4 or not (mark in _JPEG_TABLES or mark == 0xDA or
+                                 mark in _JPEG_FRAMES and not scanned):
+            return None
+        size, = struct.unpack(">H", head[2:4])
+        if size < 2:
+            return None
+        pos += 2 + size
+        if mark != 0xDA:
+            continue
+        scanned = True
+        while True:
+            buf = read(pos, LONG)
+            m = _JPEG_MARK.search(buf)
+            if m:
+                pos += m.start()
+                break
+            # A megabyte of compressed picture without one FF is none.
+            if len(buf) < LONG or b"\xff" not in buf:
+                return None
+            pos += len(buf) - 1
+
+
+def walk_png(read, cap):
+    """By its chunks, each held against its checksum."""
+    pos, data = 8, False
+    while True:
+        head = read(pos, 8)
+        if len(head) < 8 or not head[4:].isalpha() or \
+                (pos == 8) != (head[4:] == b"IHDR"):
+            break
+        left, = struct.unpack(">I", head[:4])
+        if left > 1 << 31:
+            break
+        if pos + 12 + left > cap:
+            return Walk(pos, partial="end") if data else None
+        crc, at = zlib.crc32(head[4:]), pos + 8
+        while left:
+            buf = read(at, min(LONG, left))
+            if not buf:
+                return None
+            crc = zlib.crc32(buf, crc)
+            at += len(buf)
+            left -= len(buf)
+        if read(at, 4) != struct.pack(">I", crc & 0xFFFFFFFF):
+            break
+        pos = at + 4
+        if head[4:] == b"IEND":
+            return Walk(pos, "ok")
+        data = data or head[4:] == b"IDAT"
+    return Walk(pos, partial="checksum") if data else None
+
+
+def walk_gif(read, cap):
+    head = read(0, 13)
+    if len(head) < 13:
+        return None
+    pos, pictures = 13, 0
+    if head[10] & 0x80:
+        pos += 3 * (2 << (head[10] & 7))
+
+    def blocks(pos):
+        buf, base = b"", pos
+        while True:
+            if pos - base >= len(buf):
+                base, buf = pos, read(pos, CHUNK)
+                if not buf:
+                    return None
+            n = buf[pos - base]
+            pos += n + 1
+            if not n:
+                return pos
+
+    while pos is not None:
+        head = read(pos, 10)
+        if head[:1] == b";":
+            return Walk(pos + 1) if pictures else None
+        if head[:1] == b"!":
+            pos = blocks(pos + 2)
+        elif head[:1] == b"," and len(head) == 10:
+            pictures += 1
+            pos = blocks(pos + 11 + (3 * (2 << (head[9] & 7))
+                                     if head[9] & 0x80 else 0))
+        else:
+            return None
+    return None
+
+
+def walk_ole(read, cap):
+    """To the last sector its allocation table uses."""
+    head = read(0, 512)
+    if len(head) < 512 or head[28:30] != b"\xfe\xff":
+        return None
+    shift, = struct.unpack("<H", head[30:32])
+    if shift not in (9, 12):
+        return None
+    ss = 1 << shift
+    per = ss // 4
+    count, = struct.unpack("<I", head[44:48])
+    following, chained = struct.unpack("<II", head[68:76])
+    if not count or count * ss > cap:
+        return None
+    table = list(struct.unpack("<109I", head[76:512]))
+    seen = 0
+    while following not in (0xFFFFFFFF, 0xFFFFFFFE) and seen <= chained and \
+            len(table) < count:
+        block = read((following + 1) * ss, ss)
+        if len(block) < ss:
+            return None
+        ids = struct.unpack("<%dI" % per, block)
+        table.extend(ids[:-1])
+        following = ids[-1]
+        seen += 1
+    table = table[:count]
+    if len(table) < count:
+        return None
+    own = {}
+    for n in table:
+        own.setdefault(n // per, []).append(n % per)
+    last = -1
+    for i, n in enumerate(table):
+        block = read((n + 1) * ss, ss)
+        if len(block) < ss:
+            return None
+        ids = struct.unpack("<%dI" % per, block)
+        # The table marks its own sectors. Where it does not, they are not
+        # where the header says.
+        if any(ids[j] != 0xFFFFFFFD for j in own.pop(i, ())):
+            return None
+        for j in range(per - 1, -1, -1):
+            if ids[j] != 0xFFFFFFFF:
+                last = i * per + j
+                break
+    return Walk((last + 2) * ss) if last >= 0 and not own else None
+
+
+_BOXES = frozenset((b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide",
+                    b"uuid", b"meta", b"pdin", b"moof", b"mfra", b"styp",
+                    b"sidx", b"udta", b"pnot", b"PICT", b"prfl", b"junk"))
+
+
+def walk_boxes(read, cap):
+    """MP4 and its relatives, box by box. The index (moov) can come after the
+    pictures and sound (mdat). Without one they cannot be played."""
+    pos, media, index = 0, False, False
+    while True:
+        head = read(pos, 16)
+        if len(head) < 8 or head[4:8] not in _BOXES:
+            break
+        size, = struct.unpack(">I", head[:4])
+        if size == 1 and len(head) == 16:
+            size, = struct.unpack(">Q", head[8:])
+        if size < 8:
+            # 0: to the end of the file, wherever that is.
+            return None
+        kind = head[4:8]
+        media = media or kind in (b"moov", b"mdat", b"moof", b"meta")
+        index = index or kind in (b"moov", b"moof", b"meta")
+        pos += size
+    return Walk(pos, None if index else "damaged") if media and pos > 8 \
+        else None
+
+
+def riff_rest(read, size):
+    """Where an AVI ends that goes on in further parts after its first."""
+    while True:
+        head = read(size, 12)
+        if head[:4] != b"RIFF" or head[8:] != b"AVIX":
+            return size
+        size += 8 + struct.unpack("<I", head[4:8])[0]
+
+
+def length_is_sure(ext, head):
+    """Whether the header that gives a very large length holds up to a second
+    look: one that is damaged can state any length."""
+    def u32(at):
+        return struct.unpack("<I", head[at:at + 4])[0]
+    try:
+        if ext == "sqlite":
+            return head[24:28] == head[92:96]
+        if ext == "pst":
+            return zlib.crc32(head[8:479], 0xFFFFFFFF) ^ 0xFFFFFFFF == u32(4)
+        if ext == "reg":
+            total = 0
+            for at in range(0, 508, 4):
+                total ^= u32(at)
+            return {0: 1, 0xFFFFFFFF: 0xFFFFFFFE}.get(total, total) == u32(508)
+        if ext == "evtx":
+            return zlib.crc32(head[:120]) == u32(124)
+        if ext == "bmp":
+            wide, high = struct.unpack("<ii", head[18:26])
+            row = (wide * struct.unpack("<H", head[28:30])[0] + 31) // 32 * 4
+            return abs(u32(2) - u32(10) - row * abs(high)) < 65536
+        if ext == "wav":
+            return head[12:16] in (b"fmt ", b"JUNK", b"bext", b"LIST")
+        if ext == "avi":
+            return head[12:16] == b"LIST" and head[20:24] == b"hdrl"
+        if ext == "webp":
+            return head[12:15] == b"VP8"
+    except struct.error:
+        return False
+    return True

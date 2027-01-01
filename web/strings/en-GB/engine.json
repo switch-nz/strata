@@ -274,6 +274,7 @@
   "server.attack_import.such_file": "No such file: %s",
   "server.attack_tag.r_att_ck_technique": "%r is not an ATT&CK technique id — they look like T1547 or T1547.001.",
   "server.bookmark_update.such_bookmark": "No such bookmark.",
+  "server.carve.bad_max": "The largest file to carve must be a number of bytes, 512 or more.",
   "server.carve.bad_types": "The file types to carve for must be a list of extensions.",
   "server.free_space.not_here": "Only ZFS volumes are searched this way.",
   "server.carve.nothing_selected": "Choose at least one file type or custom signature to carve for.",

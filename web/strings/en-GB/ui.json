@@ -120,6 +120,8 @@
   "carve.fragmented": "fragmented",
   "carve.inside_flag": "inside another",
   "carve.keep_partial": "Keep the start of a file whose end was overwritten (marked partial)",
+  "carve.largest": "Largest file",
+  "carve.largest_any": "Any size",
   "carve.length.estimate": "length estimated",
   "carve.length.footer": "ends at footer",
   "carve.length.structure": "length from the file itself",
