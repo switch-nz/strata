@@ -573,6 +573,9 @@ select:focus, input:focus, textarea:focus { border-color: var(--dim); }
 .result:hover { background: var(--raise); }
 .result.is-on { background: var(--select); border-left-color: var(--amber); }
 
+/* A web address has nowhere to break, and would run off the side. */
+.result > div:not(.top) { overflow-wrap: anywhere; }
+
 .result .top { display: flex; gap: 8px; align-items: baseline; }
 .result .kind { color: var(--amber); font-size: 11px; }
 .result .off { color: var(--dim); font-size: 11px; margin-left: auto; }

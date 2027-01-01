@@ -339,6 +339,28 @@ def compare(seen, truth):
           lambda: (all(seen["hashes" + side].get(p) == want[p]["md5"]
                        for p in want if p != "/gone.txt"),
                    "%d of %d" % (len(seen["hashes" + side]), len(want) - 1)))
+    for how, when in (("opened", "another exhibit is opened in the tree"),
+                      ("late", "a choice of another exhibit is answered late")):
+        got = lambda how=how: seen["mixed"][how]
+        c("Two exhibits", "the bytes on show are of the exhibit named when " + when,
+          lambda got=got: (got()["named"] == got().get("bytes", ""), got()))
+        c("Two exhibits", "a file is exported, hashed and tagged as its own "
+          "when " + when,
+          lambda got=got: (
+              got()["sent"] and set(got()["sent"].values()) == {"A"}
+              and {"export/file", "hash", "tag"} <= set(got()["sent"])
+              and digest(got()["exported"]) == a["/letter.txt"]["sha256"],
+              got()))
+    c("Carve and search", "the box says what will be read after another "
+      "exhibit is chosen",
+      lambda: (seen["scanBoxes"]["other"][:2] == ["Whole image"] * 2
+               and "(blank)" not in seen["scanBoxes"]["other"],
+               seen["scanBoxes"]["other"]))
+    c("Carve and search", "the volume on show is the one offered",
+      lambda: (len(set(seen["scanBoxes"]["same"])) == 1
+               and seen["scanBoxes"]["same"][0] not in ("(blank)",
+                                                        "Whole image"),
+               seen["scanBoxes"]["same"]))
     c("Every screen", "no name or value on the disk runs as code",
       lambda: (seen["pwned"] is False and not seen["images_x"], seen["pwned"]))
     c("Every screen", "no error on the page", lambda: (not seen["errors"],

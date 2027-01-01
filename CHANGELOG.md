@@ -13,6 +13,23 @@ records, not how the code changed.
 
 ### Fixed
 
+**Cases with more than one exhibit: one exhibit's bytes could be shown, and its files recorded, under the
+name of another.** This is in every release so far.
+
+- It happened when a file or volume of one exhibit was on show and another exhibit, or a folder of it, was
+  opened by its arrow in the tree. It could also happen when a second exhibit was chosen before the first
+  choice had been answered. The title kept naming the first exhibit. Bytes read, and marks, tags, hashes and
+  exports made from then on, were of the second, and were recorded under it.
+- Now one exhibit is chosen at a time, the viewer is emptied when another is chosen, and what is done with a
+  file always names the exhibit that file is in.
+- **Look again at** marks, tags, exports and single-file hashes made in the Sources tab of a case with two or
+  more exhibits. The exhibit recorded beside each is the one it was really taken from: check that it is the
+  one you meant, and that the path exists there.
+- **Carved, Search, Hashes and Timeline** no longer leave the box that says what will be read blank after
+  another exhibit is chosen. With it blank, carving and searching covered the whole image. The audit log
+  recorded that correctly.
+- **Long web addresses** in the Browsing list no longer run off the side.
+
 Statements that were untrue, or surer than the evidence allows. They were found by comparing what
 0.28.0 says with what is on a Windows 11, a macOS and a Linux disk.
 
