@@ -1342,9 +1342,10 @@ class Case:
             self.index_remove("evidence=?", (str(evidence_id),))
         except sqlite3.Error:
             pass
-        prefix = "damage:%d:" % int(evidence_id)
-        self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?",
-                        (len(prefix), prefix))
+        for kind in ("damage", "failed"):
+            prefix = "%s:%d:" % (kind, int(evidence_id))
+            self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?",
+                            (len(prefix), prefix))
         self.db.execute("DELETE FROM evidence WHERE id=?", (evidence_id,))
         self.db.commit()
         return {"path": row["path"], "label": row["label"],

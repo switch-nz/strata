@@ -111,7 +111,7 @@ class Build(unittest.TestCase):
         r = textindex.build(build_fs(), case, 0, 0)
         self.assertEqual(r["indexed"], 3)
         self.assertEqual(r["candidates"], 5)
-        self.assertEqual(r["skip"], {"empty": 1, "unreadable": 1, "no_text": 0})
+        self.assertEqual(r["skip"], {"empty": 1, "unreadable": 1, "no_text": 0, "reused": 0})
         paths = {row[1] for batch in case.index.batches for row in batch}
         self.assertEqual(paths, {"/doc1.txt", "/notes.dat", "/sub/doc2.txt"})
 

@@ -14,6 +14,8 @@ import struct
 
 from . import blockfilecache
 from . import browser
+from .fs.reused import AnothersContent
+from .text import t as _t
 
 SIMPLE_INITIAL_MAGIC = 0xFCFB6D1BA7725C30
 SIMPLE_FINAL_MAGIC = 0xF4FA6F45970D41D8
@@ -358,7 +360,7 @@ def collect(fs, entries, progress=None, limit=20000):
     "index_present"}; never raises.
     """
     rows, findings = [], []
-    parsed = skipped = blockfile = encrypted = 0
+    parsed = skipped = blockfile = encrypted = taken = 0
     index_present = False
     folders = {}
     total = max(1, len(entries))
@@ -386,6 +388,9 @@ def collect(fs, entries, progress=None, limit=20000):
             data = fs.read_file(e, READ_CAP)
             locked = kind == "firefox" and cache2_encrypted(data)
             row = parse_entry(data, e)
+        except AnothersContent:
+            taken += 1
+            continue
         except Exception:
             row = None
         if locked:
@@ -443,6 +448,8 @@ def collect(fs, entries, progress=None, limit=20000):
         findings.append(
             "%d cache entry file%s could not be read or parsed."
             % (skipped, "" if skipped == 1 else "s"))
+    if taken:
+        findings.append(_t("server.reused_cache", taken))
     return {"rows": rows, "count": parsed, "skipped": skipped,
             "findings": findings, "blockfile": blockfile,
             "index_present": index_present}

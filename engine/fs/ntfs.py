@@ -919,13 +919,23 @@ class NtfsFS:
             return self._read_clusters(allocated, want)
         raw = self._read_clusters(allocated, len(allocated) * self.cluster_size)
         data, bad = lznt1.decompress_checked(raw, want)
-        if bad:
+        # Of a deleted file this is what becomes of it, and says nothing of
+        # the volume. Its own details say it.
+        if bad and not self._is_gone(attr.record):
             _note(self.findings,
                   "%s of MFT record %s is compressed, and not all of it could "
                   "be decompressed: those parts read as zeros." % (
                       "The stream %s" % attr.name if attr.name
                       else "The content", attr.record))
         return data
+
+    def _is_gone(self, number):
+        """Whether a record is known to be of a deleted file."""
+        try:
+            rec = self.record(number)
+        except Exception:
+            return False
+        return rec is not None and not rec.in_use
 
     def not_kept(self, entry, stream=""):
         """Of a file in a shadow copy: how many bytes of what is stored of it

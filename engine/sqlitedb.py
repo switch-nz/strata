@@ -710,7 +710,8 @@ class Database:
         """The row at `at` as it stands in a page, its length first, then its
         number unless the page is an index's: (its record, where it ends).
         None when there is no such row, or only numbers in it."""
-        if blob[at] <= min_cols:                # as in long runs of zeros
+        # Less than the smallest row, as in long runs of zeros, or the end.
+        if at >= len(blob) or blob[at] <= min_cols:
             return None
         size, first = varint(blob, at)
         if size < min_cols + 1 or size > 1 << 31:

@@ -4500,7 +4500,8 @@ function triageItem(kind, it) {
       <span class="tri-name">${esc(it.name)}</span>
       <span class="tri-says">.${esc(it.extension || '')} says ${
         esc(it.extension_says || '?')} → <b>${esc(it.content_is || '?')}</b></span>
-      <span class="tri-path">${esc(it.path || '')}</span></div>`;
+      <span class="tri-path">${esc(it.path || '')}${
+        goneMark(it.deleted)}</span></div>`;
   }
   return '';
 }
@@ -4870,6 +4871,11 @@ function rowsApart(items, gone, row, { most = Infinity, words = 'ui.apart',
       left ? '' : ` · ${esc(txt('ui.apart.not_drawn'))}`}</div>`)
     + draw(was.slice(0, left));
 }
+
+// Whether the file that a row was read from is a deleted one.
+const fromGone = r => !!(r.deleted_entry || r.entry?.deleted || r.store_entry?.deleted);
+
+const goneMark = gone => (gone ? ` · ${esc(txt('ui.apart.source'))}` : '');
 
 const listCut = (shown, total) => (total > shown
   ? `<p class="hint">${esc(txt('ui.cut.list',
@@ -7229,6 +7235,9 @@ async function doFileFind(part, terms, encodings, mode) {
   S.findHits = [];
 
   const notices = [];
+  for (const [n, key] of [[r.unreadable, 'ui.find.unreadable'], [r.reused, 'ui.reused']]) {
+    if (n) notices.push(`<div class="notice">${esc(txt(key, { count: fmt.count(n) }))}</div>`);
+  }
   if (r.partial_files) {
     notices.push(`<div class="notice">${txt('ui.find.partly_read', {
       count: r.partial_files, n: r.partial_files.toLocaleString(),
@@ -7298,6 +7307,7 @@ async function buildIndex() {
     txt('messages.indexed_indexed_content_files_content_pct', { indexed: r.indexed.toLocaleString(), with_content: r.with_content.toLocaleString(), pct: pct }),
     txt('ui.empty_entries_empty', { empty: r.skip.empty.toLocaleString() }),
     r.skip.unreadable ? `${r.skip.unreadable.toLocaleString()} unreadable` : null,
+    r.skip.reused ? txt('ui.reused', { count: fmt.count(r.skip.reused) }) : null,
     r.walk_truncated ? txt('ui.walk_truncated_results_incomplete') : null,
   ].filter(Boolean);
   toast(parts.join(' · ') + '.');
@@ -7510,9 +7520,11 @@ async function hashScope(part, scope, entry, label) {
 
 function hashFailures(r) {
   const failed = r.failures || [];
-  if (!r.failed) return '';
-  return `<div class="results-head">${esc(txt('ui.hash.failed', {
-      n: r.failed.toLocaleString() }))}</div>` +
+  if (!r.failed && !r.reused) return '';
+  return (r.failed ? `<div class="results-head">${esc(txt('ui.hash.failed', {
+      n: r.failed.toLocaleString() }))}</div>` : '') +
+    (r.reused ? `<div class="results-head">${esc(txt('ui.reused', {
+      count: fmt.count(r.reused) }))}</div>` : '') +
     failed.map(f => `
       <div class="result hash-failed">
         <div class="top"><span class="kind">not hashed</span>
@@ -8713,7 +8725,8 @@ function renderLnk(r, part) {
   const st = r.stat || {};
   if (!items.length && !lists.length) {
     box.innerHTML = `<p class="empty">${txt('help.readable_shortcuts_seen_entries_seen_empty_empty', { seen: st.seen || 0, empty: st.empty || 0 })}</p>`
-      + (st.jumplists ? `<p class="empty">${txt('ui.jumplist.none_readable', { seen: st.jumplists })}</p>` : '');
+      + (st.jumplists ? `<p class="empty">${txt('ui.jumplist.none_readable', { seen: st.jumplists })}</p>` : '')
+      + (st.reused ? `<p class="empty">${esc(txt('ui.lnk.reused', { count: fmt.count(st.reused) }))}</p>` : '');
     tabCount('triage', 0);
     return;
   }
@@ -8729,11 +8742,13 @@ function renderLnk(r, part) {
     macs.length ? `MAC ${macs.join(', ')}` : null,
   ].filter(Boolean).join(' · ');
 
+  const left = st.reused ? `<div class="notice">${esc(
+    txt('ui.lnk.reused', { count: fmt.count(st.reused) }))}</div>` : '';
   const shortcuts = items.length ? `<div class="results-head">${esc(head)}</div>` +
-    items.map((it, i) => `
+    rowsApart(items, fromGone, (it, i) => `
       <div class="result ${it.metadata_zeroed ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
-          <span class="kind">${esc(it.drive_type || 'shortcut')}</span>
+          <span class="kind">${esc(it.drive_type || 'shortcut')}${goneMark(fromGone(it))}</span>
           <span class="off">${it.target_size ? fmt.bytes(it.target_size) : ''}</span>
         </div>
         <div class="name">${esc(it.target_path || it.source_name || '—')}</div>
@@ -8744,7 +8759,7 @@ function renderLnk(r, part) {
           .map(k => `target ${k} ${fmt.time(it['target_' + k])}`).join(' · ')
           || 'no target timestamps'}${it.machine_id ? ' · ' + esc(it.machine_id) : ''}${
           it.volume_serial ? ' · vol ' + esc(it.volume_serial) : ''}</div>
-      </div>`).join('') : '';
+      </div>`) : '';
 
   const read = rows.filter(x => !x.empty).length;
   const jumpHead = lists.length || st.jumplists_unparsed
@@ -8756,12 +8771,12 @@ function renderLnk(r, part) {
   const notes = lists.filter(l => (l.entries || []).length && (l.findings || []).length)
     .map(l => `<div class="notice">${esc(l.source_name || '')}: ${
       esc(l.findings.join(' '))}</div>`).join('');
-  const jumps = rows.map((x, j) => `
+  const jumps = rowsApart(rows, x => fromGone(lists[x.li]), (x, j) => `
       <div class="result" data-j="${j}">
         <div class="top">
           <span class="kind">${esc(x.empty ? txt('ui.jumplist.empty_list')
             : x.kind === 'automatic' ? txt('ui.jumplist.automatic')
-            : txt('ui.jumplist.custom'))}</span>
+            : txt('ui.jumplist.custom'))}${goneMark(fromGone(lists[x.li]))}</span>
           <span class="off">${x.count ? esc(txt('ui.jumplist.opened_count', { count: x.count })) : ''}</span>
         </div>
         <div class="name">${esc((x.empty ? x.name : x.path) || '—')}</div>
@@ -8772,9 +8787,9 @@ function renderLnk(r, part) {
           x.host ? esc(x.host) : null,
           x.volume ? 'vol ' + esc(x.volume) : null,
         ].filter(Boolean).join(' · ')}</div>
-      </div>`).join('');
+      </div>`);
 
-  box.innerHTML = shortcuts + jumpHead + notes + jumps;
+  box.innerHTML = left + shortcuts + jumpHead + notes + jumps;
   bindResults(box, el => {
     if (el.dataset.j != null) {
       const l = lists[rows[+el.dataset.j].li];
@@ -8796,22 +8811,24 @@ function renderRecycleBin(r, part) {
   if (!items.length) {
     box.innerHTML = notes + `<p class="empty">${r.bins
       ? `${r.bins} recycle bin folder(s) found, but nothing deleted in them.`
-      : 'No recycle bin on this volume.'}</p>`;
+      : esc(txt('ui.recyclebin.none'))}</p>`;
     tabCount('triage', 0);
     return;
   }
-  box.innerHTML = notes + items.map((it, i) => `
+  box.innerHTML = notes + rowsApart(items, fromGone, (it, i) => `
     <div class="result ${it.orphan ? 'match-notable' : ''}" data-i="${i}">
       <div class="top">
         <span class="kind">${it.orphan
-          ? esc('orphan ' + it.orphan) : (it.source === 'INFO2' ? 'INFO2' : 'deleted')}</span>
+          ? esc(txt(it.orphan === 'content' ? 'ui.recyclebin.no_record' : 'ui.recyclebin.not_in_bin'))
+          : (it.source === 'INFO2' ? 'INFO2' : 'deleted')}${goneMark(fromGone(it))}</span>
         <span class="off">${fmt.bytes(it.size ?? it.recoverable_size)}</span>
       </div>
       <div class="name">${esc(it.original_name || it.r_name || '—')}</div>
       <div class="path">${esc(it.original_path || 'original path unknown')}</div>
       <div class="meta">${it.deleted_at ? 'deleted ' + fmt.time(it.deleted_at)
-        : 'deletion time unknown'}${it.sid ? ' · ' + esc(it.sid) : ''}</div>
-    </div>`).join('');
+        : 'deletion time unknown'}${it.sid ? ' · ' + esc(it.sid) : ''}${
+        it.now_at ? ' · ' + esc(txt('ui.recyclebin.there', { path: it.now_at })) : ''}</div>
+    </div>`);
   bindResults(box, el => {
     const it = items[+el.dataset.i];
     if (it.entry) openHit({ ...it.entry, entry: it.entry }, part);
@@ -9037,6 +9054,7 @@ function renderWallets(r, part) {
       txt('ui.wallets.coverage', { count: c.read, n: c.read.toLocaleString() }),
       c.partial && txt('help.wallets.partial', { n: c.partial.toLocaleString(), limit: fmt.bytes(c.limit) }),
       c.unreadable && txt('help.wallets.unreadable', { n: c.unreadable.toLocaleString() }),
+      c.reused && txt('ui.reused', { count: fmt.count(c.reused) }),
       c.walk_truncated && txt('help.wallets.walk_truncated'),
       txt('help.wallets.not_read')].filter(Boolean).join(' '));
   } else {
@@ -9573,6 +9591,7 @@ function renderPrefetch(r, part) {
     notes.push(txt('help.compressed_prefetch_decoded_using_operating_system_s'));
   }
   if (r.failed) notes.push(txt('ui.prefetch.failed', { count: r.failed }));
+  if (r.reused) notes.push(txt('ui.prefetch.reused', { count: fmt.count(r.reused) }));
   if (r.undecoded) notes.push(txt('messages.undecoded_file_s_could_decompressed', { undecoded: r.undecoded }));
   const head = notes.map(n => `<div class="notice">${esc(n)}</div>`).join('');
 
@@ -9581,12 +9600,14 @@ function renderPrefetch(r, part) {
     tabCount('triage', 0);
     return;
   }
-  box.innerHTML = head + `<div class="results-head">${txt('ui.items_programs_sorted_most_recent_run', { items: items.length })}</div>` +
-    items.map((p, i) => `
+  box.innerHTML = head + `<div class="results-head">${esc(txt('ui.prefetch.head', {
+    files: fmt.count(items.length),
+    names: fmt.count(new Set(items.map(p => p.name)).size) }))}</div>` +
+    rowsApart(items, fromGone, (p, i) => `
       <div class="result ${p.undecoded ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${p.run_count != null ? p.run_count + ' run(s)'
-            : 'prefetch'}</span>
+            : 'prefetch'}${goneMark(fromGone(p))}</span>
           <span class="off">${p.file_count ? p.file_count + ' files' : ''}</span>
         </div>
         <div class="name">${esc(p.name || '(unnamed)')}</div>
@@ -9596,7 +9617,7 @@ function renderPrefetch(r, part) {
           p.run_times?.length > 1 ? ' · ' + esc(txt('ui.prefetch.earlier', {
             when: p.run_times.filter(t => t !== p.last_run)
               .map(fmt.time).join(', ') })) : ''}</div>
-      </div>`).join('');
+      </div>`);
   bindResults(box, el => {
     const p = items[+el.dataset.i];
     if (p.entry) openHit({ ...p.entry, entry: p.entry }, part);
@@ -9984,8 +10005,7 @@ function renderMail(r, part) {
           count: stores.length,
           kinds: esc([...new Set(stores.map(x => x.kind).filter(Boolean))]
                      .join(', ') || txt('ui.unrecognised_format')) })
-      : 'No mail stores on this volume. Stores are identified by content '
-        + 'rather than by name, and mbox and PST are both read.'}</p>`;
+      : esc(txt('ui.mail.none'))}</p>`;
     tabCount('triage', 0);
     return;
   }
@@ -9995,11 +10015,11 @@ function renderMail(r, part) {
     .filter(Boolean).join(' · ');
   box.innerHTML = notes + `<div class="results-head">${esc(head)}</div>` +
     listCut(msgs.length, r.count ?? msgs.length) +
-    msgs.map((m, i) => `
+    rowsApart(msgs, fromGone, (m, i) => `
       <div class="result ${m.deleted_flag ? 'match-notable' : ''}" data-i="${i}">
         <div class="top">
           <span class="kind">${m.deleted_flag ? 'deleted' : 'message'}${
-            m.attachment_count ? ` · ${m.attachment_count} attachment(s)` : ''}</span>
+            m.attachment_count ? ` · ${m.attachment_count} attachment(s)` : ''}${goneMark(fromGone(m))}</span>
           <span class="off">${fmt.bytes(m.bytes)}</span>
         </div>
         <div class="name">${esc(m.subject || '(no subject)')}</div>
@@ -10008,7 +10028,7 @@ function renderMail(r, part) {
         <div class="meta">${esc(m.date ? fmt.time(m.date)
           : m.date_raw || 'no date')}${
           m.store ? ' · ' + esc(m.store.split('/').pop()) : ''}</div>
-      </div>`).join('');
+      </div>`);
   bindResults(box, (el, ev) => {
     if (ev.target.closest('.mail-detail')) return;
     const open = el.querySelector('.mail-detail');
@@ -10030,6 +10050,8 @@ function renderLevelDbSweep(r, part) {
   if (!rows.length) {
     box.innerHTML = (r.unreadable ? `<div class="notice">${esc(txt(
       'ui.leveldb.unreadable', { count: r.unreadable }))}</div>` : '')
+      + (r.reused ? `<div class="notice">${esc(txt(
+        'ui.leveldb.reused', { count: fmt.count(r.reused) }))}</div>` : '')
       + `<p class="empty">${txt('ui.leveldb_content_found')}</p>`;
     tabCount('triage', 0);
     return;
@@ -10037,7 +10059,9 @@ function renderLevelDbSweep(r, part) {
   const stores = Object.entries(r.stores || {})
     .map(([k, n]) => `${k} ${n}`).join(' · ');
   const del = rows.filter(x => x.deleted).length;
-  box.innerHTML = `<div class="results-head">${r.total.toLocaleString()} keys ·
+  box.innerHTML = (r.reused ? `<div class="notice">${esc(txt(
+    'ui.leveldb.reused', { count: fmt.count(r.reused) }))}</div>` : '')
+    + `<div class="results-head">${r.total.toLocaleString()} keys ·
       ${esc(stores)}${del ? ' · ' + del + ' deleted' : ''}${
       r.unreadable ? ' · ' + r.unreadable + ' unreadable' : ''}</div>` +
     listCut(LEVELDB_ROWS, r.total) +

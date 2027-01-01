@@ -1,6 +1,8 @@
 import datetime
 import struct
 
+from .text import t as _t
+
 V1_SIZE = 544
 V2_MIN = 28
 
@@ -84,7 +86,23 @@ def is_record(name):
     return len(name) > 2 and name[0] == "$" and name[1] in "IiRr"
 
 
-def scan(fs, listdir, root_node, progress=None):
+def _on_drive(item):
+    """The path a record names from the top of its drive, or None."""
+    path = (item.get("original_path") or "").replace("\\", "/")
+    return path[2:] if path[1:3] == ":/" and len(path) > 3 else None
+
+def _at_old_path(find, item):
+    """The existing file or folder at the path a record names, or None."""
+    path = _on_drive(item)
+    if find is None or path is None:
+        return None
+    try:
+        there = find(path)
+    except Exception:
+        return None
+    return there if there and not there.get("deleted") else None
+
+def scan(fs, listdir, root_node, progress=None, find=None):
     out = []
     findings = []
 
@@ -157,12 +175,20 @@ def scan(fs, listdir, root_node, progress=None):
                                  "entry": re_})
                 else:
                     item["orphan"] = "metadata"
-                    findings.append(
-                        "%s has no $R counterpart — the record of the deletion "
-                        "survives but the content does not." % ie.get("name"))
                 if rec:
                     item.update(rec)
-                else:
+                if not re_:
+                    there = _at_old_path(find, item)
+                    if there:
+                        item["orphan"] = "metadata_there"
+                        item["now_at"] = there.get("path")
+                        findings.append(_t("recyclebin.there", ie.get("name"),
+                                           there.get("path")))
+                    else:
+                        findings.append(_t(
+                            "recyclebin.not_there" if find and _on_drive(item)
+                            else "recyclebin.not_in_bin", ie.get("name")))
+                if not rec:
                     item["unparsed"] = True
                     findings.append("Could not parse %s as a $I record."
                                     % ie.get("name"))
@@ -179,8 +205,8 @@ def scan(fs, listdir, root_node, progress=None):
                     "original_path": None, "deleted_at": None,
                 })
                 findings.append(
-                    "%s has no $I counterpart — the content is recoverable but "
-                    "its original path and deletion time are not."
+                    "%s has no $I counterpart, so its original path and "
+                    "deletion time are not known."
                     % re_.get("name"))
 
             for e in entries:

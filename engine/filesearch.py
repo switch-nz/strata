@@ -2,6 +2,7 @@ import re
 from collections import deque
 
 from . import profile
+from .fs.reused import AnothersContent
 from .nodes import node_of
 from .text import t as _t
 
@@ -283,7 +284,7 @@ def search(fs, terms, root_node=5, mode="both", encodings=("ascii", "utf-16le"),
     hits = []
     searched = 0
     read_bytes = 0
-    unreadable = 0
+    unreadable = reused = 0
     truncated_files = 0
     skipped_bytes = 0
     partial_names = []
@@ -314,6 +315,9 @@ def search(fs, terms, root_node=5, mode="both", encodings=("ascii", "utf-16le"),
         try:
             data = fs.read_file(e, scan_bytes if scan_bytes else (e.get("size")
                                                                   or None))
+        except AnothersContent:
+            reused += 1
+            continue
         except Exception:
             unreadable += 1
             continue
@@ -379,7 +383,7 @@ def search(fs, terms, root_node=5, mode="both", encodings=("ascii", "utf-16le"),
     return {"hits": hits, "entries": len(entries), "searched": searched,
             "bytes_read": read_bytes, "truncated": len(hits) >= max_hits,
             "walk_truncated": bool(walk.get("truncated")),
-            "unreadable": unreadable,
+            "unreadable": unreadable, "reused": reused,
             "partial_files": truncated_files,
             "skipped_bytes": skipped_bytes,
             "partial_examples": partial_names[:12],

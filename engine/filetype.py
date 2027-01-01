@@ -1,6 +1,7 @@
 import struct
 
 from .nodes import node_key
+from .text import t as _t
 
 SIGNATURES = [
     (0, b"\xFF\xD8\xFF", "jpeg"),
@@ -97,7 +98,7 @@ EXT_TYPES = {
     "7z": {"7z"}, "xz": {"xz"}, "zst": {"zstd"}, "lz4": {"lz4"},
     "cab": {"cab"}, "tar": {"tar"},
     "exe": {"pe"}, "dll": {"pe"}, "sys": {"pe"}, "ocx": {"pe"}, "scr": {"pe"},
-    "cpl": {"pe"}, "msi": {"ole2"}, "so": {"elf"}, "class": {"class"},
+    "cpl": {"pe"}, "msi": {"ole2"}, "so": {"elf", "macho"}, "class": {"class"},
     "dylib": {"macho"},
     "sqlite": {"sqlite"}, "sqlite3": {"sqlite"},
     "edb": {"esedb"}, "dit": {"esedb"},
@@ -148,6 +149,11 @@ def detect(data):
         if data[off:off + len(magic)] == magic:
             if tid == "pe" and not _pe_plausible(data):
                 continue
+            # Java starts like a Mac program for several processors. Where
+            # Java has its version, 45 or more, that has how many there are.
+            if tid == "class" and len(data) >= 8 and \
+                    0 < int.from_bytes(data[4:8], "big") < 45:
+                return "macho"
             if tid == "bmp" and not _bmp_plausible(data):
                 continue
             return tid
@@ -240,6 +246,12 @@ def examine(data, name, size=None):
                 "placeholder rather than anything concealed.")
     return _result(ext, claimed, found, MISMATCH, why, severity=severity)
 
+def hides(row):
+    """Whether a mismatch is another format under the extension of a text.
+    What is read of a deleted file can be another file's, so that is not."""
+    return not row.get("deleted") and row.get("detected") not in (None, "text") and \
+        EXT_TYPES.get(row.get("extension")) == {"text"}
+
 def _result(ext, claimed, found, verdict, why, severity=None):
     return {
         "extension": ext,
@@ -265,7 +277,8 @@ def scan(fs, entries, read=None, progress=None, limit=None):
     for i, e in enumerate(entries):
         if progress and i % 64 == 0:
             progress(i / total)
-        if e.get("is_dir"):
+        # What a symbolic link holds is a path, whatever it is named.
+        if e.get("is_dir") or e.get("type") == "symlink":
             continue
         size = e.get("size") or 0
         data = b""
@@ -278,6 +291,10 @@ def scan(fs, entries, read=None, progress=None, limit=None):
         checked += 1
         counts[got["verdict"]] = counts.get(got["verdict"], 0) + 1
         if got["mismatch"]:
+            if e.get("deleted"):
+                got = dict(got, severity="low", why="%s %s" % (
+                    got["why"].split(". ")[0].rstrip(".") + ".",
+                    _t("filetype.deleted")))
             mismatches.append({
                 "name": e.get("name"), "path": e.get("path"),
                 "size": size, "deleted": bool(e.get("deleted")),

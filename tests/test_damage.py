@@ -284,7 +284,7 @@ class InACase(unittest.TestCase):
         s.damage_known()
         self.assertEqual(sum(a["action"] == "volume.damage"
                              for a in s.case.audit()), 1)
-        self.assertIn("Damaged volumes", server._render_report(s))
+        self.assertIn("Volumes that could not be read in full", server._render_report(s))
         texts = row["texts"]
         s.close_case()
 

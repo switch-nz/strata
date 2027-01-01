@@ -40,7 +40,13 @@ _ACCOUNT = re.compile(
 _OTHER = re.compile(
     r"^.*?/(?:Library/StartupItems/[^/]+/StartupParameters\.plist"
     r"|(?:private/)?etc/(?:emond\.d/rules/[^/]+\.plist|launchd\.conf|rc\.local"
-    r"|crontab)|(?:private/)?var/at/tabs/[^/]+"
+    r"|crontab|anacrontab|cron\.(?:d|hourly|daily|weekly|monthly)/"
+    r"(?!\.placeholder)[^/]+|init\.d/[^/]+|xdg/autostart/[^/]+"
+    r"|systemd/(?:system|user)/.+\.(?:service|timer))"
+    r"|(?:usr/)?lib/systemd/(?:system|user)/[^/]+\.(?:service|timer)"
+    r"|(?:home/[^/]+|root)/\.config/(?:autostart/[^/]+"
+    r"|systemd/user/.+\.(?:service|timer))"
+    r"|var/spool/cron/(?:crontabs/)?[^/]+|(?:private/)?var/at/tabs/[^/]+"
     r"|(?:private/)?var/db/com\.apple\.xpc\.launchd/loginitems\.\d+\.plist)$",
     re.I)
 
@@ -522,6 +528,8 @@ def together(files):
                               x["kind"] not in ("app", "login"),
                               (x.get("name") or x.get("program") or "")
                               .lower()))
+    # There are hundreds that came with a Linux system: those go last.
+    other.sort(key=lambda p: "/lib/systemd/" in p)
     return {"items": items, "unread": unread, "other": other, "notes": notes}
 
 

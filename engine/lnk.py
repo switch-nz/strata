@@ -214,7 +214,10 @@ def _extra_blocks(data, pos, out):
             fid = extra.get("birth_droid_file") or extra.get("droid_file")
             if fid:
                 mac = fid.split("-")[-1]
-                if len(mac) == 12 and int(fid.split("-")[2][0], 16) == 1:
+                # A random number in the place of a network card's address
+                # has the multicast bit set, which no card's has (RFC 9562).
+                if len(mac) == 12 and int(fid.split("-")[2][0], 16) == 1 \
+                        and not int(mac[:2], 16) & 1:
                     extra["mac_address"] = ":".join(
                         mac[i:i + 2] for i in range(0, 12, 2)).upper()
 
