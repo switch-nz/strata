@@ -35,7 +35,8 @@ Statements that were untrue, or surer than the evidence allows. They were found 
 - **Mail** names the stores of the Windows Mail app, which Strata does not read. It said "No mail stores
   on this volume".
 - **Damaged volumes**: a deleted compressed file whose space was written over no longer makes its volume
-  damaged.
+  damaged. Where one existing file cannot be read in full, as happens when a running computer is copied,
+  Strata no longer calls that a damaged volume but says that not all of it could be read.
 - **Deleted files left out because other files have all of their space now** are counted as that, and not
   as files that could not be read, or as empty.
 - **Triage** no longer says that the change journal has not been read after it was.
