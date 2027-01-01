@@ -4635,7 +4635,7 @@ class Handler(BaseHTTPRequestHandler):
                 cookies.sort(key=lambda c: (c.get("host") or "",
                                             c.get("name") or ""))
                 if reused:
-                    notes.append(_t("server.reused", reused))
+                    notes.append(_t("server.reused", format(reused, ",")))
                 if unread:
                     notes.insert(0, "Strata does not read the history of "
                                  "Internet Explorer, or of Edge before 2020. "
@@ -5028,7 +5028,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = filesearch_mod.collect(fs, root)
                 total = max(1, len(entries))
                 stores, messages, findings, apple = [], [], [], []
-                unread, reused = [], 0
+                unread, reused, app = [], 0, []
                 for i, e in enumerate(entries):
                     if i % 64 == 0:
                         progress(i / total)
@@ -5036,6 +5036,10 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     if (e.get("name") or "").lower().endswith(".emlx"):
                         apple.append(e.get("path"))
+                        continue
+                    if not e.get("deleted") and _MAIL_APP.search(
+                            e.get("path") or ""):
+                        app.append(e.get("path"))
                         continue
                     try:
                         head = fs.read_file(e, 8)
@@ -5079,10 +5083,14 @@ class Handler(BaseHTTPRequestHandler):
                         m["store_entry"] = store_entry
                         messages.append(m)
                 if reused:
-                    findings.insert(0, _t("server.reused", reused))
+                    findings.insert(0, _t("server.reused",
+                                          format(reused, ",")))
                 if unread:
                     findings.insert(0, _t("server.unread.mail_check",
                                           len(unread), unread[0]))
+                if app:
+                    findings.insert(0, _t("server.unread.mail_app", len(app),
+                                          "; ".join(app[:5])))
                 if apple:
                     findings.insert(0, _t("server.unread.emlx", len(apple),
                                           apple[0]))
@@ -8636,6 +8644,10 @@ def _read_commands(s, part, fs, root, progress):
 MAX_COMMANDS = 100000
 
 
+# Where the Mail app of Windows 10 and 11 keeps mail, and the one before it.
+_MAIL_APP = re.compile(
+    r"/microsoft\.windowscommunicationsapps_[^/]+/.*/HxStore\.hxd$"
+    r"|/Comms/UnistoreDB/store\.vol$", re.I)
 _PREFETCH_NAME = re.compile(r"-[0-9A-F]{6,8}\.pf$", re.I)
 
 
@@ -8727,15 +8739,20 @@ def _triage(s):
     else:
         high = [m for m in mism if m.get("severity") == "high"]
         hidden = sum(map(filetype_mod.hides, mism))
+        mism.sort(key=lambda m: bool(m.get("deleted")))
+        gone = sum(1 for m in mism if m.get("deleted"))
+        live = len(mism) - gone
         checked = sum(v.get("checked") or 0 for v in scans.values())
         out.append({
             "kind": "filetype",
             "severity": "high" if high else "info",
             "title": "%d file%s whose content contradicts its name"
-                     % (len(mism), "" if len(mism) == 1 else "s"),
-            "detail": _t("server.types.hidden", format(hidden, ","),
+                     % (live, "" if live == 1 else "s"),
+            "detail": (_t("server.types.deleted", format(gone, ",")) + " "
+                       if gone else "") + (
+                      _t("server.types.hidden", format(hidden, ","),
                          format(checked, ",")) if hidden else
-                      _t("server.types.none_hidden", format(checked, ",")),
+                      _t("server.types.none_hidden", format(checked, ","))),
             "items": mism[:200], "items_total": len(mism),
             "action": "filetypes",
         })

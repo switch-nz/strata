@@ -30,7 +30,10 @@ Statements that were untrue, or surer than the evidence allows. They were found 
   permission databases (TCC), location records, FSEvents, the Trash and others, none of which it named.
 - **File types**: symbolic links are no longer taken for files with the wrong content. Mac libraries for
   several processors are no longer called Java classes, and a Mac's `.so` files no longer contradict
-  their name. Triage counts only real text extensions as "a text extension over other content".
+  their name. Triage counts only real text extensions as "a text extension over other content", and
+  no deleted files, since what is read there can be another file's.
+- **Mail** names the stores of the Windows Mail app, which Strata does not read. It said "No mail stores
+  on this volume".
 - **Damaged volumes**: a deleted compressed file whose space was written over no longer makes its volume
   damaged.
 - **Deleted files left out because other files have all of their space now** are counted as that, and not

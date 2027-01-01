@@ -1,6 +1,7 @@
 import struct
 
 from .nodes import node_key
+from .text import t as _t
 
 SIGNATURES = [
     (0, b"\xFF\xD8\xFF", "jpeg"),
@@ -246,8 +247,9 @@ def examine(data, name, size=None):
     return _result(ext, claimed, found, MISMATCH, why, severity=severity)
 
 def hides(row):
-    """Whether a mismatch is another format under the extension of a text."""
-    return row.get("detected") not in (None, "text") and \
+    """Whether a mismatch is another format under the extension of a text.
+    What is read of a deleted file can be another file's, so that is not."""
+    return not row.get("deleted") and row.get("detected") not in (None, "text") and \
         EXT_TYPES.get(row.get("extension")) == {"text"}
 
 def _result(ext, claimed, found, verdict, why, severity=None):
@@ -289,6 +291,10 @@ def scan(fs, entries, read=None, progress=None, limit=None):
         checked += 1
         counts[got["verdict"]] = counts.get(got["verdict"], 0) + 1
         if got["mismatch"]:
+            if e.get("deleted"):
+                got = dict(got, severity="low", why="%s %s" % (
+                    got["why"].split(". ")[0].rstrip(".") + ".",
+                    _t("filetype.deleted")))
             mismatches.append({
                 "name": e.get("name"), "path": e.get("path"),
                 "size": size, "deleted": bool(e.get("deleted")),

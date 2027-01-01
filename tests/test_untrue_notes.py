@@ -110,6 +110,15 @@ class Types(unittest.TestCase):
             {"name": "b.png", "size": 20, "type": "file"}])
         self.assertEqual((got["checked"], got["mismatch_count"]), (1, 1))
 
+    def test_a_deleted_file_hides_nothing(self):
+        fs = mock.Mock(read_file=lambda e, n: b"\x1f\x8b\x08" + bytes(40))
+        row, = filetype.scan(fs, [{"name": "a.txt", "size": 20, "path": "/a",
+                                   "deleted": True}])["mismatches"]
+        self.assertEqual((row["severity"], filetype.hides(row)),
+                         ("low", False))
+        self.assertIn("another file's", row["why"])
+        self.assertNotIn("overlooked", row["why"])
+
     def test_only_a_text_extension_is_said_to_be_one(self):
         rows = [dict(filetype.examine(data, name))
                 for data, name in ((b"\x1f\x8b\x08" + bytes(40), "a.txt"),

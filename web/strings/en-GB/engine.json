@@ -1244,13 +1244,13 @@
   "recyclebin.not_there": "%s has no $R counterpart: the content is not in the bin, and nothing is at its old path now. It may have been deleted for good, or put back and moved or deleted since.",
   "recyclebin.not_in_bin": "%s has no $R counterpart: the content is not in the bin.",
   "lists.orphan.metadata_there": "the content is not in the bin; something is at the old path now",
-  "server.reused": "%d deleted file(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
+  "server.reused": "%s deleted file(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
   "server.reused_cache": "%d deleted cache file(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
   "lists.prefetch.reused": "%s deleted prefetch files were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
   "lists.lnk.reused": "%s deleted shortcuts or jump lists were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
   "server.and_more": "; and %d more",
-  "server.types.hidden": "Of these, %s have the extension of a text file and hold another format. A file renamed to be overlooked looks like that, and so do some ordinary ones. %s files checked.",
-  "server.types.none_hidden": "None has the extension of a text file. %s files checked.",
+  "server.types.hidden": "Of the existing files, %s have the extension of a text file and hold another format. A file renamed to be overlooked looks like that, and so do some ordinary ones. %s files checked.",
+  "server.types.none_hidden": "No existing file has the extension of a text file and holds another format. %s files checked.",
   "report.h.failed": "Lists that could not be made",
   "report.note.failed": "Reading these stopped with an error, so they are missing from this report. That says nothing of what the volume holds.",
   "report.col.list": "List",
@@ -1261,5 +1261,8 @@
   "server.unread.linux.privacy": "Which apps may use the camera, the microphone and personal data (TCC)",
   "server.unread.linux.location": "Apps that used the location",
   "server.unread.linux.downloads": "Files that were downloaded (quarantine records)",
-  "server.unread.linux.changes": "Changes to files and folders (FSEvents)"
+  "server.unread.linux.changes": "Changes to files and folders (FSEvents)",
+  "filetype.deleted": "The file is deleted, so what is there can be another file's.",
+  "server.types.deleted": "%s deleted files are listed after these. What is there now can be another file's, so a difference says little.",
+  "server.unread.mail_app": "%d store(s) of the Mail app of Windows are on this volume. Strata does not read these, so mail may be missing here: %s"
 }

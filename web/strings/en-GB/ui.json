@@ -1776,5 +1776,6 @@
   "apart.source": "from a deleted file",
   "recyclebin.not_in_bin": "not in the bin",
   "recyclebin.no_record": "no record of it",
-  "recyclebin.there": "at the old path now: {path}"
+  "recyclebin.there": "at the old path now: {path}",
+  "mail.none": "No mail was found in the kinds of store that Strata reads (mbox, PST and OST). They are found by content and not by name."
 }

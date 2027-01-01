@@ -4500,7 +4500,8 @@ function triageItem(kind, it) {
       <span class="tri-name">${esc(it.name)}</span>
       <span class="tri-says">.${esc(it.extension || '')} says ${
         esc(it.extension_says || '?')} → <b>${esc(it.content_is || '?')}</b></span>
-      <span class="tri-path">${esc(it.path || '')}</span></div>`;
+      <span class="tri-path">${esc(it.path || '')}${
+        goneMark(it.deleted)}</span></div>`;
   }
   return '';
 }
@@ -9997,8 +9998,7 @@ function renderMail(r, part) {
           count: stores.length,
           kinds: esc([...new Set(stores.map(x => x.kind).filter(Boolean))]
                      .join(', ') || txt('ui.unrecognised_format')) })
-      : 'No mail stores on this volume. Stores are identified by content '
-        + 'rather than by name, and mbox and PST are both read.'}</p>`;
+      : esc(txt('ui.mail.none'))}</p>`;
     tabCount('triage', 0);
     return;
   }
