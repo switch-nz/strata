@@ -6203,6 +6203,9 @@ class Handler(BaseHTTPRequestHandler):
                 failed = []
                 rows = hashing_mod.hash_many(fs, targets, progress=progress,
                                              failures=failed)
+                # First those that should have had a hash.
+                failed.sort(key=lambda f: f["reused"])
+                reused = sum(f["reused"] for f in failed)
                 hashing_mod.annotate_matches(s.case, rows)
                 if snap is not None:
                     lost = {node_key(e): _not_kept(fs, e) for e in targets
@@ -6216,6 +6219,7 @@ class Handler(BaseHTTPRequestHandler):
                 if failed:
                     s.case.log("hash.failed", {"part": part, "snap": snap,
                                                "count": len(failed),
+                                               "reused": reused,
                                                "files": failed[:200]})
                 counts = {}
                 for r in rows:
@@ -6224,7 +6228,8 @@ class Handler(BaseHTTPRequestHandler):
                 return {"hashed": len(rows), "rows": rows[:2000],
                         "match_counts": counts,
                         "truncated": len(rows) > 2000, "snap": snap,
-                        "failed": len(failed), "failures": failed[:200]}
+                        "failed": len(failed) - reused, "reused": reused,
+                        "failures": failed[:200]}
 
             t = s.start_task("hash", run, label="Hashing files",
                               detail="MD5, SHA-1, SHA-256 and a fuzzy hash "
@@ -6297,7 +6302,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = filesearch_mod.collect(fs, root, state=walk)
                 total = max(1, len(entries))
                 phrases, near, addrs, files = [], [], [], []
-                read = unreadable = partial = 0
+                read = unreadable = partial = reused = 0
                 for i, e in enumerate(entries):
                     if i % 32 == 0:
                         progress(i / total)
@@ -6305,6 +6310,9 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     try:
                         data = fs.read_file(e, WALLET_READ)
+                    except reused_mod.AnothersContent:
+                        reused += 1
+                        continue
                     except Exception:
                         data = None
                     if not data:
@@ -6343,6 +6351,7 @@ class Handler(BaseHTTPRequestHandler):
                     "files": files,
                     "wordlist": wallets_mod.wordlist_status(),
                     "coverage": {"read": read, "unreadable": unreadable,
+                                 "reused": reused,
                                  "partial": partial, "limit": WALLET_READ,
                                  "walk_truncated":
                                      bool(walk.get("truncated"))},
@@ -8413,7 +8422,7 @@ def _merge_search(into, got):
         return dict(got)
     into["hits"] = (into.get("hits") or []) + (got.get("hits") or [])
     for k in ("entries", "searched", "bytes_read", "partial_files",
-              "skipped_bytes", "unreadable"):
+              "skipped_bytes", "unreadable", "reused"):
         if isinstance(got.get(k), (int, float)):
             into[k] = (into.get(k) or 0) + got[k]
     for k in ("truncated", "walk_truncated"):

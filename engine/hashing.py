@@ -12,6 +12,7 @@ _HEX = re.compile(r"\b([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b")
 ALGO_BY_LEN = {32: "md5", 40: "sha1", 64: "sha256"}
 
 from . import origin
+from .fs.reused import AnothersContent
 from .nodes import lookup, node_of, node_key
 
 CHUNK = 4 << 20
@@ -75,6 +76,7 @@ def hash_many(fs, entries, progress=None, max_bytes=None, failures=None):
                 failures.append({"node": node_key(e), "name": e.get("name"),
                                  "path": e.get("path"),
                                  "size": e.get("size") or 0,
+                                 "reused": isinstance(exc, AnothersContent),
                                  "error": str(exc) or type(exc).__name__})
     if progress:
         progress(1.0)

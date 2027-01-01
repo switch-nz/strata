@@ -6,6 +6,7 @@ import unicodedata
 import zlib
 
 from . import filesearch
+from .fs.reused import AnothersContent
 from .nodes import node_key
 from . import entropy as entropy_mod
 from . import officedoc as officedoc_mod
@@ -415,7 +416,8 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
     counts = {"candidates": 0, "indexed": 0, "read_total": 0,
              "with_exif": 0, "structured": 0, "text_capped": 0,
              "filtered": 0, "in_part": 0}
-    skip = {"empty": 0, "unreadable": 0, "no_text": 0}
+    skip = {"empty": 0, "unreadable": 0, "no_text": 0,
+            "reused": 0}
     evidence_key = str(evidence if evidence is not None else "")
 
     # A streaming walk: each entry is read and indexed as the walk finds
@@ -448,6 +450,9 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
         try:
             data = fs.read_file(e, read_bytes if read_bytes
                                 else (e.get("size") or None))
+        except AnothersContent:
+            skip["reused"] += 1
+            return
         except Exception:
             skip["unreadable"] += 1
             return
@@ -492,7 +497,7 @@ def build(fs, case, part, root_node, progress=None, want_live_names=False,
     case.set_index_meta(_limits_key(part, evidence_key), json.dumps({
         "text_capped": counts["text_capped"], "text_cap": max_text,
         "in_part": counts["in_part"], "filtered": counts["filtered"],
-        "unreadable": skip["unreadable"],
+        "unreadable": skip["unreadable"], "reused": skip["reused"],
         "folders": walk.get("unreadable", 0) + walk.get("too_deep", 0),
         "truncated": bool(walk.get("truncated"))}))
     if progress:
@@ -575,6 +580,9 @@ def limits(case, part=None, evidence=None):
          "index was built.")
     said("unreadable", "%s file could not be read.",
          "%s files could not be read.")
+    said("reused", "%s deleted file was left out, because all of its space "
+         "belongs to other files now.", "%s deleted files were left out, "
+         "because all of their space belongs to other files now.")
     said("folders", "%s folder could not be walked, so nothing in it is "
          "indexed.", "%s folders could not be walked, so nothing in them is "
          "indexed.")

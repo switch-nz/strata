@@ -1777,5 +1777,7 @@
   "recyclebin.not_in_bin": "not in the bin",
   "recyclebin.no_record": "no record of it",
   "recyclebin.there": "at the old path now: {path}",
-  "mail.none": "No mail was found in the kinds of store that Strata reads (mbox, PST and OST). They are found by content and not by name."
+  "mail.none": "No mail was found in the kinds of store that Strata reads (mbox, PST and OST). They are found by content and not by name.",
+  "reused": "{count} deleted file(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
+  "find.unreadable": "{count} file(s) could not be read, so their content was not searched."
 }

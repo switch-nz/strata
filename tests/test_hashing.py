@@ -206,7 +206,7 @@ class StreamedHashing(unittest.TestCase):
         self.assertEqual([r["name"] for r in rows], ["good.txt"])
         self.assertEqual(failed, [{
             "node": "6", "name": "bad.bin", "path": "/bad.bin", "size": 7,
-            "error": "run list points outside the volume"}])
+            "reused": False, "error": "run list points outside the volume"}])
 
 if __name__ == "__main__":
     unittest.main()

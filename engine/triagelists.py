@@ -452,6 +452,8 @@ def _wallet_notes(got):
         out.append(_t("lists.wallets.coverage", c.get("read") or 0,
                       c.get("unreadable") or 0, c.get("partial") or 0,
                       c.get("limit") or 0))
+    if c.get("reused"):
+        out.append(_t("server.reused", format(c["reused"], ",")))
     for key, count in (("near_misses", "near_miss_count"),
                        ("addresses", "address_count")):
         out += _cut_note(key, count)(got)

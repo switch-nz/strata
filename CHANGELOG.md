@@ -38,7 +38,8 @@ Statements that were untrue, or surer than the evidence allows. They were found 
   damaged. Where one existing file cannot be read in full, as happens when a running computer is copied,
   Strata no longer calls that a damaged volume but says that not all of it could be read.
 - **Deleted files left out because other files have all of their space now** are counted as that, and not
-  as files that could not be read, or as empty.
+  as files that could not be read, or as empty: in the lists, in hashing, in the index and in searches.
+  A search of files now says how many it could not read. It did not say so before.
 - **Triage** no longer says that the change journal has not been read after it was.
 - **Smaller**: a random number in a shortcut is not shown as a network card's address; pages that Windows
   Widgets or Teams opened are not shown as typed by a person; the note on a registry hive that differs

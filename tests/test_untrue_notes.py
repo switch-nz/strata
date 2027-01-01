@@ -238,6 +238,11 @@ class InACase(unittest.TestCase):
             self.assertEqual((got["failed"], got["reused"]), (0, 1))
             got = t.task("/api/leveldb", {"part": 0})
             self.assertEqual((got["unreadable"], got["reused"]), (0, 1))
+            got = t.task("/api/hash", {"part": 0})
+            self.assertEqual((got["failed"], got["reused"]), (0, 4))
+            got = t.task("/api/search/files", {
+                "part": 0, "terms": ["x"], "content": True})
+            self.assertEqual((got["unreadable"], got["reused"]), (0, 4))
             stat = t.c.call("GET", "/api/lnk?part=0")[1]["stat"]
             self.assertEqual((stat["empty"], stat["reused"]), (0, 1))
 

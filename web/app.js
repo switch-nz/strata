@@ -7235,6 +7235,9 @@ async function doFileFind(part, terms, encodings, mode) {
   S.findHits = [];
 
   const notices = [];
+  for (const [n, key] of [[r.unreadable, 'ui.find.unreadable'], [r.reused, 'ui.reused']]) {
+    if (n) notices.push(`<div class="notice">${esc(txt(key, { count: fmt.count(n) }))}</div>`);
+  }
   if (r.partial_files) {
     notices.push(`<div class="notice">${txt('ui.find.partly_read', {
       count: r.partial_files, n: r.partial_files.toLocaleString(),
@@ -7304,6 +7307,7 @@ async function buildIndex() {
     txt('messages.indexed_indexed_content_files_content_pct', { indexed: r.indexed.toLocaleString(), with_content: r.with_content.toLocaleString(), pct: pct }),
     txt('ui.empty_entries_empty', { empty: r.skip.empty.toLocaleString() }),
     r.skip.unreadable ? `${r.skip.unreadable.toLocaleString()} unreadable` : null,
+    r.skip.reused ? txt('ui.reused', { count: fmt.count(r.skip.reused) }) : null,
     r.walk_truncated ? txt('ui.walk_truncated_results_incomplete') : null,
   ].filter(Boolean);
   toast(parts.join(' · ') + '.');
@@ -7516,9 +7520,11 @@ async function hashScope(part, scope, entry, label) {
 
 function hashFailures(r) {
   const failed = r.failures || [];
-  if (!r.failed) return '';
-  return `<div class="results-head">${esc(txt('ui.hash.failed', {
-      n: r.failed.toLocaleString() }))}</div>` +
+  if (!r.failed && !r.reused) return '';
+  return (r.failed ? `<div class="results-head">${esc(txt('ui.hash.failed', {
+      n: r.failed.toLocaleString() }))}</div>` : '') +
+    (r.reused ? `<div class="results-head">${esc(txt('ui.reused', {
+      count: fmt.count(r.reused) }))}</div>` : '') +
     failed.map(f => `
       <div class="result hash-failed">
         <div class="top"><span class="kind">not hashed</span>
@@ -9048,6 +9054,7 @@ function renderWallets(r, part) {
       txt('ui.wallets.coverage', { count: c.read, n: c.read.toLocaleString() }),
       c.partial && txt('help.wallets.partial', { n: c.partial.toLocaleString(), limit: fmt.bytes(c.limit) }),
       c.unreadable && txt('help.wallets.unreadable', { n: c.unreadable.toLocaleString() }),
+      c.reused && txt('ui.reused', { count: fmt.count(c.reused) }),
       c.walk_truncated && txt('help.wallets.walk_truncated'),
       txt('help.wallets.not_read')].filter(Boolean).join(' '));
   } else {
