@@ -182,6 +182,8 @@ walk was truncated.
 **Carving** — 31 built-in file types across images, documents, archives,
 databases, email, media, system artefacts and executables. Where a format
 carries its own length, that length is used instead of scanning for a footer;
+there is no limit on the size of such a file unless you set one, and then
+files left out or cut because of it are counted;
 every hit records how its length was decided, and whether the content agrees
 with the file's own checksums where it has any. A file split into up to eight
 fragments is rejoined when the gaps between them are still-allocated extents,

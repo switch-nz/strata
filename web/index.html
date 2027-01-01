@@ -140,6 +140,17 @@
           <input type="checkbox" id="carve-partial" checked>
           <span data-i18n="ui.carve.keep_partial"></span>
         </label>
+        <label class="row">
+          <span data-i18n="ui.carve.largest"></span>
+          <select id="carve-largest">
+            <option value="" data-i18n="ui.carve.largest_any"></option>
+            <option value="16777216">16 MB</option>
+            <option value="134217728">128 MB</option>
+            <option value="1073741824">1 GB</option>
+            <option value="4294967296">4 GB</option>
+            <option value="17179869184">16 GB</option>
+          </select>
+        </label>
         <details class="carve-pick" id="carve-pick" open>
           <summary>
             <span data-i18n="ui.carve.file_types"></span>

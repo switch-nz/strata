@@ -3965,6 +3965,12 @@ class Handler(BaseHTTPRequestHandler):
             partial = body.get("partial", True) is not False
             alignment = int(body.get("alignment", 512))
             align_base = 0
+            # The largest file to carve; none unless the examiner sets one.
+            max_size = body.get("max_size") or None
+            if max_size is not None and (
+                    isinstance(max_size, bool) or
+                    not isinstance(max_size, int) or max_size < 512):
+                return self._send(400, {"error": _t("server.carve.bad_max")})
             if part is not None:
                 try:
                     fs = s.fs(part)
@@ -3989,7 +3995,9 @@ class Handler(BaseHTTPRequestHandler):
                 hits = carve_mod.carve(src, exclude=exclude,
                                        alignment=alignment, align_base=align_base,
                                        progress=progress, signatures=sigs,
-                                       partial=partial, ended=ended)
+                                       partial=partial, ended=ended,
+                                       max_size=max_size)
+                over = ended.get("over") or []
                 counts = space.mark(hits)
                 s.case.log("carve.run", {"part": part, "hits": len(hits),
                                          "partial_hits": sum(
@@ -4002,6 +4010,8 @@ class Handler(BaseHTTPRequestHandler):
                                          "volumes_not_checked": space.unread,
                                          "starting_in": counts,
                                          "stopped_at": ended.get("at"),
+                                         "largest_file": max_size,
+                                         "larger_left_out": len(over),
                                          "alignment": alignment,
                                          "types": (sorted(set(exts))
                                                    if exts is not None
@@ -4011,6 +4021,8 @@ class Handler(BaseHTTPRequestHandler):
                         "space": counts, "unallocated_only": unalloc,
                         "volumes_not_checked": space.unread,
                         "stopped_at": ended.get("at"),
+                        "max_size": max_size, "larger": len(over),
+                        "larger_first": over[:100],
                         "base": part or 0}
             return self._send(200, s.start_task(
                 "Carve for files", run, keep=("carve", part or 0)))

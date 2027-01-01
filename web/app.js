@@ -6666,6 +6666,7 @@ async function doCarve() {
     unallocated_only: $('#carve-unalloc').checked,
     alignment: $('#carve-aligned').checked ? 0 : 1,
     partial: $('#carve-partial').checked,
+    max_size: +$('#carve-largest').value || null,
     extensions: pick.extensions,
     custom: pick.custom,
   }).catch(() => null);
@@ -6677,6 +6678,7 @@ async function doCarve() {
   S.carveHits = [];
   S.carveUnread = [];
   S.carveStopped = null;
+  S.carveLarger = null;
   renderCarve(part);
   const r = await awaitTask(t,
     tk => tk.found ? txt('ui.count.files_located', { count: tk.found })
@@ -6694,6 +6696,8 @@ async function doCarve() {
   S.carveHits = r.hits.map(stampExhibit);
   S.carveUnread = r.volumes_not_checked || [];
   S.carveStopped = r.stopped_at ?? null;
+  S.carveLarger = r.max_size ? { most: r.max_size, count: r.larger,
+                                 first: r.larger_first || [] } : null;
   renderCarve(part);
   tabCount('carve', r.hits.length);
 }
@@ -6703,6 +6707,24 @@ function carveStoppedNote() {
   return S.carveStopped == null ? '' : `<div class="notice">${
     txt('help.carve.stopped', { count: S.carveHits.length.toLocaleString(),
       offset: `0x${fmt.hex(S.carveStopped, 8)}` })}</div>`;
+}
+
+// What the examiner's own limit on size left out or cut short.
+function carveLargerNote() {
+  const l = S.carveLarger;
+  if (!l) return '';
+  const cut = S.carveHits.filter(h => h.length >= l.most
+    && (h.partial ? h.partial.reason === 'limit' : h.method === 'limit'))
+    .length;
+  const most = fmt.bytes(l.most);
+  const say = [];
+  if (l.count) {
+    say.push(txt('help.carve.larger_left_out', { count: l.count, most,
+      where: l.first.slice(0, 5).map(f => esc(`${f.ext.toUpperCase()}, ${
+        f.length == null ? '' : `${fmt.bytes(f.length)}, `}0x${fmt.hex(f.offset, 8)}`)).join('; ') }));
+  }
+  if (cut) say.push(txt('help.carve.larger_cut', { count: cut, most }));
+  return say.length ? `<div class="notice">${say.join(' ')}</div>` : '';
 }
 
 // What the finds are, and where they start, above the list.
@@ -6723,10 +6745,10 @@ const CARVE_DRAWN = 2000;
 function renderCarve(part, shown = CARVE_DRAWN) {
   const box = $('#carve-results');
   if (!S.carveHits.length) {
-    box.innerHTML = `<p class="empty">${txt('help.nothing_found_these_settings_try_turning_off')}</p>`;
+    box.innerHTML = carveLargerNote() + `<p class="empty">${txt('help.nothing_found_these_settings_try_turning_off')}</p>`;
     return;
   }
-  box.innerHTML = carveStoppedNote() + carveSpaceNote() + S.carveHits.slice(0, shown).map((h, i) => `
+  box.innerHTML = carveStoppedNote() + carveLargerNote() + carveSpaceNote() + S.carveHits.slice(0, shown).map((h, i) => `
     <div class="result" data-i="${i}" data-off="${h.offset}" data-part="${
       part ?? ''}">
       <div class="top">
