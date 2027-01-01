@@ -11,10 +11,51 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+## [0.28.1] - 2027-01-02
+
+This release corrects one serious fault in cases with more than one exhibit, and many statements that
+were untrue or surer than the evidence allows. It adds no features. If you work with more than one exhibit
+in a case, please update.
+
+**Look again at these, if done with 0.28.0 or earlier** (details under Fixed):
+
+- **Marks, tags, exports and single-file hashes made in the Sources tab of a case with two or more
+  exhibits**, in any release since 0.1.0. They could be of another exhibit than the one named on the
+  screen. The exhibit recorded beside each is the one it was really taken from: check that it is the one
+  you meant, and that the path exists there.
+- **Carving and searches started after another exhibit was chosen**: if the box that says what will be
+  read was blank, they covered the whole image. The audit log says what was read.
+- **"The content does not survive" in the Recycle Bin list**: the file may have been put back, and still be
+  there.
+- **Shortcuts, jump lists, Prefetch, Recycle Bin and Mail**: some of the results can come from deleted
+  files, which was not marked.
+- **"No records", "none" or "no mail stores"** in an empty list, above all for sign-ins on Windows and for
+  anything on a Mac or Linux disk: the records can be in the event log, or in places that Strata does not
+  read.
+- **File types on Mac and Linux disks**: many of the files listed with the wrong content were symbolic links
+  or ordinary Mac programs.
+- **Volumes called damaged, and counts of files that could not be read**: an overwritten deleted file was
+  enough for either.
+- **USB devices on Windows 7** shown without the date they were first connected.
+- **Browser cache entries without an address**, in Chrome, Edge and related browsers from about 2021.
+
+**Known limits:**
+
+- **Strata does not read** Outlook Express mail, the history of Internet Explorer, the stores of the
+  Windows Mail app, or the free space inside PST and OST files. Where a volume has such mail, the Mail list
+  says so.
+- **On a Mac**, the system logs, audit records, permission databases, location records and the Trash are among
+  what is not read. Triage names them. The wording was not checked on a recent Mac that a person had used,
+  because no such disk is public.
+- **UFS disks made by FreeBSD 11.2** were not compared again for this release, because FreeBSD's
+  archive, the only place that has that version, could still not be reached. They agreed in the
+  checks of 0.25.0.
+- The other limits named in the notes of 0.28.0, 0.27.3, 0.27.1 and 0.27.0 still hold.
+
 ### Fixed
 
 **Cases with more than one exhibit: one exhibit's bytes could be shown, and its files recorded, under the
-name of another.** This is in every release so far.
+name of another.** This is in every release up to 0.28.0.
 
 - It happened when a file or volume of one exhibit was on show and another exhibit, or a folder of it, was
   opened by its arrow in the tree. It could also happen when a second exhibit was chosen before the first
@@ -22,16 +63,13 @@ name of another.** This is in every release so far.
   exports made from then on, were of the second, and were recorded under it.
 - Now one exhibit is chosen at a time, the viewer is emptied when another is chosen, and what is done with a
   file always names the exhibit that file is in.
-- **Look again at** marks, tags, exports and single-file hashes made in the Sources tab of a case with two or
-  more exhibits. The exhibit recorded beside each is the one it was really taken from: check that it is the
-  one you meant, and that the path exists there.
 - **Carved, Search, Hashes and Timeline** no longer leave the box that says what will be read blank after
   another exhibit is chosen. With it blank, carving and searching covered the whole image. The audit log
   recorded that correctly.
 - **Long web addresses** in the Browsing list no longer run off the side.
 
-Statements that were untrue, or surer than the evidence allows. They were found by comparing what
-0.28.0 says with what is on a Windows 11, a macOS and a Linux disk.
+**Statements that were untrue, or surer than the evidence allows.** They were found by comparing what
+0.28.0 says with what is on a Windows 11, a macOS and a Linux disk:
 
 - **Recycle Bin**: a record without its content no longer says that the content does not survive. Strata
   now looks at the old path, and says so if a file is there: it may have been put back.
@@ -66,8 +104,8 @@ Statements that were untrue, or surer than the evidence allows. They were found 
   from its logs no longer says which of them is older; records that left the change journal are not said
   to be gone; Prefetch counts files and program names apart.
 
-These were found by working through four published training cases and comparing the results with the
-answers that come with them.
+**Faults found in published training cases.** Four were worked through, and the results compared with the
+answers that come with them:
 
 - **USB devices on Windows 7**: the date a device was first connected is now shown. Strata left it out
   and said that Windows had not recorded it.
