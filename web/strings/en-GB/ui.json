@@ -1768,7 +1768,7 @@
   "timeline.gone.all": "Existing and deleted",
   "timeline.gone.live": "Existing files only",
   "timeline.gone.only": "Deleted files only",
-  "recyclebin.none": "No Recycle Bin of Windows was found. The Trash of macOS is not read here: its files are in the file list.",
+  "recyclebin.none": "No Recycle Bin of Windows was found. The Trash of macOS and the bin of a Linux desktop are not read here: their files are in the file list.",
   "prefetch.head": "{files} Prefetch files, for {names} program names · most recent run first",
   "prefetch.reused": "{count} deleted prefetch file(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
   "lnk.reused": "{count} deleted shortcut(s) or jump list(s) were left out. All of the space these were in belongs to other files now, so what is there is theirs.",
