@@ -49,7 +49,7 @@ Statements that were untrue, or surer than the evidence allows. They were found 
   from its logs no longer says which of them is older; records that left the change journal are not said
   to be gone; Prefetch counts files and program names apart.
 
-These were found by working through three published training cases and comparing the results with the
+These were found by working through four published training cases and comparing the results with the
 answers that come with them.
 
 - **USB devices on Windows 7**: the date a device was first connected is now shown. Strata left it out
@@ -61,6 +61,8 @@ answers that come with them.
   was written over. They were left out without a word.
 - **Folders opened on a network share** (shellbags) no longer have the computer's name in their path
   twice.
+- **Browser cache**: entries of Chrome, Edge and related browsers from about 2021 had no address where the
+  cache was kept apart by website, with the note "key has no URL". The address is now shown.
 - **An earlier volume that the present partitions lie over** is described as that, and not as larger than
   the space there is.
 

@@ -96,11 +96,17 @@ def _chromium_key_url(key):
     HttpCache::GetResourceURLFromHttpCacheKey reads it. The key is
     ``credential_key/upload_id/[isolation_key]url``; an entry stored under
     a partitioned cache has an isolation key that starts ``_dk_`` and ends
-    at the last space (a URL never holds an unescaped space). Keys that
-    are not in that form (a bare URL from an older cache, or the numeric
-    ids used by the service worker script cache) give None."""
-    if re.match(r"^(?:https?|ftp|file|wss?)://", key):
-        return key
+    at the last space (a URL never holds an unescaped space). Before the
+    credential key was added (browsers up to about 2021) the key was
+    ``[upload_id/][isolation_key]url``, where 0 was not written. The numeric
+    ids used by the service worker script cache have no URL and give None."""
+    old = re.match(r"(?:\d+/)?(?:(_dk_)|(?:https?|ftp|file|wss?)://)", key)
+    if old and not old.group(1):
+        return key[key.index("/") + 1:] if key[0].isdigit() else key
+    if old:
+        space = key.rfind(" ")
+        rest = key[space + 1:]
+        return rest if space >= 0 and _KEY_URL_RE.match(rest) else None
     first = key.find("/")
     second = key.find("/", first + 1) if first >= 0 else -1
     if second < 0:

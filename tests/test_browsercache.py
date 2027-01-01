@@ -139,6 +139,20 @@ class ChromiumKeys(unittest.TestCase):
         r = self.row(b"https://old.example/x")
         self.assertEqual(r["url"], "https://old.example/x")
 
+    def test_keys_from_before_the_credential_key_give_the_url(self):
+        # As Edge 89 wrote them: no leading "1/0/", and an upload id only
+        # for a request that sent something.
+        dk = b"_dk_https://top.example https://frame.example "
+        for prefix in (dk, b"1616359717807570/" + dk, b"1616359717807570/",
+                       b"_dk_s_https://top.example https://frame.example "):
+            r = self.row(prefix + b"https://res.example/a?b=c/d")
+            self.assertEqual(r["url"], "https://res.example/a?b=c/d")
+            self.assertIsNone(r["note"])
+
+    def test_an_old_partitioned_key_with_no_separator_gives_no_url(self):
+        self.assertIsNone(self.row(b"_dk_https://top.example")["url"])
+        self.assertIsNone(self.row(b"5/_dk_https://top.example x")["url"])
+
     def test_a_numeric_service_worker_id_is_not_shown_as_a_url(self):
         r = self.row(b"7")
         self.assertIsNone(r["url"])
