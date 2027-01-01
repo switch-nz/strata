@@ -7,6 +7,7 @@ import struct
 import sys
 import unittest
 import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -229,6 +230,19 @@ class Places(unittest.TestCase):
         self.assertEqual(
             [(e["name"], bool(e["last_opened"]), bool(e["key_written"]))
              for e in got], [("here", False, True), ("gone", True, False)])
+
+    def test_a_share_is_not_shown_under_its_computer_twice(self):
+        with mock.patch.object(shellbags, "parse_shell_item", lambda b, p: {
+                "name": b.decode(), "kind": "network"}):
+            h = Hive({self.OLD: {"0": b"Network"},
+                      self.OLD + "\\0": {"0": b"10.0.0.8"},
+                      self.OLD + "\\0\\0": {"0": b"\\\\10.0.0.8\\share"},
+                      self.OLD + "\\0\\0\\0": {"0": b"folder"},
+                      self.OLD + "\\0\\0\\0\\0": {}})
+            got = [e["path"] for e in shellbags.parse(h)["entries"]]
+        self.assertEqual(got, [
+            "Network", "Network\\10.0.0.8", "\\\\10.0.0.8\\share",
+            "\\\\10.0.0.8\\share\\folder"])
 
     def test_a_folder_a_program_named(self):
         gid = "{4a8fcd9f-623c-4283-96f0-10f41846a98a}"

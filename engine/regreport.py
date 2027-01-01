@@ -172,11 +172,14 @@ def _system_identity(r):
                                  "recorded."})
     return rows, None
 
-# The device property set Windows (8 and later) keeps a device's dates in.
+# The device property set Windows keeps a device's dates in. Windows 8 and later
+# have all three; Windows 7 has only the first, a level further down.
 _DEVICE_DATES = "Properties\\{83da6326-97a6-4088-9453-a1923f573b29}"
 
 def _device_date(r, path, number):
-    raw = r.raw("%s\\%s\\%04X" % (path, _DEVICE_DATES, number), "(default)")
+    raw = r.raw("%s\\%s\\%04X" % (path, _DEVICE_DATES, number), "(default)") \
+        or r.raw("%s\\%s\\%08X\\00000000" % (path, _DEVICE_DATES, number),
+                 "Data")
     if not raw or len(raw) != 8:
         return None
     return _filetime(struct.unpack("<Q", raw)[0])
@@ -217,8 +220,11 @@ def _usb_devices(r):
         note = ("USBSTOR exists but lists no devices: no USB mass storage was "
                 "attached while this control set was live.")
     else:
-        note = ("The dates are the ones Windows 8 and later keep for each "
-                "device; where they are missing, Windows did not record them.")
+        note = ("The dates are the ones Windows keeps with each device. "
+                "Windows 8 and later keep all three, Windows 7 only when it "
+                "was first connected, earlier ones none. A date missing here "
+                "can still be in other records, such as setupapi.dev.log or "
+                "the event log.")
         if unnumbered:
             note += (" A device with no serial shown did not report one: its "
                      "instance ID was made up by Windows from where it was "

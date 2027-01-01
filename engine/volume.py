@@ -1841,12 +1841,13 @@ def open_leftover(source, layout, places=None):
     for at, size in over:
         layout.setdefault("findings", []).append(
             "At sector %d, outside the partitions, is the first record of a "
-            "volume (%s) of %d bytes, more than there is room for. It is "
-            "probably left from an earlier layout of the disk and is not "
-            "opened." % (at // ss, identify_fs(source, at)
-                         or mdraid.superblock(source, at) and "Linux RAID"
-                         or "unknown",
-                         size))
+            "volume (%s) of %d bytes, %s. It is probably left from an "
+            "earlier layout of the disk and is not opened." % (
+                at // ss, identify_fs(source, at)
+                or mdraid.superblock(source, at) and "Linux RAID"
+                or "unknown", size,
+                "more than the rest of the disk" if at + size > source.size
+                else "which reaches into the partitions there are now"))
 
 
 def open_apfs(source, layout):

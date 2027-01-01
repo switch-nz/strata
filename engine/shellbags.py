@@ -453,7 +453,8 @@ def walk_bagmru(hive, key, path=(), out=None, depth=0, seen=None,
         if parsed and parsed["name"] == "{%s}" % parsed.get("guid"):
             parsed["name"] = _registered(hive, parsed["name"])
         label = parsed["name"] if parsed else "(no shell item)"
-        here = path + (label,)
+        # The name of a network share is a whole path.
+        here = (label,) if label.startswith("\\\\") else path + (label,)
         out.append({
             # A drive's name ends in a backslash of its own.
             "path": "\\".join([p.rstrip("\\") for p in here[:-1]]

@@ -323,6 +323,7 @@ class Ost4kPages(unittest.TestCase):
         self.assertIsNotNone(p)
         msg = p.message(s.message_nid)
         self.assertEqual(msg["subject"], build.MESSAGE_SUBJECT)
+        self.assertIn("free space", " ".join(p.mail()["findings"]))
         atts = p.attachments(s.node)
         self.assertEqual(len(atts), 1)
         self.assertEqual(atts[0]["nid"], s.attachment_nids[0])

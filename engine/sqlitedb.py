@@ -796,9 +796,23 @@ class Database:
         where another row begins; `loose`: wherever it ends."""
         for kinds in layouts:
             for lost in (0, 1):         # the kind of the first column, too
-                if lost and kinds[0] is not type(None):
-                    continue            # what it was is not known
                 head = bytes([len(kinds) + 1]) + bytes(lost)
+                if lost and kinds[0] is str:
+                    # Text: as long as what the other columns leave of the
+                    # space, if the row had all of it to itself.
+                    rest = next((got for got in (
+                        self._sizes(bytes([head[0] + more, 0]) + blob, 0,
+                                    len(blob))
+                        for more in range(9) if head[0] + more < 128)
+                        if got and got[2] == len(kinds)), None)
+                    if not rest:
+                        continue
+                    text = len(head + blob) - rest[0] - rest[1]
+                    if not 0 < text < 58:       # its kind is one byte
+                        continue
+                    head = head[:1] + bytes([13 + 2 * text])
+                elif lost and kinds[0] is not type(None):
+                    continue            # what it was is not known
                 # Longer texts have kinds of more than one byte.
                 for more in range(9):
                     if head[0] + more > 127:

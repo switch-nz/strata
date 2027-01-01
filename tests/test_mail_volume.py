@@ -56,6 +56,14 @@ class MailOnAVolume(unittest.TestCase):
         self.assertEqual((len(r["stores"]), r["count"], r["findings"]),
                          (2, 2, []))
 
+    def test_the_files_of_outlook_express_are_named(self):
+        with mock.patch.object(Fs, "read_file", lambda self, e, m=None: (
+                b"\xcf\xad\x12\xfe\xc5\xfdto" + bytes(99))[:m]):
+            r = self.mail()
+        self.assertEqual((r["stores"], len(r["findings"])), ([], 1))
+        self.assertIn("2 mail file(s) of Outlook Express", r["findings"][0])
+        self.assertIn("/Inbox", r["findings"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

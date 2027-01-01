@@ -795,6 +795,9 @@ class Pst:
             progress(1.0)
         out.sort(key=lambda m: m.get("date") or "", reverse=True)
         findings = list(self.findings)
+        findings.append(
+            "The free space inside this file was not searched. Messages that "
+            "were deleted for good can still be there.")
         if orphans:
             findings.append(
                 "%d message node%s present but listed in no folder's contents "
