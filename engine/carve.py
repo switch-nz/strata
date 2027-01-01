@@ -2119,7 +2119,7 @@ def carve(source, start=0, end=None, extensions=None, exclude=None,
                     method = "partial" if stopped else walked.method
                     if sig.ext == "mp3":
                         songs = songs[-64:] + [(abs_pos, abs_pos + length)]
-                    if sig.ext in ("mp3", "gz") or walked.content == "ok":
+                    if sig.ext == "mp3" or walked.content == "ok":
                         checked.add((sig.ext, abs_pos))
                 else:
                     length, method = _determine_length(
@@ -2279,6 +2279,23 @@ class _Reader:
         return self.buf[i:i + size]
 
 
+def _foreign_sector(source, base, length):
+    """(offset, why) of the first whole sector after the one at base, and
+    before length, that is empty or has another file's header, or None."""
+    zero, at = bytes(512), 512
+    while at + 512 <= length:
+        buf = source.read_at(base + at, min(1 << 20, (length - at) & ~511))
+        if len(buf) < 512:
+            break
+        for i in range(0, len(buf) - 511, 512):
+            if buf.startswith(zero, i):
+                return at + i, "empty_sector"
+            if buf.startswith(_PARTIAL_HEADERS, i):
+                return at + i, "other_file"
+        at += len(buf) & ~511
+    return None
+
+
 def _walk(source, sig, abs_pos, end, merged):
     """(what the type's walk found, why it stops early if it does)."""
     cap, stop = min(sig.max_size, MAX_CARVE), "limit"
@@ -2292,6 +2309,13 @@ def _walk(source, sig, abs_pos, end, merged):
         got = sig.walk(_Reader(source, abs_pos, cap), cap)
     except (struct.error, ValueError, IndexError):
         got = None
+    if got is not None and sig.ext == "gz" and got.content != "ok":
+        # What overwrote it can go on making sense as compressed data, to an
+        # end that is not the file's. An empty sector, or one that starts
+        # another file, shows where the overwriting began.
+        cut = _foreign_sector(source, abs_pos, got.length)
+        if cut:
+            return carvewalk.Walk(cut[0], partial=cut[1]), cut[1]
     if got is None or got.length <= 0:
         return None, None
     return got, stop if got.partial == "end" else got.partial
@@ -2464,7 +2488,8 @@ def _dedupe(results, broken=(), checked=(), sector=512, align_base=0):
                     (prev.get("partial") and r.get("partial"))):
                 continue
             if prev["length"] > r["length"] and _within(r, prev):
-                if prev.get("bounded") and not r.get("partial") and \
+                if prev.get("bounded") and not (
+                        r.get("partial") and r["ext"] in _PARTIAL) and \
                         r["offset"] > prev["offset"] and \
                         (r["offset"] - align_base) % sector == 0 and \
                         (prev["ext"], prev["offset"]) not in checked:

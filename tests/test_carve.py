@@ -918,11 +918,30 @@ class FilesReadToTheirEnd(unittest.TestCase):
                           ("mp3", _mp3(declared=39))):
             data = data[:4096] + bytes(4096)
             hit, = self._hits(data, ext)
-            self.assertEqual(hit["partial"], {"reason": "not_this_file"}, ext)
+            self.assertEqual(hit["partial"]["reason"], "empty_sector"
+                             if ext == "gz" else "not_this_file", ext)
             self.assertFalse(hit["bounded"])
             self.assertLessEqual(hit["length"], 4096 + 512, ext)
             self.assertGreater(hit["length"], 3000, ext)
             self.assertEqual(self._hits(data, ext, partial=False), [], ext)
+
+    def test_a_gzip_file_written_over_by_others_hides_none(self):
+        # Its data is stored as it is, so what is written over it still
+        # decompresses, to the length it always had.
+        gz = bytearray(_gzip(_noise(30000)))
+        photo = _png(1, 300)
+        gz[8192:8192 + len(photo)] = photo
+        hits = self._hits(bytes(gz) + bytes(900), "gz", "png")
+        self.assertEqual([(h["ext"], h["offset"], h["length"]) for h in hits],
+                         [("gz", 0, 8192), ("png", 8192, len(photo))])
+        self.assertEqual(hits[0]["partial"], {"reason": "other_file"})
+        # What is left of one that was itself written over a program.
+        lost = bytearray(_pe(65536))
+        lost[8192:12288] = gz[:4096]
+        lost[12288:12800] = bytes(512)
+        self.assertEqual([(h["ext"], h["offset"], h["length"])
+                          for h in self._hits(bytes(lost), "exe", "gz")],
+                         [("exe", 0, 65536), ("gz", 8192, 4096)])
 
     def test_cut_off_by_the_end_or_an_existing_file(self):
         data = _gzip(_noise(20000))

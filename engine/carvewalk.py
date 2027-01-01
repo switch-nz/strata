@@ -92,19 +92,6 @@ def _gzip_member(read, start, cap, budget):
     return (min(pos, cap), None) if size else None
 
 
-def _first_empty(read, end):
-    zero = bytes(SECTOR)
-    for pos in range(0, end, CHUNK):
-        buf = read(pos, min(CHUNK, end - pos))
-        i = buf.find(zero)
-        while i >= 0:
-            i = -(-i // SECTOR) * SECTOR
-            if buf[i:i + SECTOR] == zero:
-                return pos + i
-            i = buf.find(zero, i + 1)
-    return None
-
-
 def walk_gzip(read, cap):
     budget = [INFLATE_LIMIT]
     got = _gzip_member(read, 0, cap, budget)
@@ -112,11 +99,6 @@ def walk_gzip(read, cap):
         return None
     end, ok = got
     if ok is None:
-        # Data that is not this file's can make sense for a while. An empty
-        # sector cannot be compressed data.
-        empty = _first_empty(read, end)
-        if empty is not None:
-            return Walk(empty, partial="not_this_file") if empty else None
         return Walk(end, partial="limit" if budget[0] < 0 else
                     "end" if end >= cap else "not_this_file")
     content = "ok" if ok else "damaged"
