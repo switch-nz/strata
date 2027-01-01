@@ -8839,9 +8839,11 @@ def _triage(s):
         out.append({
             "kind": "registry", "severity": "info", "not_run": True,
             "title": "Registry not read",
-            "detail": "Machine identity, USB devices attached, networks "
-                      "joined, auto-start programs and local accounts all sit "
-                      "in the hives and have not been looked at.",
+            "detail": "Windows keeps machine identity, USB devices attached, "
+                      "networks joined, auto-start programs and local "
+                      "accounts in its registry hives. No hives have been "
+                      "looked for, so this does not show that Windows is "
+                      "here.",
             "items": [], "action": "registry",
         })
     else:

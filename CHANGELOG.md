@@ -22,6 +22,9 @@ Statements that were untrue, or surer than the evidence allows. They were found 
   and kept apart from the rest, with a count, on the screen, in exported lists and in the report.
 - **Browsing list**: one damaged leftover row in a database no longer makes the whole list fail
   ("IndexError"). A list that fails for any reason is now in the audit log and in the report.
+- **Triage** no longer says of a Mac or Linux disk that machine identity, USB devices and accounts "sit in
+  the hives": its line about the registry says that none was looked for, and that this does not show that
+  Windows is there.
 - **Empty lists** for sign-ins, scheduled tasks, camera, microphone and location use, Linux logs, the
   Recycle Bin and Prefetch say which records were looked for. "No records of sign-ins on this volume" was
   also said of Windows disks with thousands of them in the event log.
