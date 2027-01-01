@@ -209,7 +209,7 @@ async function loadStructures() {
   S.structures = [];
   fieldIndex = [];
   S.focusField = null;
-  const r = await api.get('structure', { part });
+  const r = await api.get('structure', { part }, shownExhibit());
   if (S.structToken !== token) return;
   S.structures = r.structures || [];
   buildFieldIndex(S.structures);
@@ -372,7 +372,8 @@ class HexView {
                                        ? JSON.stringify(S.scope.entry)
                                        : undefined,
                                      stream: S.scope.stream || undefined,
-                                     snap: S.scope.snap ?? undefined });
+                                     snap: S.scope.snap ?? undefined },
+                              shownExhibit());
     if (this.pending !== token) return;
     const bin = atob(r.data || '');
     const arr = new Uint8Array(bin.length);
@@ -1530,13 +1531,37 @@ function markActiveExhibit() {
   });
 }
 
-async function useExhibit(ev) {
-  if (ev.evidence_id == null || ev.evidence_id === S.activeId) return true;
-  const r = await api.post('evidence/select', { evidence_id: ev.evidence_id });
-  if (r.error) { toast(r.error); return false; }
-  switchTo(r, { keepTree: true });
-  return true;
+// One exhibit is chosen at a time, and the last one asked for is the one that
+// counts. An answer that comes after something else was chosen changes nothing,
+// or the bytes of one exhibit would be shown under the name of another.
+const choosing = { turn: 0, engine: null, line: Promise.resolve() };
+
+function useExhibit(ev) {
+  const id = ev.evidence_id;
+  if (id == null) return Promise.resolve(true);
+  const turn = ++choosing.turn;
+  const mine = choosing.line.then(async () => {
+    if (turn !== choosing.turn) return false;
+    if (id === S.activeId && (choosing.engine ?? id) === id) return true;
+    choosing.engine = id;
+    const r = await api.post('evidence/select', { evidence_id: id });
+    if (turn !== choosing.turn) return false;
+    if (r.error) {
+      choosing.engine = S.activeId;
+      toast(r.error);
+      return false;
+    }
+    if (id !== S.activeId) switchTo(r, { keepTree: true });
+    return true;
+  });
+  choosing.line = mine.catch(() => { choosing.engine = null; });
+  return mine;
 }
+
+// The exhibit that a file's volume belongs to, and the one whose bytes are on
+// show. What is read or recorded for them names it, whatever is chosen since.
+const ownerOf = part => part?.ev_id ?? S.activeId;
+const shownExhibit = () => S.scope.ev ?? S.activeId;
 
 function exhibitMenu(mev, ev, total, row) {
   if (ev.evidence_id == null) return;
@@ -2783,7 +2808,7 @@ let inspecting = { entry: null, part: null, from: null };
 
 async function useOwner(part) {
   const id = part && part.ev_id;
-  if (id == null || id === S.activeId) return true;
+  if (id == null) return true;
   const ev = S.exhibits.find(x => x.evidence_id === id);
   return ev ? useExhibit(ev) : true;
 }
@@ -2822,7 +2847,7 @@ async function showEntry(e, part, from = null, stream = null) {
   const st = await api.get('stat', { part: partOffset(part),
                                     entry: JSON.stringify(e),
                                     stream: stream ? stream.name : undefined,
-                                    snap: snapParam(part) });
+                                    snap: snapParam(part) }, ownerOf(part));
   // Something else was opened meanwhile, and is not to be replaced by this.
   if (!reading.isConnected) return;
 
@@ -3126,7 +3151,7 @@ async function exportEntry(e, part, dest = null, stream = '',
     node: nodeValue(e),
     name: e.name, path: e.path, size: e.size, dest, stream,
     add_exhibit: addExhibit,
-    snap: snapParam(part) });
+    snap: snapParam(part) }, ownerOf(part));
   if (r.error) return toast(r.error);
   if (r.exhibit) {
     if (r.exhibit.added) {
@@ -3152,9 +3177,9 @@ async function rangeBytes(start, length) {
     ? await api.get('hex', { offset: start, length, part: S.scope.part,
                              entry: JSON.stringify(S.scope.entry),
                              stream: S.scope.stream || undefined,
-                             snap: snap ?? undefined })
+                             snap: snap ?? undefined }, shownExhibit())
     : await api.get('hex', { offset: start, length, part: S.scope.part,
-                             snap: snap ?? undefined });
+                             snap: snap ?? undefined }, shownExhibit());
   if (r.error) throw new Error(r.error);
   return b64ToBytes(r.data);
 }
@@ -4672,6 +4697,9 @@ function switchTo(state, { keepTree = false } = {}) {
   applyOpened(state, { tree: !keepTree });
   if (!state.open) return;
   if (keepTree) {
+    // What is on show is of the exhibit chosen, or there is nothing. Opening
+    // a folder of another exhibit in the tree also chooses it.
+    if (S.scope.ev !== S.activeId) clearViewer();
     markActiveExhibit();
     S.marks = [];
     fieldIndex = [];
@@ -5877,7 +5905,7 @@ async function exportFolder(e, part, { addExhibit = false } = {}) {
   const t = await api.post('export/folder', {
     part: partOffset(part), entry: e, dest: dest || null,
     add_exhibit: addExhibit,
-    snap: snapParam(part) });
+    snap: snapParam(part) }, ownerOf(part));
   if (t.error) return toast(t.error);
   const r = await awaitTask(t, 'Exporting ' + (e.name || 'folder'), { anyExhibit: true,
     modal: { title: 'Exporting ' + (e.name || 'folder'),
@@ -6139,6 +6167,7 @@ async function tagDialog(entry, part) {
   $('#tag-item').textContent = entry.path || entry.name;
   $('#dlg-tag').dataset.entry = JSON.stringify(entry);
   $('#dlg-tag').dataset.part = part?.offset ?? 0;
+  $('#dlg-tag').dataset.ev = ownerOf(part) ?? '';
   $('#dlg-tag').dataset.snap = snapParam(part) ?? '';
   $('#dlg-tag').dataset.snapName = snapNamed(part) ?? '';
   const sel = $('#tag-name');
@@ -6535,7 +6564,7 @@ async function makeProfile() {
     part: S.scope.part, buckets,
     entry: S.scope.entry || undefined,
     stream: S.scope.stream || undefined,
-    snap: S.scope.snap ?? undefined });
+    snap: S.scope.snap ?? undefined }, shownExhibit());
   return awaitTask(t, 'Profiling', { anyExhibit: true });
 }
 
@@ -6649,12 +6678,18 @@ function scopeOptions() {
   $('#time-scope').innerHTML = mountable
     + `<option value="tagged">${txt('ui.timeline.tagged')}</option>`;
   if (wasTagged) $('#time-scope').value = 'tagged';
-  const cur = S.scope.part ?? '';
+  // What is on show may still be a volume of the exhibit before this one, or
+  // one that is no longer listed. Setting it would leave these boxes blank.
+  const shown = S.scope.ev === S.activeId ? S.scope.part : null;
+  const cur = parts.some(p => p.offset === shown) ? shown : '';
   $('#carve-scope').value = cur;
   $('#find-scope').value = cur;
   if (cur !== '') {
-    if ($('#time-scope').value !== 'tagged') $('#time-scope').value = cur;
-    $('#hash-scope').value = cur;
+    const pick = sel => {
+      if ([...sel.options].some(o => o.value === String(cur))) sel.value = cur;
+    };
+    if ($('#time-scope').value !== 'tagged') pick($('#time-scope'));
+    pick($('#hash-scope'));
   }
 }
 
@@ -7496,7 +7531,7 @@ async function hashScope(part, scope, entry, label) {
   const t = await api.post('hash', {
     part: partOffset(part), scope, entry, snap: snapParam(part),
     filters: null,
-  });
+  }, ownerOf(part));
   const r = await awaitTask(t, label ? `Hashing ${label}` : 'Hashing', {
     modal: { title: label ? `Hashing ${label}` : txt('ui.hashing_files'),
              detail: txt('help.md5_sha_1_sha_256_single_pass') },
@@ -11064,7 +11099,8 @@ function showTimelineEvent(e, flag, onMedia = false) {
     saveMark(e.offset ?? e.part, 1,
              `${e.action} · ${e.name}`, 'timeline',
              `${hasZone(e.time) ? e.time.replace('T', ' ').replace('Z', '') + ' UTC'
-               : e.time.replace('T', ' ')} — ${e.path}`));
+               : e.time.replace('T', ' ')} — ${e.path}`, '', true, null,
+             e.ev ?? S.activeId));
 }
 
 async function loadMarkCategories() {
@@ -11749,7 +11785,8 @@ function markIn(part, offset, length, label, source, note = '') {
 }
 
 async function saveMark(absOffset, length, label, source, note = '',
-                        category = '', inReport = true, where = null) {
+                        category = '', inReport = true, where = null,
+                        exhibit = S.activeId) {
   const frame = where || { frame: 'media' };
   await api.post('bookmark', {
     offset: absOffset, length, label, note, source, category,
@@ -11761,7 +11798,7 @@ async function saveMark(absOffset, length, label, source, note = '',
     stream: frame.stream ?? null,
     mark_in: frame.name ?? null,
     snap: frame.snap ?? undefined,
-  });
+  }, exhibit);
   await loadMarks();
   toast(inReport ? txt('messages.mark_saved_case')
                  : txt('messages.mark_saved_working_mark_kept_out_report'));
@@ -12370,6 +12407,9 @@ function applyOpened(r, { tree = true } = {}) {
   loadCasePrefs();
   S.exhibits = r.evidence || [];
   S.activeId = r.active_id ?? null;
+  // Whatever opened this is newer than a choice still waiting for its answer.
+  if (choosing.engine !== S.activeId) choosing.turn++;
+  choosing.engine = S.activeId;
   S.evidenceId = r.evidence_id ?? null;
   startPulse();
   relocateIndex(r.index_pending);
@@ -13065,8 +13105,13 @@ async function renderCases() {
 async function pickExhibit(el) {
   const id = +el.dataset.ev;
   if (el.dataset.open === '1') {
+    const turn = ++choosing.turn;
+    await choosing.line;
+    if (turn !== choosing.turn) return;
     const r = await api.post('evidence/select', { evidence_id: id });
     if (r.error) return toast(r.error);
+    if (turn !== choosing.turn) return;
+    choosing.engine = id;
     switchTo(r);
     setModule('sources');
     return;
@@ -13811,10 +13856,12 @@ $('#dlg-tag').addEventListener('close', async () => {
   const entry = JSON.parse($('#dlg-tag').dataset.entry);
   const tag = $('#tag-custom').value.trim() || $('#tag-name').value;
   if (!tag) return toast(txt('messages.toast.tag_needs_name'));
+  const owner = $('#dlg-tag').dataset.ev || S.activeId;
   const r = await api.post('tag', { item: entry, tag,
                                     note: $('#tag-note').value.trim(),
                                     part: +$('#dlg-tag').dataset.part,
-                                    snap: $('#dlg-tag').dataset.snap || undefined });
+                                    snap: $('#dlg-tag').dataset.snap || undefined },
+                           owner);
   if (r.error) return toast(r.error);
 
   const tech = $('#tag-attack')?.value || '';
@@ -13834,7 +13881,7 @@ $('#dlg-tag').addEventListener('close', async () => {
       technique: tech, technique_name: t?.name, tactic: t?.tactic,
       note: $('#tag-note').value.trim(), asserted: true,
       catalogue: attackState.catalogue?.version,
-    });
+    }, owner);
     if (a.error) toast(a.error);
     else {
       attackState.tags = a.tags || [];
@@ -14018,9 +14065,14 @@ function renderMarkCats() {
 
 $('#btn-mark').addEventListener('click', async () => {
   if (!S.open) return;
-  const sel = S.selection || { start: S.cursor, length: 1 };
+  if (S.scope.empty) return toast(txt('ui.viewer.select_item'));
+  const at = S.selection || { start: S.cursor, length: 1 };
+  // Everything the mark says of where it is, as it was when it was asked for.
+  const sel = { start: S.scope.file || inPieces() ? at.start
+                  : at.start + (S.scope.part || 0),
+                length: at.length, frame: markFrame(), ev: shownExhibit() };
   $('#mark-range').textContent =
-    `0x${fmt.hex(sel.start, 10)} · ${sel.length} byte(s)`;
+    `0x${fmt.hex(at.start, 10)} · ${at.length} byte(s)`;
   await loadMarkCategories();
   renderMarkCats();
   $('#dlg-mark').showModal();
@@ -14030,11 +14082,9 @@ $('#btn-mark').addEventListener('click', async () => {
 $('#dlg-mark').addEventListener('close', () => {
   if ($('#dlg-mark').returnValue !== 'ok') return;
   const sel = JSON.parse($('#dlg-mark').dataset.sel);
-  saveMark(S.scope.file || inPieces() ? sel.start
-             : sel.start + (S.scope.part || 0),
-           sel.length,
+  saveMark(sel.start, sel.length,
            $('#mark-label').value || 'mark', 'manual', $('#mark-note').value,
-           markCat, $('#mark-in-report').checked, markFrame());
+           markCat, $('#mark-in-report').checked, sel.frame, sel.ev);
   $('#mark-label').value = ''; $('#mark-note').value = '';
   $('#mark-in-report').checked = true;
   markCat = '';

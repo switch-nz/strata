@@ -149,6 +149,93 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
     await sleep(800);
   });
 
+  // A volume of one exhibit is on show when the other is chosen. Its start is
+  // moved, as the two disks here are laid out alike and real ones are not.
+  await see('scanBoxes', async () => {
+    const boxes = () => ['carve', 'find', 'hash', 'time'].map(k => {
+      const box = document.querySelector(`#${k}-scope`);
+      return box.selectedIndex < 0 ? '(blank)' : box.selectedOptions[0].text;
+    });
+    await on('diskA.img');
+    await previewRoot(volume());
+    S.scope = { ...S.scope, part: volume().offset + 512, ev: S.activeId };
+    await on('diskB.img');
+    const other = boxes();
+    S.scope = { ...S.scope, part: volume().offset, ev: S.activeId };
+    scopeOptions();
+    return { other, same: boxes() };
+  });
+
+  // A file of disk A is on show. Disk B is then opened by its arrow in the
+  // tree, or was chosen just before and answers late. Whatever is done with
+  // the file of A is to be done with that file.
+  await see('mixed', async () => {
+    const ex = side => S.exhibits.find(x => x.path.endsWith(`disk${side}.img`));
+    const vol = side => ex(side).volumes.partitions.find(p => p.detected);
+    const letter = async side => (await fetchDir(vol(side).offset, null, '/',
+      ex(side).evidence_id)).entries.find(e => e.name === 'letter.txt');
+    const sideOf = id => (S.exhibits.find(x => x.evidence_id === +id)
+      ?.path || '').slice(-5, -4);
+    const use = async () => {
+      const out = { named: S.scope.empty ? '' : sideOf(S.scope.ev), sent: {} };
+      if (!S.scope.empty) {
+        const b = await rangeBytes(0, S.scope.size > 64 ? 64 : S.scope.size);
+        out.bytes = (new TextDecoder().decode(b).match(/disk ([AB])/) || [])[1];
+      }
+      const e = await letter('A');
+      const post = api.post;
+      api.post = async (to, body, id = S.activeId) => {
+        const r = await post.call(api, to, body, id);
+        out.sent[to] = sideOf(id);
+        if (to === 'export/file') out.exported = r.path;
+        return r;
+      };
+      try {
+        await exportEntry(e, vol('A'));
+        await hashScope(vol('A'), 'file', e);
+        await tagDialog(e, vol('A'));
+        document.querySelector('#tag-custom').value = 'mixed';
+        document.querySelector('#dlg-tag').close('ok');
+        await till(() => out.sent.tag, 5000);
+      } finally { api.post = post; }
+      return out;
+    };
+
+    const got = {};
+    await selectPartition(ex('A'), vol('A'));
+    await showEntry(await letter('A'), vol('A'));
+    await sleep(700);
+    const root = document.querySelector(
+      `.exhibit-root[data-ev="${ex('B').evidence_id}"]`);
+    if (!root.isOpen) await root.toggle(true);
+    const row = [...root.nextElementSibling.children].find(
+      x => x.dataset && x.dataset.part === String(vol('B').offset));
+    await row.toggle(row.isOpen ? false : true);
+    if (!row.isOpen) await row.toggle(true);
+    await sleep(700);
+    got.opened = await use();
+
+    await showEntry(await letter('B'), vol('B'));
+    await sleep(700);
+    document.querySelector('.tab[data-view="triage"]').click();
+    await useExhibit(ex('A'));
+    const real = window.fetch;
+    window.fetch = async (url, ...rest) => {
+      const r = await real(url, ...rest);
+      if (String(url).includes('evidence/select')) await sleep(1200);
+      return r;
+    };
+    try {
+      document.querySelector('.tab[data-view="sources"]').click();
+      await sleep(200);
+      await selectPartition(ex('A'), vol('A'));
+      await showEntry(await letter('A'), vol('A'));
+      await sleep(3000);
+    } finally { window.fetch = real; }
+    got.late = await use();
+    return got;
+  });
+
   for (const side of ['A', 'B']) {
     await page.evaluate(s => on(`disk${s}.img`), side);
     await see('list' + side, async () => {
