@@ -1,6 +1,8 @@
 import contextlib
 import functools
 import hashlib
+import heapq
+import itertools
 import json
 import os
 import shutil
@@ -499,6 +501,56 @@ def _case_lock(path):
             lock = _CASE_LOCKS[key] = threading.RLock()
         return lock
 
+def _one_at_a_time(name, of):
+    """`of`'s method `name`, one thread at a time for each connection."""
+    call = getattr(of, name)
+
+    @functools.wraps(call)
+    def guarded(self, *a, **kw):
+        with self.guard:
+            return call(self, *a, **kw)
+    return guarded
+
+
+class _Cursor(sqlite3.Cursor):
+    def __init__(self, conn):
+        self.guard = conn.guard
+        super().__init__(conn)
+
+
+class _Connection(sqlite3.Connection):
+    """A connection that is not closed in the middle of a call.
+
+    Python lets go of the database while another thread is still asking it
+    something, and the whole program then goes down (Close case, while a
+    list was being kept). Here the close waits for the call, and whoever
+    asks after it gets sqlite3.ProgrammingError."""
+
+    def __init__(self, *a, **kw):
+        self.guard = threading.RLock()
+        super().__init__(*a, **kw)
+
+    def cursor(self, factory=_Cursor):
+        return super().cursor(factory)
+
+    # sqlite3's own three make a plain cursor, which would not wait.
+    def execute(self, *a):
+        return self.cursor().execute(*a)
+
+    def executemany(self, *a):
+        return self.cursor().executemany(*a)
+
+    def executescript(self, *a):
+        return self.cursor().executescript(*a)
+
+
+for _name in ("commit", "rollback", "close"):
+    setattr(_Connection, _name, _one_at_a_time(_name, sqlite3.Connection))
+for _name in ("execute", "executemany", "executescript", "fetchone",
+              "fetchmany", "fetchall", "__next__", "close"):
+    setattr(_Cursor, _name, _one_at_a_time(_name, sqlite3.Cursor))
+
+
 def _connect_shared(path, **kw):
     """A connection that every thread of the server uses.
 
@@ -508,7 +560,7 @@ def _connect_shared(path, **kw):
     other: a list comes back short, or with rows twice, and nothing says so.
     With none kept, every question has a statement of its own."""
     return sqlite3.connect(path, check_same_thread=False, timeout=30.0,
-                           cached_statements=0, **kw)
+                           cached_statements=0, factory=_Connection, **kw)
 
 
 def _writes(fn):
@@ -1464,9 +1516,17 @@ class Case:
                      definition=None):
         parents = [str(p) for p in (parents or [])]
         blob = json.dumps(parents) if parents else None
-        row = self.db.execute("SELECT id, parents FROM evidence WHERE path=?",
-                              (path,)).fetchone()
+        row = self.db.execute("SELECT id, parents, label FROM evidence "
+                              "WHERE path=?", (path,)).fetchone()
         if row:
+            apart = self._label_apart(path, row["label"], row["id"])
+            if apart != row["label"]:
+                self.db.execute("UPDATE evidence SET label=? WHERE id=?",
+                                (apart, row["id"]))
+                self.db.commit()
+                self.log("evidence.label", {"evidence_id": row["id"],
+                                            "was": row["label"],
+                                            "label": apart})
             if blob and not row["parents"]:
                 # Added before the chain was recorded.
                 self.db.execute("UPDATE evidence SET parents=? WHERE id=?",
@@ -1481,7 +1541,8 @@ class Case:
         cur = self.db.execute(
             "INSERT INTO evidence (path,label,format,size,stored_md5,stored_sha1,"
             "kind,added_at,parents,definition) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (path, label or os.path.basename(path), info.get("format"),
+            (path, self._label_apart(path, label or os.path.basename(path)),
+             info.get("format"),
              info.get("size"), info.get("stored_md5"), info.get("stored_sha1"),
              kind, utcnow(), blob,
              json.dumps(definition, sort_keys=True)
@@ -1492,6 +1553,30 @@ class Case:
                                   "parents": parents or None,
                                   "raid": definition})
         return cur.lastrowid
+
+    def _label_apart(self, path, label, evidence_id=None):
+        """The label to show for an exhibit: its own, or with the folders it
+        lies in where an exhibit added earlier has that label. Two disks that
+        are both called image.E01 could not be told apart in any list."""
+        q, args = "SELECT label FROM evidence", ()
+        if evidence_id is not None:
+            q, args = q + " WHERE id<?", (evidence_id,)
+        taken = {r["label"] for r in self.db.execute(q, args)}
+        out, folder = label, os.path.dirname(str(path))
+        while out in taken:
+            up, name = os.path.split(folder)
+            if not name:
+                n = 2
+                while "%s (%d)" % (label, n) in taken:
+                    n += 1
+                return "%s (%d)" % (label, n)
+            out, folder = name + "/" + out, up
+        return out
+
+    def evidence_label(self, evidence_id):
+        row = self.db.execute("SELECT label FROM evidence WHERE id=?",
+                              (evidence_id,)).fetchone()
+        return row["label"] if row else None
 
     @staticmethod
     def _chain_of(path, parents_blob):
@@ -1915,9 +2000,21 @@ class Case:
         q += " ORDER BY tag, name"
         return [dict(r) for r in self.db.execute(q, args)]
 
-    def tag_counts(self):
+    def tag_counts(self, evidence_id=None):
+        where, args = ("", ()) if evidence_id is None else (
+            " WHERE evidence_id=?", (evidence_id,))
         return {r["tag"]: r["n"] for r in self.db.execute(
-            "SELECT tag, COUNT(*) n FROM tagged_items GROUP BY tag ORDER BY tag")}
+            "SELECT tag, COUNT(*) n FROM tagged_items%s "
+            "GROUP BY tag ORDER BY tag" % where, args)}
+
+    def elsewhere(self, table, evidence_id):
+        """How many rows of `table` are about other exhibits than this one, as
+        {evidence id: count}, for a list of one exhibit to say so."""
+        assert table in ("bookmarks", "tagged_items", "attack_tags")
+        return {r["evidence_id"]: r["n"] for r in self.db.execute(
+            "SELECT evidence_id, COUNT(*) n FROM %s WHERE evidence_id<>? "
+            "GROUP BY evidence_id ORDER BY evidence_id" % table,
+            (evidence_id,))}
 
     @_writes
     def register_volumes(self, evidence_id, identities):
@@ -2464,6 +2561,9 @@ class Case:
         return out
 
     def similar_files(self, threshold=60, limit=500):
+        return self.similar_pairs(threshold, limit)[1]
+
+    def similar_pairs(self, threshold=60, limit=500, progress=None):
         """Pairs of files whose fuzzy hashes are alike (score >= threshold),
         across all evidence -- like duplicate_files, this only compares what
         a hash run has already fuzzy-hashed, never hashes anything itself.
@@ -2471,44 +2571,55 @@ class Case:
         results are scored pairs rather than groups, and exact duplicates
         (same SHA-256) are left to Find Duplicates rather than repeated here.
 
-        ssdeep hashes only ever score non-zero when their block sizes match
-        or one is double the other, so files are bucketed by block size
-        first -- comparing every fuzzy-hashed file against every other
-        would be needless work on a case of any size."""
-        rows = [dict(r) for r in self.db.execute(
-            "SELECT * FROM file_hashes WHERE fuzzy IS NOT NULL AND fuzzy != ''")]
-        buckets = {}
-        for r in rows:
-            try:
-                bs = int(r["fuzzy"].split(":", 1)[0])
-            except (ValueError, IndexError):
-                continue
-            buckets.setdefault(bs, []).append(r)
+        Two hashes only score when they have a piece in common, so only those
+        that do are compared: every file against every other would not finish
+        on a case of any size. Files with the same hash are compared once.
 
-        def consider(a, b, pairs, seen):
-            key = (a["id"], b["id"]) if a["id"] < b["id"] else (b["id"], a["id"])
-            if key in seen:
+        Returns how many pairs there are and the best `limit` of them."""
+        alike = {}
+        for r in self.db.execute("SELECT * FROM file_hashes "
+                                 "WHERE fuzzy IS NOT NULL AND fuzzy != ''"):
+            alike.setdefault(r["fuzzy"], []).append(dict(r))
+        hashes = list(alike)
+        holders, parsed = {}, []
+        for n, text in enumerate(hashes):
+            parsed.append(fuzzyhash.Parsed(text))
+            for key in parsed[n].keys:
+                holders.setdefault(key, []).append(n)
+
+        best, total = [], 0
+
+        def pair(score, a, b):
+            nonlocal total
+            if a["sha256"] and a["sha256"] == b["sha256"]:
                 return
-            seen.add(key)
-            if a["sha256"] and b["sha256"] and a["sha256"] == b["sha256"]:
-                return
-            score = fuzzyhash.compare(a["fuzzy"], b["fuzzy"])
-            if score >= threshold:
-                pairs.append((score, a, b))
+            total += 1
+            if a["id"] > b["id"]:
+                a, b = b, a
+            one = (score, -a["id"], -b["id"], a, b)
+            if limit is None or len(best) < limit:
+                heapq.heappush(best, one)
+            else:
+                heapq.heappushpop(best, one)
 
-        pairs, seen = [], set()
-        for bs, group in buckets.items():
-            for i in range(len(group)):
-                for j in range(i + 1, len(group)):
-                    consider(group[i], group[j], pairs, seen)
-            for other in buckets.get(bs * 2, []):
-                for a in group:
-                    for b in other:
-                        consider(a, b, pairs, seen)
-
-        pairs.sort(key=lambda p: -p[0])
-        return [{"score": score, "a": a, "b": b}
-                for score, a, b in pairs[:limit]]
+        for n, text in enumerate(hashes):
+            if progress and not n % 20:
+                progress(n / len(hashes))
+            others = {x for key in parsed[n].keys
+                      for x in holders[key] if x >= n}
+            for x in others:
+                score = parsed[n].score(parsed[x])
+                if score < threshold:
+                    continue
+                if x == n:
+                    for a, b in itertools.combinations(alike[text], 2):
+                        pair(score, a, b)
+                    continue
+                for a in alike[text]:
+                    for b in alike[hashes[x]]:
+                        pair(score, a, b)
+        best.sort(reverse=True)
+        return total, [{"score": p[0], "a": p[3], "b": p[4]} for p in best]
 
     @_writes
     def add_hash_set(self, name, kind, source, digests):

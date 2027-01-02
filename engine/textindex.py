@@ -647,7 +647,7 @@ def coverage(case, part=None, evidence=None):
         pass
     return out
 
-def _not_indexed(case, exhibits):
+def not_indexed(case, exhibits):
     """Sentences on the exhibits of {evidence id: label} that the index holds
     nothing of."""
     held = {key[len(GAPS):] for key in case.index_meta(GAPS)}
@@ -677,7 +677,7 @@ def query(case, terms, part=None, mode="any", limit=1000, snippet=True,
     if not st["built"]:
         return {"error": "No index yet for this partition. Build one first."}
     if part is None and exhibits:
-        st["limits"] = _not_indexed(case, exhibits) + st["limits"]
+        st["limits"] = not_indexed(case, exhibits) + st["limits"]
 
     expr = _fts_query(terms, mode)
     if not expr:

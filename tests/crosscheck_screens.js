@@ -105,7 +105,10 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       document.querySelector('.tab[data-view="triage"]').click();
       document.querySelector(`.dv-mode[data-art="${mode}"]`).click();
       pick('#art-scope', String(volume().offset));
-      await doArtifacts(true);
+      const done = doArtifacts(true);
+      await sleep(100);                     // it was read before: read it again
+      document.querySelector('#dlg-rerun-artefact[open]')?.close('ok');
+      await done;
       await sleep(300);
       return text('#art-results');
     };
@@ -233,6 +236,68 @@ const truth = JSON.parse(fs.readFileSync(truthFile, 'utf8'));
       await sleep(3000);
     } finally { window.fetch = real; }
     got.late = await use();
+    return got;
+  });
+
+  // What each tab lists of one exhibit, once another is chosen.
+  await see('apart', async () => {
+    const ex = side => S.exhibits.find(x => x.path.endsWith(`disk${side}.img`));
+    const use = async side => { await useExhibit(ex(side)); await sleep(900); };
+    const lists = async side => Object.keys((await api.get(
+      'artefacts', {}, ex(side).evidence_id)).items || {})
+      .map(k => k.split(':')[0]).sort();
+    const open = view => document.querySelector(`.tab[data-view="${view}"]`).click();
+    const got = {};
+    await use('A');
+    await artefact('wallets');
+    got.link = document.querySelector('#list-export').href;
+    got.own = text('#art-results').includes('seed.txt');
+    await api.post('attack/tag', { part: 0, target_kind: 'file',
+      target_ref: 'x', target_label: 'of disk A', technique: 'T1005',
+      technique_name: 'Data from Local System', tactic: 'TA0009' });
+    await use('B');
+    open('triage');
+    await sleep(900);
+    got.list = text('#art-results') + text('#art-tree') + text('#art-bar');
+    open('tags');
+    got.tags = text('#tag-results');
+    open('attack');
+    await sleep(400);
+    got.attack = text('#attack-results');
+    await show('/letter.txt');
+    got.chips = text('#tag-strip');
+    await use('A');
+    await show('/letter.txt');
+    got.ownChips = text('#tag-strip');
+
+    // An answer about A that comes when B has been chosen.
+    const real = window.fetch;
+    window.fetch = async (url, ...rest) => {
+      const r = await real(url, ...rest);
+      if (String(url).includes('/api/recyclebin')) await sleep(1500);
+      return r;
+    };
+    try {
+      open('triage');
+      document.querySelector('.dv-mode[data-art="recyclebin"]').click();
+      document.querySelector('#btn-artifacts').click();
+      await sleep(100);
+      await use('B');
+      await sleep(1500);
+    } finally { window.fetch = real; }
+    got.late = text('#art-tree');
+    got.lateFiled = [await lists('A'), await lists('B')];
+
+    // Many lists of A, with B chosen while they are read.
+    await use('A');
+    await openPicker();
+    const run = ['appcompat', 'browser', 'bam', 'srum', 'tasks', 'shellbags',
+                 'winsearch', 'access'];
+    document.querySelector('#dlg-picker').close('cancel');
+    const running = runSelection(run);
+    await use('B');
+    await running;
+    got.ran = [run.length, await lists('A'), await lists('B')];
     return got;
   });
 

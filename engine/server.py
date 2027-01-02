@@ -618,6 +618,7 @@ class Evidence:
         self.tz_scanned = False
         self.usn = {}                          # by volume, as is logfile
         self.readings = {}                     # (part, kind) -> Reading
+        self.registry = None                   # once read, its hives
         self.logfile = {}
         self.file_bytes = {}
         self.memory_ident = None
@@ -689,14 +690,20 @@ class Session:
             self._pins.exhibit = value
 
     def pin(self, exhibit=None):
-        """Keep this thread on `exhibit`, or on the one now chosen where that
-        is not open."""
+        """Keep this thread on `exhibit`, or on the one now chosen where none
+        is named. One that is named and not open stays unanswered: the answer
+        would be of another exhibit."""
         try:
             exhibit = int(exhibit)
         except (TypeError, ValueError):
             exhibit = None
+        self._pins.missing = exhibit is not None and exhibit not in self.items
         self._pins.exhibit = exhibit if exhibit in self.items \
             else self.__dict__.get("_active_id")
+
+    @property
+    def pinned_elsewhere(self):
+        return getattr(self._pins, "missing", False)
 
     @property
     def current(self):
@@ -916,6 +923,7 @@ class Session:
                                        label=getattr(img, "label", None),
                                        definition=definition)
         item = Evidence(path, ev_id, image=img)
+        item.label = self.case.evidence_label(ev_id) or item.label
         again = self.items.get(ev_id)
         if again is not None and again.image is not img \
                 and isinstance(again.image, raid_mod.RaidImage):
@@ -940,9 +948,14 @@ class Session:
             try:
                 found = volume_mod.identities(img, item.volumes)
                 self.case.register_volumes(ev_id, found)
+                # An exhibit that is still at hand keeps its tags: only what a
+                # new image replaces hands them on.
+                kept = {row["id"] for row in self.case.summary()["evidence"]
+                        if row["id"] in self.items
+                        or os.path.exists(row["path"])}
                 self.case.reassociate_tags(
                     ev_id, found,
-                    skip=self.case.related_evidence(path, parents))
+                    skip=self.case.related_evidence(path, parents) | kept)
             except Exception as exc:
                 # Identity extraction or remap errors must never turn an
                 # open into a failure; the audit chain records the miss.
@@ -1635,6 +1648,9 @@ class Session:
 
         def run():
             self._pins.exhibit = exhibit
+            # Said last of all: a case can be closed as soon as nothing
+            # runs, and the list must be in it by then.
+            end = "error"
             try:
                 def progress(p, partial=None, count=None):
                     if task["cancel"]:
@@ -1646,26 +1662,26 @@ class Session:
                         task["partial"] = partial
                         task["found"] = len(partial)
                 task["result"] = fn(progress)
-                task["state"] = "done"
                 task["progress"] = 1.0
                 if keep:
                     self.keep_artefact(keep[0], keep[1], task["result"])
                     self.note_failed(keep[0], keep[1], "", exhibit)
+                end = "done"
             except TaskCancelled:
-                task["state"] = "cancelled"
+                end = "cancelled"
                 task["error"] = "Cancelled by the examiner."
             except Exception as exc:
                 task["error"] = "%s: %s" % (type(exc).__name__, exc)
                 task["trace"] = traceback.format_exc()
                 if keep:
                     self.note_failed(keep[0], keep[1], task["error"], exhibit)
-                task["state"] = "error"
             finally:
-                task["finished_at"] = time.time()
                 try:
                     self.note_damage()
                 except Exception:
-                    pass        # the work itself is done, and said so
+                    pass        # the work itself is done
+                task["finished_at"] = time.time()
+                task["state"] = end
         threading.Thread(target=run, daemon=True).start()
         return task
 
@@ -2228,6 +2244,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if not s.image:
             return self._send(409, {"error": _t("server.case_peek.evidence_open")})
+        if s.pinned_elsewhere:
+            return self._send(409, {"error": _t("server.exhibit.not_open")})
 
         if path == "/api/hex":
             off = self._q("offset", 0, int)
@@ -2817,20 +2835,6 @@ class Handler(BaseHTTPRequestHandler):
                     it["exhibit"] = held.label if held else None
             return self._send(200, {"groups": groups})
 
-        if path == "/api/hashes/similar":
-            if not s.case:
-                return self._send(200, {"pairs": []})
-            alike = s.case.similar_files(
-                threshold=self._q("threshold", 60, int), limit=None)
-            pairs = alike[:500]
-            named = {row["id"]: row["label"]
-                     for row in s.case.summary()["evidence"]}
-            for p in pairs:
-                for side in ("a", "b"):
-                    p[side]["exhibit"] = named.get(
-                        p[side].get("evidence_id"))
-            return self._send(200, {"pairs": pairs, "total": len(alike)})
-
         if path == "/api/recyclebin":
             part = self._q("part", 0, int)
             fs = s.fs(part)
@@ -3025,9 +3029,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tags":
             return self._send(200, {
                 "items": s.case.tagged(s.evidence_id, self._q("tag") or None),
-                "counts": s.case.tag_counts(),
+                "counts": s.case.tag_counts(s.evidence_id),
                 "suggested": casedb_mod.DEFAULT_TAGS,
             })
+
+        if path == "/api/elsewhere":
+            # How many of the case's tags, marks and attributions are about
+            # other exhibits than the one on show.
+            return self._send(200, {
+                key: sum(s.case.elsewhere(table, s.evidence_id).values())
+                for key, table in (("marks", "bookmarks"),
+                                   ("tags", "tagged_items"),
+                                   ("attack", "attack_tags"))})
 
         if path == "/api/bookmarks":
             return self._send(200, s.case.bookmarks(s.evidence_id))
@@ -3049,7 +3062,8 @@ class Handler(BaseHTTPRequestHandler):
             })
 
         if path == "/api/registry/report":
-            return self._send(200, {"hives": getattr(s, "reg_report", []) or []})
+            return self._send(200, {"hives": [
+                h for ev in s.items.values() for h in ev.registry or []]})
 
         if path == "/api/logfile":
             got = (s.logfile or {}).get(self._q("part", 0, int))
@@ -3388,6 +3402,23 @@ class Handler(BaseHTTPRequestHandler):
                                         "bytes": got["bytes"]})
             return self._send(200, got)
 
+        if path == "/api/hashes/similar":
+            named = {row["id"]: row["label"]
+                     for row in s.case.summary()["evidence"]}
+
+            def run(progress):
+                total, pairs = s.case.similar_pairs(
+                    threshold=int(body.get("threshold") or 60),
+                    progress=progress)
+                for p in pairs:
+                    for side in ("a", "b"):
+                        p[side]["exhibit"] = named.get(
+                            p[side].get("evidence_id"))
+                return {"pairs": pairs, "total": total}
+
+            return self._send(200, s.start_task(
+                "similar", run, label=_t("server.similar.comparing")))
+
         if path == "/api/registry/report":
             across = bool(body.get("all_evidence"))
             targets = (list(s.items.values()) if across
@@ -3447,7 +3478,9 @@ class Handler(BaseHTTPRequestHandler):
                         rep["deleted"] = bool(e.get("deleted"))
                         out.append(rep)
                 progress(1.0)
-                s.reg_report = out
+                for ev in targets:
+                    ev.registry = [h for h in out
+                                   if h["evidence"] == ev.evidence_id]
                 s.case.log("registry.report", {
                     "hives": len(out),
                     "unreadable": sum(1 for r in out if r.get("unreadable"))})
@@ -3929,6 +3962,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if not s.image:
             return self._send(409, {"error": _t("server.case_peek.evidence_open")})
+        if s.pinned_elsewhere:
+            return self._send(409, {"error": _t("server.exhibit.not_open")})
 
         if path == "/api/structure/preview":
             # A template applied to the bytes at one offset, without saving
@@ -4284,11 +4319,14 @@ class Handler(BaseHTTPRequestHandler):
                                    came_from=_came_from(s, part, it, snap))
                    for it in items]
             return self._send(200, {"ids": ids, "count": len(ids),
-                                    "counts": s.case.tag_counts()})
+                                    "counts": s.case.tag_counts(
+                                        s.evidence_id)})
 
         if path == "/api/tag/remove":
             ok = s.case.untag_item(int(body["id"]))
-            return self._send(200, {"removed": ok, "counts": s.case.tag_counts()})
+            return self._send(200, {"removed": ok,
+                                    "counts": s.case.tag_counts(
+                                        s.evidence_id)})
 
         if path == "/api/search/files":
             terms = [t for t in body.get("terms", []) if t]
@@ -8462,9 +8500,13 @@ def _render_report(s):
                       "it, and an index is a snapshot: it reflects the "
                       "evidence as it was when built."
                       % format(st["documents"], ","))
-            if st.get("limits"):
+            limits = textindex_mod.not_indexed(s.case, {
+                row["id"]: row["label"]
+                for row in s.case.summary()["evidence"]}) \
+                + (st.get("limits") or [])
+            if limits:
                 status += " It does not hold everything: " + _html_escape(
-                    " ".join(st["limits"]))
+                    " ".join(limits))
         elif not st.get("available"):
             status = ("This SQLite build has no FTS5, so no content index "
                       "could be built. Searches were run live against the "
@@ -8743,6 +8785,15 @@ def _triage(s):
 
     scans = s.case.type_scan_summary()
     mism = s.case.type_mismatches()
+    named = {row["id"]: row["label"] for row in s.case.summary()["evidence"]}
+    unchecked = [
+        ev.label for ev in s.items.values()
+        if any(p.get("allocated") and p.get("detected")
+               and not p.get("container")
+               and "%s:%s" % (ev.evidence_id, p["offset"]) not in scans
+               for p in ev.volumes["partitions"])]
+    for m in mism:
+        m["exhibit"] = named.get(m.get("evidence_id"))
     if not scans:
         out.append({
             "kind": "filetype", "severity": "info", "not_run": True,
@@ -8768,7 +8819,9 @@ def _triage(s):
                        if gone else "") + (
                       _t("server.types.hidden", format(hidden, ","),
                          format(checked, ",")) if hidden else
-                      _t("server.types.none_hidden", format(checked, ","))),
+                      _t("server.types.none_hidden", format(checked, ",")))
+            + (" " + _t("server.triage.types_left", ", ".join(unchecked))
+               if unchecked else ""),
             "items": mism[:200], "items_total": len(mism),
             "action": "filetypes",
         })
@@ -8800,6 +8853,7 @@ def _triage(s):
                                            ("renames recorded", ren),
                                            ("records total", st["records"]))],
                     "action": "usn", "part": p["offset"],
+                    "evidence": ev.evidence_id,
                 })
                 continue
             try:
@@ -8817,6 +8871,7 @@ def _triage(s):
                               "and deletions — and its entries survive the MFT "
                               "records being reused. It has not been read.",
                     "items": [], "action": "usn", "part": p["offset"],
+                    "evidence": ev.evidence_id,
                 })
 
     left = [{"exhibit": ev.label, "slot": p["slot"], "count": x["count"],
@@ -8834,8 +8889,9 @@ def _triage(s):
             "items": left, "action": None,
         })
 
-    reg = getattr(s, "reg_report", None)
-    if not reg:
+    reg = [h for ev in s.items.values() for h in ev.registry or []]
+    unread = [ev.label for ev in s.items.values() if ev.registry is None]
+    if len(unread) == len(s.items):
         out.append({
             "kind": "registry", "severity": "info", "not_run": True,
             "title": "Registry not read",
@@ -8897,6 +8953,8 @@ def _triage(s):
             detail += ("%d hive%s allocated and never written, which is "
                        "normal and means nothing is missing. "
                        % (len(blank), " was" if len(blank) == 1 else "s were"))
+        if unread:
+            detail += _t("server.triage.registry_left", ", ".join(unread)) + " "
         out.append({
             "kind": "registry",
             "severity": "medium" if bad else "info",
@@ -8946,6 +9004,16 @@ def _triage(s):
                       "whole-disk sweep is run.",
             "items": [], "action": "index",
         })
+    else:
+        left = textindex_mod.not_indexed(s.case, {
+            ev.evidence_id: ev.label for ev in s.items.values()})
+        if left:
+            out.append({
+                "kind": "index", "severity": "info", "not_run": True,
+                "title": _t("server.triage.index_part"),
+                "detail": " ".join(left),
+                "items": [], "action": "index",
+            })
 
     order = {"high": 0, "medium": 1, "info": 2}
     out.sort(key=lambda f: (order.get(f["severity"], 3), f["kind"]))

@@ -96,6 +96,8 @@
   "nothing_found_these_settings_try_turning_off": "Nothing found with these settings. Try turning off cluster alignment, or widen the scope.",
   "nothing_image_states_time_zone_set_hand": "Nothing in this image states a time zone. Set one by hand if the case supports it.",
   "nothing_shown_below_because_nothing_returned_empty": "Nothing is shown below because nothing was returned — an empty panel here would look like a file with no properties.",
+  "find.as_stored": "Files are searched as they are stored. Words inside compressed content, such as most PDF and Office documents and archives, are not found this way.",
+  "similar": "Files that have a stretch in common are compared one with the other. Thousands of versions of one document take a few minutes.",
   "nothing_tagged_yet_select_file_use_tag": "Nothing tagged yet. Select a file and use Tag… in the inspector.",
   "only_read_bytes_claimed_size_could_read": "Only {read_bytes} of {claimed_size} could be read, so these are digests of what was recoverable — not of the file. They will not match a hash set, and they should not be quoted as the file's hashes.",
   "open.kind_file": "A single file, or a zip opened as the collection inside it. Nothing is carved and nothing is marked deleted: these are files that were handed over, not a copy of media.",

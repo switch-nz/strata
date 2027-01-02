@@ -55,7 +55,7 @@ class Volumes(test_index_api.Api):
         return p, p["offset"] + min(s.fs(p["offset"]).allocated_extents())[0]
 
     def test_an_unread_hive_is_not_damage(self):
-        self.session.reg_report = [
+        self.session.current.registry = [
             dict(regreport.report(None, "/a/system", error="Only a name."),
                  deleted=True, size=0),
             dict(regreport.report(None, "/b/system", data=b"regf" * 9),
