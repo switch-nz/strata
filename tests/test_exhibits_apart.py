@@ -89,8 +89,8 @@ class ExhibitsApart(unittest.TestCase):
             self.open(folder, add=True)
         self.assertEqual(len(self.get("tags", one)["items"]), 1)
         self.assertEqual(self.get("tags", two)["items"], [])
+        self.close()                        # Windows keeps an open file
         os.remove(os.path.join(self.dir, "one", "image.raw"))
-        self.close()
         self.open("three")                  # one is open no more, and gone
         self.assertEqual(
             [t["path"] for t in self.get("tags", 3)["items"]], ["/hello.txt"])
