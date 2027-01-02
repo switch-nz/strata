@@ -25,7 +25,11 @@ const api = {
       headers: { 'Content-Type': 'application/json', ...forExhibit(exhibit) },
       body: JSON.stringify(body),
     });
-    return r.json();
+    const out = await r.json();
+    // A task belongs to the exhibit it was started for, not to the one that
+    // is chosen by the time the engine says it has begun.
+    if (out && out.id && out.state) out.asked = exhibit;
+    return out;
   },
 };
 
@@ -1562,6 +1566,28 @@ function useExhibit(ev) {
 // show. What is read or recorded for them names it, whatever is chosen since.
 const ownerOf = part => part?.ev_id ?? S.activeId;
 const shownExhibit = () => S.scope.ev ?? S.activeId;
+
+// The answer to something asked about the exhibit now chosen, or null where
+// another has been chosen since: it would be shown and kept as that one's.
+// Given a name for what was asked, it says that it was dropped.
+async function ofChosen(answer, what = null) {
+  const asked = S.activeId;
+  const r = await answer;
+  if (S.activeId === asked) return r;
+  if (what) saidElsewhere(what, asked);
+  return null;
+}
+
+function saidElsewhere(what, id) {
+  toast(txt('messages.task.other_exhibit',
+            { what, exhibit: exhibitName(id) || id }));
+}
+
+// An exhibit's name, for where more than one is in the case.
+const exhibitName = id =>
+  (S.exhibits || []).find(x => x.evidence_id === id)?.label;
+const nameIfSeveral = id =>
+  ((S.exhibits || []).length > 1 && exhibitName(id)) || '';
 
 function exhibitMenu(mev, ev, total, row) {
   if (ev.evidence_id == null) return;
@@ -4444,6 +4470,8 @@ function initColumnResize() {
   obs.observe(document.body, { childList: true, subtree: true });
 }
 
+let triageHigh = null;
+
 async function loadTriage() {
   const box = $('#triage-results');
   box.hidden = false;
@@ -4458,7 +4486,8 @@ async function loadTriage() {
     return;
   }
   const f = r.findings || [];
-  tabCount('triage', f.filter(x => x.severity === 'high').length);
+  triageHigh = f.filter(x => x.severity === 'high').length;
+  if (!artPick) tabCount('triage', triageHigh);
   if (!f.length) {
     box.innerHTML = `<p class="empty">${txt('ui.nothing_flag')}</p>`;
     return;
@@ -4476,7 +4505,8 @@ async function loadTriage() {
         x.items.length > 40 ? `<div class="tri-more">and ${
           fmt.count((x.items_total ?? x.items.length) - 40)} more</div>` : ''}</div>` : ''}
       ${x.action ? `<button class="linkish" data-act="${x.action}"${
-        x.part === undefined || x.part === null ? '' : ` data-part="${x.part}"`}
+        x.part === undefined || x.part === null ? '' : ` data-part="${x.part}"`}${
+        x.evidence == null ? '' : ` data-ev="${x.evidence}"`}
         >${actionLabel(x.action, x.not_run)}</button>` : ''}
     </div>`).join('') +
     `<p class="hint">${esc(r.note)}</p>`;
@@ -4484,7 +4514,8 @@ async function loadTriage() {
   $$('#triage-results [data-act]').forEach(el =>
     el.addEventListener('click', () => triageAction(
       el.dataset.act,
-      el.dataset.part === undefined ? undefined : +el.dataset.part)));
+      el.dataset.part === undefined ? undefined : +el.dataset.part,
+      el.dataset.ev)));
   $$('#triage-results .tri-item[data-path]').forEach(el =>
     el.addEventListener('click', () => openTriageItem(el.dataset)));
 }
@@ -4525,7 +4556,8 @@ function triageItem(kind, it) {
       <span class="tri-name">${esc(it.name)}</span>
       <span class="tri-says">.${esc(it.extension || '')} says ${
         esc(it.extension_says || '?')} → <b>${esc(it.content_is || '?')}</b></span>
-      <span class="tri-path">${esc(it.path || '')}${
+      <span class="tri-path">${nameIfSeveral(it.evidence_id)
+        ? esc(it.exhibit || '') + ' · ' : ''}${esc(it.path || '')}${
         goneMark(it.deleted)}</span></div>`;
   }
   return '';
@@ -4539,10 +4571,11 @@ function actionLabel(act, unrun) {
            hashes: txt('ui.import_hash_set'), tags: txt('ui.show_tagged_items') }[act] || act;
 }
 
-function triageAction(act, part) {
+async function triageAction(act, part, ev) {
   if (act === 'filetypes') return runFileTypes();
   if (act === 'registry') return runRegistry();
   if (act === 'usn') {
+    if (ev && !await useExhibit({ evidence_id: +ev })) return;
     $('.tab[data-view="triage"]')?.click();
     const sel = $('#art-scope');
     if (sel && part !== undefined && part !== null) sel.value = String(part);
@@ -4694,6 +4727,9 @@ function switchTo(state, { keepTree = false } = {}) {
   tabCount('hash', null);
   S.structures = [];
   S.lastEntry = null;
+  clearLists();
+  S.tags = [];
+  attackState.pick = null;
   applyOpened(state, { tree: !keepTree });
   if (!state.open) return;
   if (keepTree) {
@@ -4705,6 +4741,7 @@ function switchTo(state, { keepTree = false } = {}) {
     fieldIndex = [];
     S.focusField = null;
     loadMarks();
+    loadOfExhibit();
     refreshIndexState();
     renderStructures();
     core.draw();
@@ -4713,6 +4750,7 @@ function switchTo(state, { keepTree = false } = {}) {
   }
   previewNone(txt('messages.select_partition_file'));
   loadMarks();
+  loadOfExhibit();
   loadNotes();
   loadTemplates();
   refreshIndexState();
@@ -4720,6 +4758,28 @@ function switchTo(state, { keepTree = false } = {}) {
   const now = (state.evidence || [])
     .find(e => e.evidence_id === state.active_id);
   if (now) toast(txt('messages.toast.now_showing_label', { label: now.label }));
+}
+
+// The artefact list on show is of the exhibit before this one: its rows open,
+// export and report by record number, which here is some other file. What
+// Triage says of the case as a whole stays.
+function clearLists() {
+  listView = null;
+  artPick = null;
+  $('#art-results').innerHTML = '';
+  $('#art-results').hidden = true;
+  $('#art-tree').innerHTML = '';
+  $('#triage-results').hidden = false;
+  tabCount('triage', triageHigh);
+  for (const id of ['#tag-results', '#mark-results', '#attack-results',
+                    '#attack-tactics']) $(id).innerHTML = '';
+}
+
+// What a tab shows of one exhibit, read again for the one now chosen.
+function loadOfExhibit() {
+  loadTags();
+  showAttack();
+  loadSavedArtefacts();
 }
 
 async function writeReport() {
@@ -5991,8 +6051,9 @@ async function copyText(text) {
 let attackState = { catalogue: null, tags: [], summary: [], pick: null };
 
 async function loadAttack(suggestFor = null) {
-  const r = await api.get('attack', suggestFor ? { suggest: suggestFor } : {})
-                    .catch(() => null);
+  const r = await ofChosen(
+    api.get('attack', suggestFor ? { suggest: suggestFor } : {})
+       .catch(() => null));
   if (!r || r.error) return null;
   attackState.catalogue = r.catalogue;
   attackState.tags = r.tags || [];
@@ -6080,11 +6141,12 @@ function renderAttackList() {
   if (!rows.length) {
     box.innerHTML = `<p class="empty">${attackState.tags.length
       ? 'Nothing attributed to that technique.'
-      : 'No attributions in this case.'}</p>`;
+      : esc(emptyHere(txt('ui.attack.none'), 'attack'))}</p>`;
     return;
   }
   const asserted = rows.filter(r => r.asserted).length;
-  box.innerHTML = `<div class="results-head">${txt('ui.count.attributions',
+  box.innerHTML = alsoElsewhere('attack')
+    + `<div class="results-head">${txt('ui.count.attributions',
       { count: rows.length })} · ${txt('ui.attack.asserted',
       { count: asserted })}${rows.length - asserted
         ? txt('ui.attack.proposed', { count: rows.length - asserted })
@@ -6115,7 +6177,7 @@ function renderAttackList() {
 }
 
 async function showAttack() {
-  await loadAttack();
+  await Promise.all([loadAttack(), loadElsewhere()]);
   renderAttackTactics();
   renderAttackList();
 }
@@ -6139,8 +6201,11 @@ const handleIn = t => (t.snap == null ? t.node
 
 function tagsFor(entry) {
   const snap = snapParam(inspecting && inspecting.part);
-  return (S.tags || []).filter(t => (t.snap ?? null) === (snap == null ? null
-    : String(snap)) && keptFor(handleIn(t), t, entry));
+  // The same record number is another file on another exhibit.
+  const ev = ownerOf(inspecting && inspecting.part);
+  return (S.tags || []).filter(t => t.evidence_id === ev
+    && (t.snap ?? null) === (snap == null ? null : String(snap))
+    && keptFor(handleIn(t), t, entry));
 }
 
 function renderTagStrip(entry) {
@@ -6216,14 +6281,34 @@ $('#dlg-attack-artefact').addEventListener('close', async () => {
   renderAttackList();
 });
 
+// What the case holds of other exhibits than the one on show, so that a list
+// of one exhibit is not taken for the whole case.
+let elsewhere = {};
+
+async function loadElsewhere() {
+  const r = await ofChosen(api.get('elsewhere').catch(() => null));
+  if (r && !r.error) elsewhere = r;
+}
+
+const alsoElsewhere = what => (elsewhere[what] ? `<p class="hint">${
+  esc(txt('ui.elsewhere.more', { exhibit: exhibitName(S.activeId) || '',
+                                 n: elsewhere[what].toLocaleString() }))}</p>` : '');
+
+const emptyHere = (none, what) => (elsewhere[what]
+  ? txt('ui.elsewhere.none', { exhibit: exhibitName(S.activeId) || '',
+                               n: elsewhere[what].toLocaleString() })
+  : none);
+
 async function loadTags() {
-  const r = await api.get('tags');
+  const [r] = await Promise.all([ofChosen(api.get('tags')), loadElsewhere()]);
+  if (!r || r.error) return;
   S.tags = r.items || [];
   S.tagCounts = r.counts || {};
   S.suggestedTags = [...new Set([...(r.suggested || []),
                                  ...Object.keys(S.tagCounts)])];
   renderTags();
   tabCount('tags', S.tags.length);
+  if (inspecting.entry) renderTagStrip(inspecting.entry);
 }
 
 const cameFrom = x => (x.came_from ? `<div class="meta">${
@@ -6241,10 +6326,12 @@ function renderTags() {
   $('#tag-filter').value = cur;
 
   if (!items.length) {
-    box.innerHTML = `<p class="empty">${txt('help.nothing_tagged_yet_select_file_use_tag')}</p>`;
+    box.innerHTML = `<p class="empty">${esc(emptyHere(
+      txt('help.nothing_tagged_yet_select_file_use_tag'), 'tags'))}</p>`;
     return;
   }
-  box.innerHTML = rowsApart(items, t => t.deleted, (t, i) => `
+  box.innerHTML = alsoElsewhere('tags')
+    + rowsApart(items, t => t.deleted, (t, i) => `
     <div class="result" data-i="${i}">
       <div class="top"><span class="kind">${esc(t.tag)}</span>
         <span class="off">${t.deleted ? 'deleted' : ''}</span></div>
@@ -6449,7 +6536,7 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
                                         anyExhibit = false } = {}) {
   taskFailure = task.error || '';
   if (task.error) { toast(task.error); return null; }
-  const asked = S.activeId;
+  const asked = task.asked ?? S.activeId;
   const moved = () => !anyExhibit && asked != null && S.activeId !== asked;
   const mine = modal ? busy.open(modal.title, modal.detail, task.id) : null;
   pollTasks();
@@ -6476,9 +6563,7 @@ async function awaitTask(task, label, { modal = null, onPartial = null,
       }
       if (t.state !== 'running') noteDamage(t.damage, true);
       if (t.state === 'done' && moved()) {
-        const ev = S.exhibits.find(x => x.evidence_id === asked);
-        toast(txt('messages.task.other_exhibit', {
-          what: nameOf(t), exhibit: (ev && ev.label) || asked }));
+        saidElsewhere(nameOf(t), asked);
         return null;
       }
       if (t.state === 'done') return t.result;
@@ -7247,6 +7332,9 @@ async function doFind() {
   tabCount('find', r.hits.length);
 }
 
+// Finding nothing in a PDF says nothing of the words in it.
+const asStored = () => `<p class="hint">${esc(txt('help.find.as_stored'))}</p>`;
+
 async function doFileFind(part, terms, encodings, mode) {
   $('#btn-find').disabled = true;
   const scan = $('#f-scan').value;
@@ -7285,6 +7373,7 @@ async function doFileFind(part, terms, encodings, mode) {
       volumes: r.partitions_skipped.map(
         p => esc(p.label || ('offset ' + p.part))).join(', ') })}</div>`);
   }
+  if (mode !== 'name') notices.push(asStored());
   notices.unshift(damageHTML(damageSearched(part), true));
   const coverage = notices.join('');
 
@@ -7309,7 +7398,8 @@ async function doFileFind(part, terms, encodings, mode) {
 
 async function refreshIndexState() {
   const part = $('#find-scope').value === '' ? null : +$('#find-scope').value;
-  const r = await api.get('index/status', { part });
+  const r = await ofChosen(api.get('index/status', { part }));
+  if (!r || r.error) return;
   S.indexState = r;
   const el = $('#index-state');
   if (!r.available) {
@@ -7379,7 +7469,7 @@ async function doIndexedFind(part, terms) {
     `<div class="notice${cov.complete ? ' ok' : ''}">${esc(cov.summary)}${
       cov.complete || cov.swept_raw ? '' :
       ` <button class="ghost" id="btn-sweep-now">Build index of whole disk</button>`
-    }</div>`);
+    }</div>`) + asStored();
 
   if (!r.hits.length) {
     $('#find-results').innerHTML = note + `<p class="empty">${txt('help.matches_terms_indexed_documents_indexed_documents', { terms: esc(terms.join(', ')), indexed_documents: (r.indexed_documents || 0).toLocaleString() })}</p>`;
@@ -7485,7 +7575,8 @@ function renderFileHits(hits, part, headline, prefix = '') {
         <div class="name ${h.deleted ? 'is-del' : ''}">${esc(h.name || '')}${
           h.match_kind ? ` <span class="hash-flag ${esc(h.match_kind)}">${
             esc(h.match_kind.replace('_', ' '))}</span>` : ''}</div>
-        <div class="path">${esc(h.path || '')}</div>
+        <div class="path">${nameIfSeveral(h.evidence)
+          ? esc(nameIfSeveral(h.evidence)) + ' · ' : ''}${esc(h.path || '')}</div>
         <div class="sub">${esc(h.context || '')}</div>
         <div class="meta">${fmt.bytes(h.size)} · ${fmt.time(h.modified)}${
           h.more_in_file ? ` · ${h.more_in_file} more in this file` : ''}</div>
@@ -7620,11 +7711,20 @@ function renderHashes(r, part) {
 async function doDuplicates() {
   const box = $('#hash-results');
   box.innerHTML = `<p class="empty">${txt('ui.preview_entry.reading')}</p>`;
-  const r = await api.get('hashes/duplicates');
-  renderDuplicates(r);
+  const r = await ofChosen(api.get('hashes/duplicates'));
+  if (r) renderDuplicates(r);
+}
+
+// A comparison that failed has not found that there is nothing.
+function failedHashes(r) {
+  if (!r.error) return false;
+  $('#hash-results').innerHTML = `<p class="empty">${esc(r.error)}</p>`;
+  tabCount('hash', null);
+  return true;
 }
 
 function renderDuplicates(r) {
+  if (failedHashes(r)) return;
   const box = $('#hash-results');
   const groups = r.groups || [];
   if (!groups.length) {
@@ -7654,11 +7754,16 @@ function renderDuplicates(r) {
 async function doSimilar() {
   const box = $('#hash-results');
   box.innerHTML = `<p class="empty">${txt('ui.preview_entry.reading')}</p>`;
-  const r = await api.get('hashes/similar');
-  renderSimilar(r);
+  const t = await api.post('hashes/similar');
+  const r = await awaitTask(t, txt('ui.similar.comparing'), { modal: {
+    title: txt('ui.similar.comparing'), detail: txt('help.similar') } });
+  if (r) renderSimilar(r);
+  else if (S.activeId === t.asked) box.innerHTML =
+    `<p class="empty">${esc(taskFailure)}</p>`;
 }
 
 function renderSimilar(r) {
+  if (failedHashes(r)) return;
   const box = $('#hash-results');
   const pairs = r.pairs || [];
   if (!pairs.length) {
@@ -7782,7 +7887,8 @@ function paintArtBar() {
       download="${esc(mode)}-${esc(part)}.zip"
       title="${esc(txt('tooltips.lists.export'))}"
       href="/api/lists/export?part=${encodeURIComponent(part)}&kind=${
-        encodeURIComponent(mode)}">${esc(txt('ui.lists.export'))}</a>`}`;
+        encodeURIComponent(mode)}&exhibit=${
+        encodeURIComponent(S.activeId ?? '')}">${esc(txt('ui.lists.export'))}</a>`}`;
   $('#list-open').addEventListener('click', () => {
     if (listView) {
       listView = null;
@@ -7965,7 +8071,7 @@ function browserBranches(r) {
 
 async function loadSavedArtefacts() {
   loadPlugins();
-  const r = await api.get('artefacts').catch(() => null);
+  const r = await ofChosen(api.get('artefacts').catch(() => null));
   if (!r || r.error) return;
   for (const [key, rec] of Object.entries(r.items || {})) {
     artCache.set(key, rec.payload);
@@ -8187,7 +8293,9 @@ let plugins = { enabled: false, plugins: [], runs: [] };
 let pluginPick = null;
 
 async function loadPlugins() {
+  const asked = S.activeId;
   const r = S.open ? await api.get('plugins').catch(() => null) : null;
+  if (S.activeId !== asked) return;
   plugins = r && !r.error ? r : { enabled: false, plugins: [], runs: [] };
   renderPluginList();
 }
@@ -8268,7 +8376,9 @@ function showPlugin() {
 async function runPlugin(p) {
   const part = $('#art-scope').value;
   if (part === '') return toast(txt('messages.toast.pick_filesystem'));
-  const t = await api.post('plugins/run', { id: p.id, part: +part });
+  const t = await ofChosen(api.post('plugins/run', { id: p.id, part: +part }),
+                           p.name);
+  if (!t) return;
   const r = await awaitTask(t, p.name, {
     modal: { title: txt('ui.plugins.by', p),
              detail: txt('ui.plugins.unchecked') } });
@@ -8278,8 +8388,9 @@ async function runPlugin(p) {
 }
 
 async function showPluginRun(id, from = 0) {
-  const got = await api.get('plugins/rows', { run: id, from,
-                                              limit: PLUGIN_PAGE });
+  const got = await ofChosen(api.get('plugins/rows', { run: id, from,
+                                                      limit: PLUGIN_PAGE }));
+  if (!got) return;
   if (got.error) return toast(got.error);
   const { run, rows } = got;
   const files = run.detail.files || [];
@@ -8368,6 +8479,8 @@ async function showPluginRun(id, from = 0) {
 function showCachedArtefact(mode, part) {
   const hit = artCache.get(artKey(mode, part));
   if (!hit) return false;
+  $('#triage-results').hidden = true;
+  $('#art-results').hidden = false;
   setArtPick(mode);
   if (mode === 'usn') { usnPage = 0; usnQuery = ''; usnReason = ''; loadUsn(part); return true; }
   if (mode === 'logfile') { logPage = 0; logQuery = ''; logOp = ''; loadLogfile(part); return true; }
@@ -8429,11 +8542,13 @@ async function examineArtefact(force) {
   renderArtTree();
   box.innerHTML = `<p class="empty reading">${txt('ui.preview_entry.reading')}</p>`;
   if (artMode === 'vss') {
-    return renderVss(cacheArtefact('vss', part, await api.get('vss', { part })), part);
+    const r = await ofChosen(api.get('vss', { part }), ART_LABEL.vss);
+    return r && renderVss(cacheArtefact('vss', part, r), part);
   }
   if (artMode === 'snapshots') {
-    return renderSnapshots(cacheArtefact('snapshots', part,
-      await api.get('snapshots', { part })), part);
+    const r = await ofChosen(api.get('snapshots', { part }),
+                             ART_LABEL.snapshots);
+    return r && renderSnapshots(cacheArtefact('snapshots', part, r), part);
   }
   if (artMode === 'browser') {
     const t = await api.post('browser', { part, recover: true });
@@ -8486,7 +8601,9 @@ async function examineArtefact(force) {
     return r ? renderWallets(cacheArtefact('wallets', part, r), part) : null;
   }
   if (artMode === 'usn') {
-    const have = await api.get('usn', { part, limit: 1 });
+    const have = await ofChosen(api.get('usn', { part, limit: 1 }),
+                                ART_LABEL.usn);
+    if (!have) return null;
     if (have.loaded && have.part === part) {
       usnPage = 0; usnQuery = ''; usnReason = '';
       artCache.set(artKey('usn', part), true);
@@ -8507,7 +8624,9 @@ async function examineArtefact(force) {
     return loadUsn(part);
   }
   if (artMode === 'logfile') {
-    const have = await api.get('logfile', { part, limit: 1 });
+    const have = await ofChosen(api.get('logfile', { part, limit: 1 }),
+                                ART_LABEL.logfile);
+    if (!have) return null;
     if (!(have.loaded && have.part === part)) {
       const t = await api.post('logfile', { part });
       const r = await awaitTask(t, txt('ui.tree.logfile'), {
@@ -8553,12 +8672,13 @@ async function examineArtefact(force) {
     busy.open(txt('ui.reading_shortcuts'), txt('ui.sweeping_volume_lnk_files'));
     busy.waiting('parsing…');
     try {
-      return renderLnk(cacheArtefact('lnk', part,
-                                     await api.get('lnk', { part })), part);
+      const r = await ofChosen(api.get('lnk', { part }), ART_LABEL.lnk);
+      return r && renderLnk(cacheArtefact('lnk', part, r), part);
     } finally { busy.close(); }
   }
-  renderRecycleBin(cacheArtefact('recyclebin', part,
-                                 await api.get('recyclebin', { part })), part);
+  const r = await ofChosen(api.get('recyclebin', { part }),
+                           ART_LABEL.recyclebin);
+  if (r) renderRecycleBin(cacheArtefact('recyclebin', part, r), part);
 }
 
 // ---- Diff (issue #74): two exhibits, or live volume vs one of its VSS
@@ -8641,6 +8761,12 @@ async function runDiff() {
   if (JSON.stringify(spec('#diff-a')) === JSON.stringify(spec('#diff-b'))) {
     return toast(txt('ui.diff.pick_two'));      // the same thing twice
   }
+  // The boxes can be set to something else while this result is on show.
+  const named = [['a', '#diff-a'], ['b', '#diff-b']].map(([side, id]) => {
+    const at = sel => $(sel).selectedOptions[0]?.textContent || '';
+    const snap = $(`${id}-snap`).value === '' ? '' : ` · ${at(`${id}-snap`)}`;
+    return `${txt(`ui.diff.side_${side}`)}: ${at(id)}${snap}`;
+  });
   box.innerHTML = `<p class="empty">${txt('ui.diff.running')}</p>`;
   const t = await api.post('diff', { a: spec('#diff-a'), b: spec('#diff-b') });
   if (r_encrypted(t)) return;
@@ -8653,7 +8779,7 @@ async function runDiff() {
              detail: txt('help.diff.walks_both_trees') },
   });
   if (!r) return;
-  renderDiffResult(r);
+  renderDiffResult(r, named);
 }
 
 function r_encrypted(r) {
@@ -8661,7 +8787,7 @@ function r_encrypted(r) {
   return false;
 }
 
-function renderDiffResult(r) {
+function renderDiffResult(r, named = []) {
   const box = $('#diff-results');
   const d = r.diff || {};
   const cap = 500;
@@ -8678,7 +8804,8 @@ function renderDiffResult(r) {
     ? `<div class="notice">${txt('help.diff.unreadable', {
         n: x.unreadable, side: txt(i ? 'ui.diff.side_b' : 'ui.diff.side_a') })}</div>`
     : '').join('');
-  const notes = trunc + unread
+  const notes = named.map(x => `<p class="hint">${esc(x)}</p>`).join('')
+    + trunc + unread
     + `<p class="hint">${txt('help.diff.not_content')}</p>`;
   if (!(d.added || []).length && !(d.removed || []).length
       && !(d.changed || []).length) {
@@ -11135,7 +11262,8 @@ function renderMarks() {
   if (rep !== '') list = list.filter(m => !!m.in_report === (rep === '1'));
 
   if (!S.marks.length) {
-    box.innerHTML = `<p class="empty">${txt('help.marks_yet_select_bytes_hex_view_press')}</p>`;
+    box.innerHTML = `<p class="empty">${esc(emptyHere(
+      txt('help.marks_yet_select_bytes_hex_view_press'), 'marks'))}</p>`;
     return;
   }
   if (!list.length) {
@@ -11143,7 +11271,7 @@ function renderMarks() {
       txt('help.marks.none_match_filter', { count: S.marks.length })}</p>`;
     return;
   }
-  box.innerHTML = list.map(m => {
+  box.innerHTML = alsoElsewhere('marks') + list.map(m => {
     const col = markColour(m);
     return `
       <div class="result mark-row" data-off="${m.offset}" data-len="${m.length}"
@@ -11217,7 +11345,9 @@ async function openMark(d) {
 
 async function loadMarks() {
   await loadMarkCategories();
-  const r = await api.get('bookmarks');
+  const [r] = await Promise.all([ofChosen(api.get('bookmarks')),
+                                 loadElsewhere()]);
+  if (!r) return;
   S.marks = Array.isArray(r) ? r : [];
   renderMarks();
   tabCount('marks', S.marks.length);
@@ -12020,6 +12150,8 @@ async function runSelection(ids) {
   const parts = (S.volumes?.partitions || [])
     .filter(p => p.allocated && p.detected);
 
+  // Every one of them is for this exhibit, whatever is chosen meanwhile.
+  const exhibit = S.activeId;
   let ran = 0, failed = 0, skipped = 0;
 
   const jobs = [];
@@ -12038,9 +12170,9 @@ async function runSelection(ids) {
       try {
         let r;
         if (a.method === 'GET') {
-          r = await api.get(a.route, body);
+          r = await api.get(a.route, body, exhibit);
         } else {
-          r = await api.post(a.route, body);
+          r = await api.post(a.route, body, exhibit);
           if (r && r.id && r.state) r = await awaitTask(r, a.label, { anyExhibit: true });
         }
         if (r && r.error) { failed++; } else { ran++; }
@@ -12054,7 +12186,10 @@ async function runSelection(ids) {
   await Promise.all(Array.from({ length: Math.min(RUN_AT_ONCE, jobs.length) },
                                worker));
   await loadTriage();
-  toast(txt('messages.artefacts.runs_finished', { count: ran })
+  if (S.activeId === exhibit) await loadSavedArtefacts();
+  const where = nameIfSeveral(exhibit);
+  toast((where ? where + ': ' : '')
+        + txt('messages.artefacts.runs_finished', { count: ran })
         + (failed ? `, ${failed} failed` : '')
         + (skipped ? txt('ui.skipped_already_known', { skipped: skipped }) : '') + '.');
 }
@@ -12116,10 +12251,11 @@ let usnPage = 0, usnQuery = '', usnReason = '';
 const USN_PER_PAGE = 200;
 
 async function loadUsn(part) {
-  const r = await api.get('usn', {
+  const r = await ofChosen(api.get('usn', {
     part, offset: usnPage * USN_PER_PAGE, limit: USN_PER_PAGE,
     q: usnQuery || undefined, reason: usnReason || undefined,
-  });
+  }));
+  if (!r) return;
   if (!r.loaded) {
     $('#art-results').innerHTML =
       `<p class="empty">${txt('ui.change_journal_been_read_yet')}</p>`;
@@ -12200,10 +12336,11 @@ let logPage = 0, logQuery = '', logOp = '';
 const LOG_PER_PAGE = 200;
 
 async function loadLogfile(part) {
-  const r = await api.get('logfile', {
+  const r = await ofChosen(api.get('logfile', {
     part, offset: logPage * LOG_PER_PAGE, limit: LOG_PER_PAGE,
     q: logQuery || undefined, op: logOp || undefined,
-  });
+  }));
+  if (!r) return;
   if (!r.loaded) {
     $('#art-results').innerHTML =
       `<p class="empty">${txt('ui.logfile.not_read_yet')}</p>`;
@@ -12428,6 +12565,8 @@ function applyOpened(r, { tree = true } = {}) {
     <span class="meta">${exhibits
         ? txt('ui.count.exhibits', { count: exhibits }) + ' · ' : ''}${
       esc(r.case?.examiner || txt('ui.unattributed'))}</span>
+    ${nameIfSeveral(S.activeId) ? `<span class="meta" id="exhibit-now" title="${
+      esc(exhibitName(S.activeId))}">${txt('ui.exhibit_now')} <b>${esc(exhibitName(S.activeId))}</b></span>` : ''}
     <button class="ghost" id="btn-add">${txt('ui.apply_empty_case.add_evidence')}</button>
     <button class="ghost" id="btn-case">${txt('ui.app.case')}</button>`;
   $('#btn-add').addEventListener('click', () => openDialog({ add: true }));
@@ -13966,7 +14105,8 @@ $('#btn-tag-export').addEventListener('click', async () => {
                                                 contiguous: !!t.contiguous,
                                                 modified: t.modified,
                                                 accessed: t.accessed,
-                                                created: t.file_created });
+                                                created: t.file_created },
+                               t.evidence_id);
       if (r.error) failed++; else ok++;
     }
   } finally { busy.close(); }

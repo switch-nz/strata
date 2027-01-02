@@ -206,31 +206,41 @@ def _hash_bytes_py(data):
 
 
 def _levenshtein(s, t):
+    """Edit distance, a whole column of the table at a time (Myers 1999,
+    as restated by Hyyro 2003): a case of any size compares millions."""
     if s == t:
         return 0
     if not s:
         return len(t)
     if not t:
         return len(s)
-    prev = list(range(len(t) + 1))
-    for i, sc in enumerate(s):
-        cur = [i + 1] + [0] * len(t)
-        for j, tc in enumerate(t):
-            cost = 0 if sc == tc else 1
-            cur[j + 1] = min(cur[j] + 1, prev[j + 1] + 1, prev[j] + cost)
-        prev = cur
-    return prev[len(t)]
+    at = {}
+    for i, c in enumerate(s):
+        at[c] = at.get(c, 0) | 1 << i
+    mask, last = (1 << len(s)) - 1, 1 << (len(s) - 1)
+    up, down, score = mask, 0, len(s)
+    for c in t:
+        eq = at.get(c, 0)
+        x = (((eq & up) + up) ^ up) | eq | down
+        right = down | ~(x | up) & mask
+        left = up & x
+        if right & last:
+            score += 1
+        elif left & last:
+            score -= 1
+        right = (right << 1 | 1) & mask
+        left = left << 1 & mask
+        up = left | ~(x | right) & mask
+        down = right & x
+    return score
 
 
-def _has_common_substring(s1, s2, min_len=_ROLL_WINDOW):
-    for i in range(len(s1)):
-        for j in range(len(s2)):
-            k = 0
-            while i + k < len(s1) and j + k < len(s2) and s1[i + k] == s2[j + k]:
-                k += 1
-                if k >= min_len:
-                    return True
-    return False
+def _pieces(s):
+    return {s[i:i + _ROLL_WINDOW] for i in range(len(s) - _ROLL_WINDOW + 1)}
+
+
+def _has_common_substring(s1, s2):
+    return not _pieces(s1).isdisjoint(_pieces(s2))
 
 
 def _strip_runs(s):
@@ -244,6 +254,46 @@ def _strip_runs(s):
         if not (s[i] == s[i - 1] == s[i - 2] == s[i - 3]):
             out.append(s[i])
     return "".join(out)
+
+
+class Parsed:
+    """A fuzzy hash, ready to be compared with many others."""
+
+    def __init__(self, text):
+        if not isinstance(text, str):
+            raise TypeError("hashes must be strings")
+        try:
+            size, one, two = text.split(":")
+            self.size = int(size)
+        except ValueError:
+            raise ValueError("invalid fuzzy hash format") from None
+        self.one, self.two = _strip_runs(one), _strip_runs(two)
+
+    @property
+    def keys(self):
+        """What this hash must have one of in common with another to score
+        above zero: a run of seven characters at the same block size, or the
+        whole first half."""
+        if not hasattr(self, "_keys"):
+            size = self.size
+            self._keys = (
+                {(size, self.one, "all")}
+                | {(size, x) for x in _pieces(self.one)}
+                | {(size * 2, x) for x in _pieces(self.two)})
+        return self._keys
+
+    def score(self, other):
+        size = self.size
+        if size == other.size:
+            if self.one == other.one:
+                return 100
+            return max(_score_strings(self.one, other.one, size),
+                       _score_strings(self.two, other.two, size * 2))
+        if size == other.size * 2:
+            return _score_strings(self.one, other.two, size)
+        if size * 2 == other.size:
+            return _score_strings(self.two, other.one, other.size)
+        return 0
 
 
 def _score_strings(s1, s2, block_size):
@@ -262,26 +312,4 @@ def compare(hash1, hash2):
     Two hashes only compare at all if their block sizes match or one is
     double the other -- ssdeep hashes at unrelated block sizes carry no
     comparable signal, by design."""
-    if not (isinstance(hash1, str) and isinstance(hash2, str)):
-        raise TypeError("hashes must be strings")
-    try:
-        bs1_s, s1_1, s1_2 = hash1.split(":")
-        bs2_s, s2_1, s2_2 = hash2.split(":")
-        bs1, bs2 = int(bs1_s), int(bs2_s)
-    except ValueError:
-        raise ValueError("invalid fuzzy hash format") from None
-
-    if bs1 != bs2 and bs1 != bs2 * 2 and bs2 != bs1 * 2:
-        return 0
-
-    s1_1, s1_2 = _strip_runs(s1_1), _strip_runs(s1_2)
-    s2_1, s2_2 = _strip_runs(s2_1), _strip_runs(s2_2)
-
-    if bs1 == bs2 and s1_1 == s2_1:
-        return 100
-    if bs1 == bs2:
-        return max(_score_strings(s1_1, s2_1, bs1),
-                    _score_strings(s1_2, s2_2, bs2 * 2))
-    if bs1 == bs2 * 2:
-        return _score_strings(s1_1, s2_2, bs1)
-    return _score_strings(s1_2, s2_1, bs2)
+    return Parsed(hash1).score(Parsed(hash2))

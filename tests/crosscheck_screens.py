@@ -351,6 +351,28 @@ def compare(seen, truth):
               and {"export/file", "hash", "tag"} <= set(got()["sent"])
               and digest(got()["exported"]) == a["/letter.txt"]["sha256"],
               got()))
+    apart = lambda: seen["apart"]
+    c("Two exhibits", "a list of one is gone once the other is chosen",
+      lambda: (apart()["own"] and "seed.txt" not in apart()["list"]
+               and "Crypto" not in apart()["list"], apart()))
+    c("Two exhibits", "the export of a list names its exhibit",
+      lambda: ("&exhibit=" in apart()["link"], apart()["link"]))
+    c("Two exhibits", "tags and attributions are of the one chosen, and it is "
+      "said that the other has some",
+      lambda: (all("on other exhibits" in apart()[k] for k in
+                   ("tags", "attack"))
+               and "letter.txt" not in apart()["tags"]
+               and "of disk A" not in apart()["attack"], apart()))
+    c("Two exhibits", "a file does not show the tag of the other's file",
+      lambda: ("mixed" in apart()["ownChips"].lower()
+               and not apart()["chips"].strip(), apart()))
+    c("Two exhibits", "a list that comes late is kept as its own exhibit's",
+      lambda: ("recyclebin" in apart()["lateFiled"][0]
+               and not apart()["lateFiled"][1]
+               and "Recycle" not in apart()["late"], apart()))
+    c("Two exhibits", "a run of many lists stays with its exhibit",
+      lambda: (apart()["ran"][0] > 5 and len(apart()["ran"][1]) > 5
+               and not apart()["ran"][2], apart()["ran"]))
     c("Carve and search", "the box says what will be read after another "
       "exhibit is chosen",
       lambda: (seen["scanBoxes"]["other"][:2] == ["Whole image"] * 2

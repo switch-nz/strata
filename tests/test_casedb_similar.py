@@ -1,5 +1,6 @@
 import hashlib
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,42 @@ class SimilarFiles(unittest.TestCase):
         out = self.case.similar_files()
         self.assertGreaterEqual(len(out), 2)
         self.assertGreaterEqual(out[0]["score"], out[-1]["score"])
+
+    def test_hashes_of_neighbouring_block_sizes_are_compared(self):
+        # The second half of one is the first half of the other: a larger
+        # version of the same file.
+        half = "".join(chr(65 + i % 26) + chr(97 + i * 7 % 26)
+                       for i in range(20))
+        insert_hash(self.case, 1, 0, "1", "24:%s:%s" % ("q" + half[::-1], half),
+                    path="/small")
+        insert_hash(self.case, 1, 0, "2", "48:%s:%s" % (half, half[:20]),
+                    path="/large")
+        out = self.case.similar_files()
+        self.assertEqual([(p["a"]["path"], p["b"]["path"]) for p in out],
+                         [("/small", "/large")])
+
+    def test_nothing_is_missed_by_comparing_only_what_has_a_piece_in_common(self):
+        rng = random.Random(7)
+        made = []
+        for n in range(60):
+            text = list(rng.choice(made)[1] if made and n % 3 else
+                        "".join(rng.choice("abcdefgh") for _ in range(60)))
+            for _ in range(rng.randrange(12)):
+                text[rng.randrange(len(text))] = rng.choice("abcdefgh")
+            text = "".join(text)
+            size = rng.choice((24, 48, 96))
+            made.append(("%d:%s:%s" % (size, text, text[:30]), text))
+            insert_hash(self.case, 1, 0, str(n), made[-1][0], sha256=str(n))
+        want = sorted(((i + 1, j + 1, score) for i in range(60)
+                       for j in range(i + 1, 60)
+                       for score in [fuzzyhash.compare(made[i][0], made[j][0])]
+                       if score >= 60))
+        total, best = self.case.similar_pairs(limit=None)
+        self.assertEqual(sorted((p["a"]["id"], p["b"]["id"], p["score"])
+                                for p in best), want)
+        self.assertGreater(total, 50)
+        few = self.case.similar_pairs(limit=5)
+        self.assertEqual((few[0], few[1]), (total, best[:5]))
 
 
 if __name__ == "__main__":

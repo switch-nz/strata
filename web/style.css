@@ -309,6 +309,7 @@ button, input, select, textarea {
 .evidence .name { color: var(--text); flex: 0 1 auto; min-width: 6ch; }
 .evidence .meta { color: var(--dim); font-size: 11px;
                   flex: 1 1 auto; min-width: 0; }
+.evidence #exhibit-now { flex: 0 1 auto; min-width: 36ch; max-width: 60ch; }
 .evidence > button { flex: 0 0 auto; }
 
 .bar-right { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }

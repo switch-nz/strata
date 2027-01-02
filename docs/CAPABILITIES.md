@@ -178,8 +178,9 @@ and `$FILE_NAME` disagree.
 
 **Search** — literal and regex, ASCII and UTF-16LE, across file contents,
 filenames, or raw media including unallocated space. Coverage is reported:
-what was searched, what was skipped as encrypted or compressed, and where the
-walk was truncated.
+what was searched, what could not be read, and where the walk was truncated.
+Files are searched as they are stored: words inside compressed content, such
+as most PDF and Office documents and archives, are not found.
 
 **Carving** — 30 built-in file types across images, documents, archives,
 databases, email, media, system artefacts and executables. Where a format

@@ -20,7 +20,7 @@ from test_notes_api import Client                                  # noqa: E402
 
 PAGES = """analysts artefacts artifacts artifacts/presence attack audit
 bookmark/categories bookmarks carve/types case/prefs case/pulse case/templates
-dir encryption evidence filetypes hashes hashes/duplicates hashes/similar
+dir encryption evidence filetypes hashes hashes/duplicates elsewhere
 hashmap hashsets index/status lnk logfile notes plugins recyclebin
 registry/report report searches snapshots state structure tags tasks timezone
 triage usn volumemap vss whoami""".split()

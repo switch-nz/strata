@@ -11,6 +11,50 @@ records, not how the code changed.
 
 ## [Unreleased]
 
+**Look again at these in a case with two or more exhibits**, if done with 0.28.1 or earlier:
+
+- **Files opened, exported, tagged or put in the report from a list in Triage** after another exhibit had
+  been chosen. The name and the dates were those of the first exhibit, the content that of the second.
+  Compare the path in the audit log with the exhibit recorded beside it.
+- **"Export tagged"** after another exhibit had been chosen, for the same reason.
+- **Lists made with "Run artefacts..."** while you moved to another exhibit: those not yet begun were
+  read from the other exhibit, and the message did not say so.
+- **"No similar files"** in the Hashes tab, in any case: the comparison had often failed.
+- **Tags of a disk of which the case holds two images**: they had moved to the image opened last. The audit
+  log says so (`tags.reassociated`).
+
+### Fixed
+
+- **The lists in Triage are of the exhibit that is chosen.** A list stayed on the screen when another exhibit
+  was chosen. Its rows, the report ticks and "Export this list" then worked on the other exhibit: a row
+  opened whatever file has the same record number there, under the name from the list.
+- **The Tagged and ATT&CK tabs follow the exhibit that is chosen.** They went on showing the tags and
+  attributions of the one before. "Export tagged" takes each file from the exhibit it was tagged on, and
+  a file no longer shows the tag of a file with the same record number on another exhibit.
+- **A list that is still being read when another exhibit is chosen** is kept as its own exhibit's. Shortcuts,
+  the Recycle Bin, shadow copies and APFS snapshots were shown as the other's.
+- **"Run artefacts..." stays with the exhibit it was started on**, to the last list, and says which it was.
+- **"Read change journal" in Triage** reads the journal of the exhibit it names, not of the one chosen.
+- **Find similar works on a whole case.** It failed on most real cases, and the screen then said that there
+  were no similar files. It now runs with a progress bar, says so if it fails, and gives the same scores.
+- **Two images of one disk each keep their tags.** Tags still move to a new image if the earlier image
+  file is no longer there.
+- **The registry findings of one case** are no longer shown in Triage after another case is opened.
+- **Triage and the report say which exhibits were not looked at.** File types, the registry and the content
+  index counted as done for the whole case once one exhibit had been read.
+- **An empty Marks, Tagged or ATT&CK tab says when other exhibits have some**, and the counts beside the
+  tags are of the exhibit that is shown.
+- **The exhibit you are working on is named at the top** when a case has more than one. Search hits and file
+  type findings name theirs, and the result of a Diff names both sides.
+- **Two exhibits with the same file name** can be told apart: the one added later shows its folder too.
+- **A window left open on an exhibit that was removed** in another window is told so, where it was answered
+  from another exhibit.
+- **Searches say that they read files as they are stored**, so that no match in a PDF or an Office document
+  is not taken to mean that the words are not in it.
+- **Closing a case at the moment a list is finished** no longer stops the whole program, and a list counts as
+  finished only once it is kept with the case. Now and then the program went down, or the list was lost.
+- **The buttons that tick a set of lists** under "Run artefacts..." no longer close the window.
+
 ### Validation
 
 - **Examiner validation pack for 0.28.1**
